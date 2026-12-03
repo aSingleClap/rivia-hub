@@ -1,6 +1,6 @@
 # rivia_toggles_app.py: the phone app's door for the layer and piece switches, as plain HTTP on the app door.
 #
-#   GET  /app/toggles   every piece of Layers 1 to 8 in screen order: id, layer, step, title, where, switchable,
+#   GET  /app/toggles   every piece of Layers 1 to 9 in screen order: id, layer, step, title, where, switchable,
 #                       value (Jordan's setting), state (what actually runs), needs, needed_by, why,
 #                       would_also_turn_off. States are worked out on every read (rivia_toggles).
 #   POST /app/toggles   {"id": "l7", "on": false, "note": "optional"}

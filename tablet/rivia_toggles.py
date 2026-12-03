@@ -30,7 +30,7 @@ LOG_NAME = "toggles_edits.jsonl"
 WRITE_DOORS = ("app_button",)
 NOTE_MAX = 200
 
-# Pieces in screen order (Layers 1 to 8). Fields: id, layer, step, title, where ("tablet" or "phone"), kind
+# Pieces in screen order (Layers 1 to 9). Fields: id, layer, step, title, where ("tablet" or "phone"), kind
 # ("switch", "phone", "nothing", "always_on"), default (switches only), env (a master-off flag), needs [(id, kind)],
 # why (fixed line for a non-switch row, or None).
 P = []
@@ -147,6 +147,13 @@ _p("l8.7", 8, "8.7", "8.7 Learning from your reactions", needs=[("l8", H)],
 _p("l8.8", 8, "8.8", "8.8 Joke cooldown", needs=[("l8", H)], why="Filled only once Step 3 styles her replies.")
 _p("l8.9", 8, "8.9", "8.9 Pushback guard", "always_on", why=GUARD)
 
+# Layer 9: memory (Memory spec, Jordan Dec 3: "Yes"). M1 is the day log only; the dream (M3/M4) and recall (M5) add
+# their own pieces when built. Off by default: installing it saves nothing until Jordan switches it on himself.
+# RIVIA_MEMORY_LOG=0 is the env master off on top of that.
+_p("l9", 9, None, "Layer 9: Memory", "switch", needs=[("l6.words", H)], default=False, env="RIVIA_MEMORY_LOG")
+_p("l9.1", 9, "9.1", "9.1 Day log", needs=[("l9", H)],
+   why="Your typed messages and her replies, kept in today.db for one day, never backed up to Drive.")
+
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
 DEFAULTS = {i: BY_ID[i]["default"] for i in SWITCHES}
@@ -155,7 +162,9 @@ RUNS = ("on", "waiting")       # states in which a piece's work runs
 NOTES = {"l8": "Shadow: logs the style she would use. Her replies don't change until Step 3.",
          "l3": "Live: your messages, her tool results and your thumbs nudge her real mood (at most 0.3 per "
                "message). Switch off to stop it; what she felt fades in about 30 minutes.",
-         "l3.6": "Shadow: tries the rewording and keeps it for spot-checks; her real reply always stands."}
+         "l3.6": "Shadow: tries the rewording and keeps it for spot-checks; her real reply always stands.",
+         "l9": "Keeps today's chat word for word in today.db until the nightly dream. Off pauses it; nothing is "
+               "deleted."}
 
 
 class ToggleError(Exception):

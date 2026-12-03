@@ -9,6 +9,8 @@
 #   POST /app/appraisal/reply  {"message_id", "text", "at" (ms), "tool_only"}: the app's copy of one finished typed
 #                              reply of hers, sent AFTER you've seen it. Answers at once; the shadow rewording runs in
 #                              the background. Kept on the tablet (Jordan: "Keep it all").
+#                              Memory M2 (Dec 3): optional "chat_id"; when Layer 9 is on, the reply also goes to the
+#                              day log (rivia_memory, today.db) until the nightly dream.
 #
 # Same pattern as /app/style: plain routes, never MCP tools, never in /app/mcp's tools/list. Only app code holding the
 # app token reaches them; every settings write checks for the "app_button" door. Rivia can't touch any of it.
@@ -77,12 +79,16 @@ def handle_settings(body):
 
 
 def handle_reply(body, con=None, now=None):
-    if not isinstance(body, dict) or set(body) - {"message_id", "text", "at", "tool_only"}:
-        return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at and tool_only only"}
+    if not isinstance(body, dict) or set(body) - {"message_id", "text", "at", "tool_only", "chat_id"}:
+        return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at, tool_only and chat_id only"}
     row = expression.take_reply(body, con=con, now=now)
     if row is None:
         return 400, {"ok": False, "code": "bad_value", "error": "message_id and text are needed; tool_only is true or "
                                                                "false"}
+    # Memory M2 (Jordan, Dec 3): her finished reply also goes to the day log (today.db) when Layer 9 is on. Never
+    # raises and never changes this route's answer.
+    import rivia_memory as memory
+    memory.log_reply(body, now=now)
     return 200, {"ok": True, "kept": True, "outcome": row["outcome"]}
 
 

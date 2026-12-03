@@ -18,6 +18,8 @@
 #                              when her reply before it arrived, milliseconds since 1970). After Step 6's reading, the
 #                              same copy goes to rivia_reading (numbers only, text dropped) and the Flash read runs
 #                              in the background. A Step 7 problem never changes this route's answer.
+#                              Memory M1 (Dec 3): when Layer 9 is on, his text and her reply_text are also kept in
+#                              today.db (rivia_memory) for one day, until the nightly dream. Optional "chat_id".
 #   POST /app/trust/unlock     {"unlock": "speak_up", "on": true | false, "note": "..."}  you, by hand, only
 #   POST /app/trust/kill       {"kill": true | false, "note": "..."}  the off switch
 #
@@ -145,9 +147,10 @@ def handle_feedback(body, con=None, now=None):
 
 def handle_words(body, con=None, now=None):
     now = time.time() if now is None else now
-    if not isinstance(body, dict) or set(body) - {"message_id", "text", "reply_text", "day", "sent_at", "reply_at"}:
+    if not isinstance(body, dict) or set(body) - {"message_id", "text", "reply_text", "day", "sent_at", "reply_at",
+                                                  "chat_id"}:
         return 400, {"ok": False, "code": "bad_request",
-                     "error": "send message_id and text, and optionally reply_text, day, sent_at and reply_at"}
+                     "error": "send message_id and text, and optionally reply_text, day, sent_at, reply_at and chat_id"}
     mid, text, reply = body.get("message_id"), body.get("text"), body.get("reply_text")
     if not isinstance(mid, str) or not mid or len(mid) > 80:
         return 400, {"ok": False, "code": "bad_request", "error": "message_id is needed, so one message counts once"}
@@ -160,6 +163,10 @@ def handle_words(body, con=None, now=None):
         # 6.3's praise/correction check is switched off: still a valid copy, answered 200, so Step 7 can read it.
         return 200, {"ok": True, "counted": False, "heard": None, "saved": None,
                      "note": "Your words copy (6.3) is switched off; nothing was counted"}
+    # Memory M1 (Jordan, Dec 3: "Yes"): the day log keeps his message and her reply before it in today.db for one
+    # day, when Layer 9 is on. Never raises and never changes this route's answer.
+    import rivia_memory as memory
+    memory.log_words(body, now=now)
     value, heard = sat.read_words(text)
     con, own = _open(con)
     try:
