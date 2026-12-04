@@ -639,6 +639,8 @@ def settle(now=None):
     now = time.time() if now is None else now
     out = {"archived": 0, "cleared": 0, "pruned": 0}
     try:
+        if not live_on():
+            return out   # never clears while 9.4 is off (claude-work's review, Dec 4): today.db is in no backup
         upto = float(_meta(META_UPTO) or 0)
         if upto <= 0:
             return out
@@ -653,6 +655,7 @@ def settle(now=None):
                 path = os.path.join(folder, "%s.db" % night)
                 arc = sqlite3.connect(path, isolation_level=None)
                 try:
+                    arc.execute("pragma synchronous = FULL")   # the archive write is on disk before anything is cleared
                     arc.executescript(memory.TODAY_SCHEMA)
                     arc.execute("begin immediate")
                     arc.executemany("insert or replace into events(id, at, day, kind, chat_id, message_id, text, "
@@ -661,13 +664,15 @@ def settle(now=None):
                     ids = [r[0] for r in rows]
                     have = {r[0] for r in arc.execute("select id from events where id in (%s)" %
                                                       ",".join("?" * len(ids)), ids)}
+                    same = arc.execute("select count(*) from events where id in (%s)" % ",".join("?" * len(ids)),
+                                       ids).fetchone()[0] == len(rows)
                 finally:
                     arc.close()
                 try:
                     os.chmod(path, 0o600)
                 except OSError:
                     pass
-                if have == set(ids):
+                if have == set(ids) and same:
                     con.execute("begin immediate")
                     con.executemany("delete from events where id = ?", [(i,) for i in ids])
                     con.execute("commit")

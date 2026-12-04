@@ -152,6 +152,13 @@ mcon = memory.memory_open()
 ok(out2["status"] == "skipped" and mcon.execute("select count(*) from memories").fetchone()[0] == 1,
    "running again doesn't save the same day twice")
 mcon.close()
+tg.set_switch("l9.dream_live", False, door="app_button", note="test")
+tcon = memory.today_open()
+memory.add_event(tcon, "message", "a line while 9.4 is off", at=NOW + 100, message_id="m-off")
+tcon.close()
+dream._meta(dream.META_UPTO, NOW + 150)
+ok(dream.settle()["cleared"] == 0, "9.4 off: settle never clears, even with a saved point")
+tg.set_switch("l9.dream_live", True, door="app_button", note="test")
 for d in ("2026-11-01", "2026-11-02", "2026-11-03"):
     open(os.path.join(memory.archive_dir(), d + ".db"), "wb").close()
 memory.today_open().close()
