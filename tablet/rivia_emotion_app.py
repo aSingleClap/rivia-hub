@@ -285,6 +285,12 @@ async def line(request: Request):
         read, waited_ms = await line_wait.wait_for(after)
         reply = line_reply()
         reply.update(read=read, waited_ms=waited_ms)
+        # Skill tree (Dec 4): the day log keeps the line this reply got, so the dream can check she followed it.
+        try:
+            import rivia_memory as memory
+            memory.log_line(after, reply.get("line") or "", reply.get("style") or "")
+        except Exception:  # noqa: BLE001
+            pass
         return JSONResponse(reply)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

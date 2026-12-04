@@ -20,6 +20,7 @@
 # any of it (no tool imports this file; test_trust checks). RIVIA_TRUST_SHADOW=0 switches the tick off.
 import json
 import os
+import sys
 
 import rivia_area_confidence as aconf
 import rivia_plan_score as score
@@ -190,6 +191,12 @@ def shadow_tick(con, now, folder=None):
         con.execute("insert or replace into trust_state values(?,?)", (now, json.dumps(row, sort_keys=True,
                                                                                          default=str)))
         con.execute("delete from trust_state where at < ?", (now - STATE_KEEP_S,))
+    # Skill tree (Layers 5 and 6 redesign, Jordan Dec 4): evidence and every skill's level, every 10 minutes. Shadow.
+    try:
+        import rivia_skills as skills
+        skills.tick(con, now, killed=bool(kill["killed"]))
+    except Exception as e:  # noqa: BLE001  (the skill tree failing never stops Step 6)
+        print("rivia: skill tree skipped a tick (%s)" % type(e).__name__, file=sys.stderr)
     return row
 
 

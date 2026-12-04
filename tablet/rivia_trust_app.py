@@ -46,6 +46,7 @@ import rivia_trust_settings as tsettings
 PATH = "/app/trust"
 FEEDBACK_PATH = "/app/trust/feedback"
 UNLOCK_PATH = "/app/trust/unlock"
+SKILL_PATH = "/app/trust/skill"   # skill tree (Dec 4): Jordan steps a tool skill up or down, by hand
 KILL_PATH = "/app/trust/kill"
 WORDS_PATH = "/app/trust/words"
 DOOR = "app_button"
@@ -81,6 +82,11 @@ def view(con=None, now=None):
         days = ts.recent_days(con, 14)
         acts = trust.actions(con, 30)
         sigs = sat.rows(con, now - 30 * 86400)
+        try:
+            import rivia_skills as skills
+            skill_view = skills.view(con, now)
+        except Exception as e:  # noqa: BLE001
+            skill_view = {"state": None, "log": [], "note": "the skill tree couldn't be read (%s)" % type(e).__name__}
     finally:
         if own:
             con.close()
@@ -102,6 +108,7 @@ def view(con=None, now=None):
         "days": days,
         "actions": acts,
         "thumbs": [s for s in sigs if s["source"] == "thumb"][-20:],
+        "skills": skill_view,
     }
 
 
@@ -238,6 +245,24 @@ def reading_run(body):
         body.clear()   # your text is dropped once read
 
 
+def handle_skill(body, con=None, now=None):
+    """Skill tree: {"skill": "tool:<name>", "mode": 1 | 2 | 3, "note": "..."} from Jordan's app button."""
+    if not isinstance(body, dict) or set(body) - {"skill", "mode", "note"} or "skill" not in body or "mode" not in body:
+        return 400, {"ok": False, "code": "bad_request", "error": "send skill, mode, and optionally note"}
+    import rivia_skills as skills
+    con, own = _open(con)
+    try:
+        m = skills.set_mode(con, body["skill"], body["mode"], door=DOOR, note=body.get("note"), now=now)
+    except skills.SkillError as e:
+        return (403 if e.code in ("hard_limit", "not_earned") else 400), {"ok": False, "code": e.code,
+                                                                          "error": str(e)}
+    finally:
+        if own:
+            con.close()
+    return 200, {"ok": True, "skill": body["skill"], "mode": m,
+                 "note": "shadow: the mode is saved and shown; nothing she does changes yet"}
+
+
 def handle_unlock(body, con=None, now=None):
     if not isinstance(body, dict) or set(body) - {"unlock", "on", "note"} or "unlock" not in body or "on" not in body:
         return 400, {"ok": False, "code": "bad_request", "error": "send unlock, on, and optionally note"}
@@ -316,4 +341,5 @@ def routes():
             Route(FEEDBACK_PATH, _post_only(handle_feedback), methods=ALL_METHODS),
             Route(WORDS_PATH, _post_only(handle_words, after=reading_after), methods=ALL_METHODS),
             Route(UNLOCK_PATH, _post_only(handle_unlock), methods=ALL_METHODS),
+            Route(SKILL_PATH, _post_only(handle_skill), methods=ALL_METHODS),
             Route(KILL_PATH, _post_only(handle_kill), methods=ALL_METHODS)]
