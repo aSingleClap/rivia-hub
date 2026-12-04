@@ -550,10 +550,13 @@ def tick(now=None):
         if not dream_on():
             return "off"
         _meta(META_LAST, night)
-        why = ("He was still chatting at 05:00, so tonight's dream was skipped."
-               if _meta(META_WAIT) == night else
-               "The tablet's server wasn't running between 03:30 and 05:00, so tonight's dream was skipped.")
-        _save_report(night, "skipped", [why + " The next dream reads both days."], {"manual": False}, time.time())
+        # Dec 4 fix: only a night it skipped because he was still chatting gets a report. Any other miss (installed
+        # or switched on after 05:00, the server down at 03:30) is silent: the timer can't tell those apart, and a
+        # wrong reason is worse than none. Nothing is lost either way: the next dream reads every day still logged.
+        if _meta(META_WAIT) != night:
+            return "missed"
+        _save_report(night, "skipped", ["He was still chatting at 05:00, so tonight's dream was skipped. The next "
+                                        "dream reads both days."], {"manual": False}, time.time())
         return "skipped"
     if d == "wait":
         _meta(META_WAIT, night)

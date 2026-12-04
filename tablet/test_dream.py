@@ -203,15 +203,23 @@ tcon = memory.today_open()
 memory.add_event(tcon, "message", "up all night", at=ts(2026, 12, 7, 4, 59), message_id="m-allnight")
 tcon.close()
 ok(dream.tick(ts(2026, 12, 7, 3, 30)) in ("wait", "ok"), "the next night is a new night")
-ok(dream.tick(ts(2026, 12, 8, 5, 1)) == "skipped", "after 05:00 the night is skipped")
+before = dream.last_report()["id"]
+ok(dream.tick(ts(2026, 12, 8, 9, 30)) == "missed", "installed or switched on after 05:00: the night is missed")
+ok(dream.last_report()["id"] == before, "a miss it can't explain writes no report (no wrong reason)")
+tcon = memory.today_open()
+memory.add_event(tcon, "message", "can't sleep", at=ts(2026, 12, 9, 4, 50), message_id="m-nosleep")
+tcon.close()
+ok(dream.tick(ts(2026, 12, 9, 4, 55)) == "wait", "still chatting at 04:55: it waits")
+ok(dream.tick(ts(2026, 12, 9, 5, 1)) == "skipped", "still chatting at 05:00: the night is skipped")
 r = dream.last_report()
-ok(r["status"] == "skipped" and "both days" in r["lines"][0], "the skip is reported plainly")
-ok(dream.tick(ts(2026, 12, 8, 6, 0)) == "no", "and only once")
+ok(r["status"] == "skipped" and "still chatting" in r["lines"][0] and "both days" in r["lines"][0],
+   "that skip is reported plainly")
+ok(dream.tick(ts(2026, 12, 9, 6, 0)) == "no", "and only once")
 
 # 7. switches
 toggles.set_switch("l9.dream", False, door="app_button", note="test")
 n_calls = len(CALLS)
-ok(dream.run(now=CUTOFF)["status"] == "off" and dream.tick(ts(2026, 12, 9, 3, 45)) == "off" and len(CALLS) == n_calls,
+ok(dream.run(now=CUTOFF)["status"] == "off" and dream.tick(ts(2026, 12, 10, 3, 45)) == "off" and len(CALLS) == n_calls,
    "the dream's switch off: no dream")
 toggles.set_switch("l9.dream", True, door="app_button", note="test")
 toggles.set_switch("l9", False, door="app_button", note="test")
