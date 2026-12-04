@@ -179,4 +179,21 @@ imports = {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, (ast.Import
            for a in n.names}
 ok(imports == {"math"}, "imports only math: no database, no emotion state, no Gemini")
 
+
+# Dec 4 fix: real limits before load counts
+def rd(recent, dev):
+    return {"recent": recent, "deviation": dev}
+g = st.gated_deviations({"storage_free": rd(71.1, -2.36), "memory_used": rd(64.1, 1.35), "battery": rd(84, -1.0),
+                         "temperature": rd(18.9, 0.32), "response_time": rd(400, 4.0), "error_rate": rd(5, 3)})
+ok(g == {"storage_free": None, "memory_used": None, "battery": None, "temperature": None, "response_time": 4.0},
+   "Dec 4's readings: storage 71% free, memory 64%, battery 84%, 19 C are no news; slow responses still count")
+ok(st.raw_stress(st.gated_deviations({"storage_free": rd(71.1, -2.36), "memory_used": rd(64.1, 1.35)}))["raw"] == 0,
+   "the week's false 'low storage, memory use' stress is gone")
+g = st.gated_deviations({"storage_free": rd(9.0, -4.0), "memory_used": rd(95.0, 3.0), "battery": rd(15, -3.0),
+                         "temperature": rd(41.0, 3.0)})
+ok(all(v is not None for v in g.values()) and st.raw_stress(g)["raw"] > 0,
+   "past the limits (9% free, 95% memory, 15% battery, 41 C) they count as before")
+ok(st.gated_deviations({"storage_free": rd(None, -3.0)})["storage_free"] is None, "no recent value: no news")
+ok(st.gated_deviations({"storage_free": rd(9.0, None)})["storage_free"] is None, "still learning: no news")
+
 print("\n%d checks passed" % COUNT["n"])

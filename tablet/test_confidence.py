@@ -123,9 +123,20 @@ d = normal()
 d["restarts"] = sig(stale=True, age_s=None)
 ok(rc.reading(d)["parts"]["restarts"]["why"] == "stale", "5. reported but never sampled: stale")
 d = normal()
-d["tool_failure_rate"] = sig(dev=-3.0, stale=True)
-ok(rc.reading(d)["parts"]["tool_failure_rate"]["why"] == "stale",
+d["error_rate"] = sig(dev=-3.0, stale=True)
+ok(rc.reading(d)["parts"]["error_rate"]["why"] == "stale",
    "5. a good but old value is still stale: an old good number isn't evidence she's fine now")
+# Dec 4 fix: no tool calls in the window is idle, not stale (confidence sat at 0.73 for 90% of a week over this).
+d = normal()
+d["tool_failure_rate"] = sig(stale=True, age_s=None)
+r_ = rc.reading(d)
+ok(r_["parts"]["tool_failure_rate"]["why"] == "idle" and r_["parts"]["tool_failure_rate"]["cost"] == 0
+   and "tool_failure_rate" in r_["idle"] and close(r_["confidence"], 1.0),
+   "5. no tool calls lately: idle, costs nothing, confidence stays 1.0")
+d = normal()
+for k in ("tool_failure_rate", "error_rate", "restarts"):
+    d[k] = sig(stale=True, age_s=3600)
+ok(rc.reading(d)["confidence"] < 0.9, "5. the collector itself stalled: the other signals still cost")
 d = normal()
 d["tunnel_unreachable"] = reach(1.0)
 p = rc.reading(d)["parts"]["tunnel_unreachable"]

@@ -62,6 +62,11 @@ DEAD_ZONE = 1.0   # within 1 of her usual spread worse than normal counts as nor
 FULL_AT = 3.0     # 3 spreads worse than normal counts as fully bad for that signal
 STALE_PENALTY = 0.6       # a stale signal (4.3: no sample in the last 15 minutes) costs this share of its
                           # weight: not knowing is bad, but not as bad as knowing it's broken
+# Dec 4 fix (Jordan: "Do the layer 4 fixes"): signals that only exist when she's doing something. With no tool
+# calls in the window, 4.1 reports no tool failure rate, and it read "stale": confidence sat at 0.73 for 90% of the
+# week (Nov 27 to Dec 4) only because she wasn't using tools. Quiet isn't broken: for these, no sample costs nothing
+# ("idle"). If the collector itself stops, her other signals go stale and still cost.
+ACTIVITY_SIGNALS = ("tool_failure_rate",)
 UNLEARNED_PENALTY = 0.0   # no normal yet (4.3's warm-up, 3 days): listed, costs nothing, so her first days
                           # after install don't read as one long low-confidence stretch
 
@@ -133,6 +138,8 @@ def _badness(name, s):
     """How bad one reported signal is, 0..1 of its weight, and why: (badness, why) where why is None,
     "worse", "stale", "down" or "unlearned"."""
     if s["stale"] or s["recent"] is None:
+        if name in ACTIVITY_SIGNALS:
+            return 0.0, "idle"
         return STALE_PENALTY, "stale"
     if name in REACHABILITY:
         # the share of recent checks that failed. 4.3 gives it in percent (0..100, 4.1's unit); the 4.5 draft read
@@ -185,6 +192,7 @@ def reading(raw, *, prev_double_check=False):
                     if p["why"] in ("worse", "stale", "down")), reverse=True)
     blind_spots = [{"signal": n, "why": why, "cost": round(cost, 3)} for cost, n, why in blind]
     unlearned = sorted(n for n, p in parts.items() if p["why"] == "unlearned")
+    idle = sorted(n for n, p in parts.items() if p["why"] == "idle")
     untracked = sorted(n for n, p in parts.items() if p["why"] == "untracked")
     dd = -MAX_DOMINANCE_PULL * max(0.0, WORRY_BELOW - c) / WORRY_BELOW
     return {
@@ -194,6 +202,7 @@ def reading(raw, *, prev_double_check=False):
         "flag_blind_spots": double_check and bool(blind_spots),
         "blind_spots": blind_spots,
         "unlearned": unlearned,
+        "idle": idle,
         "untracked": untracked,
         "parts": parts,
     }

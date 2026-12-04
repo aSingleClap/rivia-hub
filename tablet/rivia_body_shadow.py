@@ -58,8 +58,9 @@ def shadow_tick(con, now):
     st = _load_state(con, now)
     readings = normal.normals(con=con)
 
-    # 4.4: slowness and load only. A signal still in warm-up (deviation None) is no news.
-    devs = {n: r.get("deviation") for n, r in readings.items() if n in stress.SIGNALS}
+    # 4.4: slowness and load only. A signal still in warm-up (deviation None) is no news. Dec 4: storage, memory,
+    # battery and heat count only past a real limit (stress.REAL_LIMITS).
+    devs = stress.gated_deviations(readings)
     s_state = stress.advance(st["stress"], devs, now)
     s = stress.stress(s_state)
 
