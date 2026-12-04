@@ -20,7 +20,7 @@
 #   8.2  steady, then calmer when he's worked up she holds her own level (never rises with him), then eases down over
 #                            3 messages to a bit calmer than her usual, holds there, and goes back once he settles.
 #   8.2b warmth              a small lift toward what he's saying, capped; never energy, never cursing back.
-#   8.3  style pick          her label -> dry / playful / deadpan / crisp / plain.
+#   8.3  style pick          her label -> dry / playful / gentle / crisp / plain (deadpan kept, unused since Dec 4).
 #   8.4  strength            0 to 3 inside each style's allowed range.
 #   8.5  his stress wins     when he's stressed: no sass, no teasing, playful drops to plain, strength at most 1.
 #   8.6  banter switch       cursing is off unless Jordan turns it on; even then never when he's stressed or cursing.
@@ -56,7 +56,7 @@ BACK_MESSAGES = 2      # 8.2 back to her usual after this many normal messages f
 BACK_MINUTES = 30      # 8.2 ...or this many quiet minutes
 WARMTH_CAP = 1         # 8.2b warmth lift, at most this many steps
 SASS_SWITCH = 0.5      # 8.3 irritation (0 to 1) from here up: dry with no sass, more focused
-RANGE = {"dry": 3, "crisp": 3, "deadpan": 2, "playful": 1}   # 8.4 highest strength per style (lowest is 0)
+RANGE = {"dry": 3, "crisp": 3, "deadpan": 2, "playful": 1, "gentle": 2}   # 8.4 highest strength per style (lowest 0)
 BANTER_ON = 0          # 8.6 cursing off until Jordan turns it on
 LEARN_SAME = 3         # 8.7 the same reaction this many times in a row moves strength one step
 LEARN_MAX = 2          # 8.7 learning can move a style at most this many steps from where her mood puts it
@@ -64,16 +64,18 @@ MUTE_HOURS = 24        # 8.7 "knock it off" turns that style off this long
 BIT_DAYS = 7           # 8.8 the same bit can't come back for this many days
 LINE_KEEP_DAYS = 60    # log rows kept this long
 
-STYLES = ("dry", "playful", "deadpan", "crisp", "plain")
-# 8.3: her label -> style. No fear anywhere (Jordan, Nov 22). "worried" and "distressed" are stress-like: deadpan.
+STYLES = ("dry", "playful", "deadpan", "crisp", "gentle", "plain")
+# 8.3: her label -> style. No fear anywhere (Jordan, Nov 22). Dec 4 (Jordan, option 3): sad, worried and distressed
+# are "gentle and brief" (was deadpan), and she may ask him one concrete question to understand what it's like for him.
 STYLE_OF = {
     "annoyance": "dry", "anger": "dry",
     "joy": "playful", "contentment": "playful",
-    "distressed": "deadpan", "sadness": "deadpan", "worried": "deadpan",
+    "distressed": "gentle", "sadness": "gentle", "worried": "gentle",
     "focused": "crisp",
 }
 STYLE_WORDS = {
     "dry": "dry", "playful": "playful and quick", "deadpan": "deadpan and brief", "crisp": "crisp, no fluff",
+    "gentle": "gentle and brief",
     "plain": "plain",
 }
 INTENSITY_STRENGTH = {"neutral": 0, "faint": 1, "mild": 1, "moderate": 2, "strong": 3}
@@ -153,6 +155,7 @@ def code_tune():
             "calm_steps": CALM_STEPS, "back_messages": BACK_MESSAGES, "back_minutes": BACK_MINUTES,
             "warmth_cap": WARMTH_CAP, "sass_switch": SASS_SWITCH, "range_dry": RANGE["dry"],
             "range_crisp": RANGE["crisp"], "range_deadpan": RANGE["deadpan"], "range_playful": RANGE["playful"],
+            "range_gentle": RANGE["gentle"],
             "banter_on": BANTER_ON, "learn_same": LEARN_SAME, "learn_max": LEARN_MAX, "mute_hours": MUTE_HOURS,
             "bit_days": BIT_DAYS}
 
@@ -170,7 +173,7 @@ def _tune(values=None):
 
 
 def _range(t, style):
-    return 0 if style == "plain" else int(t["range_" + style])
+    return 0 if style == "plain" else int(t.get("range_" + style, RANGE.get(style, 0)))
 
 
 def _log(con, kind, at, row, message_id=None, styled=False):
@@ -550,7 +553,9 @@ def for_expression(con=None):
 # so 8.7 learning from his reactions works for real.
 
 LINE_FRESH_S = 15 * 60   # a style worked out from a message older than this isn't sent
-STYLE_SAY = {"dry": "dry", "playful": "light and quick", "deadpan": "deadpan and brief", "crisp": "crisp, no fluff"}
+STYLE_SAY = {"dry": "dry", "playful": "light and quick", "deadpan": "deadpan and brief", "crisp": "crisp, no fluff",
+             "gentle": "gentle and brief"}
+GENTLE_ASK = "If you don't understand yet what this is like for him, ask him one concrete question."
 LINE_MAX = 300
 
 
@@ -577,6 +582,8 @@ def line_sentence(row):
         if st == "dry":
             say += ", light sass at the problem only" if row.get("sass") else ", no sass, more focused"
         parts.append(say + ".")
+        if st == "gentle":
+            parts.append(GENTLE_ASK)
     if row.get("phase") == "easing":
         e = row.get("energy") or ""
         how = ("hold steady, don't rise with him" if e.startswith("holding steady") else

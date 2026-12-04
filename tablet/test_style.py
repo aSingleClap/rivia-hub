@@ -167,7 +167,9 @@ ok(st.pick_style({"name": "joy", "intensity": "strong", "irritation": 0}, calm, 
 ok(st.pick_style({"name": "joy", "intensity": "strong", "irritation": 0}, calm, 0, None, T)["strength"] == 1,
    "playful held to its range (1)")
 ok(st.pick_style({"name": "distressed", "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"]
-   == "deadpan", "distressed: deadpan")
+   == "gentle", "distressed: gentle (Dec 4, was deadpan)")
+ok(all(st.pick_style({"name": n, "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"] == "gentle"
+       for n in ("sadness", "worried")), "sad or worried: gentle")
 ok(st.pick_style({"name": "focused", "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"] == "crisp",
    "focused: crisp")
 ok(st.pick_style({"name": "surprise", "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"] == "plain",
@@ -322,6 +324,9 @@ c8 = db()
 now8 = t0 + 10_000
 st._log(c8, "line", now8, dict(base_row, style="deadpan", strength=2, line="x"), "m8", styled=True)
 ok(st.for_line(c8, now=now8 + 60).startswith("Sound deadpan and brief (2 of 3)."), "for_line: the newest style")
+g = st.line_sentence(dict(base_row, style="gentle", strength=1, warmth=1))
+ok(g.startswith("Sound gentle and brief (1 of 3). If you don't understand yet") and "one concrete question" in g,
+   "gentle: brief and warm, and she may ask one concrete question")
 ok(st.for_line(c8, now=now8 + st.LINE_FRESH_S + 1) == "", "for_line: nothing from a message 15 minutes old")
 tg.set_switch("l8.line", False, door="app_button", note="test")
 ok(st.for_line(c8, now=now8 + 60) == "" and not st.styled_now(), "8.10 off: no style sentence, replies not styled")
