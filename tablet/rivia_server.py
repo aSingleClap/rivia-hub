@@ -99,9 +99,15 @@ def public_app():
             # Her body signals (emotion spec Step 4.2): a task of its own, started after the sign-in check and
             # never inside it, so a broken collector can't stop or delay the sign-in check.
             body_task = start_body_collector()
+            # Memory M3: the nightly dream's timer, a task of its own (shadow: writes only dream reports).
+            dream_task = start_dream_timer()
             try:
                 yield
             finally:
+                if dream_task is not None:
+                    dream_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await dream_task
                 if task is not None:
                     task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -116,6 +122,25 @@ def public_app():
                                 extra_routes=emotion_routes() + progress_routes() + trust_routes() + style_routes()
                                 + appraisal_routes()
                                 + toggles_routes() + memory_routes() + reading_routes())
+
+
+def start_dream_timer():
+    """The nightly dream's timer (Memory spec M3, Dec 4): checks once a minute whether tonight's dream is due (03:30
+    New York, waiting while Jordan chats, never after 05:00) and runs it in a worker thread. Shadow: it writes only
+    dream reports to memory.db. RIVIA_DREAM=0 keeps it from starting. If it fails to load, the server carries on."""
+    try:
+        import rivia_dream
+        if not rivia_dream.loop_enabled():
+            return None
+        t = asyncio.create_task(rivia_dream.loop(), name="rivia-dream")
+        t.add_done_callback(lambda t: None if t.cancelled() or t.exception() is None else print(
+            "rivia: dream timer stopped (%s); everything else keeps running." % type(t.exception()).__name__,
+            file=sys.stderr))
+        return t
+    except Exception as e:  # noqa: BLE001
+        print("rivia: dream timer did not start (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return None
 
 
 def start_body_collector():
