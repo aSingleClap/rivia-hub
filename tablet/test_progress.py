@@ -23,6 +23,10 @@ for k in ("RIVIA_BODY_SHADOW", "RIVIA_PLAN_SHADOW", "RIVIA_GOAL_COST_USD"):
 sys.path.insert(0, HERE)
 
 import rivia_time as rt  # noqa: E402
+import rivia_toggles as _tg  # noqa: E402
+# Dec 4: Layer 5 is live through 5.8 (test_live.py checks that). Off here: these checks are the shadow math.
+_tg.set_switch("l5.live", False, door="app_button", note="test: shadow math only")
+_tg.set_switch("l4.live", False, door="app_button", note="test: the collector here checks the shadow path")
 import rivia_normal as normal  # noqa: E402
 import rivia_body_collect as bc  # noqa: E402
 import rivia_emotion as emo  # noqa: E402

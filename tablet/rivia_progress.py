@@ -33,6 +33,7 @@
 # ready for when it does. A goal's limits come from the app (5.7); RIVIA_GOAL_COST_USD can add a money cap on top.
 import json
 import os
+import sys
 from datetime import date, datetime, timedelta
 
 import rivia_gap as gapmod
@@ -248,6 +249,14 @@ def shadow_tick(con, now, body_share=(0.0, 0.0, 0.0), folder=None):
     tr = trendmod.trend(series, today=_today(now))
     rd = reading_for_mood(tr, now, psettings.on_track_line(vals))
     row = mood.shadow_tick(con, now, rd, body_share=body_share, tune=psettings.mood_tune(vals))
+    # Dec 4 (Jordan: "Yes go ahead with all of it"): Layer 5 live. Her mood follows the trend's stepped, trimmed
+    # share when switch 5.8 is on (quiet until there's a trend: 5 chat days).
+    try:
+        import rivia_live as live
+        if isinstance(row, dict) and row.get("share") is not None:
+            live.trend_tick(tuple(row["share"]), now, note="trend: %s" % row.get("cause"))
+    except Exception as e:  # noqa: BLE001  (a live write failing never stops the trend's own log)
+        print("rivia: trend write skipped (%s)" % type(e).__name__, file=sys.stderr)
     return {"at": now, "scored": [s["day"] for s in scored], "trend": tr, "mood": row, "goal": goal,
             "settings": {"edited": eff["changed"], "problems": eff["problems"]}}
 

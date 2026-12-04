@@ -183,7 +183,8 @@ for args, code in ((("tool:ride_time", 2), "wrong_door"),):
         ok(False, "refused")
     except sk.SkillError as e:
         ok(e.code == code, "only Jordan's app button sets a mode")
-for skill, mode, code, label in (("conversation", 2, "bad_value", "core skills have no modes"),
+for skill, mode, code, label in (("conversation", 2, "not_earned", "a core skill opens only at level 2"),
+                                 ("conversation", 3, "bad_value", "core skills are closed or opened, nothing more"),
                                  ("tool:ride_time", 3, "not_earned", "never past the level"),
                                  ("tool:nope", 2, "unknown", "unknown skills refused"),
                                  ("tool:ride_time", 4, "bad_value", "modes are 1 to 3")):

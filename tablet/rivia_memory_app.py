@@ -4,9 +4,19 @@
 #                     and counts only (today's log,
 #                     long-term memories, open questions, archived nights). Never any message text.
 #
-# Same pattern as /app/toggles: a plain route behind the app token, never an MCP tool, so Gemini can't see or call
-# it. The day log itself is filled by the words copy (/app/trust/words) and the reply copy (/app/appraisal/reply);
+#   GET  /app/memory/context?after=<id>   M5 recall: what she remembers for this reply (a short profile, memories
+#                     and today's lines related to his message, and at most one queued question), as one text block
+#                     the phone adds to her instructions. Waits for the Flash read like the mood line. "" when off.
+#   GET  /app/memory/items      M6: every active memory, open questions, the last 7 dream reports
+#   POST /app/memory/item       M6: {"id", "action": "forget" | "delete" | "edit", "text"?}  Jordan only
+#   POST /app/memory/question   M6: {"id", "action": "drop"}  Jordan only
+#
+# Same pattern as /app/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or call
+# them. The day log itself is filled by the words copy (/app/trust/words) and the reply copy (/app/appraisal/reply);
 # The Day Log's switch (id l9) is set through /app/toggles like every other switch.
+import json
+import time
+
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -18,10 +28,11 @@ ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 STEPS = (
     ("M1", "Day log", "built", "Your typed messages and her replies, kept one day in today.db, never sent to Drive."),
     ("M2", "Chats and her replies", "built", "Her finished replies and which chat each message was in."),
-    ("M3", "Dream, shadow", "built", "Each night at 03:30 a stronger model writes a dream report. Saves nothing yet."),
-    ("M4", "Dream, live", "next", "The dream saves long-term memories, archives the day (3 nights) and clears it."),
-    ("M5", "Recall", "later", "What she knows about you goes into her replies, plus one question in casual chat."),
-    ("M6", "Memory screen", "later", "See, edit and delete what she remembers; read the dream reports."),
+    ("M3", "Dream", "built", "Each night at 03:30 a stronger model writes a dream report and grades her."),
+    ("M4", "Dream saves memories", "built", "With switch 9.4 on: saves her memories, archives the day (3 nights), "
+                                           "clears it."),
+    ("M5", "Recall", "built", "What she knows about you goes into her replies, plus one question in casual chat."),
+    ("M6", "Memory screen", "built", "See, edit, forget and delete what she remembers; drop her questions."),
 )
 
 
@@ -59,7 +70,235 @@ async def card(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
+# ---------- M5 recall ----------
+
+PROFILE_MAX = 12
+PROFILE_CHARS = 1400
+HITS_MAX = 5
+TODAY_HITS_MAX = 3
+LINE_CHARS = 220
+QUESTION_GAP_S = 30 * 60      # a question shown in the last half hour isn't shown again yet
+QUESTION_SHOWS = 3            # shown this many times without an answer: it expires
+KIND_ORDER = {"lesson": 0, "person": 1, "preference": 2, "fact": 3, "event": 4}
+
+
+def recall_on():
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l9.recall")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cut(t, n=LINE_CHARS):
+    t = " ".join((t or "").split())
+    return t if len(t) <= n else t[:n - 1] + "\u2026"
+
+
+def context_view(after=None, now=None, record=True):
+    """M5: the memory block for one reply. Never raises; {"ok", "on", "text", "counts"}; text "" when there's nothing
+    (or recall is off). record=False (a preview) changes nothing."""
+    import rivia_memory as memory
+    now = time.time() if now is None else now
+    out = {"ok": True, "on": recall_on(), "text": "", "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}}
+    if not out["on"]:
+        return out
+    try:
+        his = ""
+        tcon = memory.today_open()
+        try:
+            if after:
+                r = tcon.execute("select text, at from events where kind = 'message' and message_id = ?",
+                                 (after,)).fetchone()
+                his = r[0] if r else ""
+            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
+                     if h["kind"] in ("message", "reply")] if his else []
+        finally:
+            tcon.close()
+        mcon = memory.memory_open()
+        try:
+            prof = mcon.execute("select id, kind, text, about, happened, confidence from memories where status = "
+                                "'active'").fetchall()
+            prof.sort(key=lambda r: (KIND_ORDER.get(r[1], 9), -float(r[5] or 0), -r[0]))
+            lines, used, size = [], [], 0
+            for mid, kind, text, about, happened, conf in prof[:PROFILE_MAX]:
+                line = "- %s%s" % (_cut(text), " (%s)" % happened if happened else "")
+                if size + len(line) > PROFILE_CHARS:
+                    break
+                lines.append(line)
+                used.append(mid)
+                size += len(line)
+            hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX)
+                    if h["id"] not in used][:HITS_MAX] if his else []
+            q = None
+            if record:
+                mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
+                             "(expires_at < ? or shown >= ?)", (now, now, QUESTION_SHOWS))
+            row = mcon.execute("select id, text, created_at from questions where status = 'open' "
+                               "order by priority, created_at limit 1").fetchone()
+            last_shown = float(store_meta(mcon, "question_shown_at") or 0)
+            if row and now - last_shown >= QUESTION_GAP_S:
+                q = row
+            if record:
+                ids = used + [h["id"] for h in hits]
+                if ids:
+                    mcon.execute("update memories set last_used = ? where id in (%s)" % ",".join("?" * len(ids)),
+                                 [now] + ids)
+                if q:
+                    mcon.execute("update questions set shown = shown + 1 where id = ?", (q[0],))
+                    store_meta(mcon, "question_shown_at", now)
+        finally:
+            mcon.close()
+        parts = []
+        if lines:
+            parts.append("What you remember about him (you keep memories across chats; each night your dream sorts "
+                         "the day, so older things are summaries):\n" + "\n".join(lines))
+        if hits:
+            parts.append("Memories related to what he just said:\n" + "\n".join("- " + _cut(h["text"]) for h in hits))
+        if today:
+            his_now = " ".join(his.split())
+            t = [h for h in today if " ".join(h["text"].split()) != his_now][:TODAY_HITS_MAX]
+            if t:
+                parts.append("Earlier today (word for word):\n" + "\n".join(
+                    "- %s: %s" % ("He said" if h["kind"] == "message" else "You said", _cut(h["text"])) for h in t))
+                out["counts"]["today"] = len(t)
+        if q:
+            parts.append("Something you've been wanting to ask him. Only if he's just chatting and it fits; otherwise "
+                         "leave it for another time: " + _cut(q[1]))
+        out["text"] = "\n\n".join(parts)
+        out["counts"].update(profile=len(lines), hits=len(hits), question=1 if q else 0)
+        return out
+    except Exception as e:  # noqa: BLE001
+        import sys
+        print("rivia memory: recall skipped (%s)" % type(e).__name__, file=sys.stderr)
+        return out
+
+
+def store_meta(con, key, value=None):
+    import rivia_store as store
+    if value is None:
+        return store.get_meta(con, key)
+    store.set_meta(con, key, value)
+    return value
+
+
+async def context(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        after = request.query_params.get("after")
+        if after:
+            import rivia_line_wait as line_wait   # the words copy (and its Flash read) lands first
+            await line_wait.wait_for(after)
+        return JSONResponse(context_view(after, record=request.query_params.get("preview") != "1"))
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+# ---------- M6 the memory screen ----------
+
+def items_view(now=None):
+    import rivia_memory as memory
+    import rivia_dream as dream
+    mcon = memory.memory_open()
+    try:
+        mcon.executescript(dream.SHADOW_SCHEMA)
+        mems = [dict(zip(("id", "kind", "text", "about", "happened", "confidence", "created_at", "last_used"), r))
+                for r in mcon.execute("select id, kind, text, about, happened, confidence, created_at, last_used "
+                                      "from memories where status = 'active' order by id desc")]
+        qs = [dict(zip(("id", "text", "why", "priority", "shown", "created_at"), r))
+              for r in mcon.execute("select id, text, why, priority, shown, created_at from questions where status = "
+                                    "'open' order by priority, created_at")]
+        reps = [{"id": r[0], "night": r[1], "mode": r[2], "status": r[3], "lines": json.loads(r[4] or "[]"),
+                 "counts": json.loads(r[5] or "{}")}
+                for r in mcon.execute("select id, night, mode, status, lines, counts from dream_reports "
+                                      "order by id desc limit 7")]
+    finally:
+        mcon.close()
+    return {"ok": True, "memories": mems, "questions": qs, "reports": reps}
+
+
+def handle_item(body, now=None):
+    import rivia_memory as memory
+    now = time.time() if now is None else now
+    if not isinstance(body, dict) or set(body) - {"id", "action", "text"} or not isinstance(body.get("id"), int) \
+            or body.get("action") not in ("forget", "delete", "edit"):
+        return 400, {"ok": False, "code": "bad_request", "error": "send id and action (forget, delete or edit)"}
+    text = body.get("text")
+    if body["action"] == "edit" and (not isinstance(text, str) or not text.strip() or len(text) > 300):
+        return 400, {"ok": False, "code": "bad_value", "error": "edit needs text, up to 300 characters"}
+    con = memory.memory_open()
+    try:
+        con.execute("begin immediate")
+        if not con.execute("select 1 from memories where id = ?", (body["id"],)).fetchone():
+            con.execute("rollback")
+            return 404, {"ok": False, "code": "unknown", "error": "no such memory"}
+        if body["action"] == "forget":
+            con.execute("update memories set status = 'forgotten', updated_at = ? where id = ?", (now, body["id"]))
+        elif body["action"] == "edit":
+            con.execute("update memories set text = ?, updated_at = ? where id = ?", (text.strip(), now, body["id"]))
+        else:   # delete: really gone (Jordan only); the change log keeps that it happened, not what it said
+            con.execute("update memories set replaced_by = null where replaced_by = ?", (body["id"],))
+            con.execute("delete from memories where id = ?", (body["id"],))
+        con.execute("insert into changes(at, door, memory_id, action) values (?,?,?,?)",
+                    (now, "app_screen", body["id"], body["action"]))
+        con.execute("commit")
+    finally:
+        con.close()
+    return 200, {"ok": True, "id": body["id"], "action": body["action"]}
+
+
+def handle_question(body, now=None):
+    import rivia_memory as memory
+    now = time.time() if now is None else now
+    if not isinstance(body, dict) or set(body) - {"id", "action"} or not isinstance(body.get("id"), int) \
+            or body.get("action") != "drop":
+        return 400, {"ok": False, "code": "bad_request", "error": "send id and action drop"}
+    con = memory.memory_open()
+    try:
+        n = con.execute("update questions set status = 'dropped', closed_at = ? where id = ? and status = 'open'",
+                        (now, body["id"])).rowcount
+        if n:
+            con.execute("insert into changes(at, door, question_id, action) values (?,?,?,?)",
+                        (now, "app_screen", body["id"], "dropped"))
+    finally:
+        con.close()
+    return (200, {"ok": True}) if n else (404, {"ok": False, "code": "unknown", "error": "no such open question"})
+
+
+async def items(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        return JSONResponse(items_view())
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+def _post(fn):
+    async def endpoint(request: Request):
+        if request.method != "POST":
+            return _err(405, "method_not_allowed", "use POST")
+        try:
+            raw = await request.body()
+            if len(raw) > 4096:
+                return _err(413, "too_big", "body is over 4096 bytes")
+            try:
+                body = json.loads(raw or b"null")
+            except ValueError:
+                return _err(400, "bad_json", "body must be JSON")
+            status, reply = fn(body)
+            return JSONResponse(reply, status_code=status)
+        except Exception as e:  # noqa: BLE001
+            return _err(500, "internal", type(e).__name__)
+    return endpoint
+
+
 def routes():
     """What rivia_server hands build_app. Every method lands here (405 for the rest) so none falls through to the
     /app MCP mount."""
-    return [Route(PATH, card, methods=ALL_METHODS)]
+    return [Route(PATH, card, methods=ALL_METHODS),
+            Route(PATH + "/context", context, methods=ALL_METHODS),
+            Route(PATH + "/items", items, methods=ALL_METHODS),
+            Route(PATH + "/item", _post(handle_item), methods=ALL_METHODS),
+            Route(PATH + "/question", _post(handle_question), methods=ALL_METHODS)]

@@ -21,6 +21,10 @@ import rivia_normal as normal  # noqa: E402
 import rivia_body_shadow as sh  # noqa: E402
 import rivia_body_collect as bc  # noqa: E402
 import rivia_emotion as emo  # noqa: E402
+import rivia_toggles as _tg  # noqa: E402
+# Dec 4: Layer 4 is live through 4.10 (test_live.py checks that). These checks are about the shadow math, so 4.10 is
+# off here and the old rule still holds: with it off, nothing writes her emotion.
+_tg.set_switch("l4.live", False, door="app_button", note="test: shadow math only")
 
 MIN, HOUR, DAY = 60, 3600, 86400
 T = {"now": 1_795_000_000}

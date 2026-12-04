@@ -269,6 +269,19 @@ def line_reply():
         out["style"] = style.for_line()
     except Exception:  # noqa: BLE001
         out["style"] = ""
+    # Dec 4 (Jordan: "Yes go ahead with all of it"): 3.5 caution flags and Layer 6's earned permissions ride here
+    # too. "" when there's nothing to say. Older apps ignore both fields.
+    try:
+        import rivia_appraisal as appraisal
+        import rivia_toggles as toggles
+        out["caution"] = appraisal.for_answer() if toggles.runs("l3") else ""
+    except Exception:  # noqa: BLE001
+        out["caution"] = ""
+    try:
+        import rivia_skills as skills
+        out["permissions"] = skills.for_line()
+    except Exception:  # noqa: BLE001
+        out["permissions"] = ""
     return out
 
 

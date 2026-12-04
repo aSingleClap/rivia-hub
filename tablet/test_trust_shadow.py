@@ -21,6 +21,11 @@ os.environ.update(HOME=TMP, RIVIA_DIR=RIVIA, RIVIA_HOME=RIVIA)
 for k in ("RIVIA_BODY_SHADOW", "RIVIA_PLAN_SHADOW", "RIVIA_TRUST_SHADOW", "RIVIA_TRUST_KILL"):
     os.environ.pop(k, None)
 sys.path.insert(0, HERE)
+import rivia_toggles as _tg  # noqa: E402
+# Dec 4: Layers 4 and 5 write her mood when live (test_live.py checks that). This test checks Step 6 in
+# shadow, so both are off here and "nothing but body.db" still holds.
+_tg.set_switch("l4.live", False, door="app_button", note="test")
+_tg.set_switch("l5.live", False, door="app_button", note="test")
 
 import rivia_time as rt  # noqa: E402
 import rivia_body_collect as bc  # noqa: E402
