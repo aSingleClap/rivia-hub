@@ -115,7 +115,7 @@ def public_app():
     return rivia_auth.build_app(lifespan=lifespan, app_mcp=app_inner, admin_mcp=admin_inner,
                                 extra_routes=emotion_routes() + progress_routes() + trust_routes() + style_routes()
                                 + appraisal_routes()
-                                + toggles_routes() + reading_routes())
+                                + toggles_routes() + memory_routes() + reading_routes())
 
 
 def start_body_collector():
@@ -169,6 +169,18 @@ def toggles_routes():
         return [_logged_route(r, "app_toggles", "route.toggles") for r in rivia_toggles_app.routes()]
     except Exception as e:  # noqa: BLE001
         print("rivia: layer switches did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def memory_routes():
+    """The Memory Suite screen (/app/memory, Memory spec M2, Dec 3): whether Layer 9 is logging, and counts only. A
+    plain route behind the app token, never an MCP tool. If it fails to load, the server keeps serving without it."""
+    try:
+        import rivia_memory_app
+        return [_logged_route(r, "app_memory", "route.memory") for r in rivia_memory_app.routes()]
+    except Exception as e:  # noqa: BLE001
+        print("rivia: memory suite route did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 

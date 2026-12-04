@@ -1,0 +1,356 @@
+# rivia_memory.py: the memory suite's databases and the day log (Memory spec M1, Dec 3 2026).
+#
+# Spec: "Rivia Memory Suite: Dream Mode Build Spec" (Claude Doc 49e1891f-3062-40e8-a041-c6e2fb0ea6f6), approved by
+# Jordan Dec 3 ("Yes"). His decisions: keep raw messages for one day, a 3-night safety copy, no glasses transcripts
+# yet, no off-limit topics, the dream on a set schedule (03:30 New York time).
+#
+#   ~/rivia/today.db         the day log: his typed messages and her replies, raw, with full-text search (FTS5).
+#                            Cleared by the nightly dream (M4). Never backed up to Drive (rivia_gcal leaves it out).
+#   ~/rivia/dream_archive/   one sealed copy per cleared day, kept 3 nights (M4). Never backed up to Drive.
+#   ~/rivia/memory.db        long-term memory: memories, the question queue, dream reports, a change log. Facts in
+#                            her own words only, never his raw messages. Backed up like every other DB.
+#
+# Rules:
+#   - The raw-text rule here replaces "Don't store Jordan's message text" for memory only. Every other part of
+#     Rivia keeps the old rule. Nothing in this module prints, logs or returns his text except search() to Rivia.
+#   - Logging never breaks the words copy: log_words() never raises, and the route's answer doesn't change.
+#   - Layer 9's switch (l9, env master off RIVIA_MEMORY_LOG) is checked on every write. Off pauses logging; nothing
+#     here clears a table except the dream's own clearing (M4).
+#   - Standard library only.
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+
+import rivia_store as store
+
+TODAY = "today"
+MEMORY = "memory"
+ARCHIVE_DIR = "dream_archive"
+TEXT_MAX = 4000            # his messages (rivia_satisfaction.WORDS_MAX)
+REPLY_MAX = 6000           # her replies (the reply copy sends up to 6,000; the words copy cuts hers to 1,500)
+HEAD = 200                 # her reply's first characters, to spot a cut copy of a reply already logged
+ID_MAX = 80
+SEARCH_MAX = 5
+
+TODAY_SCHEMA = """
+create table if not exists events(
+  id integer primary key,
+  at real not null,              -- when it was said (the app's time when trusted, else the tablet's)
+  day text not null,             -- New York day, YYYY-MM-DD
+  kind text not null,            -- 'message' (his) or 'reply' (hers)
+  chat_id text,                  -- the app's chat id, once the phone sends it (M2)
+  message_id text,               -- his message's id; for a reply, its own id (M2) or 'before:<his id>'
+  text text not null,
+  text_hash text not null,
+  head_hash text,                -- replies: hash of the first 200 characters (a cut copy matches it)
+  meta text not null default '{}',   -- JSON: {"order": "remember" | "forget"} and the like
+  logged_at real not null
+);
+create unique index if not exists events_once on events(kind, message_id) where message_id is not null;
+create index if not exists events_at on events(at);
+create index if not exists events_head on events(day, kind, head_hash);
+create virtual table if not exists events_fts using fts5(text, content='events', content_rowid='id');
+create trigger if not exists events_ai after insert on events begin
+  insert into events_fts(rowid, text) values (new.id, new.text);
+end;
+create trigger if not exists events_ad after delete on events begin
+  insert into events_fts(events_fts, rowid, text) values ('delete', old.id, old.text);
+end;
+create trigger if not exists events_au after update of text on events begin
+  insert into events_fts(events_fts, rowid, text) values ('delete', old.id, old.text);
+  insert into events_fts(rowid, text) values (new.id, new.text);
+end;
+"""
+
+MEMORY_SCHEMA = """
+create table if not exists memories(
+  id integer primary key,
+  kind text not null check (kind in ('person','fact','event','preference','lesson')),
+  text text not null,            -- one fact in her words, never his raw message
+  about text,                    -- a person, place or topic key, for grouping
+  happened text,                 -- YYYY-MM-DD for events, null for lasting facts
+  confidence real not null default 0.5 check (confidence between 0 and 1),
+  source text not null default '[]',   -- JSON: [{"day": ..., "event_ids": [...]}], ids only
+  status text not null default 'active' check (status in ('active','replaced','forgotten')),
+  replaced_by integer references memories(id),
+  created_at real not null,
+  updated_at real not null,
+  last_used real
+);
+create index if not exists memories_status on memories(status, kind);
+create virtual table if not exists memories_fts using fts5(text, about, content='memories', content_rowid='id');
+create trigger if not exists memories_ai after insert on memories begin
+  insert into memories_fts(rowid, text, about) values (new.id, new.text, coalesce(new.about, ''));
+end;
+create trigger if not exists memories_ad after delete on memories begin
+  insert into memories_fts(memories_fts, rowid, text, about) values ('delete', old.id, old.text, coalesce(old.about, ''));
+end;
+create trigger if not exists memories_au after update of text, about on memories begin
+  insert into memories_fts(memories_fts, rowid, text, about) values ('delete', old.id, old.text, coalesce(old.about, ''));
+  insert into memories_fts(rowid, text, about) values (new.id, new.text, coalesce(new.about, ''));
+end;
+create table if not exists questions(
+  id integer primary key,
+  text text not null,
+  why text,
+  priority integer not null default 2 check (priority between 1 and 3),
+  status text not null default 'open' check (status in ('open','answered','expired','dropped')),
+  shown integer not null default 0,
+  created_at real not null,
+  expires_at real not null,
+  closed_at real
+);
+create table if not exists dream_reports(
+  id integer primary key,
+  night text not null,           -- the New York day the dream ran (YYYY-MM-DD)
+  mode text not null check (mode in ('shadow','live')),
+  status text not null,          -- 'ok', 'failed', 'skipped'
+  model text,
+  lines text not null default '[]',    -- JSON list of plain lines for Jordan
+  counts text not null default '{}',
+  started_at real not null,
+  finished_at real
+);
+create table if not exists changes(
+  id integer primary key,
+  at real not null,
+  door text not null,            -- 'dream', 'app_screen', ...
+  memory_id integer,
+  question_id integer,
+  action text not null,
+  note text
+);
+"""
+
+_REMEMBER = re.compile(r"^\W*(?:hey\W+)?(?:rivia\W+)?(?:please\W+)?(?:remember|don'?t\s+forget|note\s+that)\b", re.I)
+_FORGET = re.compile(r"\bforget\s+(?:that|this|it|about|what\s+i\s+said)\b", re.I)
+
+
+def _log(msg):
+    print("rivia memory: %s" % msg, file=sys.stderr)
+
+
+def _private(path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def today_open():
+    con = store.connect(TODAY, TODAY_SCHEMA)
+    _private(store.db_path(TODAY))
+    return con
+
+
+def memory_open():
+    return store.connect(MEMORY, MEMORY_SCHEMA)
+
+
+def archive_dir():
+    return os.path.join(store.rivia_dir(), ARCHIVE_DIR)
+
+
+def logging_on():
+    """Layer 9's switch, read at run time (OFF takes effect on the next message)."""
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l9")
+    except Exception as e:  # noqa: BLE001
+        _log("switch unreadable (%s); not logging" % type(e).__name__)
+        return False
+
+
+def order_in(text):
+    """'remember' or 'forget' when his message gives Rivia an order about memory, else None."""
+    if _FORGET.search(text):
+        return "forget"
+    if _REMEMBER.search(text):
+        return "remember"
+    return None
+
+
+def _hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _day(at):
+    import rivia_plan_score as score
+    from datetime import datetime
+    return datetime.fromtimestamp(at, score.TZ).date().isoformat()
+
+
+def _clean_id(v):
+    return v if isinstance(v, str) and 0 < len(v) <= ID_MAX else None
+
+
+def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, now=None):
+    """One row in the day log. The same (kind, message_id) again replaces the text (an edited message). Her reply
+    with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
+    the row id, or None when nothing was written."""
+    now = time.time() if now is None else now
+    if kind not in ("message", "reply") or not isinstance(text, str) or not text.strip():
+        return None
+    text = text[:TEXT_MAX if kind == "message" else REPLY_MAX]
+    h, day = _hash(text), _day(at)
+    head = _hash(" ".join(text.split())[:HEAD]) if kind == "reply" else None
+    mid, cid = _clean_id(message_id), _clean_id(chat_id)
+    meta = json.dumps(meta or {}, sort_keys=True)
+    if kind == "reply":
+        # Her replies reach the tablet twice: the reply copy (whole, her own id) and the words copy of his next
+        # message (cut to 1,500 characters, id "before:<his id>"). Keep one row: the whole text, her own id.
+        same = con.execute("select id, text, message_id from events where kind = 'reply' and day = ? and "
+                           "head_hash = ?", (day, head)).fetchone()
+        if same:
+            whole = len(text) > len(same[1])
+            own_id = mid is not None and not mid.startswith("before:") and (same[2] or "").startswith("before:")
+            if whole or own_id:
+                con.execute("update events set text = ?, text_hash = ?, message_id = ?, chat_id = coalesce(?, chat_id), "
+                            "logged_at = ? where id = ?", (text if whole else same[1], h if whole else _hash(same[1]),
+                                                           mid if own_id else same[2], cid, now, same[0]))
+            elif cid is not None:
+                con.execute("update events set chat_id = coalesce(chat_id, ?) where id = ?", (cid, same[0]))
+            return None
+    if mid is not None:
+        old = con.execute("select id from events where kind = ? and message_id = ?", (kind, mid)).fetchone()
+        if old:
+            con.execute("update events set text = ?, text_hash = ?, head_hash = ?, meta = ?, "
+                        "chat_id = coalesce(?, chat_id), logged_at = ? where id = ?",
+                        (text, h, head, meta, cid, now, old[0]))
+            return old[0]
+    cur = con.execute("insert into events(at, day, kind, chat_id, message_id, text, text_hash, head_hash, meta, "
+                      "logged_at) values (?,?,?,?,?,?,?,?,?,?)", (at, day, kind, cid, mid, text, h, head, meta, now))
+    return cur.lastrowid
+
+
+def log_words(body, now=None, con=None):
+    """The words copy (POST /app/trust/words), logged to today.db when Layer 9 is on: his message, and her reply
+    before it when sent. Never raises; returns the number of rows written (0 when off or on any problem)."""
+    now = time.time() if now is None else now
+    if not isinstance(body, dict) or not logging_on():
+        return 0
+    own = con is None
+    try:
+        import rivia_reading as reading
+        at, reply_at = reading.when_sent(body, now)
+        text, reply, mid = body.get("text"), body.get("reply_text"), body.get("message_id")
+        chat = body.get("chat_id")
+        if own:
+            con = today_open()
+        n = 0
+        con.execute("begin immediate")
+        try:
+            if isinstance(reply, str) and reply.strip() and isinstance(mid, str):
+                # Her reply before his message: just before it when the app didn't say when.
+                r_at = reply_at if reply_at is not None and reply_at <= at else at - 0.001
+                if add_event(con, "reply", reply, at=r_at, message_id="before:" + mid, chat_id=chat, now=now):
+                    n += 1
+            if isinstance(text, str) and text.strip():
+                order = order_in(text)
+                if add_event(con, "message", text, at=at, message_id=mid, chat_id=chat,
+                             meta={"order": order} if order else None, now=now):
+                    n += 1
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+        return n
+    except Exception as e:  # noqa: BLE001  (never breaks the words copy; never prints his text)
+        _log("day log skipped a message (%s)" % type(e).__name__)
+        return 0
+    finally:
+        if own and con is not None:
+            con.close()
+
+
+def log_reply(body, now=None, con=None):
+    """Her finished reply (the app's reply copy, POST /app/appraisal/reply), logged to today.db when Layer 9 is on.
+    Never raises; returns 1 when a row was written, else 0."""
+    now = time.time() if now is None else now
+    if not isinstance(body, dict) or not logging_on():
+        return 0
+    own = con is None
+    try:
+        import rivia_reading as reading
+        text, mid = body.get("text"), body.get("message_id")
+        if not isinstance(text, str) or not text.strip() or not isinstance(mid, str):
+            return 0
+        at, _ = reading.when_sent({"sent_at": body.get("at")}, now)
+        if own:
+            con = today_open()
+        con.execute("begin immediate")
+        try:
+            n = 1 if add_event(con, "reply", text, at=at, message_id=mid, chat_id=body.get("chat_id"), now=now) else 0
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+        return n
+    except Exception as e:  # noqa: BLE001  (never breaks the reply copy; never prints her text)
+        _log("day log skipped a reply (%s)" % type(e).__name__)
+        return 0
+    finally:
+        if own and con is not None:
+            con.close()
+
+
+_WORD = re.compile(r"[\w']+", re.UNICODE)
+
+
+def fts_query(text, max_terms=12):
+    """His words as a safe FTS5 query: each word quoted, OR'd, so no character in his text is ever FTS syntax."""
+    words, seen = [], set()
+    for w in _WORD.findall(text or ""):
+        w = w.strip("'").lower()
+        if len(w) < 3 or w in seen:
+            continue
+        seen.add(w)
+        words.append('"%s"' % w.replace('"', ''))
+        if len(words) >= max_terms:
+            break
+    return " OR ".join(words)
+
+
+def search_today(con, text, limit=SEARCH_MAX):
+    """Day-log rows that best match text, best first: [{id, at, kind, text}]."""
+    q = fts_query(text)
+    if not q:
+        return []
+    rows = con.execute("select e.id, e.at, e.kind, e.text from events_fts f join events e on e.id = f.rowid "
+                       "where events_fts match ? order by bm25(events_fts) limit ?", (q, int(limit))).fetchall()
+    return [{"id": r[0], "at": r[1], "kind": r[2], "text": r[3]} for r in rows]
+
+
+def search_memories(con, text, limit=SEARCH_MAX):
+    """Active long-term memories that best match text, best first."""
+    q = fts_query(text)
+    if not q:
+        return []
+    rows = con.execute("select m.id, m.kind, m.text, m.about, m.happened from memories_fts f "
+                       "join memories m on m.id = f.rowid where memories_fts match ? and m.status = 'active' "
+                       "order by bm25(memories_fts) limit ?", (q, int(limit))).fetchall()
+    return [{"id": r[0], "kind": r[1], "text": r[2], "about": r[3], "happened": r[4]} for r in rows]
+
+
+def counts():
+    """Numbers only, for status pages and logs: never any text."""
+    out = {"today_events": 0, "today_days": 0, "memories": 0, "open_questions": 0, "archives": 0}
+    con = today_open()
+    try:
+        out["today_events"] = con.execute("select count(*) from events").fetchone()[0]
+        out["today_days"] = con.execute("select count(distinct day) from events").fetchone()[0]
+    finally:
+        con.close()
+    con = memory_open()
+    try:
+        out["memories"] = con.execute("select count(*) from memories where status = 'active'").fetchone()[0]
+        out["open_questions"] = con.execute("select count(*) from questions where status = 'open'").fetchone()[0]
+    finally:
+        con.close()
+    d = archive_dir()
+    out["archives"] = len([f for f in os.listdir(d) if f.endswith(".db")]) if os.path.isdir(d) else 0
+    return out

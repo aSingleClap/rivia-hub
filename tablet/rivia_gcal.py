@@ -845,7 +845,19 @@ NOT_BACKED_UP = (
     "~/rivia/g2audio (about 400 MB of Android app files, not Rivia data)",
     "__pycache__ (compiled Python, rebuilt on start)",
     "*.pid, *.db-wal and *.db-shm (live run files; each .db is copied whole with sqlite's backup API)",
+    "~/rivia/today.db (the day log: Jordan's raw messages, kept one day until the nightly dream; Dec 3)",
+    "~/rivia/dream_archive (the 3-night safety copies of cleared day logs; Dec 3)",
 )
+# Memory spec (Jordan, Dec 3: "Yes"): the day log holds his raw words for one day and must really be gone once the
+# dream clears it, so it never goes to Drive, the History Ledger, the local snapshots or the .bak* copies. This
+# narrows Nov 23's "include everything" for these files only.
+PRIVATE_DBS = ("today",)
+PRIVATE_DIRS = ("dream_archive",)
+
+
+def _private_file(name):
+    """today.db and anything named after it (today.db.bak-*, today.db-journal)."""
+    return any(name == d + ".db" or name.startswith(d + ".db") for d in PRIVATE_DBS)
 _SECRET_FILE = re.compile(r"(token|secret|credential|\.env$|\.pem$|\.key$)", re.I)
 
 
@@ -854,7 +866,7 @@ def _backup_names():
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
-            if f.endswith(".db") and f[:-3] not in names:
+            if f.endswith(".db") and f[:-3] not in names and f[:-3] not in PRIVATE_DBS:
                 names.append(f[:-3])
     except OSError:
         pass
@@ -1051,7 +1063,7 @@ def bak_items():
             continue
         for f in names:
             full = os.path.join(folder, f)
-            if ".bak" in f and os.path.isfile(full) and not os.path.islink(full):
+            if ".bak" in f and os.path.isfile(full) and not os.path.islink(full) and not _private_file(f):
                 out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
     parent = os.path.dirname(os.path.abspath(code))
     try:

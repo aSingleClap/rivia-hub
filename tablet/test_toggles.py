@@ -161,10 +161,10 @@ KEYS = {"id", "layer", "step", "title", "where", "switchable", "value", "state",
         "would_also_turn_off"}
 ok(all(set(p) == KEYS for p in r["pieces"]), "every piece has exactly the contract's fields, step included")
 ok(all(p["step"] is None or isinstance(p["step"], str) for p in r["pieces"]), "step is a string or null")
-ok(all(isinstance(p["layer"], int) and 1 <= p["layer"] <= 8 for p in r["pieces"]), "layer is a whole number 1 to 8")
+ok(all(isinstance(p["layer"], int) and 1 <= p["layer"] <= 9 for p in r["pieces"]), "layer is a whole number 1 to 9")
 layers = [p["layer"] for p in r["pieces"]]
-ok(layers == sorted(layers) and set(layers) == set(range(1, 9)), "screen order, Layers 1 to 8")
-for lay in (1, 2, 3, 5, 7, 8):
+ok(layers == sorted(layers) and set(layers) == set(range(1, 10)), "screen order, Layers 1 to 9")
+for lay in (1, 2, 3, 5, 7, 8, 9):
     first = [p for p in r["pieces"] if p["layer"] == lay][0]
     ok(first["id"] == "l%d" % lay and first["step"] is None, "Layer %d's whole-layer switch is first, step null" % lay)
 ok(all(p["state"] in ("on", "off", "off_by_parent", "off_by_env", "waiting", "nothing_to_switch", "always_on",
