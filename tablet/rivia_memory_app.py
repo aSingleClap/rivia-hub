@@ -1,11 +1,11 @@
 # rivia_memory_app.py: the phone app's door for the memory suite (Memory spec M2, Jordan Dec 3: "Yes").
 #
-#   GET /app/memory   the Memory Suite screen's data: whether Layer 9 is logging, and counts only (today's log,
+#   GET /app/memory   the Memory Suite screen's data: whether the Day Log is logging, and counts only (today's log,
 #                     long-term memories, open questions, archived nights). Never any message text.
 #
 # Same pattern as /app/toggles: a plain route behind the app token, never an MCP tool, so Gemini can't see or call
 # it. The day log itself is filled by the words copy (/app/trust/words) and the reply copy (/app/appraisal/reply);
-# Layer 9's switch is set through /app/toggles like every other switch.
+# The Day Log's switch (id l9) is set through /app/toggles like every other switch.
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route

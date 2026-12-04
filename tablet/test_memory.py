@@ -3,7 +3,7 @@ touches ~/rivia. Made-up messages only.
   1. today.db and memory.db open with their schemas; today.db is private (0600)
   2. the words copy logs his message and her reply before it; an edit replaces; her repeated reply is kept once;
      "remember" / "forget" orders are tagged
-  3. Layer 9 off, RIVIA_MEMORY_LOG=0 or the words copy (6.3) off: nothing is logged; the route's answer is unchanged
+  3. Day Log off, RIVIA_MEMORY_LOG=0 or the words copy (6.3) off: nothing is logged; the route's answer is unchanged
   4. never raises, and a failure never prints his words
   5. search: finds by his words, best first; any character in his text is safe (no FTS syntax gets through)
   6. long-term memory search returns active memories only
@@ -75,7 +75,8 @@ con = memory.memory_open()
 tables = {r[0] for r in con.execute("select name from sqlite_master")}
 con.close()
 ok({"memories", "memories_fts", "questions", "dream_reports", "changes"} <= tables, "memory.db has its tables")
-ok(not toggles.runs("l9"), "Layer 9 is off by default: installing it saves nothing")
+ok(not toggles.runs("l9"), "the Day Log is off by default: installing it saves nothing")
+ok(toggles.BY_ID["l9"]["title"] == "Day Log", "it is called the Day Log, not a numbered layer")
 s, r = tapp.handle_words({"message_id": "m-0", "text": "saved only once Jordan switches it on"})
 con = memory.today_open()
 ok(s == 200 and con.execute("select count(*) from events").fetchone()[0] == 0, "default off: nothing logged")
@@ -116,7 +117,7 @@ ok(s == 400, "unknown fields are still refused")
 before = len(rows())
 toggles.set_switch("l9", False, door="app_button", note="test")
 words(message_id="m-7", text="this should not be logged", sent_at=NOW_MS + 4000)
-ok(len(rows()) == before, "Layer 9 off: nothing logged")
+ok(len(rows()) == before, "Day Log off: nothing logged")
 toggles.set_switch("l9", True, door="app_button", note="test")
 os.environ["RIVIA_MEMORY_LOG"] = "0"
 words(message_id="m-8", text="this should not be logged either", sent_at=NOW_MS + 5000)
@@ -124,7 +125,7 @@ ok(len(rows()) == before, "RIVIA_MEMORY_LOG=0: nothing logged")
 os.environ.pop("RIVIA_MEMORY_LOG")
 toggles.set_switch("l6.words", False, door="app_button", note="test")
 s, r = words(message_id="m-9", text="nor this", sent_at=NOW_MS + 6000)
-ok(s == 200 and len(rows()) == before and not toggles.runs("l9"), "words copy off: Layer 9 waits, nothing logged")
+ok(s == 200 and len(rows()) == before and not toggles.runs("l9"), "words copy off: the Day Log waits, nothing logged")
 toggles.set_switch("l6.words", True, door="app_button", note="test")
 words(message_id="m-10", text="logging is back", sent_at=NOW_MS + 7000)
 ok(len(rows()) == before + 1, "switched back on: logging resumes")
@@ -210,8 +211,8 @@ s, r = aapp.handle_reply({"message_id": "her-4", "text": "x", "at": NOW_MS, "too
 ok(s == 400, "unknown fields are still refused on the reply copy")
 toggles.set_switch("l9", False, door="app_button", note="test")
 n0 = len(rows())
-aapp.handle_reply({"message_id": "her-5", "text": "Not while Layer 9 is off.", "at": NOW_MS, "tool_only": False})
-ok(len(rows()) == n0, "Layer 9 off: her replies aren't logged either")
+aapp.handle_reply({"message_id": "her-5", "text": "Not while the Day Log is off.", "at": NOW_MS, "tool_only": False})
+ok(len(rows()) == n0, "Day Log off: her replies aren't logged either")
 toggles.set_switch("l9", True, door="app_button", note="test")
 
 # 10. GET /app/memory
