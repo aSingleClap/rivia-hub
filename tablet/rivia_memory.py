@@ -200,6 +200,8 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
     head = _hash(" ".join(text.split())[:HEAD]) if kind == "reply" else None
     mid, cid = _clean_id(message_id), _clean_id(chat_id)
     meta = json.dumps(meta or {}, sort_keys=True)
+    if kind == "reply" and cid is not None:
+        backfill_chat(con, at, cid)     # before the duplicate check, so a second copy of a reply can fill it too
     if kind == "reply":
         # Her replies reach the tablet twice: the reply copy (whole, her own id) and the words copy of his next
         # message (cut to 1,500 characters, id "before:<his id>"). Keep one row: the whole text, her own id.
@@ -225,6 +227,20 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
     cur = con.execute("insert into events(at, day, kind, chat_id, message_id, text, text_hash, head_hash, meta, "
                       "logged_at) values (?,?,?,?,?,?,?,?,?,?)", (at, day, kind, cid, mid, text, h, head, meta, now))
     return cur.lastrowid
+
+
+BACKFILL_S = 15 * 60       # a reply fills in the chat id of his message at most this long before it
+
+
+def backfill_chat(con, reply_at, chat_id):
+    """Dec 4 fix (Jordan: "Fix the missing chat id"): the first message of a new chat is copied before the app has
+    made the chat, so it arrives without a chat id. Her reply to it carries one: give it to his message just before
+    the reply, if that message has none and is at most 15 minutes older. Returns the number of rows filled (0 or 1)."""
+    row = con.execute("select id, chat_id, at from events where kind = 'message' and at <= ? order by at desc, id desc "
+                      "limit 1", (reply_at,)).fetchone()
+    if row is None or row[1] is not None or reply_at - row[2] > BACKFILL_S:
+        return 0
+    return con.execute("update events set chat_id = ? where id = ? and chat_id is null", (chat_id, row[0])).rowcount
 
 
 def log_words(body, now=None, con=None):

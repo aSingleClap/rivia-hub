@@ -215,6 +215,22 @@ aapp.handle_reply({"message_id": "her-5", "text": "Not while the Day Log is off.
 ok(len(rows()) == n0, "Day Log off: her replies aren't logged either")
 toggles.set_switch("l9", True, door="app_button", note="test")
 
+# 9b. Dec 4 fix: a new chat's first message gets its chat id from her reply
+memory.BACKFILL_S = 15 * 60
+words(message_id="m-30", text="hey rivia, new chat here", sent_at=NOW_MS + 600_000)
+aapp.handle_reply({"message_id": "her-30", "text": "Hey! New chat, fresh start.", "at": NOW_MS + 610_000,
+                   "tool_only": False, "chat_id": "chat-new"})
+first = [x for x in rows() if x["message_id"] == "m-30"][0]
+ok(first["chat_id"] == "chat-new", "the first message of a new chat gets the chat id from her reply")
+words(message_id="m-31", text="second message", sent_at=NOW_MS + 620_000, chat_id="chat-new")
+aapp.handle_reply({"message_id": "her-31", "text": "Second reply.", "at": NOW_MS + 630_000, "tool_only": False,
+                   "chat_id": "chat-other"})
+ok([x for x in rows() if x["message_id"] == "m-31"][0]["chat_id"] == "chat-new", "a chat id already there never changes")
+words(message_id="m-32", text="an old message without a chat", sent_at=NOW_MS + 700_000)
+aapp.handle_reply({"message_id": "her-32", "text": "A reply long after.", "at": NOW_MS + 700_000 + 16 * 60_000,
+                   "tool_only": False, "chat_id": "chat-late"})
+ok([x for x in rows() if x["message_id"] == "m-32"][0]["chat_id"] is None, "nothing is filled past 15 minutes")
+
 # 10. GET /app/memory
 import rivia_memory_app as mapp  # noqa: E402
 v = mapp.view()
