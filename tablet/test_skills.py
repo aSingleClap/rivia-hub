@@ -69,6 +69,11 @@ con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?
 con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?,?,?)",
             (NOW - 4000, day(NOW - 4000), "frustrated", "m-frus"))        # frustrated at something, not her
 core = tools.open_db()
+for name, enabled, model in (("ride_time", 1, 1), ("delete_pin", 1, 1), ("health_status", 1, 1),
+                             ("plan_day", 0, 1), ("app_open", 1, 0)):   # active, active, active, parked, app route
+    core.execute("insert or replace into tools(name, door, action, preset, description, model, enabled, updated) "
+                 "values (?,?,?,?,?,?,?,?)", (name, "app", "x." + name, "{}", "test", model, enabled, "2026-12-04"))
+core.commit()
 iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")  # noqa: E731
 core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
              (iso(NOW - 3000), "app", "ride_time", "sched.ride_time", 1, None, 40))
@@ -127,9 +132,23 @@ n1 = con.execute("select count(*) from skill_evidence").fetchone()[0]
 sk.tick(con, NOW + 60, force=True)
 ok(con.execute("select count(*) from skill_evidence").fetchone()[0] == n1, "ticking again adds nothing twice")
 
+core = tools.open_db()
+core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
+             (iso(NOW - 2500), "app", "plan_day", "sched.plan_day", 1, None, 40))   # a parked tool, used in Labs
+core.commit()
+core.close()
+sk.tick(con, NOW + 90, force=True)
+ok(not con.execute("select 1 from skill_evidence where skill = 'tool:plan_day'").fetchone(),
+   "a parked tool's use isn't her evidence (Dec 4: she has no active tools)")
+sk._add(con, NOW, "tool:plan_day", "test", "stale", "hit", 1.0)
+sk.tick(con, NOW + 95, force=True)
+ok(not con.execute("select 1 from skill_evidence where skill = 'tool:plan_day'").fetchone(),
+   "evidence for a tool that isn't active is cleared")
+
 # 2. scores
 row = {r["skill"]: r for r in state["skills"]}
 ok(set(sk.CORE) <= set(row) and "tool:ride_time" in row, "the five core skills and her tools")
+ok("tool:plan_day" not in row and "tool:app_open" not in row, "parked tools and app routes aren't skills")
 ok(row["memory"]["score"] == 0.2 and row["memory"]["level"] == 1, "no evidence: 0.20, level 1")
 s_none, _, _ = sk.score_rows([], NOW, sk.SAT_PRIOR_HIT, sk.SAT_PRIOR_TOTAL)
 ok(abs(s_none - 0.6) < 1e-9, "satisfaction starts at 0.60")

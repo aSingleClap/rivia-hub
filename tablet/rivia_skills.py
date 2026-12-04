@@ -226,9 +226,11 @@ def _from_dream(con, since, now):
             if acc == "yes" and ins == "yes":
                 _add(con, at, "satisfaction", "dream", ref, "hit", 0.25, "a quiet chat the dream graded well")
             n += 1
+        active = tool_names()
         for g in res.get("tool_grades") or []:
             at, tool, ok = g.get("at"), g.get("tool"), g.get("right")
-            if not isinstance(at, (int, float)) or not isinstance(tool, str) or ok not in ("yes", "no"):
+            if not isinstance(at, (int, float)) or not isinstance(tool, str) or ok not in ("yes", "no") \
+                    or tool not in active:
                 continue
             _add(con, at, "tool:%s" % tool[:60], "dream", "toolgrade:%d" % int(at * 1000),
                  "hit" if ok == "yes" else "miss", 0.5, (g.get("why") or "")[:NOTE_MAX] or "dream grade")
@@ -256,8 +258,11 @@ def _from_tools(con, since, now):
         windows = progress.outage_windows(con, since, now, now)
     except Exception:  # noqa: BLE001
         windows = None
+    active = tool_names()
     n = 0
     for ts, tool, action, ok, code in rows:
+        if tool not in active:
+            continue   # not one of her active tools (Labs chats, tests, parked tools)
         try:
             at = datetime.fromisoformat(ts).timestamp()
         except (TypeError, ValueError):
@@ -327,13 +332,17 @@ def hard(skill):
 
 
 def tool_names():
+    """Her ACTIVE tools: switched on (enabled) and offered to the model, not the phone app's own app_* routes.
+    Jordan, Dec 4: "Right now she should have 0 active tools". The scheduling tools are parked (enabled 0), the
+    fixed tools (health check, tool list) aren't in this table, and the app gives tablet tools only to Labs chats,
+    so tool uses seen in the call log weren't hers. A tool skill exists only while its tool is active."""
     names = set()
     core = _ro("core")
     if core is not None:
         try:
             if _table(core, "tools"):
-                # app_* rows are the phone app's own routes, not tools she calls (Dec 4 preview)
-                names |= {r[0] for r in core.execute("select name from tools") if not str(r[0]).startswith("app_")}
+                names |= {r[0] for r in core.execute("select name from tools where enabled = 1 and model = 1")
+                          if not str(r[0]).startswith("app_")}
         except Exception:  # noqa: BLE001
             pass
         finally:
@@ -355,7 +364,7 @@ def compute(con, now):
         days.setdefault(skill, set()).add(day)
     sat, sh, sm = score_rows(ev.get("satisfaction", []), now, SAT_PRIOR_HIT, SAT_PRIOR_TOTAL)
     md = modes(con)
-    skills = list(CORE) + sorted({"tool:%s" % t for t in tool_names()} | {s for s in ev if s.startswith("tool:")})
+    skills = list(CORE) + sorted("tool:%s" % t for t in tool_names())   # only her active tools
     out = []
     for s in skills:
         sc, h, m = score_rows(ev.get(s, []), now)
@@ -399,6 +408,10 @@ def tick(con, now=None, force=False, killed=False):
         if not force and last and now - float(last) < TICK_EVERY_S:
             return None
         collect(con, now)
+        active = {"tool:%s" % t for t in tool_names()}
+        for (s,) in con.execute("select distinct skill from skill_evidence where skill like 'tool:%'").fetchall():
+            if s not in active:   # evidence for a tool that isn't hers (or no longer active) isn't kept
+                con.execute("delete from skill_evidence where skill = ?", (s,))
         state = compute(con, now)
         prev = latest(con) or {}
         prev_ready = {r["skill"] for r in prev.get("skills", []) if r.get("next_mode")}
