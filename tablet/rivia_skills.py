@@ -373,7 +373,15 @@ def compute(con, now):
         row = {"skill": s, "core": s in CORE, "score": round(sc, 3), "hits": round(h, 2), "misses": round(m, 2),
                "chat_days": nd, "level": lvl, "evidence": len(ev.get(s, []))}
         if s in CORE:
-            row.update(name=CORE[s][0], question=CORE[s][1], opens=CORE_OPENS[s], open_ready=lvl >= 2)
+            opened = md.get(s, 1) == 2
+            if opened and sc < DROP[2]:   # falls under its line: closes again on its own (logged)
+                con.execute("update skill_modes set mode = 1, set_at = ?, door = 'code', note = ? where skill = ?",
+                            (now, "closed: score %.2f under %.2f" % (sc, DROP[2]), s))
+                con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
+                            (now, s, "dropped", 2, 1, "score %.2f fell under %.2f" % (sc, DROP[2])))
+                opened = False
+            row.update(name=CORE[s][0], question=CORE[s][1], opens=CORE_OPENS[s], mode=2 if opened else 1,
+                       open_ready=lvl >= 2 and not opened and sat >= SAT_STEP, opened=opened)
         else:
             mode = md.get(s, 1)
             cap = 1 if hard(s) else 3
@@ -438,20 +446,21 @@ def latest(con):
 
 def set_mode(con, skill, mode, *, door, note=None, now=None):
     """Jordan's step up or down, from the app button only. Up only as far as the skill's level allows and never past
-    a hard limit's cap. Returns the new mode."""
+    a hard limit's cap. Core skills (Dec 4, going live): mode 2 means "opened" (its behaviour switched on), mode 1
+    closed; opening needs level 2. Returns the new mode."""
     now = time.time() if now is None else now
     if door != DOOR:
         raise SkillError("wrong_door", "only Jordan's app button sets a skill's mode")
-    if not isinstance(skill, str) or not skill.startswith("tool:"):
-        raise SkillError("bad_value", "only tool skills have modes; core skills open behaviours instead")
-    if mode not in (1, 2, 3):
-        raise SkillError("bad_value", "mode is 1, 2 or 3")
+    if not isinstance(skill, str) or not (skill.startswith("tool:") or skill in CORE):
+        raise SkillError("bad_value", "no such skill")
+    if mode not in ((1, 2) if skill in CORE else (1, 2, 3)):
+        raise SkillError("bad_value", "core skills are 1 (closed) or 2 (opened); tools are 1, 2 or 3")
     prepare(con)
     state = latest(con) or compute(con, now)
     row = next((r for r in state["skills"] if r["skill"] == skill), None)
     if row is None:
         raise SkillError("unknown", "no such skill")
-    if mode > row["cap"]:
+    if mode > row.get("cap", 2):
         raise SkillError("hard_limit", "this is a hard limit: it stays at mode 1")
     if mode > row["mode"] and mode > row["level"]:
         raise SkillError("not_earned", "level %d: it can go up to mode %d" % (row["level"], row["level"]))
@@ -463,6 +472,53 @@ def set_mode(con, skill, mode, *, door, note=None, now=None):
     con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
                 (now, skill, "set_by_jordan", old, mode, (note or "").strip()[:NOTE_MAX] or None))
     return mode
+
+
+CORE_SAYS = {   # what an opened core skill lets her do, in her instructions
+    "speak_up": "You may speak up on your own: follow up on things from earlier, point out patterns you notice, and "
+                "push back without being asked.",
+    "personality": "You may use your stronger styles when they fit.",
+    "memory": "You may bring up things you remember about him without being asked.",
+    "reading": "You may adjust to how he seems without checking with him first.",
+}
+
+
+def for_line(con=None):
+    """Layer 6 live (6.10, Dec 4): what she's been stepped up to, as plain sentences for her instructions, or "".
+    Only what Jordan switched on and the skill still holds; nothing for skills at mode 1. Never raises."""
+    try:
+        import rivia_toggles as toggles
+        if not toggles.runs("l6.live"):
+            return ""
+        own = con is None
+        if own:
+            import rivia_reading as reading
+            con, own = reading._open(None)
+        try:
+            prepare(con)
+            st = latest(con)
+        finally:
+            if own:
+                con.close()
+        if not st:
+            return ""
+        rows = {r["skill"]: r for r in st["skills"]}
+        says = []
+        if (rows.get("conversation") or {}).get("opened") and (rows.get("instructions") or {}).get("opened"):
+            says.append(CORE_SAYS["speak_up"])
+        for k in ("personality", "memory", "reading"):
+            if (rows.get(k) or {}).get("opened"):
+                says.append(CORE_SAYS[k])
+        for r in st["skills"]:
+            if r["core"] or r.get("mode", 1) < 2:
+                continue
+            if r["mode"] == 2:
+                says.append("You may use %s on your own; tell him what you did." % r["name"])
+            else:
+                says.append("You may use %s on your own without mentioning it; it's logged." % r["name"])
+        return " ".join(says)[:600]
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def view(con, now=None):

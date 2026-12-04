@@ -78,7 +78,7 @@ def flash_answer(events, v=0, a=0, d=0):
 
 print("1. the switch")
 ok(ap.SHADOW is False, "Step 3's mood pushes are live in the code")
-ok(ap.CAUTION_SHADOW is True and ap.for_answer() == "", "caution flags (3.5) still shadow: nothing handed to her")
+ok(ap.CAUTION_SHADOW is False and isinstance(ap.for_answer(), str), "caution flags (3.5) are live since Dec 4")
 ok(ex.SHADOW is True, "rewording (3.6) still shadow: no extra Flash calls")
 ok(ap.LIMIT == 0.30 and ap.MOOD_SOAK == 0.10, "Jordan's numbers: 0.3 per message, 10% to her slower mood")
 ok("Live:" in toggles.NOTES["l3"], "the Layer 3 switch says it's live")

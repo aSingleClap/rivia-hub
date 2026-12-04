@@ -239,7 +239,8 @@ ok(v["ok"] and v["on"] is True and set(v["counts"]) == {"today_events", "today_d
 ok([x["id"] for x in v["steps"]] == ["M1", "M2", "M3", "M4", "M5", "M6"], "the six steps in the spec's order")
 dumped = json.dumps(v)
 ok("long week" not in dumped and "clinic" not in dumped, "the screen's data never carries a message")
-ok([r.path for r in mapp.routes()] == ["/app/memory"], "one route")
+ok([r.path for r in mapp.routes()] == ["/app/memory", "/app/memory/context", "/app/memory/items", "/app/memory/item",
+                                      "/app/memory/question"], "the screen's routes (M5, M6 since Dec 4)")
 import ast  # noqa: E402
 src = open(os.path.join(HERE, "rivia_memory_app.py")).read()
 ok("mcp" not in {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} and "@mcp" not in src,

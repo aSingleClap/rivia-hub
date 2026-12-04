@@ -213,8 +213,8 @@ ok(all(http(BASE, "/app/emotion/line", APP, method=m, raw=b"{}")[0] == 405 for m
 emo.write(0, 0, 0, cause="line test", door="code")
 n0 = inject_rows()
 st, r = http(BASE, "/app/emotion/line", APP)
-ok(st == 200 and r == {"ok": True, "line": "", "shadow": False, "style": ""}, "neutral: %s" % json.dumps(r))
-ok(set(r) == {"ok", "line", "shadow", "style"} and isinstance(r["ok"], bool) and isinstance(r["line"], str)
+ok(st == 200 and r == {"ok": True, "line": "", "shadow": False, "style": "", "caution": "", "permissions": ""}, "neutral: %s" % json.dumps(r))
+ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"} and isinstance(r["ok"], bool) and isinstance(r["line"], str)
    and isinstance(r["shadow"], bool) and isinstance(r["style"], str), "shape: ok (bool), line (str), shadow (bool), style (str, Layer 8 since Dec 4), nothing else")
 ok(inject_rows() == n0 + 1, "the call wrote one inject_log row")
 emo.write(*(0.5 * x for x in emo.REFERENCE_POINTS["annoyance"]), cause="line test", door="code")
@@ -270,7 +270,7 @@ if Client is not None:
     st, r = http(BASE, "/app/emotion", APP)
     ok(st == 200 and r.get("ok"), "the real server answers GET /app/emotion with the app token")
     st, r = http(BASE, "/app/emotion/line", APP)
-    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style"}, "and GET /app/emotion/line")
+    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"}, "and GET /app/emotion/line")
     ok(http(BASE, "/app/emotion/line", ADMIN)[0] == 403 and http(BASE, "/app/emotion/line")[0] == 401,
        "the real server's line route: admin 403, no token 401")
     ok(not [n for n in list(app_tools) + list(admin_tools) if "line" in n or "inject" in n],

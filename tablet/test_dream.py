@@ -267,7 +267,7 @@ v = mapp.view()
 ok(v["dream_on"] is True and v["last_dream"]["status"] == "ok" and v["last_dream"]["lines"] == GOOD["report"],
    "the screen gets the newest report")
 ok(v["last_dream"]["counts"]["manual"] is True and v["last_dream"]["ok_nights"] >= 1, "manual runs are marked")
-ok([s["state"] for s in v["steps"]][:4] == ["built", "built", "built", "next"], "M3 built, M4 next")
+ok(all(s["state"] == "built" for s in v["steps"]), "M1 to M6 built (Dec 4)")
 ok(HIS not in json.dumps(v) and "she cried" not in json.dumps(v), "the screen's data never carries his words")
 server_src = open(os.path.join(HERE, "rivia_server.py")).read()
 ok("start_dream_timer()" in server_src and "dream_task.cancel()" in server_src, "the server starts and stops the timer")

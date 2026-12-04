@@ -248,6 +248,10 @@ def shadow_tick(con, now, body_share=(0.0, 0.0, 0.0), folder=None):
     tr = trendmod.trend(series, today=_today(now))
     rd = reading_for_mood(tr, now, psettings.on_track_line(vals))
     row = mood.shadow_tick(con, now, rd, body_share=body_share, tune=psettings.mood_tune(vals))
+    # Dec 4 (Jordan: "Yes go ahead with all of it"): Layer 5 live. Her mood follows the trend's stepped, trimmed
+    # share when switch 5.8 is on (quiet until there's a trend: 5 chat days).
+    import rivia_live as live
+    live.trend_tick(tuple(row["share"]), now, note="trend: %s" % row["cause"])
     return {"at": now, "scored": [s["day"] for s in scored], "trend": tr, "mood": row, "goal": goal,
             "settings": {"edited": eff["changed"], "problems": eff["problems"]}}
 

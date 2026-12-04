@@ -164,12 +164,12 @@ ok(st_w == 200 and STAND["seen"] == ["m-1"], "the words copy arrived and its Fla
 ok(st == 200 and r["read"] == "done" and r["line"] != "",
    "the line waited for the read and carries the push: %r" % r.get("line"))
 ok(0.8 <= out["took"] < lw.WAIT_S, "it waited about as long as the read took (%.2f s)" % out["took"])
-ok(set(r) == {"ok", "line", "shadow", "style", "read", "waited_ms"} and isinstance(r["waited_ms"], int),
+ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms"} and isinstance(r["waited_ms"], int),
    "shape: the usual four (style since Dec 4) plus read and waited_ms")
 
 t0 = time.monotonic()
 st, r = http("/app/emotion/line")
-ok(st == 200 and set(r) == {"ok", "line", "shadow", "style"} and time.monotonic() - t0 < 0.5,
+ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"} and time.monotonic() - t0 < 0.5,
    "no ?after=: exactly as before, no wait")
 
 emo.write(0, 0, 0, cause="back to neutral", door="code")

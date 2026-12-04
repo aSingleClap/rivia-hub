@@ -96,7 +96,8 @@ _p("l4.5", 4, "4.5", "4.5 Confidence", needs=[("l4.dials", H)])
 _p("l4.6", 4, "4.6", "4.6 Body cap", needs=[("l4.dials", H)])
 _p("l4.7", 4, "4.7", "4.7 Never push harder", "always_on", why=GUARD)
 _p("l4.8", 4, "4.8", "4.8 Health check tool", "switch", needs=[("l4.collect", S)], default=True)
-_p("l4.9", 4, "4.9", "4.9 Shadow mode", why="A label: Layer 4 runs in shadow.")
+_p("l4.9", 4, "4.9", "4.9 Shadow mode", why="Live since Dec 4 (the switch below); the dials are still logged as before.")
+_p("l4.live", 4, "4.9", "4.9 Live: the tablet's health moves her mood", "switch", needs=[("l4.dials", H)], default=True)
 
 # Layer 5: progress trend
 _p("l5", 5, None, "Layer 5: Progress trend", "switch", default=True, env="RIVIA_PLAN_SHADOW")
@@ -105,7 +106,8 @@ _p("l5.2", 5, "5.2", "5.2 Daily gap", needs=[("l5", H)], why="Score kinds are sw
 _p("l5.3", 5, "5.3", "5.3 Trend", needs=[("l5", H)])
 _p("l5.4", 5, "5.4", "5.4 Trend mood", needs=[("l5", H)])
 _p("l5.5", 5, "5.5", "5.5 Goal limits and hard ceilings", "always_on", why=GUARD)
-_p("l5.6", 5, "5.6", "5.6 Shadow mode", why="A label: Layer 5 runs in shadow.")
+_p("l5.6", 5, "5.6", "5.6 Shadow mode", why="Live since Dec 4 (the switch below); the trend is still logged as before.")
+_p("l5.live", 5, "5.6", "5.6 Live: her progress trend moves her mood", "switch", needs=[("l5", H)], default=True)
 _p("l5.7", 5, "5.7", "5.7 Adjust values", needs=[("l5", H)])
 
 # Layer 6: trust
@@ -118,7 +120,8 @@ _p("l6.5", 6, "6.5", "6.5 Double-check flags", needs=[("l6.score", H)])
 _p("l6.6", 6, "6.6", "6.6 Earned trust", needs=[("l6.score", H)])
 _p("l6.7", 6, "6.7", "6.7 Unlocks", why="Unlocks are switched by hand in Layer 6's own card.")
 _p("l6.8", 6, "6.8", "6.8 Off switch", "always_on", why=GUARD)
-_p("l6.9", 6, "6.9", "6.9 Shadow mode", why="A label: Layer 6 runs in shadow.")
+_p("l6.9", 6, "6.9", "6.9 Shadow mode", why="Live since Dec 4 (the switch below): what you've stepped her up to applies.")
+_p("l6.live", 6, "6.9", "6.9 Live: skills you've stepped up apply", "switch", needs=[("l6.score", H)], default=True)
 
 # Layer 7: reading you
 _p("l7", 7, None, "Layer 7: Reading you", "switch", default=True)
@@ -160,7 +163,11 @@ _p("l9.1", 9, "9.1", "Today's chat, kept until the dream", needs=[("l9", H)],
    why="Your typed messages and her replies, kept in today.db for one day, never backed up to Drive.")
 # Memory M3 (Jordan, Dec 4: "work on M3"): the nightly dream, in shadow. It writes only a dream report and what it
 # would have saved; no memories, no clearing. RIVIA_DREAM=0 is the env master off (and stops its timer at restart).
-_p("l9.dream", 9, "9.2", "Dream (shadow)", "switch", needs=[("l9", H)], default=True, env="RIVIA_DREAM")
+_p("l9.dream", 9, "9.2", "Dream", "switch", needs=[("l9", H)], default=True, env="RIVIA_DREAM")
+# M4 to M6 (Jordan, Dec 4: "Yes go ahead with all of it"). 9.4 stays off until Jordan flips it after a dream report.
+_p("l9.recall", 9, "9.3", "Recall in her replies", "switch", needs=[("l9", H)], default=True)
+_p("l9.dream_live", 9, "9.4", "Dream saves memories and clears the day", "switch", needs=[("l9.dream", H)],
+   default=False)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
@@ -174,8 +181,8 @@ NOTES = {"l8": "Live through 8.10: the style for each reply goes to Gemini besid
          "l3.6": "Shadow: tries the rewording and keeps it for spot-checks; her real reply always stands.",
          "l9": "Keeps today's chat word for word in today.db until the nightly dream. Off pauses it; nothing is "
                "deleted.",
-         "l9.dream": "Shadow: each night at 03:30 it writes a dream report of what it would remember. It saves no "
-                     "memories and clears nothing yet."}
+         "l9.dream": "Each night at 03:30 it writes a dream report. With 9.4 on it also saves her memories and "
+                     "clears the day (kept 3 nights in the archive)."}
 
 
 class ToggleError(Exception):

@@ -86,6 +86,10 @@ def shadow_tick(con, now):
         "blind_spots": [b["signal"] for b in c_read["blind_spots"]],
         "unlearned": c_read["unlearned"],
     }
+    # Dec 4 (Jordan: "Yes go ahead with all of it"): Layer 4 live. The same pulls go to 4.6's capped tick with
+    # writing on, when switch 4.10 is on (rivia_live). 4.6 holds every limit; this file still writes only body.db.
+    import rivia_live as live
+    live.body_tick(stress.pull(s), c_read["pull"], note="body: %s" % would)
     con.execute("insert or replace into dials values(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (row["at"], row["stress"], row["confidence"], int(row["double_check"]), int(row["pause"]),
                  row["max_attempts"], json.dumps(row["target"]), json.dumps(row["share"]), row["would_read"],

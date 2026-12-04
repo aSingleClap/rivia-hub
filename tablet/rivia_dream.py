@@ -44,6 +44,9 @@ TEXT_MAX = 300                            # one memory, question or report line
 INPUT_MAX = 400_000                       # characters of day log sent (about 100k tokens); oldest lines dropped past it
 KINDS = ("person", "fact", "event", "preference", "lesson")
 META_LAST = "dream_last_night"
+META_UPTO = "dream_upto"          # M4: the log is read and saved up to this time; older rows are archived and cleared
+ARCHIVE_NIGHTS = 3
+QUESTION_DAYS = 7
 META_WAIT = "dream_waited_night"
 
 INSTRUCTION = (
@@ -167,13 +170,15 @@ def key():
 # ---------- what the dream reads ----------
 
 def gather(cutoff):
-    """Everything the dream reads, from events logged before cutoff. Message text stays in this dict only."""
+    """Everything the dream reads, from events logged before cutoff (and after what a live dream already saved).
+    Message text stays in this dict only."""
+    upto = float(_meta(META_UPTO) or 0)
     con = memory.today_open()
     try:
         ev = [{"id": r[0], "at": r[1], "kind": r[2], "chat": r[3] or "", "text": r[4],
                "order": (json.loads(r[5] or "{}") or {}).get("order")}
-              for r in con.execute("select id, at, kind, chat_id, text, meta from events where at < ? "
-                                   "order by at, id", (cutoff,))]
+              for r in con.execute("select id, at, kind, chat_id, text, meta from events where at < ? and at >= ? "
+                                   "order by at, id", (cutoff, upto))]
     finally:
         con.close()
     con = memory.memory_open()
@@ -534,11 +539,149 @@ def run(now=None, manual=False):
         lines = [x.strip() for x in result["report"] if x.strip()] or ["The dream kept nothing from this log."]
         if how:
             lines = lines + ["How she did: " + x for x in how]
-        rid = _save_report(night, "ok", lines, counts, started, result=result)
+        mode = "shadow"
+        if live_on():
+            # M4 live: save first (one transaction, moves META_UPTO), then archive and clear. A failure saves nothing.
+            try:
+                counts["live"] = apply_live(result, g, now)
+                counts["settle"] = settle()
+                mode = "live"
+            except Exception as e:  # noqa: BLE001
+                lines = ["The dream couldn't save its memories (%s). Nothing was saved or cleared." %
+                         type(e).__name__]
+                rid = _save_report(night, "failed", lines, dict(counts, problem=type(e).__name__), started)
+                return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
+        rid = _save_report(night, "ok", lines, counts, started, result=result, mode=mode)
         return {"status": "ok", "report_id": rid, "lines": lines, "counts": counts}
     except Exception as e:  # noqa: BLE001
         _log("dream failed (%s)" % type(e).__name__)
         return {"status": "failed", "report_id": None, "lines": [], "counts": counts}
+
+
+# ---------- M4: the live dream (Jordan, Dec 4: "Yes go ahead with all of it"; switch 9.4 off until he flips it) ----
+
+def live_on():
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l9.dream_live")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _source(ids, g):
+    days = sorted({local(e["at"]).date().isoformat() for e in g["events"] if e["id"] in set(ids)})
+    return json.dumps([{"days": days, "event_ids": sorted(set(ids))[:50]}])
+
+
+def apply_live(result, g, cutoff, now=None):
+    """Saves a checked dream answer to long-term memory in ONE transaction, and moves META_UPTO to cutoff in that same
+    transaction, so a day is never saved twice. Returns counts. Raises on a database error (nothing is saved)."""
+    now = time.time() if now is None else now
+    con = memory.memory_open()
+    n = {"saved": 0, "updated": 0, "replaced": 0, "forgotten": 0, "asked": 0, "answered": 0}
+    try:
+        con.execute("begin immediate")
+
+        def change(action, mid=None, qid=None, note=None):
+            con.execute("insert into changes(at, door, memory_id, question_id, action, note) values (?,?,?,?,?,?)",
+                        (now, "dream", mid, qid, action, note))
+
+        def insert(it):
+            cur = con.execute("insert into memories(kind, text, about, happened, confidence, source, created_at, "
+                              "updated_at) values (?,?,?,?,?,?,?,?)",
+                              (it["kind"], it["text"].strip(), (it.get("about") or "").strip() or None,
+                               it.get("happened") or None, float(it["confidence"]),
+                               _source(it.get("source_event_ids") or [], g), now, now))
+            return cur.lastrowid
+        for it in result["new"]:
+            change("saved", insert(it))
+            n["saved"] += 1
+        for it in result["updates"]:
+            con.execute("update memories set text = ?, confidence = ?, updated_at = ? where id = ? and status = "
+                        "'active'", (it["text"].strip(), float(it["confidence"]), now, it["memory_id"]))
+            change("updated", it["memory_id"])
+            n["updated"] += 1
+        for it in result["replaces"]:
+            new_id = insert(it)
+            con.execute("update memories set status = 'replaced', replaced_by = ?, updated_at = ? where id = ?",
+                        (new_id, now, it["memory_id"]))
+            change("replaced", it["memory_id"], note="by %d" % new_id)
+            n["replaced"] += 1
+        for it in result["forgets"]:
+            con.execute("update memories set status = 'forgotten', updated_at = ? where id = ?", (now, it["memory_id"]))
+            change("forgotten", it["memory_id"], note=(it.get("reason") or "")[:200])
+            n["forgotten"] += 1
+        for it in result["questions"]:
+            cur = con.execute("insert into questions(text, why, priority, created_at, expires_at) values (?,?,?,?,?)",
+                              (it["text"].strip(), (it.get("why") or "")[:200], int(it["priority"]), now,
+                               now + QUESTION_DAYS * 86400))
+            change("asked", qid=cur.lastrowid)
+            n["asked"] += 1
+        for it in result["answered_questions"]:
+            con.execute("update questions set status = 'answered', closed_at = ? where id = ? and status = 'open'",
+                        (now, it["question_id"]))
+            change("answered", qid=it["question_id"])
+            n["answered"] += 1
+        store.set_meta(con, META_UPTO, cutoff)
+        con.execute("commit")
+    except Exception:
+        con.execute("rollback")
+        raise
+    finally:
+        con.close()
+    return n
+
+
+def settle(now=None):
+    """Archives and clears every day-log row older than what a live dream saved (META_UPTO), then keeps only the last
+    ARCHIVE_NIGHTS archive files. Safe to repeat: a row is deleted only after its archive copy is read back.
+    Returns {"archived", "cleared", "pruned"}. Never raises."""
+    now = time.time() if now is None else now
+    out = {"archived": 0, "cleared": 0, "pruned": 0}
+    try:
+        upto = float(_meta(META_UPTO) or 0)
+        if upto <= 0:
+            return out
+        folder = memory.archive_dir()
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        con = memory.today_open()
+        try:
+            rows = con.execute("select id, at, day, kind, chat_id, message_id, text, text_hash, head_hash, meta, "
+                               "logged_at from events where at < ? order by id", (upto,)).fetchall()
+            if rows:
+                night = local(upto).date().isoformat()
+                path = os.path.join(folder, "%s.db" % night)
+                arc = sqlite3.connect(path, isolation_level=None)
+                try:
+                    arc.executescript(memory.TODAY_SCHEMA)
+                    arc.execute("begin immediate")
+                    arc.executemany("insert or replace into events(id, at, day, kind, chat_id, message_id, text, "
+                                    "text_hash, head_hash, meta, logged_at) values (?,?,?,?,?,?,?,?,?,?,?)", rows)
+                    arc.execute("commit")
+                    ids = [r[0] for r in rows]
+                    have = {r[0] for r in arc.execute("select id from events where id in (%s)" %
+                                                      ",".join("?" * len(ids)), ids)}
+                finally:
+                    arc.close()
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+                if have == set(ids):
+                    con.execute("begin immediate")
+                    con.executemany("delete from events where id = ?", [(i,) for i in ids])
+                    con.execute("commit")
+                    out.update(archived=len(ids), cleared=len(ids))
+        finally:
+            con.close()
+        files = sorted(f for f in os.listdir(folder) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.db", f))
+        for f in files[:-ARCHIVE_NIGHTS] if len(files) > ARCHIVE_NIGHTS else []:
+            os.remove(os.path.join(folder, f))
+            out["pruned"] += 1
+        return out
+    except Exception as e:  # noqa: BLE001
+        _log("settle skipped (%s)" % type(e).__name__)
+        return out
 
 
 # ---------- when ----------
@@ -588,6 +731,7 @@ def due(now):
 def tick(now=None):
     """One check of the timer: runs, waits or skips tonight's dream. Returns what it did."""
     now = time.time() if now is None else now
+    settle()   # M4: finish any archiving and clearing a live dream couldn't (no-op until a live dream has run)
     d = due(now)
     night = local(now).date().isoformat()
     if d == "run":

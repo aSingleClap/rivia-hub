@@ -233,7 +233,8 @@ c.execute("insert into dials(at, double_check, pause, blind_spots) values(?,?,?,
           (int(NOW), 1, 0, json.dumps(["tool_failure_rate"])))
 lines = ap.caution_lines(c)
 ok(lines == ["double-check before acting", "blind spot: tool_failure_rate"], "Step 4's flags gathered into one list")
-ok(ap.for_answer(c) == "", "in shadow, nothing is handed to her")
+ok(ap.for_answer(c).startswith("Caution (check before answering): double-check before acting"),
+   "3.5 live (Dec 4): the flags are handed to her beside her mood line")
 
 print("8. through the real Flash read")
 SENT = []
