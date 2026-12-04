@@ -201,8 +201,9 @@ def conversation_gaps(con, now):
 def goal_gaps(con, now):
     """The gaps the trend reads, and which goal they came from: day plans when any were graded, else chat days."""
     plan = gaps(con, now)
-    if any(g is not None for _, g in plan[-trendmod.LOOKBACK_DAYS:]):
-        return plan, "plans"
+    lo = (_today(now) - timedelta(days=trendmod.LOOKBACK_DAYS)).isoformat()
+    if sum(1 for d, g in plan if g is not None and d >= lo) >= trendmod.MIN_DAYS:
+        return plan, "plans"   # enough graded plan days to read a trend (Dec 4: one stale day isn't enough)
     return conversation_gaps(con, now), "conversation"
 
 

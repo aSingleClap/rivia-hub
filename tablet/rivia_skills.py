@@ -63,7 +63,10 @@ BACKFILL_DAYS = 14
 TICK_EVERY_S = 10 * 60
 KEEP_DAYS = 90
 STYLE_WINDOW_S = 15 * 60
-HARD_WORDS = ("delete", "remove", "send", "pay", "purchase", "buy", "self", "setting", "code")   # never past mode 1
+# Hard limits (never past mode 1): spending money, sending messages as Jordan, deleting data. Editing her own code,
+# settings, state or self-model is never a tool at all. Dec 4 preview: "setting" matched Jordan's own schedule
+# settings tool, which isn't editing herself, so the list names only the hard actions.
+HARD_WORDS = ("delete", "remove", "send", "pay", "purchase", "buy", "spend")
 DOOR = "app_button"
 NOTE_MAX = 200
 
@@ -329,7 +332,8 @@ def tool_names():
     if core is not None:
         try:
             if _table(core, "tools"):
-                names |= {r[0] for r in core.execute("select name from tools")}
+                # app_* rows are the phone app's own routes, not tools she calls (Dec 4 preview)
+                names |= {r[0] for r in core.execute("select name from tools") if not str(r[0]).startswith("app_")}
         except Exception:  # noqa: BLE001
             pass
         finally:

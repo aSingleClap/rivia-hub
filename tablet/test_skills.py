@@ -246,6 +246,17 @@ ok(trendmod.trend(series, today=progress._today(NOW))["direction"] in ("shrinkin
    "fewer misses lately reads as getting better (or flat while unsure)")
 c5.close()
 
+# 7c. Dec 4 preview fixes
+ok(not sk.hard("tool:change_schedule_setting") and sk.hard("tool:delete_pin") and sk.hard("tool:send_message"),
+   "his schedule settings aren't a hard limit; deleting and sending are")
+c7 = normal.db_open()
+c7.executescript(progress.SCHEMA)
+c7.execute("insert or replace into plan_days(day, scored_at, scores, gap, gap_detail, outage_info, outages, "
+           "outage_minutes) values (?,?,?,?,?,?,?,?)",
+           ((progress._today(NOW) - progress.timedelta(days=3)).isoformat(), NOW, "{}", 0.2, "{}", "{}", "[]", 0))
+ok(progress.goal_gaps(c7, NOW)[1] == "conversation", "one graded plan day isn't enough to switch back to plans")
+c7.close()
+
 # 8. never a tool
 for m in ("rivia_tools.py", "rivia_server.py"):
     tree = ast.parse(open(os.path.join(HERE, m)).read())
