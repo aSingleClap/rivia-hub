@@ -143,9 +143,12 @@ _p("l8.4", 8, "8.4", "8.4 Strength", needs=[("l8.3", H)])
 _p("l8.6", 8, "8.6", "8.6 Banter", needs=[("l8", H)],
    why="Cursing is a value in this step's Adjust values (off unless you turn it on).")
 _p("l8.7", 8, "8.7", "8.7 Learning from your reactions", needs=[("l8", H)],
-   why="Nothing to learn until her replies are styled (Step 3).")
+   why="Learns while 8.10 sends her style; nothing to learn when it's off.")
 _p("l8.8", 8, "8.8", "8.8 Joke cooldown", needs=[("l8", H)], why="Filled only once Step 3 styles her replies.")
 _p("l8.9", 8, "8.9", "8.9 Pushback guard", "always_on", why=GUARD)
+# Dec 4 (Jordan: "Lets just build the layers"): Layer 8 goes live through her instructions, beside the mood line,
+# instead of the parked rewording pass. Off: the style is worked out and logged only, as before.
+_p("l8.line", 8, "8.10", "8.10 Style in her instructions", "switch", needs=[("l8", H)], default=True)
 
 # Memory suite: the Day Log (Memory spec, Jordan Dec 3: "Yes"; named "Day Log" Dec 4, "name it something
 # appropriate"). Its id stays l9 and it sits at layer 9 only so the switch code treats it like the others; the app
@@ -164,7 +167,8 @@ SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
 DEFAULTS = {i: BY_ID[i]["default"] for i in SWITCHES}
 FLASH = "l7.1.flash"           # writes through to Step 7's reading setting facts.flash_on (one value, not two)
 RUNS = ("on", "waiting")       # states in which a piece's work runs
-NOTES = {"l8": "Shadow: logs the style she would use. Her replies don't change until Step 3.",
+NOTES = {"l8": "Live through 8.10: the style for each reply goes to Gemini beside her mood line. The rewording "
+               "pass (3.6) stays shadow.",
          "l3": "Live: your messages, her tool results and your thumbs nudge her real mood (at most 0.3 per "
                "message). Switch off to stop it; what she felt fades in about 30 minutes.",
          "l3.6": "Shadow: tries the rewording and keeps it for spot-checks; her real reply always stands.",

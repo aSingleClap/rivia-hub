@@ -173,8 +173,8 @@ ok(all(k["kind"] in ("hard", "soft") for p in r["pieces"] for k in p["needs"] + 
 l7 = piece(r, "l7")
 ok(l7["where"] == "tablet" and l7["switchable"] and l7["value"] is True and l7["state"] == "on" and l7["why"] is None,
    "l7: a tablet switch, on")
-ok(set(l7["would_also_turn_off"]) == {"l7.1.flash", "l7.2", "l7.7", "l7.8", "l8", "l3.6"},
-   "l7 would also turn off 7.1, 7.2, 7.7, 7.8, Layer 8 and 3.6 rewording: %s" % l7["would_also_turn_off"])
+ok(set(l7["would_also_turn_off"]) == {"l7.1.flash", "l7.2", "l7.7", "l7.8", "l8", "l3.6", "l8.line"},
+   "l7 would also turn off 7.1, 7.2, 7.7, 7.8, Layer 8, 8.10 and 3.6 rewording: %s" % l7["would_also_turn_off"])
 ok({"id": "l8", "kind": "hard"} in l7["needed_by"] and {"id": "l7.2", "kind": "hard"} in l7["needed_by"],
    "l7's needed_by names its hard dependents")
 for pid, step, need in (("p1.5", "1.5", "l1"), ("p2.4", "2.4", "l2"), ("p6.3.thumbs", "6.3", None)):
@@ -189,8 +189,10 @@ ok(piece(r, "l7.9")["state"] == "nothing_to_switch" and piece(r, "l7.9")["why"] 
    and piece(r, "l7.9")["needs"] == [{"id": "l7.1.flash", "kind": "hard"}], "7.9: part of the Flash read")
 ok(piece(r, "l4.2")["needs"] == [{"id": "l4.collect", "kind": "hard"}], "rows without a switch name the one covering them")
 l8 = piece(r, "l8")
-ok(l8["state"] == "on" and l8["why"] == "Shadow: logs the style she would use. Her replies don't change until Step 3.",
-   "l8 on, with the shadow line")
+ok(l8["state"] == "on" and l8["why"].startswith("Live through 8.10"), "l8 on, live through 8.10 (Dec 4)")
+l8line = piece(r, "l8.line")
+ok(l8line["switchable"] and l8line["value"] is True and l8line["step"] == "8.10"
+   and l8line["needs"] == [{"id": "l8", "kind": "hard"}], "8.10: its own switch, on, needs Layer 8")
 ok(l8["needs"][0] == {"id": "l7", "kind": "hard"} and {n["kind"] for n in l8["needs"][1:]} == {"soft"},
    "l8 needs Layer 7 (hard), the rest soft")
 ok(piece(r, "l8.9")["state"] == "always_on" and piece(r, "l8.6")["why"].startswith("Cursing is a value"),

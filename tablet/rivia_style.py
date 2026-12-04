@@ -512,7 +512,7 @@ def take(message_id, text, con=None, now=None, tune=None, her=None):
                                                                    "enough")},
                  "her": {k: her[k] for k in ("name", "intensity", "irritation")}, "notes": p["notes"],
                  "avoid": len(p["avoid"]), "line": line_words(p, ewords), "shadow": SHADOW}
-        _log(con, "line", now, built, message_id, styled=not SHADOW)
+        _log(con, "line", now, built, message_id, styled=styled_now())
         con.execute("delete from style_messages where at < ?", (now - t7["keep_days"] * 86400,))
         con.execute("delete from style_log where at < ?", (now - LINE_KEEP_DAYS * 86400,))
         con.execute("delete from style_bits where at < ?", (now - max(t["bit_days"], 1) * 86400 * 2,))
@@ -538,6 +538,82 @@ def for_expression(con=None):
         if not r:
             return ""
         return json.loads(r[0])["line"] + "\n" + "\n".join(FIXED_RULES)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# ---------- 8.10 live through her instructions (Dec 4) ----------
+# Jordan, Dec 4: "Lets just build the layers". The rewording pass (3.6) stays parked: in shadow it added about 10 s
+# per reply (28 s at worst) and 4 of 12 rewrites failed the fact check. Instead the style rides beside her mood line
+# (GET /app/emotion/line, "style"), so Gemini writes in it from the start: no extra call, nothing rewritten. Switch
+# 8.10 (l8.line) turns it off; Layer 8's switch (l8) turns all of Layer 8 off. While it's on, the replies are styled,
+# so 8.7 learning from his reactions works for real.
+
+LINE_FRESH_S = 15 * 60   # a style worked out from a message older than this isn't sent
+STYLE_SAY = {"dry": "dry", "playful": "light and quick", "deadpan": "deadpan and brief", "crisp": "crisp, no fluff"}
+LINE_MAX = 300
+
+
+def line_on():
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l8.line")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def styled_now():
+    """True when her replies really are styled: Layer 8 live (SHADOW off) or its line going out (8.10)."""
+    return (not SHADOW) or line_on()
+
+
+def line_sentence(row):
+    """One logged style row as plain sentences for her instructions, or "" when it adds nothing to her usual self."""
+    parts = []
+    st, n = row.get("style"), int(row.get("strength") or 0)
+    him = row.get("him") or {}
+    if st in STYLE_SAY and n > 0:
+        say = "Sound %s (%d of 3)" % (STYLE_SAY[st], n)
+        if st == "dry":
+            say += ", light sass at the problem only" if row.get("sass") else ", no sass, more focused"
+        parts.append(say + ".")
+    if row.get("phase") == "easing":
+        e = row.get("energy") or ""
+        how = ("hold steady, don't rise with him" if e.startswith("holding steady") else
+               "be a bit calmer than your usual" if e.startswith("a bit calmer") else
+               "ease down a little calmer with each message")
+        parts.append("He's worked up: %s, and never match his energy." % how)
+    elif him.get("stressed"):
+        parts.append("He's stressed: no teasing, no sass.")
+    if row.get("warmth"):
+        parts.append("Be a little warmer toward what he said.")
+    if row.get("curse_ok"):
+        parts.append("Playful cursing at things is ok.")
+    elif him.get("worked_up") or "cursing" in (him.get("signals") or []):
+        parts.append("Don't curse back.")
+    if not parts:
+        return ""
+    out = " ".join(parts) + " This changes how you word things, never what you say or do."
+    return out[:LINE_MAX]
+
+
+def for_line(con=None, now=None):
+    """8.10: the style sentence for her next reply, or "" (switched off, nothing recent, or nothing to add). Never
+    raises. Reads body.db only; never his text (the logged row has none)."""
+    now = time.time() if now is None else now
+    try:
+        if not line_on():
+            return ""
+        con, own = reading._open(con)
+        try:
+            prepare(con)
+            r = con.execute("select at, row from style_log where kind = 'line' order by id desc limit 1").fetchone()
+        finally:
+            if own:
+                con.close()
+        if not r or now - r[0] > LINE_FRESH_S:
+            return ""
+        return line_sentence(json.loads(r[1]))
     except Exception:  # noqa: BLE001
         return ""
 
