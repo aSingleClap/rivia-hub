@@ -214,25 +214,27 @@ def _line_done(body):
 
 def reading_run(body):
     try:
-        import rivia_reading as reading
-        import rivia_reading_flash as flash
-        row = reading.take(body)
-        if row is not None and row["flash_status"] == "waiting":
-            flash.read(row["message_id"], body["text"])
-    except Exception as e:  # noqa: BLE001
-        import sys
-        print("rivia: Step 7 reading skipped a message (%s)" % type(e).__name__, file=sys.stderr)
+        try:
+            import rivia_reading as reading
+            import rivia_reading_flash as flash
+            row = reading.take(body)
+            if row is not None and row["flash_status"] == "waiting":
+                flash.read(row["message_id"], body["text"])
+        except Exception as e:  # noqa: BLE001
+            import sys
+            print("rivia: Step 7 reading skipped a message (%s)" % type(e).__name__, file=sys.stderr)
+        # Dec 4 (Layer 8 live through the line, 8.10): Step 8 now runs BEFORE the line is released, so the style for
+        # this very message goes out with her mood line. It's local work (no network), a few milliseconds.
+        try:
+            import rivia_toggles as toggles
+            if toggles.runs("l8"):
+                import rivia_style as style   # Step 8: her style, after Step 7 has read the message
+                style.take(body.get("message_id"), body.get("text"))
+        except Exception as e:  # noqa: BLE001  (Step 8 failing never stops Steps 6 and 7)
+            import sys
+            print("rivia: Step 8 style skipped a message (%s)" % type(e).__name__, file=sys.stderr)
     finally:
-        _line_done(body)   # after the Flash read and Step 3's push, before Step 8 (the line needn't wait for it)
-    try:
-        import rivia_toggles as toggles
-        if toggles.runs("l8"):
-            import rivia_style as style   # Step 8: her would-be style, after Step 7 has read the message
-            style.take(body.get("message_id"), body.get("text"))
-    except Exception as e:  # noqa: BLE001  (Step 8 failing never stops Steps 6 and 7)
-        import sys
-        print("rivia: Step 8 style skipped a message (%s)" % type(e).__name__, file=sys.stderr)
-    finally:
+        _line_done(body)   # after the Flash read, Step 3's push and Step 8's style
         body.clear()   # your text is dropped once read
 
 

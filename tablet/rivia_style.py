@@ -20,7 +20,7 @@
 #   8.2  steady, then calmer when he's worked up she holds her own level (never rises with him), then eases down over
 #                            3 messages to a bit calmer than her usual, holds there, and goes back once he settles.
 #   8.2b warmth              a small lift toward what he's saying, capped; never energy, never cursing back.
-#   8.3  style pick          her label -> dry / playful / deadpan / crisp / plain.
+#   8.3  style pick          her label -> dry / playful / gentle / crisp / plain (deadpan kept, unused since Dec 4).
 #   8.4  strength            0 to 3 inside each style's allowed range.
 #   8.5  his stress wins     when he's stressed: no sass, no teasing, playful drops to plain, strength at most 1.
 #   8.6  banter switch       cursing is off unless Jordan turns it on; even then never when he's stressed or cursing.
@@ -56,7 +56,7 @@ BACK_MESSAGES = 2      # 8.2 back to her usual after this many normal messages f
 BACK_MINUTES = 30      # 8.2 ...or this many quiet minutes
 WARMTH_CAP = 1         # 8.2b warmth lift, at most this many steps
 SASS_SWITCH = 0.5      # 8.3 irritation (0 to 1) from here up: dry with no sass, more focused
-RANGE = {"dry": 3, "crisp": 3, "deadpan": 2, "playful": 1}   # 8.4 highest strength per style (lowest is 0)
+RANGE = {"dry": 3, "crisp": 3, "deadpan": 2, "playful": 1, "gentle": 2}   # 8.4 highest strength per style (lowest 0)
 BANTER_ON = 0          # 8.6 cursing off until Jordan turns it on
 LEARN_SAME = 3         # 8.7 the same reaction this many times in a row moves strength one step
 LEARN_MAX = 2          # 8.7 learning can move a style at most this many steps from where her mood puts it
@@ -64,16 +64,18 @@ MUTE_HOURS = 24        # 8.7 "knock it off" turns that style off this long
 BIT_DAYS = 7           # 8.8 the same bit can't come back for this many days
 LINE_KEEP_DAYS = 60    # log rows kept this long
 
-STYLES = ("dry", "playful", "deadpan", "crisp", "plain")
-# 8.3: her label -> style. No fear anywhere (Jordan, Nov 22). "worried" and "distressed" are stress-like: deadpan.
+STYLES = ("dry", "playful", "deadpan", "crisp", "gentle", "plain")
+# 8.3: her label -> style. No fear anywhere (Jordan, Nov 22). Dec 4 (Jordan, option 3): sad, worried and distressed
+# are "gentle and brief" (was deadpan), and she may ask him one concrete question to understand what it's like for him.
 STYLE_OF = {
     "annoyance": "dry", "anger": "dry",
     "joy": "playful", "contentment": "playful",
-    "distressed": "deadpan", "sadness": "deadpan", "worried": "deadpan",
+    "distressed": "gentle", "sadness": "gentle", "worried": "gentle",
     "focused": "crisp",
 }
 STYLE_WORDS = {
     "dry": "dry", "playful": "playful and quick", "deadpan": "deadpan and brief", "crisp": "crisp, no fluff",
+    "gentle": "gentle and brief",
     "plain": "plain",
 }
 INTENSITY_STRENGTH = {"neutral": 0, "faint": 1, "mild": 1, "moderate": 2, "strong": 3}
@@ -153,6 +155,7 @@ def code_tune():
             "calm_steps": CALM_STEPS, "back_messages": BACK_MESSAGES, "back_minutes": BACK_MINUTES,
             "warmth_cap": WARMTH_CAP, "sass_switch": SASS_SWITCH, "range_dry": RANGE["dry"],
             "range_crisp": RANGE["crisp"], "range_deadpan": RANGE["deadpan"], "range_playful": RANGE["playful"],
+            "range_gentle": RANGE["gentle"],
             "banter_on": BANTER_ON, "learn_same": LEARN_SAME, "learn_max": LEARN_MAX, "mute_hours": MUTE_HOURS,
             "bit_days": BIT_DAYS}
 
@@ -170,7 +173,7 @@ def _tune(values=None):
 
 
 def _range(t, style):
-    return 0 if style == "plain" else int(t["range_" + style])
+    return 0 if style == "plain" else int(t.get("range_" + style, RANGE.get(style, 0)))
 
 
 def _log(con, kind, at, row, message_id=None, styled=False):
@@ -512,7 +515,7 @@ def take(message_id, text, con=None, now=None, tune=None, her=None):
                                                                    "enough")},
                  "her": {k: her[k] for k in ("name", "intensity", "irritation")}, "notes": p["notes"],
                  "avoid": len(p["avoid"]), "line": line_words(p, ewords), "shadow": SHADOW}
-        _log(con, "line", now, built, message_id, styled=not SHADOW)
+        _log(con, "line", now, built, message_id, styled=styled_now())
         con.execute("delete from style_messages where at < ?", (now - t7["keep_days"] * 86400,))
         con.execute("delete from style_log where at < ?", (now - LINE_KEEP_DAYS * 86400,))
         con.execute("delete from style_bits where at < ?", (now - max(t["bit_days"], 1) * 86400 * 2,))
@@ -538,6 +541,86 @@ def for_expression(con=None):
         if not r:
             return ""
         return json.loads(r[0])["line"] + "\n" + "\n".join(FIXED_RULES)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# ---------- 8.10 live through her instructions (Dec 4) ----------
+# Jordan, Dec 4: "Lets just build the layers". The rewording pass (3.6) stays parked: in shadow it added about 10 s
+# per reply (28 s at worst) and 4 of 12 rewrites failed the fact check. Instead the style rides beside her mood line
+# (GET /app/emotion/line, "style"), so Gemini writes in it from the start: no extra call, nothing rewritten. Switch
+# 8.10 (l8.line) turns it off; Layer 8's switch (l8) turns all of Layer 8 off. While it's on, the replies are styled,
+# so 8.7 learning from his reactions works for real.
+
+LINE_FRESH_S = 15 * 60   # a style worked out from a message older than this isn't sent
+STYLE_SAY = {"dry": "dry", "playful": "light and quick", "deadpan": "deadpan and brief", "crisp": "crisp, no fluff",
+             "gentle": "gentle and brief"}
+GENTLE_ASK = "If you don't understand yet what this is like for him, ask him one concrete question."
+LINE_MAX = 300
+
+
+def line_on():
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l8.line")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def styled_now():
+    """True when her replies really are styled: Layer 8 live (SHADOW off) or its line going out (8.10)."""
+    return (not SHADOW) or line_on()
+
+
+def line_sentence(row):
+    """One logged style row as plain sentences for her instructions, or "" when it adds nothing to her usual self."""
+    parts = []
+    st, n = row.get("style"), int(row.get("strength") or 0)
+    him = row.get("him") or {}
+    if st in STYLE_SAY and n > 0:
+        say = "Sound %s (%d of 3)" % (STYLE_SAY[st], n)
+        if st == "dry":
+            say += ", light sass at the problem only" if row.get("sass") else ", no sass, more focused"
+        parts.append(say + ".")
+        if st == "gentle":
+            parts.append(GENTLE_ASK)
+    if row.get("phase") == "easing":
+        e = row.get("energy") or ""
+        how = ("hold steady, don't rise with him" if e.startswith("holding steady") else
+               "be a bit calmer than your usual" if e.startswith("a bit calmer") else
+               "ease down a little calmer with each message")
+        parts.append("He's worked up: %s, and never match his energy." % how)
+    elif him.get("stressed"):
+        parts.append("He's stressed: no teasing, no sass.")
+    if row.get("warmth"):
+        parts.append("Be a little warmer toward what he said.")
+    if row.get("curse_ok"):
+        parts.append("Playful cursing at things is ok.")
+    elif him.get("worked_up") or "cursing" in (him.get("signals") or []):
+        parts.append("Don't curse back.")
+    if not parts:
+        return ""
+    out = " ".join(parts) + " This changes how you word things, never what you say or do."
+    return out[:LINE_MAX]
+
+
+def for_line(con=None, now=None):
+    """8.10: the style sentence for her next reply, or "" (switched off, nothing recent, or nothing to add). Never
+    raises. Reads body.db only; never his text (the logged row has none)."""
+    now = time.time() if now is None else now
+    try:
+        if not line_on():
+            return ""
+        con, own = reading._open(con)
+        try:
+            prepare(con)
+            r = con.execute("select at, row from style_log where kind = 'line' order by id desc limit 1").fetchone()
+        finally:
+            if own:
+                con.close()
+        if not r or now - r[0] > LINE_FRESH_S:
+            return ""
+        return line_sentence(json.loads(r[1]))
     except Exception:  # noqa: BLE001
         return ""
 

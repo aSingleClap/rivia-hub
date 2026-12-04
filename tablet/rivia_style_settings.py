@@ -66,6 +66,7 @@ _add("strength.dry", "8.4", "Dry up to", "int", lambda: style.RANGE["dry"], 0, 3
 _add("strength.crisp", "8.4", "Crisp up to", "int", lambda: style.RANGE["crisp"], 0, 3, "", 1)
 _add("strength.deadpan", "8.4", "Deadpan up to", "int", lambda: style.RANGE["deadpan"], 0, 3, "", 1)
 _add("strength.playful", "8.4", "Playful up to", "int", lambda: style.RANGE["playful"], 0, 3, "", 1)
+_add("strength.gentle", "8.4", "Gentle up to", "int", lambda: style.RANGE["gentle"], 0, 3, "", 1)
 _add("banter.on", "8.6", "Cursing in banter (1 on, 0 off)", "int", lambda: style.BANTER_ON, 0, 1, "", 1)
 _add("learn.same", "8.7", "A style moves after", "int", lambda: style.LEARN_SAME, 2, 10,
      "of the same reaction in a row", 1)
@@ -92,6 +93,7 @@ TUNE_KEYS = {
     "ease.calm_steps": "calm_steps", "ease.back_messages": "back_messages", "ease.back_minutes": "back_minutes",
     "warmth.cap": "warmth_cap", "sass.switch": "sass_switch", "strength.dry": "range_dry",
     "strength.crisp": "range_crisp", "strength.deadpan": "range_deadpan", "strength.playful": "range_playful",
+    "strength.gentle": "range_gentle",
     "banter.on": "banter_on", "learn.same": "learn_same", "learn.max": "learn_max",
     "learn.mute_hours": "mute_hours", "bits.days": "bit_days",
 }

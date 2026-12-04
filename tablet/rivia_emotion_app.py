@@ -262,7 +262,14 @@ async def emotion(request: Request):
 def line_reply():
     """GET /app/emotion/line's body. for_gemini() never raises and logs one row per call."""
     import rivia_inject as inject
-    return {"ok": True, "line": inject.for_gemini(), "shadow": bool(inject.SHADOW)}
+    out = {"ok": True, "line": inject.for_gemini(), "shadow": bool(inject.SHADOW)}
+    # Layer 8 live (8.10, Dec 4): how she should sound for this reply, beside the mood. "" when off or nothing to add.
+    try:
+        import rivia_style as style
+        out["style"] = style.for_line()
+    except Exception:  # noqa: BLE001
+        out["style"] = ""
+    return out
 
 
 async def line(request: Request):

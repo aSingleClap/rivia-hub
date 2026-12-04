@@ -167,7 +167,9 @@ ok(st.pick_style({"name": "joy", "intensity": "strong", "irritation": 0}, calm, 
 ok(st.pick_style({"name": "joy", "intensity": "strong", "irritation": 0}, calm, 0, None, T)["strength"] == 1,
    "playful held to its range (1)")
 ok(st.pick_style({"name": "distressed", "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"]
-   == "deadpan", "distressed: deadpan")
+   == "gentle", "distressed: gentle (Dec 4, was deadpan)")
+ok(all(st.pick_style({"name": n, "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"] == "gentle"
+       for n in ("sadness", "worried")), "sad or worried: gentle")
 ok(st.pick_style({"name": "focused", "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"] == "crisp",
    "focused: crisp")
 ok(st.pick_style({"name": "surprise", "intensity": "mild", "irritation": 0}, calm, 0, None, T)["style"] == "plain",
@@ -197,12 +199,15 @@ ok(st.pick_style({"name": "focused", "intensity": "strong", "irritation": 0}, ca
 
 print("5. learning")
 rd.read_now = REAL_READ_NOW
+import rivia_toggles as tg  # noqa: E402
+tg.set_switch("l8.line", False, door="app_button", note="test: 8.10 off, so her replies aren't styled")
 con = db()
 t0 = base + 10_000
 send(con, "move my gym to 6", t0, her=HER_JOY)
 r = send(con, "haha good one", t0 + 60, her=HER_JOY)
 ok(r["style"] == "playful" and not con.execute("select * from style_learning").fetchall(),
-   "shadow: her reply wasn't styled, so nothing is learned")
+   "8.10 off (and shadow): her reply wasn't styled, so nothing is learned")
+tg.set_switch("l8.line", True, door="app_button", note="test: 8.10 back on")
 
 
 def styled_line(con, at, style="playful"):
@@ -292,5 +297,40 @@ ok(not {m for m in mods if m.startswith(("fastmcp", "mcp", "rivia_tools", "rivia
 v = st.view(con=con, now=t0 + 5, tune=T)
 ok(v["layer"] == 8 and v["latest"]["style"] and v["shadow"] and len(v["waits_on"]) == 3, "the card's data")
 ok(st.view(con=db(), now=t0, tune=T)["note"].startswith("nothing worked out yet"), "empty: says why")
+
+print("8.10 live through her instructions (Dec 4)")
+base_row = {"style": "plain", "strength": 0, "sass": False, "warmth": 0, "curse_ok": False, "phase": "usual",
+            "energy": "her usual energy", "him": {"worked_up": False, "stressed": False, "signals": []}}
+ok(st.line_sentence(base_row) == "", "her usual self adds nothing: no style sentence")
+r8 = st.line_sentence(dict(base_row, style="playful", strength=1))
+ok(r8.startswith("Sound light and quick (1 of 3).") and r8.endswith("never what you say or do."), r8)
+ok("light sass at the problem only" in st.line_sentence(dict(base_row, style="dry", strength=2, sass=True)),
+   "dry with light sass")
+ok("no sass, more focused" in st.line_sentence(dict(base_row, style="dry", strength=3, sass=False)), "dry, no sass")
+w = st.line_sentence(dict(base_row, phase="easing", energy="holding steady (not rising with you)",
+                          him={"worked_up": True, "stressed": False, "signals": ["cursing"]}))
+ok("He's worked up: hold steady" in w and "never match his energy" in w and "Don't curse back." in w,
+   "worked up: steady, never matching, no cursing back")
+ok("a bit calmer than your usual" in st.line_sentence(dict(base_row, phase="easing", energy="a bit calmer than her usual")),
+   "after easing: a bit calmer than usual")
+ok("He's stressed: no teasing" in st.line_sentence(dict(base_row, him={"stressed": True})), "stressed: no teasing")
+ok("a little warmer" in st.line_sentence(dict(base_row, warmth=1)), "warmth")
+ok(all("fear" not in st.line_sentence(dict(base_row, style=k, strength=1)).lower() for k in st.STYLE_SAY),
+   "never a fear word")
+ok(len(st.line_sentence(dict(base_row, style="dry", strength=3, warmth=1, phase="easing",
+                             him={"worked_up": True, "stressed": True, "signals": ["cursing"]}))) <= st.LINE_MAX,
+   "always short")
+c8 = db()
+now8 = t0 + 10_000
+st._log(c8, "line", now8, dict(base_row, style="deadpan", strength=2, line="x"), "m8", styled=True)
+ok(st.for_line(c8, now=now8 + 60).startswith("Sound deadpan and brief (2 of 3)."), "for_line: the newest style")
+g = st.line_sentence(dict(base_row, style="gentle", strength=1, warmth=1))
+ok(g.startswith("Sound gentle and brief (1 of 3). If you don't understand yet") and "one concrete question" in g,
+   "gentle: brief and warm, and she may ask one concrete question")
+ok(st.for_line(c8, now=now8 + st.LINE_FRESH_S + 1) == "", "for_line: nothing from a message 15 minutes old")
+tg.set_switch("l8.line", False, door="app_button", note="test")
+ok(st.for_line(c8, now=now8 + 60) == "" and not st.styled_now(), "8.10 off: no style sentence, replies not styled")
+tg.set_switch("l8.line", True, door="app_button", note="test")
+ok(st.styled_now(), "8.10 on: her replies count as styled, so 8.7 can learn")
 
 print("\n%d checks passed" % COUNT["n"])
