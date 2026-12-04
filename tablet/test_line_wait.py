@@ -189,6 +189,27 @@ th.join(10)
 ok(out["reply"][1]["read"] == "done" and out["took"] < 1.5,
    "a Flash read that fails: the line still goes out at once (%.2f s)" % out["took"])
 
+# Dec 4 (Layer 8 live, 8.10): Step 8 now runs before the line is released. If it breaks, the line still goes out.
+import rivia_style as _style  # noqa: E402
+_take = _style.take
+
+
+def _broken_take(*a, **k):
+    raise RuntimeError("style broke")
+
+
+_style.take = _broken_take
+STAND.update(fail=False, sleep=0.1)
+out = {}
+th = threading.Thread(target=get_line_in_thread, args=("/app/emotion/line?after=m-2b", out))
+th.start()
+time.sleep(0.1)
+http("/app/trust/words", {"message_id": "m-2b", "text": "ok"})
+th.join(10)
+ok(out["reply"][0] == 200 and out["reply"][1]["read"] == "done" and out["took"] < 1.5,
+   "Step 8 failing: the line still goes out at once, without waiting (%.2f s)" % out["took"])
+_style.take = _take
+
 _runs = toggles.runs
 toggles.runs = lambda piece: False if piece.startswith("l7") else _runs(piece)
 STAND.update(fail=False, sleep=0.1, seen=[])
