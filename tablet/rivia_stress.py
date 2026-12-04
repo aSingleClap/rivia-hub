@@ -61,6 +61,39 @@ PARKED = ("memory_sync_age",)
 # bad for two unrelated reasons at once, they also count as one.
 COUNT_ONCE = ()  # 4.9 merge: the Google group moved to 4.5 with the rest of breakage
 
+# Dec 4 fix (Jordan: "Do the layer 4 fixes"): real limits before load counts. Measured only against her own normal,
+# tiny moves read as stress: on Dec 4 storage was 71% free against a usual 75% with a 1.5% spread (2.4 spreads,
+# "low storage") and memory 64% against 61% ("memory use"), and she'd have read faintly annoyed 21% of the week
+# over nothing. Now each of these counts only past a real limit; under it, its deviation is no news. Response time
+# has no limit here: being slower than her own normal IS the signal ("running slow that shouldn't be").
+#   name             counts only when the reading is   limit
+REAL_LIMITS = {
+    "storage_free": ("below", 15.0),    # percent free on /data
+    "memory_used":  ("above", 90.0),    # percent of RAM in use (Android keeps it well used on purpose)
+    "battery":      ("below", 25.0),    # percent; the tablet is normally on its charger
+    "temperature":  ("above", 38.0),    # degrees C at the battery sensor
+}
+
+
+def gated_deviations(readings):
+    """4.3's readings -> {signal: deviation} for the stress dial, with REAL_LIMITS applied: a load signal whose recent
+    value is on the safe side of its limit reads None (no news), whatever its deviation. Reads only."""
+    out = {}
+    for name, r in (readings or {}).items():
+        if name not in SIGNALS or not isinstance(r, dict):
+            continue
+        dev = r.get("deviation")
+        lim = REAL_LIMITS.get(name)
+        if lim is not None and dev is not None:
+            recent = r.get("recent")
+            if not isinstance(recent, (int, float)) or isinstance(recent, bool):
+                dev = None
+            elif (lim[0] == "below" and recent >= lim[1]) or (lim[0] == "above" and recent <= lim[1]):
+                dev = None
+        out[name] = dev
+    return out
+
+
 # Up/down checks are read differently. 4.3's deviation can't see them: with a usual of 0 and its default spread
 # floor of 1.0, a tunnel down for the whole window reads +1.0, which sits exactly on DEADBAND and adds nothing
 # (caught by the 4.5 thread). So for these the value passed is 4.3's "recent" instead: the share of checks that
