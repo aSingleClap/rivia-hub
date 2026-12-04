@@ -130,6 +130,20 @@ def context_view(after=None, now=None, record=True):
                 size += len(line)
             hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX)
                     if h["id"] not in used][:HITS_MAX] if his else []
+            # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
+            if his:
+                try:
+                    import rivia_embed as embed
+                    if embed.available():
+                        embed.index(mcon, limit=5)   # a few new or edited ones; the dream indexes the rest nightly
+                        seen = set(used) | {h["id"] for h in hits}
+                        for h in embed.search(mcon, his, limit=HITS_MAX):
+                            if h["id"] not in seen and len(hits) < HITS_MAX:
+                                hits.append(h)
+                                seen.add(h["id"])
+                                out["counts"]["meaning"] = out["counts"].get("meaning", 0) + 1
+                except Exception:  # noqa: BLE001
+                    pass
             q = None
             if record:
                 mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
@@ -188,9 +202,23 @@ async def context(request: Request):
     try:
         after = request.query_params.get("after")
         if after:
-            import rivia_line_wait as line_wait   # the words copy (and its Flash read) lands first
-            await line_wait.wait_for(after)
-        return JSONResponse(context_view(after, record=request.query_params.get("preview") != "1"))
+            # The words copy logs his message as it arrives; recall needs only that, not the Flash read, so it runs
+            # alongside the mood line's wait instead of after it (Dec 4, with 9.5's search by meaning).
+            import asyncio
+            import rivia_memory as memory
+            for _ in range(15):
+                tcon = memory.today_open()
+                try:
+                    there = tcon.execute("select 1 from events where kind = 'message' and message_id = ?",
+                                         (after,)).fetchone()
+                finally:
+                    tcon.close()
+                if there:
+                    break
+                await asyncio.sleep(0.1)
+        import asyncio
+        reply = await asyncio.to_thread(context_view, after, None, request.query_params.get("preview") != "1")
+        return JSONResponse(reply)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 

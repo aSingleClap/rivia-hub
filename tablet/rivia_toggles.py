@@ -168,6 +168,10 @@ _p("l9.dream", 9, "9.2", "Dream", "switch", needs=[("l9", H)], default=True, env
 _p("l9.recall", 9, "9.3", "Recall in her replies", "switch", needs=[("l9", H)], default=True)
 _p("l9.dream_live", 9, "9.4", "Dream saves memories and clears the day", "switch", needs=[("l9.dream", H)],
    default=False)
+# Dec 4 (Jordan: "Set it up now so it's ready ... one of the fast smaller models not the 3b"): a 36 MB local embedding
+# model finds memories by meaning, not only by shared words. Off: word matching only.
+_p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch", needs=[("l9.recall", H)],
+   default=True)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]

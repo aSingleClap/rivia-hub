@@ -545,6 +545,15 @@ def run(now=None, manual=False):
             try:
                 counts["live"] = apply_live(result, g, now)
                 counts["settle"] = settle()
+                try:   # 9.5: index the new memories for search by meaning (a failure only means word matching)
+                    import rivia_embed as embed
+                    mcon = memory.memory_open()
+                    try:
+                        counts["indexed"] = embed.index(mcon)
+                    finally:
+                        mcon.close()
+                except Exception:  # noqa: BLE001
+                    counts["indexed"] = 0
                 mode = "live"
             except Exception as e:  # noqa: BLE001
                 lines = ["The dream couldn't save its memories (%s). Nothing was saved or cleared." %
