@@ -1,6 +1,7 @@
 # rivia_memory_app.py: the phone app's door for the memory suite (Memory spec M2, Jordan Dec 3: "Yes").
 #
-#   GET /app/memory   the Memory Suite screen's data: whether the Day Log is logging, and counts only (today's log,
+#   GET /app/memory   the Memory Suite screen's data: whether the Day Log is logging, the newest dream report (M3),
+#                     and counts only (today's log,
 #                     long-term memories, open questions, archived nights). Never any message text.
 #
 # Same pattern as /app/toggles: a plain route behind the app token, never an MCP tool, so Gemini can't see or call
@@ -17,8 +18,8 @@ ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 STEPS = (
     ("M1", "Day log", "built", "Your typed messages and her replies, kept one day in today.db, never sent to Drive."),
     ("M2", "Chats and her replies", "built", "Her finished replies and which chat each message was in."),
-    ("M3", "Dream, shadow", "next", "Each night at 03:30 a stronger model writes a dream report. Saves nothing yet."),
-    ("M4", "Dream, live", "later", "The dream saves long-term memories, archives the day (3 nights) and clears it."),
+    ("M3", "Dream, shadow", "built", "Each night at 03:30 a stronger model writes a dream report. Saves nothing yet."),
+    ("M4", "Dream, live", "next", "The dream saves long-term memories, archives the day (3 nights) and clears it."),
     ("M5", "Recall", "later", "What she knows about you goes into her replies, plus one question in casual chat."),
     ("M6", "Memory screen", "later", "See, edit and delete what she remembers; read the dream reports."),
 )
@@ -38,6 +39,14 @@ def view():
     except Exception as e:  # noqa: BLE001
         out["counts"] = None
         out["problem"] = "couldn't count the memory databases (%s)" % type(e).__name__
+    # M3: the newest dream report (her model's plain lines and counts; checked to copy none of his words).
+    try:
+        import rivia_dream as dream
+        out["dream_on"] = toggles.runs("l9.dream")
+        out["last_dream"] = dream.last_report()
+    except Exception as e:  # noqa: BLE001
+        out["dream_on"], out["last_dream"] = False, None
+        out["problem"] = "couldn't read the dream reports (%s)" % type(e).__name__
     return out
 
 

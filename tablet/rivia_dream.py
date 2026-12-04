@@ -1,0 +1,614 @@
+# rivia_dream.py: the nightly dream (Memory spec M3, shadow). Jordan, Dec 4: "Then turn everything live and work on M3".
+#
+# Spec: "Rivia Memory Suite: Dream Mode Build Spec" (Claude Doc 49e1891f-3062-40e8-a041-c6e2fb0ea6f6).
+#
+# Every night at 03:30 New York time a stronger model (gemini-4-hydrogen, high thinking) reads the day log (today.db),
+# her long-term memories and open questions (memory.db) and her mood changes (emotion.db, read only), and answers in
+# fixed JSON: new memories, updates, replacements, forgets, lessons, questions, and a short report for Jordan.
+#
+# M3 is SHADOW: the dream runs and writes only a dream report and the answer it would have saved (memory.db's
+# dream_reports and dream_shadow). It never writes memories, never touches today.db, never clears or archives
+# anything. M4 makes it live once Jordan has read at least 5 nights of reports.
+#
+# Rules (from the spec):
+#   - It waits while he's chatting: a message in the last 30 minutes moves it 15 minutes later, up to 05:00. After
+#     05:00 the night is skipped (the next dream reads both days). Only events logged before it started are read.
+#   - Checks before anything is kept, even in shadow: the JSON matches the schema; every item cites real day-log ids;
+#     no memory, question or report line copies 12 or more words in a row from his messages; at most 60 new
+#     memories and 5 questions. A failed check keeps only the report and the problems, never the answer.
+#   - Never touches her mood anchor or any emotion setting (emotion.db is opened read-only for the mood summary).
+#   - Never prints or logs message text. Each call is logged in body.db's model_calls (Layer 5's graphs and limits).
+#   - Switch: "Dream (shadow)" (id l9.dream), needs the Day Log (l9); RIVIA_DREAM=0 is the env master off.
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from datetime import datetime, timedelta
+
+import rivia_memory as memory
+import rivia_store as store
+
+MODEL = "gemini-4-hydrogen"
+THINKING = "high"
+PRICE_IN, PRICE_OUT = 1.50, 7.50          # USD per 1M tokens, standard tier (aistudio pricing page, read Dec 4 2026)
+DREAM_AT = (3, 30)                        # New York time
+LAST_START = (5, 0)                       # no dream starts after this; the night is skipped
+QUIET_S = 30 * 60                         # a message this recent means he's still chatting
+RETRY_S = 15 * 60
+CALL_TIMEOUT_S = 600
+MAX_NEW, MAX_QUESTIONS, MAX_REPORT = 60, 5, 20
+COPY_WORDS = 12
+TEXT_MAX = 300                            # one memory, question or report line
+INPUT_MAX = 400_000                       # characters of day log sent (about 100k tokens); oldest lines dropped past it
+KINDS = ("person", "fact", "event", "preference", "lesson")
+META_LAST = "dream_last_night"
+META_WAIT = "dream_waited_night"
+
+INSTRUCTION = (
+    "You are Rivia's memory, working while she sleeps. Rivia is an AI companion; Jordan is the man she talks with. "
+    "You get one or more days of their chat log, her long-term memories so far, her open questions, and her mood "
+    "changes. Decide what she should keep long term.\n"
+    "Rules:\n"
+    "- Write each memory as one short fact in your own words, about Jordan in the third person (\"He ...\"). Never "
+    "copy his sentences, and never copy 12 or more words in a row from the log.\n"
+    "- Keep what will matter later: people and how they relate to him, lasting facts and preferences, dated events "
+    "and plans, and lessons about how he wants Rivia to talk with him. Skip small talk, one-off logistics, and "
+    "anything already in her memories.\n"
+    "- kind is one of: person, fact, event, preference, lesson. An event has happened as YYYY-MM-DD; otherwise "
+    "happened is \"\". about is a short lowercase key for grouping (a name, place or topic), or \"\".\n"
+    "- When the log shows a memory is outdated or wrong, put it in replaces with its memory_id and the corrected "
+    "fact. When it only adds detail, put it in updates. When he asked her to forget something, put the matching "
+    "memory in forgets and make no new memory from those messages. When he asked her to remember something, make "
+    "it a memory.\n"
+    "- confidence is 0 to 1: how sure the log makes you.\n"
+    "- Every new memory, update, replacement, forget and question lists source_event_ids: the [numbers] of the log "
+    "lines it came from.\n"
+    "- questions: only things that matter and that the log leaves unclear (who someone is, what a plan was). At "
+    "most 5. Word each one the way Rivia would casually ask him. Never ask what her memories already answer.\n"
+    "- answered_questions: open questions the log answers; put the answer into a memory too.\n"
+    "- report: 3 to 15 short plain lines for Jordan: what you would keep, change, forget and ask, and anything you "
+    "were unsure about. No quotes from the log.\n"
+    "- If nothing is worth keeping, return empty lists and say so in the report.\n"
+    "Answer with JSON only."
+)
+
+_ITEM_COMMON = {"text": {"type": "string"}, "kind": {"type": "string", "enum": list(KINDS)},
+                "about": {"type": "string"}, "happened": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "source_event_ids": {"type": "array", "items": {"type": "integer"}}}
+_REQ = ["text", "kind", "about", "happened", "confidence", "source_event_ids"]
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "new": {"type": "array", "items": {"type": "object", "properties": _ITEM_COMMON, "required": _REQ}},
+        "updates": {"type": "array", "items": {"type": "object", "properties": {
+            "memory_id": {"type": "integer"}, "text": {"type": "string"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "source_event_ids": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["memory_id", "text", "confidence", "source_event_ids"]}},
+        "replaces": {"type": "array", "items": {"type": "object", "properties": {
+            "memory_id": {"type": "integer"}, **_ITEM_COMMON}, "required": ["memory_id"] + _REQ}},
+        "forgets": {"type": "array", "items": {"type": "object", "properties": {
+            "memory_id": {"type": "integer"}, "reason": {"type": "string"},
+            "source_event_ids": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["memory_id", "reason", "source_event_ids"]}},
+        "questions": {"type": "array", "items": {"type": "object", "properties": {
+            "text": {"type": "string"}, "why": {"type": "string"},
+            "priority": {"type": "integer", "minimum": 1, "maximum": 3},
+            "source_event_ids": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["text", "why", "priority", "source_event_ids"]}},
+        "answered_questions": {"type": "array", "items": {"type": "object", "properties": {
+            "question_id": {"type": "integer"},
+            "source_event_ids": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["question_id", "source_event_ids"]}},
+        "report": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["new", "updates", "replaces", "forgets", "questions", "answered_questions", "report"],
+}
+LISTS = ("new", "updates", "replaces", "forgets", "questions", "answered_questions")
+
+SHADOW_SCHEMA = """
+create table if not exists dream_shadow(
+  report_id integer primary key references dream_reports(id),
+  result text not null           -- the dream's checked answer, what M4 would save (her words only)
+);
+"""
+
+
+def _log(msg):
+    print("rivia dream: %s" % msg, file=sys.stderr)
+
+
+def _tz():
+    import rivia_time
+    return rivia_time.TZ
+
+
+def local(ts):
+    return datetime.fromtimestamp(ts, _tz())
+
+
+def dream_on():
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l9.dream")
+    except Exception as e:  # noqa: BLE001
+        _log("switch unreadable (%s); not dreaming" % type(e).__name__)
+        return False
+
+
+def key():
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    return k or None
+
+
+# ---------- what the dream reads ----------
+
+def gather(cutoff):
+    """Everything the dream reads, from events logged before cutoff. Message text stays in this dict only."""
+    con = memory.today_open()
+    try:
+        ev = [{"id": r[0], "at": r[1], "kind": r[2], "chat": r[3] or "", "text": r[4],
+               "order": (json.loads(r[5] or "{}") or {}).get("order")}
+              for r in con.execute("select id, at, kind, chat_id, text, meta from events where at < ? "
+                                   "order by at, id", (cutoff,))]
+    finally:
+        con.close()
+    con = memory.memory_open()
+    try:
+        mems = [{"id": r[0], "kind": r[1], "text": r[2], "about": r[3] or "", "happened": r[4] or "",
+                 "confidence": r[5]}
+                for r in con.execute("select id, kind, text, about, happened, confidence from memories "
+                                     "where status = 'active' order by id")]
+        qs = [{"id": r[0], "text": r[1], "why": r[2] or ""}
+              for r in con.execute("select id, text, why from questions where status = 'open' order by id")]
+    finally:
+        con.close()
+    return {"events": ev, "memories": mems, "questions": qs, "moods": moods(ev[0]["at"] if ev else cutoff, cutoff)}
+
+
+def moods(start, end, limit=40):
+    """Her mood changes between start and end, as short lines (emotion.db, read only, never written)."""
+    path = store.db_path("emotion")
+    if not os.path.exists(path):
+        return []
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
+        try:
+            a, b = (local(x).replace(microsecond=0).isoformat() for x in (start, end))
+            rows = con.execute("select at, layer, new_label, cause from change_log where at >= ? and at < ? "
+                               "and layer in ('emotion', 'mood') order by at desc limit ?", (a, b, limit)).fetchall()
+        finally:
+            con.close()
+        out = []
+        for at, layer, label, cause in reversed(rows):
+            when = at[11:16] if isinstance(at, str) and len(at) >= 16 else ""
+            out.append("%s %s: %s%s" % (when, layer, label or "?", (" (%s)" % cause[:60]) if cause else ""))
+        return out
+    except Exception as e:  # noqa: BLE001  (no mood summary is fine)
+        _log("mood summary skipped (%s)" % type(e).__name__)
+        return []
+
+
+def prompt_text(g):
+    """The dream's input, oldest first. Past INPUT_MAX characters the oldest log lines are left out (said so)."""
+    lines = []
+    for e in g["events"]:
+        who = "Jordan" if e["kind"] == "message" else "Rivia"
+        t = local(e["at"])
+        tag = " (order: %s)" % e["order"] if e["order"] else ""
+        chat = " (chat %s)" % e["chat"][:6] if e["chat"] else ""
+        lines.append("[%d] %s %s%s%s: %s" % (e["id"], t.strftime("%b %d %H:%M"), who, chat, tag,
+                                            " ".join(e["text"].split())))
+    dropped = 0
+    while lines and sum(len(x) + 1 for x in lines) > INPUT_MAX:
+        lines.pop(0)
+        dropped += 1
+    parts = ["CHAT LOG (New York time, oldest first)%s:" % (" - the oldest %d lines were left out" % dropped
+                                                             if dropped else "")]
+    parts += lines or ["(empty)"]
+    parts.append("\nHER MOOD CHANGES:")
+    parts += g["moods"] or ["(none logged)"]
+    parts.append("\nHER LONG-TERM MEMORIES (active):")
+    parts += ["[m%d] %s%s%s: %s (confidence %.2f)" % (m["id"], m["kind"],
+                                                       " about %s" % m["about"] if m["about"] else "",
+                                                       " on %s" % m["happened"] if m["happened"] else "",
+                                                       m["text"], m["confidence"]) for m in g["memories"]] \
+        or ["(none yet)"]
+    parts.append("\nHER OPEN QUESTIONS FOR HIM:")
+    parts += ["[q%d] %s" % (q["id"], q["text"]) for q in g["questions"]] or ["(none)"]
+    return "\n".join(parts), dropped
+
+
+def body(text):
+    return {"model": MODEL, "system_instruction": INSTRUCTION,
+            "input": [{"type": "user_input", "content": text}],
+            "store": False,
+            "response_format": {"type": "text", "mime_type": "application/json", "schema": SCHEMA},
+            "generation_config": {"thinking_level": THINKING}}
+
+
+# ---------- checks ----------
+
+_W = re.compile(r"[\w']+")
+
+
+def _words(s):
+    return [w.lower() for w in _W.findall(s or "")]
+
+
+def shingles(texts, n=COPY_WORDS):
+    out = set()
+    for t in texts:
+        w = _words(t)
+        for i in range(len(w) - n + 1):
+            out.add(tuple(w[i:i + n]))
+    return out
+
+
+def copies(text, his, n=COPY_WORDS):
+    w = _words(text)
+    return any(tuple(w[i:i + n]) in his for i in range(len(w) - n + 1))
+
+
+def check(result, g):
+    """Problems with the dream's answer, as short lines without message text. [] means it may be kept."""
+    p = []
+    if not isinstance(result, dict):
+        return ["the answer is not a JSON object"]
+    for k in LISTS:
+        if not isinstance(result.get(k), list):
+            p.append("%s is missing or not a list" % k)
+    if not isinstance(result.get("report"), list) or not all(isinstance(x, str) for x in result.get("report", [])):
+        p.append("report is missing or not a list of lines")
+    if p:
+        return p
+    ev_ids = {e["id"] for e in g["events"]}
+    mem_ids = {m["id"] for m in g["memories"]}
+    q_ids = {q["id"] for q in g["questions"]}
+    his = shingles([e["text"] for e in g["events"] if e["kind"] == "message"])
+
+    def sources(item, where, need=True):
+        s = item.get("source_event_ids")
+        if not isinstance(s, list) or not all(isinstance(x, int) for x in s):
+            p.append("%s: source_event_ids is not a list of numbers" % where)
+        elif need and not s:
+            p.append("%s: cites no log line" % where)
+        elif set(s) - ev_ids:
+            p.append("%s: cites log lines that don't exist (%s)" % (where, sorted(set(s) - ev_ids)[:5]))
+
+    def text_ok(item, where, field="text"):
+        t = item.get(field)
+        if not isinstance(t, str) or not t.strip():
+            p.append("%s: %s is empty" % (where, field))
+        elif len(t) > TEXT_MAX:
+            p.append("%s: %s is over %d characters" % (where, field, TEXT_MAX))
+        elif copies(t, his):
+            p.append("%s: copies %d or more of his words in a row" % (where, COPY_WORDS))
+
+    def fact_ok(item, where):
+        text_ok(item, where)
+        if item.get("kind") not in KINDS:
+            p.append("%s: kind is not one of %s" % (where, "/".join(KINDS)))
+        c = item.get("confidence")
+        if not isinstance(c, (int, float)) or isinstance(c, bool) or not 0 <= c <= 1:
+            p.append("%s: confidence is not 0 to 1" % where)
+        h = item.get("happened", "")
+        if h and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(h)):
+            p.append("%s: happened is not YYYY-MM-DD" % where)
+        if not isinstance(item.get("about", ""), str):
+            p.append("%s: about is not text" % where)
+        sources(item, where)
+
+    for i, it in enumerate(result["new"]):
+        fact_ok(it if isinstance(it, dict) else {}, "new #%d" % (i + 1))
+    for i, it in enumerate(result["replaces"]):
+        it = it if isinstance(it, dict) else {}
+        fact_ok(it, "replaces #%d" % (i + 1))
+        if it.get("memory_id") not in mem_ids:
+            p.append("replaces #%d: no active memory m%s" % (i + 1, it.get("memory_id")))
+    for i, it in enumerate(result["updates"]):
+        it = it if isinstance(it, dict) else {}
+        text_ok(it, "updates #%d" % (i + 1))
+        sources(it, "updates #%d" % (i + 1))
+        if it.get("memory_id") not in mem_ids:
+            p.append("updates #%d: no active memory m%s" % (i + 1, it.get("memory_id")))
+    for i, it in enumerate(result["forgets"]):
+        it = it if isinstance(it, dict) else {}
+        sources(it, "forgets #%d" % (i + 1))
+        if it.get("memory_id") not in mem_ids:
+            p.append("forgets #%d: no active memory m%s" % (i + 1, it.get("memory_id")))
+    for i, it in enumerate(result["questions"]):
+        it = it if isinstance(it, dict) else {}
+        text_ok(it, "question #%d" % (i + 1))
+        sources(it, "question #%d" % (i + 1))
+        if it.get("priority") not in (1, 2, 3):
+            p.append("question #%d: priority is not 1, 2 or 3" % (i + 1))
+    for i, it in enumerate(result["answered_questions"]):
+        it = it if isinstance(it, dict) else {}
+        sources(it, "answered #%d" % (i + 1), need=False)
+        if it.get("question_id") not in q_ids:
+            p.append("answered #%d: no open question q%s" % (i + 1, it.get("question_id")))
+    for i, line in enumerate(result["report"]):
+        text_ok({"text": line}, "report line %d" % (i + 1))
+    if len(result["new"]) + len(result["replaces"]) > MAX_NEW:
+        p.append("more than %d new memories" % MAX_NEW)
+    if len(result["questions"]) > MAX_QUESTIONS:
+        p.append("more than %d questions" % MAX_QUESTIONS)
+    if len(result["report"]) > MAX_REPORT:
+        p.append("report is over %d lines" % MAX_REPORT)
+    return p
+
+
+# ---------- the call ----------
+
+def _call(b, api_key):
+    """One dream request, with a long timeout (high thinking on a whole day takes a while) and a few retries on
+    rate limits and server errors. Returns the final JSON."""
+    import urllib.error
+    import baseline
+    delay = 30.0
+    for attempt in range(4):
+        try:
+            res = baseline.HTTP("POST", "%s/interactions" % baseline.API_BASE, b, api_key, timeout=CALL_TIMEOUT_S)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(delay)
+                delay *= 2
+                continue
+            raise
+    status = (res.get("status") or "completed").lower()
+    iid = res.get("id")
+    waited = 0
+    while status in ("in_progress", "queued", "pending") and iid and waited < CALL_TIMEOUT_S:
+        time.sleep(10)
+        waited += 10
+        res = baseline.HTTP("GET", "%s/interactions/%s" % (baseline.API_BASE, iid), None, api_key)
+        status = (res.get("status") or "completed").lower()
+    return res
+
+
+def _tokens(res):
+    u = res.get("usage") or {}
+    return (int(u.get("total_input_tokens") or 0),
+            int(u.get("total_output_tokens") or 0) + int(u.get("total_thought_tokens") or 0))
+
+
+def at_limit(now):
+    try:
+        import rivia_model_limits as ml
+        import rivia_reading as reading
+        import rivia_usage as usage
+        con, own = reading._open(None)
+        try:
+            calls = usage.load_calls(con, now - 86400 * 2)
+        finally:
+            if own:
+                con.close()
+        table, _ = ml.current_table()
+        return ml.usage(calls, table, now).get(MODEL, {}).get("worst") == "at"
+    except Exception as e:  # noqa: BLE001
+        _log("couldn't check model limits (%s)" % type(e).__name__)
+        return False
+
+
+def _record_usage(tin, tout):
+    try:
+        import rivia_reading as reading
+        import rivia_usage as usage
+        con, own = reading._open(None)
+        try:
+            usage.record_call(con, MODEL, time.time(), input_tokens=tin, output_tokens=tout)
+        finally:
+            if own:
+                con.close()
+    except Exception as e:  # noqa: BLE001
+        _log("usage not recorded (%s)" % type(e).__name__)
+
+
+# ---------- one dream ----------
+
+def _save_report(night, status, lines, counts, started, result=None, mode="shadow"):
+    con = memory.memory_open()
+    try:
+        con.executescript(SHADOW_SCHEMA)
+        con.execute("begin immediate")
+        cur = con.execute("insert into dream_reports(night, mode, status, model, lines, counts, started_at, "
+                          "finished_at) values (?,?,?,?,?,?,?,?)",
+                          (night, mode, status, MODEL, json.dumps(lines), json.dumps(counts, sort_keys=True),
+                           started, time.time()))
+        rid = cur.lastrowid
+        if result is not None:
+            con.execute("insert into dream_shadow(report_id, result) values (?,?)", (rid, json.dumps(result)))
+        con.execute("insert into changes(at, door, action, note) values (?,?,?,?)",
+                    (time.time(), "dream", "dream_" + status, "report %d (%s)" % (rid, mode)))
+        con.execute("commit")
+        return rid
+    except Exception:
+        con.execute("rollback")
+        raise
+    finally:
+        con.close()
+
+
+def run(now=None, manual=False):
+    """One dream, in shadow. Returns {"status", "report_id", "lines", "counts"}; never raises; never prints text."""
+    now = time.time() if now is None else now
+    started = time.time()
+    night = local(now).date().isoformat()
+    counts = {"manual": manual}
+    try:
+        if not dream_on():
+            return {"status": "off", "report_id": None, "lines": [], "counts": counts}
+        g = gather(now)
+        counts.update(events=len(g["events"]), days=len({local(e["at"]).date() for e in g["events"]}),
+                      memories_before=len(g["memories"]), open_questions=len(g["questions"]))
+        if not g["events"]:
+            lines = ["Nothing in the day log to dream about, so no model call was made."]
+            rid = _save_report(night, "skipped", lines, counts, started)
+            return {"status": "skipped", "report_id": rid, "lines": lines, "counts": counts}
+        if key() is None:
+            lines = ["No Gemini key on the tablet, so the dream couldn't run."]
+            rid = _save_report(night, "failed", lines, dict(counts, problem="no_key"), started)
+            return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
+        if at_limit(now):
+            lines = ["%s is at a limit set on the Personality Suite's Layer 5, so the dream waited." % MODEL]
+            rid = _save_report(night, "failed", lines, dict(counts, problem="at_limit"), started)
+            return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
+        text, dropped = prompt_text(g)
+        counts["dropped_lines"] = dropped
+        try:
+            res = _call(body(text), key())
+        except Exception as e:  # noqa: BLE001
+            lines = ["The dream's model call failed (%s). Nothing was kept; tomorrow's dream reads this day too."
+                     % type(e).__name__]
+            rid = _save_report(night, "failed", lines, dict(counts, problem=type(e).__name__), started)
+            return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
+        finally:
+            text = None  # noqa: F841  (dropped)
+        tin, tout = _tokens(res)
+        _record_usage(tin, tout)
+        counts.update(tokens_in=tin, tokens_out=tout,
+                      cost_usd=round(tin / 1e6 * PRICE_IN + tout / 1e6 * PRICE_OUT, 4))
+        try:
+            result = json.loads(__import__("baseline").output_text(res) or "")
+        except ValueError:
+            result = None
+        problems = check(result, g)
+        if problems:
+            lines = ["The dream's answer failed its checks, so none of it was kept:"] + problems[:10]
+            rid = _save_report(night, "failed", lines, dict(counts, problems=len(problems)), started)
+            return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
+        for k in LISTS:
+            counts[k] = len(result[k])
+        lines = [x.strip() for x in result["report"] if x.strip()] or ["The dream kept nothing from this log."]
+        rid = _save_report(night, "ok", lines, counts, started, result=result)
+        return {"status": "ok", "report_id": rid, "lines": lines, "counts": counts}
+    except Exception as e:  # noqa: BLE001
+        _log("dream failed (%s)" % type(e).__name__)
+        return {"status": "failed", "report_id": None, "lines": [], "counts": counts}
+
+
+# ---------- when ----------
+
+def _meta(key_, value=None):
+    con = memory.memory_open()
+    try:
+        if value is None:
+            return store.get_meta(con, key_)
+        store.set_meta(con, key_, value)
+        return value
+    finally:
+        con.close()
+
+
+def last_event_at():
+    con = memory.today_open()
+    try:
+        r = con.execute("select max(at) from events").fetchone()
+        return r[0] if r else None
+    finally:
+        con.close()
+
+
+def due(now):
+    """What the timer should do now: "run", "wait", "skip" or "no". Never raises."""
+    try:
+        t = local(now)
+        night = t.date().isoformat()
+        if _meta(META_LAST) == night:
+            return "no"
+        start = t.replace(hour=DREAM_AT[0], minute=DREAM_AT[1], second=0, microsecond=0)
+        last = t.replace(hour=LAST_START[0], minute=LAST_START[1], second=0, microsecond=0)
+        if t < start:
+            return "no"
+        if t >= last:
+            return "skip"
+        recent = last_event_at()
+        if recent is not None and now - recent < QUIET_S:
+            return "wait"
+        return "run"
+    except Exception as e:  # noqa: BLE001
+        _log("couldn't tell if the dream is due (%s)" % type(e).__name__)
+        return "no"
+
+
+def tick(now=None):
+    """One check of the timer: runs, waits or skips tonight's dream. Returns what it did."""
+    now = time.time() if now is None else now
+    d = due(now)
+    night = local(now).date().isoformat()
+    if d == "run":
+        if not dream_on():
+            return "off"
+        _meta(META_LAST, night)
+        return run(now)["status"]
+    if d == "skip":
+        if not dream_on():
+            return "off"
+        _meta(META_LAST, night)
+        why = ("He was still chatting at 05:00, so tonight's dream was skipped."
+               if _meta(META_WAIT) == night else
+               "The tablet's server wasn't running between 03:30 and 05:00, so tonight's dream was skipped.")
+        _save_report(night, "skipped", [why + " The next dream reads both days."], {"manual": False}, time.time())
+        return "skipped"
+    if d == "wait":
+        _meta(META_WAIT, night)
+    return d
+
+
+async def loop(*, sleep=None, every=60.0, first_delay=30.0):
+    """The dream's timer, its own task in rivia_server. Checks once a minute; a dream runs in a worker thread.
+    Never raises out except CancelledError."""
+    import asyncio
+    sleep = sleep or asyncio.sleep
+    await sleep(first_delay)
+    busy = None
+    while True:
+        if busy is None or busy.done():
+            busy = asyncio.ensure_future(asyncio.to_thread(tick))
+            try:
+                await asyncio.wait_for(asyncio.shield(busy), CALL_TIMEOUT_S * 2)
+            except asyncio.TimeoutError:
+                _log("a dream is taking over %d s; still waiting for it" % (CALL_TIMEOUT_S * 2))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                _log("timer tick failed (%s); continuing" % type(e).__name__)
+        await sleep(every)
+
+
+def loop_enabled():
+    return os.environ.get("RIVIA_DREAM", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def last_report():
+    """The newest dream report, for the app: night, mode, status, lines, a few counts. No message text."""
+    con = memory.memory_open()
+    try:
+        r = con.execute("select id, night, mode, status, model, lines, counts, finished_at from dream_reports "
+                        "order by id desc limit 1").fetchone()
+        n = con.execute("select count(*) from dream_reports where status = 'ok'").fetchone()[0]
+    finally:
+        con.close()
+    if not r:
+        return None
+    c = json.loads(r[6] or "{}")
+    keep = {k: c[k] for k in ("events", "days", "new", "updates", "replaces", "forgets", "questions",
+                              "answered_questions", "cost_usd", "manual") if k in c}
+    return {"id": r[0], "night": r[1], "mode": r[2], "status": r[3], "model": r[4], "lines": json.loads(r[5] or "[]"),
+            "counts": keep, "finished_at": r[7], "ok_nights": n}
+
+
+if __name__ == "__main__":  # on the tablet: rivia dream [now|show]
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "show"
+    if cmd == "now":
+        out = run(manual=True)
+        print(json.dumps({"status": out["status"], "report_id": out["report_id"], "counts": out["counts"]}, indent=2))
+        for line in out["lines"]:
+            print("  - " + line)
+    else:
+        print(json.dumps(last_report(), indent=2))

@@ -1,0 +1,241 @@
+"""Memory spec M3 (Jordan, Dec 4: "work on M3"): the nightly dream, in shadow. Throwaway RIVIA_DIR and HOME; a fake
+Gemini (baseline.HTTP replaced); made-up messages only; never touches ~/rivia and never calls Google.
+  1. what the dream reads: only events logged before it started, oldest first, with ids; memories and questions
+  2. checks: a good answer passes; made-up ids, unknown memories, copied words, bad kinds, too many items fail
+  3. a shadow dream: one call, a report and the checked answer kept; no memory written, today.db untouched,
+     the call logged for Layer 5's limits
+  4. failures keep only a report: no key, a Google error, an answer that fails its checks; nothing printed of his text
+  5. an empty day log: a "skipped" report and no call
+  6. the timer: not before 03:30; waits while he's chatting; runs once a night; skips after 05:00
+  7. switches: the dream needs the Day Log; its own switch off means no dream; RIVIA_DREAM=0 keeps the timer off
+  8. the app's view: the newest report, never his words
+    python test_dream.py
+"""
+import contextlib, io, json, os, secrets, sys, tempfile, time
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp()
+DOT = os.path.join(TMP, "dot")
+os.makedirs(DOT, mode=0o700)
+os.environ.update(RIVIA_DIR=os.path.join(TMP, "rivia"), RIVIA_HOME=os.path.join(TMP, "rivia"), RIVIA_DOTDIR=DOT,
+                  RIVIA_DB=os.path.join(TMP, "auth.db"), HOME=TMP, RIVIA_JWT_KEY=secrets.token_hex(32),
+                  RIVIA_SIGNIN_CHECK="0", RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
+                  GEMINI_API_KEY="test-key-not-real")
+for k in ("RIVIA_MEMORY_LOG", "RIVIA_DREAM"):
+    os.environ.pop(k, None)
+os.makedirs(os.environ["RIVIA_DIR"], exist_ok=True)
+sys.path.insert(0, HERE)
+
+import baseline  # noqa: E402
+import rivia_dream as dream  # noqa: E402
+import rivia_memory as memory  # noqa: E402
+import rivia_toggles as toggles  # noqa: E402
+import rivia_normal as normal  # noqa: E402
+import rivia_satisfaction as sat  # noqa: E402
+
+_c = normal.db_open()
+sat.rows(_c)
+_c.close()
+
+COUNT = {"n": 0}
+
+
+def ok(cond, label):
+    assert cond, label
+    COUNT["n"] += 1
+
+
+TZ = dream._tz()
+
+
+def ts(y, mo, d, h, mi):
+    return datetime(y, mo, d, h, mi, tzinfo=TZ).timestamp()
+
+
+HIS = "I finally told my sister Maya that I am moving to Denver in the spring for the new hospital job"
+toggles.set_switch("l9", True, door="app_button", note="test: Jordan switches the Day Log on")
+con = memory.today_open()
+DAY = ts(2026, 12, 4, 9, 0)
+ids = {}
+ids["m1"] = memory.add_event(con, "message", HIS, at=DAY, message_id="m-1", chat_id="chat-a")
+ids["r1"] = memory.add_event(con, "reply", "That's a big step. How did she take it?", at=DAY + 30, message_id="her-1")
+ids["m2"] = memory.add_event(con, "message", "she cried a bit but she's happy for me", at=DAY + 120, message_id="m-2")
+ids["late"] = memory.add_event(con, "message", "this one comes after the dream started", at=ts(2026, 12, 5, 3, 40),
+                               message_id="m-late")
+con.close()
+CUTOFF = ts(2026, 12, 5, 3, 30)
+
+# 1. what the dream reads
+g = dream.gather(CUTOFF)
+ok([e["id"] for e in g["events"]] == [ids["m1"], ids["r1"], ids["m2"]], "only events logged before it started")
+text, dropped = dream.prompt_text(g)
+ok("[%d] Dec 04 09:00 Jordan (chat chat-a)" % ids["m1"] in text and "Rivia:" in text and dropped == 0,
+   "each line carries its id, New York time and who said it")
+ok("comes after the dream started" not in text, "later lines stay for the next night")
+ok("(none yet)" in text and "(none)" in text, "no memories or questions yet, said plainly")
+
+# 2. checks
+GOOD = {"new": [{"text": "His sister is Maya; he told her he is moving to Denver.", "kind": "person", "about": "maya",
+                 "happened": "", "confidence": 0.9, "source_event_ids": [ids["m1"]]},
+                {"text": "He plans to move to Denver in spring 2027 for a hospital job.", "kind": "event",
+                 "about": "move", "happened": "2026-12-04", "confidence": 0.8, "source_event_ids": [ids["m1"]]}],
+        "updates": [], "replaces": [], "forgets": [],
+        "questions": [{"text": "When in the spring is the Denver move?", "why": "no date given", "priority": 2,
+                       "source_event_ids": [ids["m1"]]}],
+        "answered_questions": [],
+        "report": ["Would keep: Maya is his sister.", "Would keep: the Denver move.", "Would ask: the move date."]}
+ok(dream.check(GOOD, g) == [], "a good answer passes")
+
+
+def bad(change, label):
+    r = json.loads(json.dumps(GOOD))
+    change(r)
+    probs = dream.check(r, g)
+    ok(probs != [], label)
+    return probs
+
+
+bad(lambda r: r["new"][0].update(source_event_ids=[99999]), "a made-up log id fails")
+bad(lambda r: r["new"][0].update(source_event_ids=[]), "a memory citing nothing fails")
+probs = bad(lambda r: r["new"][0].update(text="He said: " + HIS), "copying 12 of his words in a row fails")
+ok(all("Maya" not in p and "Denver" not in p for p in probs), "a check's problem line never repeats his words")
+bad(lambda r: r["report"].append("He said " + HIS), "a report line copying his words fails")
+bad(lambda r: r["new"][0].update(kind="secret"), "an unknown kind fails")
+bad(lambda r: r["new"][0].update(confidence=1.5), "confidence over 1 fails")
+bad(lambda r: r["new"][1].update(happened="spring"), "a date that isn't YYYY-MM-DD fails")
+bad(lambda r: r.update(replaces=[dict(GOOD["new"][0], memory_id=7)]), "replacing a memory that doesn't exist fails")
+bad(lambda r: r.update(forgets=[{"memory_id": 7, "reason": "x", "source_event_ids": [ids["m2"]]}]),
+    "forgetting a memory that doesn't exist fails")
+bad(lambda r: r.update(questions=GOOD["questions"] * 6), "more than 5 questions fails")
+bad(lambda r: r.update(new=GOOD["new"] * 31), "more than 60 new memories fails")
+bad(lambda r: r.pop("report"), "a missing report fails")
+ok(dream.check(None, g) == ["the answer is not a JSON object"], "a non-object answer fails")
+
+# 3. a shadow dream through a fake Gemini
+CALLS = []
+
+
+def fake_http(answer, usage=None, fail=None):
+    def http(method, url, body, api_key, timeout=120):
+        CALLS.append({"method": method, "url": url, "body": body, "timeout": timeout})
+        if fail:
+            raise fail
+        return {"status": "completed", "usage": usage or {"total_input_tokens": 4000, "total_output_tokens": 900,
+                                                          "total_thought_tokens": 2100},
+                "steps": [{"type": "model_output", "content": [{"type": "text", "text": answer}]}]}
+    return http
+
+
+baseline.HTTP = fake_http(json.dumps(GOOD))
+out = dream.run(now=CUTOFF)
+ok(out["status"] == "ok" and len(CALLS) == 1, "one model call, status ok")
+b = CALLS[0]["body"]
+ok(b["model"] == "gemini-4-hydrogen" and b["generation_config"] == {"thinking_level": "high"} and b["store"] is False,
+   "Hydrogen, high thinking, nothing stored at Google")
+ok(CALLS[0]["timeout"] >= 600, "a long timeout for a whole day's dream")
+ok(out["lines"] == GOOD["report"] and out["counts"]["new"] == 2 and out["counts"]["questions"] == 1,
+   "the report lines and counts come back")
+ok(abs(out["counts"]["cost_usd"] - (4000 / 1e6 * 1.5 + 3000 / 1e6 * 7.5)) < 1e-6, "cost from tokens, thinking as output")
+mcon = memory.memory_open()
+ok(mcon.execute("select count(*) from memories").fetchone()[0] == 0, "shadow: no memory written")
+ok(mcon.execute("select count(*) from questions").fetchone()[0] == 0, "shadow: no question queued")
+rep = mcon.execute("select night, mode, status from dream_reports where id = ?", (out["report_id"],)).fetchone()
+ok(rep == ("2026-12-05", "shadow", "ok"), "a shadow report for the night it ran")
+kept = json.loads(mcon.execute("select result from dream_shadow where report_id = ?", (out["report_id"],)).fetchone()[0])
+ok(kept == GOOD, "what M4 would save is kept for review")
+mcon.close()
+tcon = memory.today_open()
+ok(tcon.execute("select count(*) from events").fetchone()[0] == 4, "shadow: the day log is untouched")
+tcon.close()
+ucon = normal.db_open()
+ok(ucon.execute("select count(*) from model_calls where model = 'gemini-4-hydrogen'").fetchone()[0] == 1,
+   "the call is logged for Layer 5's graphs and limits")
+ucon.close()
+
+# 4. failures keep only a report, and never print his words
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    baseline.HTTP = fake_http(json.dumps(dict(GOOD, report=["He said " + HIS])))
+    out = dream.run(now=CUTOFF)
+ok(out["status"] == "failed" and "failed its checks" in out["lines"][0], "an answer that copies him is not kept")
+mcon = memory.memory_open()
+ok(mcon.execute("select count(*) from dream_shadow where report_id = ?", (out["report_id"],)).fetchone()[0] == 0,
+   "a failed answer is never stored")
+mcon.close()
+with contextlib.redirect_stderr(err):
+    baseline.HTTP = fake_http("", fail=OSError("connection reset while sending " + HIS))
+    out = dream.run(now=CUTOFF)
+ok(out["status"] == "failed" and "OSError" in out["lines"][0], "a Google error: failed, said by type")
+with contextlib.redirect_stderr(err):
+    baseline.HTTP = fake_http("not json at all")
+    out = dream.run(now=CUTOFF)
+ok(out["status"] == "failed", "an answer that isn't JSON is not kept")
+os.environ.pop("GEMINI_API_KEY")
+n_calls = len(CALLS)
+out = dream.run(now=CUTOFF)
+ok(out["status"] == "failed" and len(CALLS) == n_calls and "No Gemini key" in out["lines"][0], "no key: no call")
+os.environ["GEMINI_API_KEY"] = "test-key-not-real"
+ok(HIS not in err.getvalue() and "Maya" not in err.getvalue(), "nothing printed carries his words")
+mcon = memory.memory_open()
+for (lines,) in mcon.execute("select lines from dream_reports"):
+    ok("Maya" not in lines or "Maya is his sister" in lines, "no report stores his raw words")
+mcon.close()
+
+# 5. an empty day log
+n_calls = len(CALLS)
+out = dream.run(now=DAY - 3600)
+ok(out["status"] == "skipped" and len(CALLS) == n_calls, "nothing logged yet: a skipped report, no call")
+
+# 6. the timer
+baseline.HTTP = fake_http(json.dumps(GOOD))
+night = ts(2026, 12, 6, 3, 0)
+ok(dream.due(night) == "no", "not before 03:30")
+tcon = memory.today_open()
+memory.add_event(tcon, "message", "still up talking", at=ts(2026, 12, 6, 3, 20), message_id="m-up")
+tcon.close()
+ok(dream.due(ts(2026, 12, 6, 3, 30)) == "wait", "a message 10 minutes ago: it waits")
+ok(dream.tick(ts(2026, 12, 6, 3, 30)) == "wait", "the timer waits too")
+n_calls = len(CALLS)
+ok(dream.tick(ts(2026, 12, 6, 3, 51)) == "ok" and len(CALLS) == n_calls + 1, "quiet for 30 minutes: it runs")
+ok(dream.due(ts(2026, 12, 6, 4, 10)) == "no" and dream.tick(ts(2026, 12, 6, 4, 30)) == "no", "once a night")
+tcon = memory.today_open()
+memory.add_event(tcon, "message", "up all night", at=ts(2026, 12, 7, 4, 59), message_id="m-allnight")
+tcon.close()
+ok(dream.tick(ts(2026, 12, 7, 3, 30)) in ("wait", "ok"), "the next night is a new night")
+ok(dream.tick(ts(2026, 12, 8, 5, 1)) == "skipped", "after 05:00 the night is skipped")
+r = dream.last_report()
+ok(r["status"] == "skipped" and "both days" in r["lines"][0], "the skip is reported plainly")
+ok(dream.tick(ts(2026, 12, 8, 6, 0)) == "no", "and only once")
+
+# 7. switches
+toggles.set_switch("l9.dream", False, door="app_button", note="test")
+n_calls = len(CALLS)
+ok(dream.run(now=CUTOFF)["status"] == "off" and dream.tick(ts(2026, 12, 9, 3, 45)) == "off" and len(CALLS) == n_calls,
+   "the dream's switch off: no dream")
+toggles.set_switch("l9.dream", True, door="app_button", note="test")
+toggles.set_switch("l9", False, door="app_button", note="test")
+ok(not toggles.runs("l9.dream") and dream.run(now=CUTOFF)["status"] == "off", "the Day Log off: the dream waits too")
+toggles.set_switch("l9", True, door="app_button", note="test")
+os.environ["RIVIA_DREAM"] = "0"
+ok(not dream.loop_enabled() and not toggles.runs("l9.dream"), "RIVIA_DREAM=0: no timer, no dream")
+os.environ.pop("RIVIA_DREAM")
+ok(dream.loop_enabled(), "the timer is on by default")
+ok(toggles.BY_ID["l9.dream"]["default"] is True and toggles.BY_ID["l9"]["default"] is False,
+   "the dream is on by default but only runs once Jordan switches the Day Log on")
+
+# 8. the app's view
+import rivia_memory_app as mapp  # noqa: E402
+baseline.HTTP = fake_http(json.dumps(GOOD))
+dream.run(now=CUTOFF, manual=True)
+v = mapp.view()
+ok(v["dream_on"] is True and v["last_dream"]["status"] == "ok" and v["last_dream"]["lines"] == GOOD["report"],
+   "the screen gets the newest report")
+ok(v["last_dream"]["counts"]["manual"] is True and v["last_dream"]["ok_nights"] >= 1, "manual runs are marked")
+ok([s["state"] for s in v["steps"]][:4] == ["built", "built", "built", "next"], "M3 built, M4 next")
+ok(HIS not in json.dumps(v) and "she cried" not in json.dumps(v), "the screen's data never carries his words")
+server_src = open(os.path.join(HERE, "rivia_server.py")).read()
+ok("start_dream_timer()" in server_src and "dream_task.cancel()" in server_src, "the server starts and stops the timer")
+ok("dream)" in open(os.path.join(HERE, "rivia.sh")).read(), "rivia dream [now|show] on the tablet")
+
+print("test_dream: %d checks passed" % COUNT["n"])

@@ -155,6 +155,9 @@ _p("l8.9", 8, "8.9", "8.9 Pushback guard", "always_on", why=GUARD)
 _p("l9", 9, None, "Day Log", "switch", needs=[("l6.words", H)], default=False, env="RIVIA_MEMORY_LOG")
 _p("l9.1", 9, "9.1", "Today's chat, kept until the dream", needs=[("l9", H)],
    why="Your typed messages and her replies, kept in today.db for one day, never backed up to Drive.")
+# Memory M3 (Jordan, Dec 4: "work on M3"): the nightly dream, in shadow. It writes only a dream report and what it
+# would have saved; no memories, no clearing. RIVIA_DREAM=0 is the env master off (and stops its timer at restart).
+_p("l9.dream", 9, "9.2", "Dream (shadow)", "switch", needs=[("l9", H)], default=True, env="RIVIA_DREAM")
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
@@ -166,7 +169,9 @@ NOTES = {"l8": "Shadow: logs the style she would use. Her replies don't change u
                "message). Switch off to stop it; what she felt fades in about 30 minutes.",
          "l3.6": "Shadow: tries the rewording and keeps it for spot-checks; her real reply always stands.",
          "l9": "Keeps today's chat word for word in today.db until the nightly dream. Off pauses it; nothing is "
-               "deleted."}
+               "deleted.",
+         "l9.dream": "Shadow: each night at 03:30 it writes a dream report of what it would remember. It saves no "
+                     "memories and clears nothing yet."}
 
 
 class ToggleError(Exception):
