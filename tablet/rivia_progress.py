@@ -166,6 +166,46 @@ def gaps(con, now):
     return [(d, g) for d, g in con.execute("select day, gap from plan_days where day < ? order by day", (today,))]
 
 
+# ---------- Layers 5 and 6 redesign (Jordan, Dec 4: "Keep the five and approve it") ----------
+# Her goal is now "help him well in conversation". While scheduling is parked there are no plans to grade, so the
+# trend reads conversation days instead: each day with chat gets a gap = misses / (hits + misses) from the skill tree's
+# evidence (rivia_skills: his corrections, thumbs, thanks, cursing at her, the dream's grades, her tools). Only days
+# with chat count, and they're laid end to end as if consecutive ("chat days", not calendar days), so a quiet week
+# pauses the trend instead of thinning it. Plan gaps win again as soon as scheduling scores real days.
+CHAT_DAYS_USED = 14
+CHAT_DAYS_MIN = 5
+
+
+def conversation_gaps(con, now):
+    """(pseudo-day, gap) for the last CHAT_DAYS_USED days with chat before today, oldest first, laid on consecutive
+    dates ending yesterday. [] until CHAT_DAYS_MIN such days exist. Reads only."""
+    today = _today(now)
+    try:
+        rows = con.execute("select day, kind, sum(weight) from skill_evidence where day < ? group by day, kind",
+                           (today.isoformat(),)).fetchall()
+    except Exception:  # noqa: BLE001  (no skill tree yet)
+        return []
+    per = {}
+    for d, kind, w in rows:
+        per.setdefault(d, {"hit": 0.0, "miss": 0.0})[kind] += float(w or 0)
+    days = [d for d in sorted(per) if per[d]["hit"] + per[d]["miss"] > 0][-CHAT_DAYS_USED:]
+    if len(days) < CHAT_DAYS_MIN:
+        return []
+    out = []
+    for i, d in enumerate(days):
+        pseudo = (today - timedelta(days=len(days) - i)).isoformat()
+        out.append((pseudo, round(per[d]["miss"] / (per[d]["hit"] + per[d]["miss"]), 4)))
+    return out
+
+
+def goal_gaps(con, now):
+    """The gaps the trend reads, and which goal they came from: day plans when any were graded, else chat days."""
+    plan = gaps(con, now)
+    if any(g is not None for _, g in plan[-trendmod.LOOKBACK_DAYS:]):
+        return plan, "plans"
+    return conversation_gaps(con, now), "conversation"
+
+
 # ---------- 5.3 -> 5.4: names lined up ----------
 
 def steadiness(tr):
@@ -203,10 +243,11 @@ def shadow_tick(con, now, body_share=(0.0, 0.0, 0.0), folder=None):
     vals = eff["values"]
     scored = [score_and_store(con, d, now, folder, vals) for d in due_days(con, now)]
     con.execute("delete from plan_days where day < ?", ((_today(now) - timedelta(days=DAYS_KEEP)).isoformat(),))
-    tr = trendmod.trend(gaps(con, now), today=_today(now))
+    series, goal = goal_gaps(con, now)
+    tr = trendmod.trend(series, today=_today(now))
     rd = reading_for_mood(tr, now, psettings.on_track_line(vals))
     row = mood.shadow_tick(con, now, rd, body_share=body_share, tune=psettings.mood_tune(vals))
-    return {"at": now, "scored": [s["day"] for s in scored], "trend": tr, "mood": row,
+    return {"at": now, "scored": [s["day"] for s in scored], "trend": tr, "mood": row, "goal": goal,
             "settings": {"edited": eff["changed"], "problems": eff["problems"]}}
 
 

@@ -71,6 +71,15 @@ INSTRUCTION = (
     "- report: 3 to 15 short plain lines for Jordan: what you would keep, change, forget and ask, and anything you "
     "were unsure about. No quotes from the log.\n"
     "- If nothing is worth keeping, return empty lists and say so in the report.\n"
+    "Then grade Rivia herself (Jordan, Dec 4: small chats count only if she was accurate and followed her "
+    "instructions):\n"
+    "- reply_grades: one per Rivia line in the log. accurate is yes, no or unsure: was what she said true and right, "
+    "as far as the log shows? Use unsure whenever the log can't tell you. on_instruction is yes, no or unsure: did "
+    "she follow the instructions line given just before it (lines marked INSTRUCTIONS: her mood and how to sound), "
+    "stay in character, and keep her rules? why is a few words, only when a grade is no.\n"
+    "- tool_grades: one per tool use you can see her make: the right tool, at the right moment, with the right "
+    "result? right is yes, no or unsure.\n"
+    "- how_she_did: 1 to 5 short plain lines for Jordan on how she did today: what landed, what missed and why.\n"
     "Answer with JSON only."
 )
 
@@ -104,8 +113,19 @@ SCHEMA = {
             "source_event_ids": {"type": "array", "items": {"type": "integer"}}},
             "required": ["question_id", "source_event_ids"]}},
         "report": {"type": "array", "items": {"type": "string"}},
+        "reply_grades": {"type": "array", "items": {"type": "object", "properties": {
+            "event_id": {"type": "integer"},
+            "accurate": {"type": "string", "enum": ["yes", "no", "unsure"]},
+            "on_instruction": {"type": "string", "enum": ["yes", "no", "unsure"]},
+            "why": {"type": "string"}}, "required": ["event_id", "accurate", "on_instruction", "why"]}},
+        "tool_grades": {"type": "array", "items": {"type": "object", "properties": {
+            "event_id": {"type": "integer"}, "tool": {"type": "string"},
+            "right": {"type": "string", "enum": ["yes", "no", "unsure"]},
+            "why": {"type": "string"}}, "required": ["event_id", "tool", "right", "why"]}},
+        "how_she_did": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["new", "updates", "replaces", "forgets", "questions", "answered_questions", "report"],
+    "required": ["new", "updates", "replaces", "forgets", "questions", "answered_questions", "report",
+                 "reply_grades", "tool_grades", "how_she_did"],
 }
 LISTS = ("new", "updates", "replaces", "forgets", "questions", "answered_questions")
 
@@ -196,6 +216,10 @@ def prompt_text(g):
     """The dream's input, oldest first. Past INPUT_MAX characters the oldest log lines are left out (said so)."""
     lines = []
     for e in g["events"]:
+        if e["kind"] == "line":
+            lines.append("[%d] %s INSTRUCTIONS for her next reply: %s" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
+                                                                       " ".join(e["text"].split())))
+            continue
         who = "Jordan" if e["kind"] == "message" else "Rivia"
         t = local(e["at"])
         tag = " (order: %s)" % e["order"] if e["order"] else ""
@@ -333,6 +357,23 @@ def check(result, g):
             p.append("answered #%d: no open question q%s" % (i + 1, it.get("question_id")))
     for i, line in enumerate(result["report"]):
         text_ok({"text": line}, "report line %d" % (i + 1))
+    # Skill tree (Dec 4): her grades. Missing lists are read as empty (an older answer shape still checks).
+    replies = {e["id"] for e in g["events"] if e["kind"] == "reply"}
+    for i, gr in enumerate(result.get("reply_grades") or []):
+        gr = gr if isinstance(gr, dict) else {}
+        if gr.get("event_id") not in replies:
+            p.append("reply grade #%d: not one of her lines" % (i + 1))
+        if gr.get("accurate") not in ("yes", "no", "unsure") or gr.get("on_instruction") not in ("yes", "no", "unsure"):
+            p.append("reply grade #%d: grades are yes, no or unsure" % (i + 1))
+        if isinstance(gr.get("why"), str) and gr["why"] and copies(gr["why"], his):
+            p.append("reply grade #%d: copies %d or more of his words in a row" % (i + 1, COPY_WORDS))
+    for i, gr in enumerate(result.get("tool_grades") or []):
+        gr = gr if isinstance(gr, dict) else {}
+        if gr.get("event_id") not in ev_ids or gr.get("right") not in ("yes", "no", "unsure") \
+                or not isinstance(gr.get("tool"), str) or not gr["tool"].strip():
+            p.append("tool grade #%d: needs a real log line, a tool name and yes, no or unsure" % (i + 1))
+    for i, line in enumerate(result.get("how_she_did") or []):
+        text_ok({"text": line}, "how-she-did line %d" % (i + 1))
     if len(result["new"]) + len(result["replaces"]) > MAX_NEW:
         p.append("more than %d new memories" % MAX_NEW)
     if len(result["questions"]) > MAX_QUESTIONS:
@@ -484,7 +525,15 @@ def run(now=None, manual=False):
             return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
         for k in LISTS:
             counts[k] = len(result[k])
+        # Skill tree (Dec 4): each grade gets its line's time, so the evidence log can key it to that moment.
+        at_of = {e["id"]: e["at"] for e in g["events"]}
+        for k in ("reply_grades", "tool_grades"):
+            result[k] = [dict(x, at=at_of.get(x.get("event_id"))) for x in (result.get(k) or [])]
+        counts["graded_replies"] = sum(1 for x in result["reply_grades"] if x.get("accurate") != "unsure")
+        how = [x.strip() for x in (result.get("how_she_did") or []) if x.strip()]
         lines = [x.strip() for x in result["report"] if x.strip()] or ["The dream kept nothing from this log."]
+        if how:
+            lines = lines + ["How she did: " + x for x in how]
         rid = _save_report(night, "ok", lines, counts, started, result=result)
         return {"status": "ok", "report_id": rid, "lines": lines, "counts": counts}
     except Exception as e:  # noqa: BLE001

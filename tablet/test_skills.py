@@ -1,0 +1,255 @@
+"""Layer 6 as a skill tree (Layers 5 and 6 redesign, Jordan Dec 4: "Keep the five and approve it"). Throwaway RIVIA_DIR
+and HOME; made-up data only; never touches ~/rivia.
+  1. evidence from every source: thumbs, his words, the Flash read, the dream's grades, her tools, Layer 8 reactions,
+     Layer 7 patterns; one message counts once; ticking twice adds nothing twice
+  2. scores: a skill starts at 0.20, satisfaction at 0.60; a miss costs more than a hit earns; old evidence fades
+  3. levels need the score AND the chat days
+  4. modes: only Jordan's app button sets them, only tool skills have them, never past the level or a hard limit's
+     cap, never up while satisfaction is low
+  5. drop-back one mode under its drop line; the off switch sends every skill back to mode 1; both logged
+  6. a failed tool during an outage isn't her miss
+  7. Layer 6's card and route: the skill tree is in GET /app/trust; POST /app/trust/skill steps a skill
+  8. never a tool: no tool module imports it
+    python test_skills.py
+"""
+import ast, json, os, secrets, sys, tempfile, time
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp()
+DOT = os.path.join(TMP, "dot")
+os.makedirs(DOT, mode=0o700)
+os.environ.update(RIVIA_DIR=os.path.join(TMP, "rivia"), RIVIA_HOME=os.path.join(TMP, "rivia"), RIVIA_DOTDIR=DOT,
+                  RIVIA_DB=os.path.join(TMP, "auth.db"), HOME=TMP, RIVIA_JWT_KEY=secrets.token_hex(32),
+                  RIVIA_SIGNIN_CHECK="0", RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"))
+os.makedirs(os.environ["RIVIA_DIR"], exist_ok=True)
+sys.path.insert(0, HERE)
+
+import rivia_dream as dream  # noqa: E402
+import rivia_memory as memory  # noqa: E402
+import rivia_normal as normal  # noqa: E402
+import rivia_reading as reading  # noqa: E402
+import rivia_satisfaction as sat  # noqa: E402
+import rivia_skills as sk  # noqa: E402
+import rivia_style as style  # noqa: E402
+import rivia_tools as tools  # noqa: E402
+
+COUNT = {"n": 0}
+
+
+def ok(cond, label):
+    assert cond, label
+    COUNT["n"] += 1
+
+
+NOW = time.time()
+DAY = 86400
+con = normal.db_open()
+sat.rows(con)
+style.prepare(con)
+reading.prepare(con)
+con.executescript("create table if not exists appraisal_events(id integer primary key, at real, day text, name text, "
+                  "kind text, strength integer, ref text, message_id text, counted integer, why text);")
+
+
+def day(at):
+    return sk._day(at)
+
+
+# 1. evidence from every source
+sat.add(con, "thumb", 1, door="app_button", day=day(NOW - 3600), now=NOW - 3600, message_id="her-1")
+sat.add(con, "words", 1, door="app_words", day=day(NOW - 7200), now=NOW - 7200, message_id="m-praise")
+sat.add(con, "words", -1, door="app_words", day=day(NOW - 7000), now=NOW - 7000, message_id="m-fix", area="chat")
+con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?,?,?)",
+            (NOW - 7000, day(NOW - 7000), "corrected", "m-fix"))          # same message as the words correction
+con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?,?,?)",
+            (NOW - 6000, day(NOW - 6000), "thanked", "m-thanks"))
+con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?,?,?)",
+            (NOW - 5000, day(NOW - 5000), "cursed_at_her", "m-curse"))
+con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?,?,?)",
+            (NOW - 4000, day(NOW - 4000), "frustrated", "m-frus"))        # frustrated at something, not her
+core = tools.open_db()
+iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")  # noqa: E731
+core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
+             (iso(NOW - 3000), "app", "ride_time", "sched.ride_time", 1, None, 40))
+core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
+             (iso(NOW - 2900), "app", "ride_time", "sched.ride_time", 0, "internal", 40))
+core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
+             (iso(NOW - 2800), "app", "ride_time", "sched.ride_time", 0, "bad_request", 40))   # his input
+core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
+             (iso(NOW - 2700), "app", "app_toggles", "route.toggles", 1, None, 5))            # an app route
+core.commit()
+core.close()
+mcon = memory.memory_open()
+mcon.executescript(dream.SHADOW_SCHEMA)
+cur = mcon.execute("insert into dream_reports(night, mode, status, model, lines, counts, started_at) values "
+                   "(?,?,?,?,?,?,?)", ("2026-12-05", "shadow", "ok", dream.MODEL, "[]", "{}", NOW - 1800))
+mcon.execute("insert into dream_shadow values (?,?)", (cur.lastrowid, json.dumps({
+    "reply_grades": [{"event_id": 1, "at": NOW - 7100, "accurate": "yes", "on_instruction": "yes", "why": ""},
+                     {"event_id": 2, "at": NOW - 6900, "accurate": "no", "on_instruction": "yes", "why": "wrong date"},
+                     {"event_id": 3, "at": NOW - 6800, "accurate": "unsure", "on_instruction": "no", "why": "too long"}],
+    "tool_grades": [{"event_id": 4, "at": NOW - 3000, "tool": "ride_time", "right": "yes", "why": ""}]})))
+mcon.commit()
+mcon.close()
+con.execute("insert into style_log(at, day, kind, message_id, styled, row) values (?,?,?,?,?,?)",
+            (NOW - 2600, day(NOW - 2600), "line", "m-s0", 1, "{}"))
+con.execute("insert into style_messages(message_id, at, day, situation, swears, caps, rapid, worked_up, why, reaction, "
+            "received) values (?,?,?,?,?,?,?,?,?,?,?)", ("m-s1", NOW - 2500, day(NOW - 2500), "x", 0, 0, 0, 0, None,
+                                                         "knock_it_off", NOW))
+con.execute("insert into reading_patterns(situation, measure, direction, state, words, size, days_seen, found_at, "
+            "updated_at, decided_by, decided_at) values (?,?,?,?,?,?,?,?,?,?,?)",
+            ("work", "terse", "up", "confirmed", "x", 1, 3, NOW - DAY, NOW - 2000, "app_button", NOW - 2000))
+
+state = sk.tick(con, NOW, force=True)
+ev = con.execute("select skill, source, kind, weight from skill_evidence order by id").fetchall()
+by = {}
+for s_, src, k, w in ev:
+    by.setdefault((s_, src, k), []).append(w)
+ok(by.get(("satisfaction", "thumb", "hit")) == [1.0], "thumbs up: satisfaction hit")
+ok(by.get(("satisfaction", "words", "hit")) == [1.0] and by.get(("conversation", "words", "miss")) == [1.0],
+   "his praise and his correction")
+ok(("conversation", "flash", "miss") not in by, "the Flash read's 'corrected' on the same message isn't counted again")
+ok(by.get(("satisfaction", "flash", "hit")) == [0.75] and by.get(("satisfaction", "flash", "miss")) == [0.75],
+   "thanked her, cursed at her")
+ok(not any(src == "flash" and s_ == "conversation" for (s_, src, k) in by), "frustrated at something isn't her miss")
+ok(by.get(("conversation", "dream", "hit")) == [0.25] and by.get(("conversation", "dream", "miss")) == [0.75],
+   "dream grades: accurate is a quiet hit, inaccurate a miss")
+ok(by.get(("instructions", "dream", "hit")) == [0.25, 0.25] and by.get(("instructions", "dream", "miss")) == [0.75],
+   "dream grades: on-instruction and off-instruction")
+ok(by.get(("satisfaction", "dream", "hit")) == [0.25], "only a reply graded both yes is a quiet chat for satisfaction")
+ok(by.get(("tool:ride_time", "tool", "hit")) == [0.5] and by.get(("tool:ride_time", "tool", "miss")) == [0.5],
+   "her tool: worked and failed on her side; his bad input counts nothing")
+ok(by.get(("tool:ride_time", "dream", "hit")) == [0.5], "the dream's tool grade")
+ok(not any(s_.startswith("tool:app_") for (s_, src, k) in by), "app routes aren't her tools")
+ok(by.get(("personality", "style", "miss")) == [0.5], "knock it off after a styled reply: a personality miss")
+ok(by.get(("reading", "pattern", "hit")) == [1.0], "a pattern he confirmed: reading hit")
+n1 = con.execute("select count(*) from skill_evidence").fetchone()[0]
+sk.tick(con, NOW + 60, force=True)
+ok(con.execute("select count(*) from skill_evidence").fetchone()[0] == n1, "ticking again adds nothing twice")
+
+# 2. scores
+row = {r["skill"]: r for r in state["skills"]}
+ok(set(sk.CORE) <= set(row) and "tool:ride_time" in row, "the five core skills and her tools")
+ok(row["memory"]["score"] == 0.2 and row["memory"]["level"] == 1, "no evidence: 0.20, level 1")
+s_none, _, _ = sk.score_rows([], NOW, sk.SAT_PRIOR_HIT, sk.SAT_PRIOR_TOTAL)
+ok(abs(s_none - 0.6) < 1e-9, "satisfaction starts at 0.60")
+good = [(NOW, "hit", 1.0)] * 40
+base_, _, _ = sk.score_rows(good, NOW)
+up, _, _ = sk.score_rows(good + [(NOW, "hit", 1.0)], NOW)
+down, _, _ = sk.score_rows(good + [(NOW, "miss", 1.0)], NOW)
+ok(base_ > 0.75 and (base_ - down) > 5 * (up - base_), "once trusted, one miss costs far more than one hit earns")
+h_new = sk.score_rows([(NOW, "hit", 1.0)], NOW)[1]
+h_old = sk.score_rows([(NOW - 30 * DAY, "hit", 1.0)], NOW)[1]
+ok(abs(h_old - h_new / 2) < 1e-9, "a 30-day-old hit counts half")
+
+# 3. levels
+ok(sk.level_of(0.95, 10) == 1, "a high score alone isn't enough: chat days too")
+ok(sk.level_of(0.80, 14) == 2 and sk.level_of(0.95, 30) == 3 and sk.level_of(0.74, 40) == 1, "the level lines")
+
+# 4. modes
+for k in range(16):   # 16 days of good ride_time use: level 2
+    t = NOW - (k + 1) * DAY
+    for j in range(3):
+        sk._add(con, t + j, "tool:ride_time", "test", "good:%d:%d" % (k, j), "hit", 1.0)
+for k in range(10):
+    sk._add(con, NOW - k * 3600, "satisfaction", "test", "sat:%d" % k, "hit", 1.0)
+state = sk.tick(con, NOW + 120, force=True)
+rt = next(r for r in state["skills"] if r["skill"] == "tool:ride_time")
+ok(rt["level"] == 2 and rt["mode"] == 1 and rt["next_mode"] == 2, "level 2 and satisfaction over 0.65: ready for mode 2")
+ok(con.execute("select count(*) from skill_log where event = 'ready' and skill = 'tool:ride_time'").fetchone()[0] == 1,
+   "'ready' is logged once")
+for args, code in ((("tool:ride_time", 2), "wrong_door"),):
+    try:
+        sk.set_mode(con, *args, door="mcp")
+        ok(False, "refused")
+    except sk.SkillError as e:
+        ok(e.code == code, "only Jordan's app button sets a mode")
+for skill, mode, code, label in (("conversation", 2, "bad_value", "core skills have no modes"),
+                                 ("tool:ride_time", 3, "not_earned", "never past the level"),
+                                 ("tool:nope", 2, "unknown", "unknown skills refused"),
+                                 ("tool:ride_time", 4, "bad_value", "modes are 1 to 3")):
+    try:
+        sk.set_mode(con, skill, mode, door="app_button")
+        ok(False, label)
+    except sk.SkillError as e:
+        ok(e.code == code, label)
+ok(sk.set_mode(con, "tool:ride_time", 2, door="app_button", note="test") == 2, "Jordan steps ride_time up to mode 2")
+sk._add(con, NOW, "tool:delete_pin", "test", "hard:1", "hit", 1.0)
+for k in range(16):
+    for j in range(4):
+        sk._add(con, NOW - (k + 1) * DAY + j, "tool:delete_pin", "test", "hard:%d:%d" % (k, j), "hit", 1.0)
+state = sk.tick(con, NOW + 180, force=True)
+dp = next(r for r in state["skills"] if r["skill"] == "tool:delete_pin")
+ok(dp["hard_limit"] and dp["cap"] == 1 and dp["next_mode"] is None, "a hard limit never leaves mode 1")
+try:
+    sk.set_mode(con, "tool:delete_pin", 2, door="app_button")
+    ok(False, "hard limit")
+except sk.SkillError as e:
+    ok(e.code == "hard_limit", "stepping a hard limit up is refused")
+
+# 5. drop-back and the off switch
+for k in range(25):
+    sk._add(con, NOW + 200 + k, "tool:ride_time", "test", "bad:%d" % k, "miss", 1.0)
+state = sk.tick(con, NOW + 300, force=True)
+rt = next(r for r in state["skills"] if r["skill"] == "tool:ride_time")
+ok(rt["score"] < sk.DROP[2] and rt["mode"] == 1, "under 0.65: back to mode 1 on its own")
+ok(con.execute("select count(*) from skill_log where event = 'dropped'").fetchone()[0] == 1, "the drop is logged")
+con.execute("insert or replace into skill_modes values ('tool:other', 2, ?, 'app_button', null)", (NOW,))
+sk.tick(con, NOW + 400, force=True, killed=True)
+ok(sk.modes(con).get("tool:other") == 1 and
+   con.execute("select count(*) from skill_log where event = 'killed'").fetchone()[0] == 1,
+   "the off switch sends every skill back to mode 1, logged")
+
+# 6. an outage isn't her miss
+import rivia_progress as progress  # noqa: E402
+real_ow = progress.outage_windows
+progress.outage_windows = lambda c, lo, hi, now: [(NOW - 100, NOW + 100)]
+core = tools.open_db()
+core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
+             (iso(NOW), "app", "health_status", "fixed.health_status", 0, "internal", 40))
+core.commit()
+core.close()
+sk.tick(con, NOW + 500, force=True)
+ok(not con.execute("select 1 from skill_evidence where skill = 'tool:health_status'").fetchone(),
+   "a tool failing during an outage counts nothing")
+progress.outage_windows = real_ow
+
+# 7. Layer 6's card and route
+import rivia_trust_app as tapp  # noqa: E402
+v = tapp.view(con=con, now=NOW + 600)
+ok(v["skills"]["state"]["skills"] and v["skills"]["modes"] == sk.MODES, "GET /app/trust carries the skill tree")
+st_, r = tapp.handle_skill({"skill": "tool:ride_time", "mode": 3}, con=con, now=NOW + 700)
+ok(st_ == 403 and r["code"] == "not_earned", "the route refuses a step that isn't earned")
+st_, r = tapp.handle_skill({"skill": "tool:ride_time", "mode": 1, "note": "back down"}, con=con, now=NOW + 700)
+ok(st_ == 200 and r["mode"] == 1, "the route steps a skill down")
+ok(tapp.handle_skill({"skill": "x"}, con=con)[0] == 400, "a bad body is refused")
+ok("/app/trust/skill" in [rt_.path for rt_ in tapp.routes()], "the route is mounted")
+
+# 7b. Layer 5 reads chat days while there are no day plans to grade
+import rivia_trend as trendmod  # noqa: E402
+c5 = normal.db_open()
+sk.prepare(c5)
+c5.execute("delete from skill_evidence")
+ok(progress.conversation_gaps(c5, NOW) == [], "fewer than 5 chat days: nothing yet")
+gap_days = [NOW - d * DAY for d in (40, 30, 21, 9, 5, 2)]   # 6 chat days, far apart on the calendar
+for i, t in enumerate(gap_days):
+    sk._add(c5, t, "conversation", "test", "h%d" % i, "hit", 3.0)
+    sk._add(c5, t, "conversation", "test", "m%d" % i, "miss", 1.0 if i < 3 else 0.0 + 0.0001)
+cg = progress.conversation_gaps(c5, NOW)
+ok(len(cg) == 6 and cg[-1][0] == (progress._today(NOW) - progress.timedelta(days=1)).isoformat(),
+   "chat days are laid end to end, ending yesterday")
+ok(cg[0][1] == 0.25 and cg[-1][1] < 0.01, "each day's gap is its share of misses")
+c5.executescript(progress.SCHEMA)   # the tick makes plan_days first
+series, goal = progress.goal_gaps(c5, NOW)
+ok(goal == "conversation" and series == cg, "no graded plans: the trend reads chat days")
+ok(trendmod.trend(series, today=progress._today(NOW))["direction"] in ("shrinking", "flat"),
+   "fewer misses lately reads as getting better (or flat while unsure)")
+c5.close()
+
+# 8. never a tool
+for m in ("rivia_tools.py", "rivia_server.py"):
+    tree = ast.parse(open(os.path.join(HERE, m)).read())
+    names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    ok("rivia_skills" not in names, "%s doesn't import the skill tree" % m)
+
+print("test_skills: %d checks passed" % COUNT["n"])

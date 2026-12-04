@@ -41,7 +41,7 @@ create table if not exists events(
   id integer primary key,
   at real not null,              -- when it was said (the app's time when trusted, else the tablet's)
   day text not null,             -- New York day, YYYY-MM-DD
-  kind text not null,            -- 'message' (his) or 'reply' (hers)
+  kind text not null,            -- 'message' (his), 'reply' (hers) or 'line' (the mood/style line her reply got)
   chat_id text,                  -- the app's chat id, once the phone sends it (M2)
   message_id text,               -- his message's id; for a reply, its own id (M2) or 'before:<his id>'
   text text not null,
@@ -193,7 +193,7 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
     the row id, or None when nothing was written."""
     now = time.time() if now is None else now
-    if kind not in ("message", "reply") or not isinstance(text, str) or not text.strip():
+    if kind not in ("message", "reply", "line") or not isinstance(text, str) or not text.strip():
         return None
     text = text[:TEXT_MAX if kind == "message" else REPLY_MAX]
     h, day = _hash(text), _day(at)
@@ -277,6 +277,26 @@ def log_words(body, now=None, con=None):
         return n
     except Exception as e:  # noqa: BLE001  (never breaks the words copy; never prints his text)
         _log("day log skipped a message (%s)" % type(e).__name__)
+        return 0
+    finally:
+        if own and con is not None:
+            con.close()
+
+
+def log_line(after_id, mood, style, now=None, con=None):
+    """Skill-tree redesign (Dec 4): the mood and style line her next reply was given, keyed to his message id, so
+    the dream can check she followed it. Her instructions, not his words. Never raises; returns 1 when written."""
+    now = time.time() if now is None else now
+    text = " | ".join(x for x in (("mood: " + mood) if mood else "", ("style: " + style) if style else "") if x)
+    if not text or not isinstance(after_id, str) or not after_id or not logging_on():
+        return 0
+    own = con is None
+    try:
+        if own:
+            con = today_open()
+        return 1 if add_event(con, "line", text, at=now, message_id="line:" + after_id[:70], now=now) else 0
+    except Exception as e:  # noqa: BLE001
+        _log("day log skipped a line (%s)" % type(e).__name__)
         return 0
     finally:
         if own and con is not None:

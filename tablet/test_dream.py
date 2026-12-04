@@ -143,7 +143,8 @@ ok(mcon.execute("select count(*) from questions").fetchone()[0] == 0, "shadow: n
 rep = mcon.execute("select night, mode, status from dream_reports where id = ?", (out["report_id"],)).fetchone()
 ok(rep == ("2026-12-05", "shadow", "ok"), "a shadow report for the night it ran")
 kept = json.loads(mcon.execute("select result from dream_shadow where report_id = ?", (out["report_id"],)).fetchone()[0])
-ok(kept == GOOD, "what M4 would save is kept for review")
+ok({k: kept[k] for k in GOOD} == GOOD and kept["reply_grades"] == [] and kept["tool_grades"] == [],
+   "what M4 would save is kept for review")
 mcon.close()
 tcon = memory.today_open()
 ok(tcon.execute("select count(*) from events").fetchone()[0] == 4, "shadow: the day log is untouched")
@@ -181,6 +182,32 @@ mcon = memory.memory_open()
 for (lines,) in mcon.execute("select lines from dream_reports"):
     ok("Maya" not in lines or "Maya is his sister" in lines, "no report stores his raw words")
 mcon.close()
+
+# 4b. Skill tree (Dec 4): the dream grades her replies and tool uses, and sees the line each reply was given
+tcon = memory.today_open()
+ids["line"] = memory.add_event(tcon, "line", "mood: joy, intensity 2 of 4 | style: Sound light and quick (1 of 3).",
+                               at=DAY + 20, message_id="line:m-1")
+tcon.close()
+g = dream.gather(CUTOFF)
+text, _ = dream.prompt_text(g)
+ok("INSTRUCTIONS for her next reply: mood: joy" in text, "the dream sees the line her reply was given")
+GRADED = dict(GOOD, reply_grades=[{"event_id": ids["r1"], "accurate": "yes", "on_instruction": "yes", "why": ""}],
+              tool_grades=[], how_she_did=["Warm and on point when he shared the news."])
+ok(dream.check(GRADED, g) == [], "a graded answer passes")
+for bad_g, label in (
+        ([{"event_id": ids["m1"], "accurate": "yes", "on_instruction": "yes", "why": ""}], "grading his line fails"),
+        ([{"event_id": ids["r1"], "accurate": "maybe", "on_instruction": "yes", "why": ""}], "grades are yes/no/unsure"),
+        ([{"event_id": ids["r1"], "accurate": "no", "on_instruction": "yes", "why": "He said " + HIS}],
+         "a grade's reason can't copy his words")):
+    ok(dream.check(dict(GRADED, reply_grades=bad_g), g) != [], label)
+baseline.HTTP = fake_http(json.dumps(GRADED))
+out = dream.run(now=CUTOFF)
+ok(out["status"] == "ok" and out["counts"]["graded_replies"] == 1, "graded replies are counted")
+ok(out["lines"][-1] == "How she did: Warm and on point when he shared the news.", "how she did is in the report")
+mcon = memory.memory_open()
+kept = json.loads(mcon.execute("select result from dream_shadow where report_id = ?", (out["report_id"],)).fetchone()[0])
+mcon.close()
+ok(kept["reply_grades"][0]["at"] == DAY + 30, "each grade carries its line's time for the evidence log")
 
 # 5. an empty day log
 n_calls = len(CALLS)
