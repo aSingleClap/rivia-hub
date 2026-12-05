@@ -91,7 +91,17 @@ def events_url():
 
 DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
-LEDGER_FOLDER_NAME = "Rivia (History Ledger)"
+# Jordan, Dec 5: the Rivia folder holds everything Rivia needs to start on a new device; the History Ledger holds only
+# previous versions; folders Rivia edits carry a mark saying so. Both are made by Rivia (drive.file can only write
+# into folders it made); Jordan drags them into his Rivia folder once and Rivia keeps using them by id.
+MANAGED_MARK = "[Rivia-managed]"
+LEDGER_FOLDER_NAME = "Rivia (History Ledger) " + MANAGED_MARK
+LIVE_FOLDER_NAME = "Rivia (Live) " + MANAGED_MARK
+LEDGER_FOLDER_NOTE = ("Rivia-managed: Rivia's daily backup adds files here. Only previous versions of Rivia's files "
+                      "(older copies and .bak files). Nothing here is ever deleted.")
+LIVE_FOLDER_NOTE = ("Rivia-managed: Rivia's daily backup keeps everything here up to date. Everything needed to start "
+                    "Rivia on a new device; see RESTORE.md. Before a file is replaced, its old version goes to the "
+                    "History Ledger.")
 
 
 def drive_files_url():
@@ -794,19 +804,21 @@ def _multipart_related(metadata, raw, mime):
     return b"".join(chunks), "multipart/related; boundary=%s" % boundary
 
 
-def upload_scheduler_db(path, *, file_id=None, name=None, token=None, parents=None, raw=None):
+def upload_scheduler_db(path, *, file_id=None, name=None, token=None, parents=None, raw=None, mime=None):
     """Create or update the Drive backup file with drive.file (multipart, urllib). parents (new files
-    only) puts a new file in a folder; raw uploads those bytes instead of reading path."""
+    only) puts a new file in a folder; raw uploads those bytes instead of reading path; mime (default
+    application/octet-stream) is the file's type, e.g. text/markdown for RESTORE.md."""
     if token is None:
         token, _ = access_token()
     name = name or drive_backup_name()
+    mime = mime or DRIVE_BACKUP_MIME
     if raw is None:
         with open(path, "rb") as f:
             raw = f.read()
-    meta = {"name": name, "mimeType": DRIVE_BACKUP_MIME}
+    meta = {"name": name, "mimeType": mime}
     if parents and not file_id:
         meta["parents"] = list(parents)
-    body, content_type = _multipart_related(meta, raw, DRIVE_BACKUP_MIME)
+    body, content_type = _multipart_related(meta, raw, mime)
     if file_id:
         url = "%s/%s?uploadType=multipart" % (
             drive_upload_url(), urllib.parse.quote(str(file_id), safe=""))
@@ -845,13 +857,22 @@ BACKUP_DBS = ("places", "scheduler", "approvals", "core", "emotion", "body", "au
 DRIVE_NAMES = {"places": "rivia-places.db", "scheduler": DRIVE_BACKUP_NAME,
                "approvals": "rivia-approvals.db", "core": "rivia-core.db",
                "emotion": "rivia-emotion.db", "body": "rivia-body.db", "auth": "rivia-auth.db",
-               "code": "rivia-code.tar.gz", "secrets": "rivia-secrets.tar.gz", "logs": "rivia-logs.tar.gz"}
+               "code": "rivia-code.tar.gz", "secrets": "rivia-secrets.tar.gz", "logs": "rivia-logs.tar.gz",
+               "app": "rivia-app.tar.gz", "embed-model": "rivia-embed-model.gguf", "restore": "RESTORE.md"}
 # Full backup (Jordan, Nov 23: "include everything, secrets too ... and the .bak-* copies"): every .db,
 # the code folder and config, the secrets (.env, tokens, keys, tunnel credentials) in their own archive,
 # and the logs. Older versions are never overwritten or deleted: before a Drive file is updated, its
 # current version is copied into the "Rivia (History Ledger)" folder, and every .bak* copy goes there once.
-ARCHIVES = ("code", "secrets", "logs")
+ARCHIVES = ("code", "secrets", "logs", "app")
+# Dec 5 (Jordan: the Rivia folder holds everything Rivia needs on a new device): the code archive also carries the
+# tablet scripts in ~/bin (home-bin/) and the installed package list (setup/packages.txt); rivia-app.tar.gz is the
+# Android app's source (its tracked and new files, as git sees them); the embedding model memory uses goes up as its
+# own file when it changes; RESTORE.md says how to start Rivia from these files.
+EXTRA_FILES = ("embed-model", "restore")
+HEAVY = ("app", "embed-model", "restore")  # left out of the light backup after each ride
 NOT_BACKED_UP = (
+    "~/models chat models (Hermes and Qwen coder, about 4.6 GB; your coder tools use them, Rivia does not)",
+    "the Android app's build output, .gradle, local.properties and git history (the history is on GitHub)",
     "~/rivia/backup (the local snapshots this backup makes)",
     "~/rivia/g2audio (about 400 MB of Android app files, not Rivia data)",
     "__pycache__ (compiled Python, rebuilt on start)",
@@ -869,7 +890,7 @@ PRIVATE_DIRS = ("dream_archive",)
 def _private_file(name):
     """today.db and anything named after it (today.db.bak-*, today.db-journal)."""
     return any(name == d + ".db" or name.startswith(d + ".db") for d in PRIVATE_DBS)
-_SECRET_FILE = re.compile(r"(token|secret|credential|\.env$|\.pem$|\.key$)", re.I)
+_SECRET_FILE = re.compile(r"(token|secret|credential|\.env$|\.pem$|\.key$|\.jks$|\.keystore$|\.p12$)", re.I)
 
 
 def _backup_names():
@@ -949,6 +970,137 @@ def _cloudflared_dir():
     return os.environ.get("RIVIA_CLOUDFLARED_DIR") or os.path.expanduser("~/.cloudflared")
 
 
+def _app_dir():
+    """The Android app's git checkout."""
+    return os.environ.get("RIVIA_APP_DIR") or os.path.expanduser("~/rivia-app-work/RIVIA-Official-App-")
+
+
+def _bin_dir():
+    """The tablet scripts (rivia-recover, rivia-agy-backup, ...)."""
+    return os.environ.get("RIVIA_BIN_DIR") or os.path.expanduser("~/bin")
+
+
+def _embed_model_path():
+    return os.path.expanduser(os.environ.get("RIVIA_EMBED_MODEL", "~/models/embed/bge-small-en-v1.5-q8_0.gguf"))
+
+
+_APP_SKIP_DIRS = {".git", "build", ".gradle", "node_modules", ".cxx", ".idea", "__pycache__"}
+
+
+def _run_quiet(args, cwd=None):
+    """A short command's stdout, or None when it is missing or fails."""
+    import subprocess
+    try:
+        r = subprocess.run(args, cwd=cwd, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _app_files(skip_secret=False, only_secret=False):
+    """(arc path, bytes) for the app source: the files git tracks plus new ones it does not ignore, so build
+    output, .gradle and local.properties stay out. Without git, a walk that skips the same folders."""
+    folder = _app_dir()
+    if not os.path.isdir(folder):
+        return []
+    rels = None
+    listed = _run_quiet(["git", "-C", folder, "ls-files", "-co", "--exclude-standard", "-z"])
+    if listed is not None:
+        rels = sorted({r for r in listed.decode("utf-8", "replace").split("\0") if r})
+    else:
+        rels = []
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if d not in _APP_SKIP_DIRS)
+            rels += [os.path.relpath(os.path.join(root, f), folder) for f in files]
+        rels.sort()
+    out = []
+    for rel in rels:
+        f = os.path.basename(rel)
+        full = os.path.join(folder, rel)
+        secret = bool(_SECRET_FILE.search(f))
+        if ".bak" in f or f == "local.properties" or f.endswith(".pyc") or os.path.islink(full) \
+                or not os.path.isfile(full) or (skip_secret and secret) or (only_secret and not secret):
+            continue
+        data = _read_file(full)
+        if data is not None:
+            out.append(("app/" + rel, data))
+    return out
+
+
+def _app_git_state():
+    """Which branch and commit the app source is at, so a restore can match it on GitHub (no credentials)."""
+    folder = _app_dir()
+    if not os.path.isdir(os.path.join(folder, ".git")):
+        return None
+    lines = []
+    for label, args in (("branch", ["rev-parse", "--abbrev-ref", "HEAD"]), ("commit", ["rev-parse", "HEAD"]),
+                        ("remote", ["remote", "get-url", "origin"])):
+        val = _run_quiet(["git", "-C", folder] + args)
+        val = (val or b"").decode("utf-8", "replace").strip()
+        if label == "remote":
+            val = re.sub(r"//[^/@]+@", "//", val)
+        lines.append("%s: %s" % (label, val or "unknown"))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _packages_text():
+    """What to reinstall on a new device: the Python packages Rivia runs with and the Termux packages."""
+    try:
+        from importlib import metadata
+        py = sorted({"%s==%s" % (d.metadata["Name"], d.version) for d in metadata.distributions()
+                     if d.metadata["Name"]}, key=str.lower)
+    except Exception:  # noqa: BLE001
+        py = []
+    deb = _run_quiet(["dpkg-query", "-W", "-f", "${Package} ${Version}\\n"])
+    deb = sorted((deb or b"").decode("utf-8", "replace").splitlines())
+    return ("# Python packages (pip install these into the venv)\n%s\n\n"
+            "# Termux packages (pkg install; the ones Rivia needs are python, sqlite, llama-cpp, cloudflared)\n%s\n"
+            % ("\n".join(py) or "(could not list)", "\n".join(deb) or "(could not list)")).encode("utf-8")
+
+
+def restore_text():
+    """RESTORE.md: how to start Rivia on a new device from the files in the Rivia (Live) folder. No dates or
+    counts in it, so it only changes (and only goes to Drive again) when the steps change."""
+    dbs = ", ".join(_drive_name(n) for n in _backup_names())
+    return """# Restore Rivia on a new device
+
+Everything needed is in the **Rivia (Live) [Rivia-managed]** folder in Google Drive, plus
+`rivia-scheduler.db`, which sits next to it in the Rivia folder. Rivia's daily backup keeps these
+files up to date. Older versions are in **Rivia (History Ledger) [Rivia-managed]**.
+
+## What's here
+- `rivia-code.tar.gz`: the server code (`code/`), the tunnel config and places.json (`config/`),
+  the app's settings and edit logs (`state/`), the tablet scripts from ~/bin (`home-bin/`) and the
+  package list (`setup/packages.txt`).
+- `rivia-secrets.tar.gz`: .env, sign-in tokens, keys, tunnel credentials and the app's signing key.
+- `rivia-app.tar.gz`: the Android app's source (`app/`, with `app/GIT-STATE.txt` naming its GitHub
+  branch and commit).
+- `rivia-logs.tar.gz`: the logs.
+- `rivia-embed-model.gguf`: the embedding model memory uses.
+- The databases, one file each: %s.
+
+## Not included
+%s
+
+## Steps (Termux on Android)
+1. `pkg install python sqlite llama-cpp cloudflared git`; see `setup/packages.txt` for the full list.
+2. Unpack `rivia-code.tar.gz`. Put `code/` in the Rivia code folder (on the tablet,
+   /storage/emulated/0/rivia), `home-bin/` in ~/bin, `config/cloudflared-config.yml` in
+   ~/.cloudflared/config.yml, and `config/places.json` plus `state/*` in ~/rivia.
+3. Unpack `rivia-secrets.tar.gz`: `secrets/rivia-dotdir/` goes to ~/.rivia, `secrets/cloudflared/`
+   to ~/.cloudflared and `secrets/rivia-data/` to ~/rivia. Keep these files private (chmod 600).
+4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points).
+5. Put `rivia-embed-model.gguf` at ~/models/embed/bge-small-en-v1.5-q8_0.gguf.
+6. Make the venv: `python -m venv ~/rivia-venv`, then pip install the Python list from
+   `setup/packages.txt`.
+7. Start it: `bash rivia.sh start` from the code folder, then `bash rivia.sh test`.
+8. Daily backup: `termux-job-scheduler --job-id 4501 --period-ms 900000 --persisted true
+   --script ~/bin/rivia-agy-backup` (needs the Antigravity CLI, `agy`), and the root start-up hook
+   from `code/ops/` in /data/adb/service.d/ on a rooted device.
+9. The app: unpack `rivia-app.tar.gz` and build it, or check out the commit in `app/GIT-STATE.txt`.
+""" % (dbs, "\n".join("- " + x for x in NOT_BACKED_UP))
+
+
 def _files_under(folder, arc_prefix, skip_secret=False, only_secret=False):
     """(arc path, bytes) for the files under folder: no __pycache__, no .bak* copies (those go to the
     History Ledger), no symlinks. skip_secret / only_secret split token and key files out of the code."""
@@ -1000,6 +1152,14 @@ def archive_entries(kind):
                 data = _read_file(full)
                 if data is not None:
                     entries.append(("state/" + f, data))
+        entries += _files_under(_bin_dir(), "home-bin/", skip_secret=True)
+        entries.append(("setup/packages.txt", _packages_text()))
+    elif kind == "app":
+        entries += _app_files(skip_secret=True)
+        if entries:
+            state = _app_git_state()
+            if state is not None:
+                entries.append(("app/GIT-STATE.txt", state))
     elif kind == "secrets":
         for f in sorted(os.listdir(dot)) if os.path.isdir(dot) else []:
             full = os.path.join(dot, f)
@@ -1022,6 +1182,8 @@ def archive_entries(kind):
                 data = _read_file(full)
                 if data is not None:
                     entries.append(("secrets/cloudflared/" + f, data))
+        entries += [("secrets/" + arc, data) for arc, data in _app_files(only_secret=True)]
+        entries += _files_under(_bin_dir(), "secrets/home-bin/", only_secret=True)
     elif kind == "logs":
         entries += _files_under(os.path.join(rdir, "logs"), "logs/")
     entries.sort()
@@ -1101,19 +1263,75 @@ def _drive_api(method, url, token, payload=None):
 
 
 def _ledger_folder(scon, token):
-    """The "Rivia (History Ledger)" folder's id, created once (at the top of My Drive; Jordan moves it
-    into his Rivia folder, and Rivia keeps using it by id)."""
-    fid = _store().get_meta(scon, "drive_ledger_folder_id")
+    """The "Rivia (History Ledger) [Rivia-managed]" folder's id, created once (at the top of My Drive; Jordan
+    moves it into his Rivia folder, and Rivia keeps using it by id)."""
+    return _managed_folder(scon, token, "drive_ledger_folder_id", LEDGER_FOLDER_NAME, LEDGER_FOLDER_NOTE,
+                           "the History Ledger")
+
+
+def _live_folder(scon, token):
+    """The "Rivia (Live) [Rivia-managed]" folder's id: where every file Rivia keeps up to date lives."""
+    return _managed_folder(scon, token, "drive_live_folder_id", LIVE_FOLDER_NAME, LIVE_FOLDER_NOTE, "the Live")
+
+
+def _managed_folder(scon, token, key, name, note, label):
+    """A folder Rivia made and edits, by its stored id; created once if missing or trashed. Its name and
+    description carry the Rivia-managed mark (an older folder without it, such as the first History Ledger,
+    is renamed to add it; only folders Rivia made are ever renamed)."""
+    fid = _store().get_meta(scon, key)
     if fid:
-        st, obj = _drive_api("GET", "%s/%s?fields=id,trashed" % (drive_files_url(), urllib.parse.quote(fid, safe="")), token)
+        q = urllib.parse.quote(fid, safe="")
+        st, obj = _drive_api("GET", "%s/%s?fields=id,trashed,name,description" % (drive_files_url(), q), token)
         if st == 200 and not obj.get("trashed"):
+            if obj.get("name") != name or obj.get("description") != note:
+                st2, _ = _drive_api("PATCH", "%s/%s?fields=id,name" % (drive_files_url(), q), token,
+                                    {"name": name, "description": note})
+                if st2 not in (200, 201):
+                    print("rivia: could not mark %s folder as Rivia-managed (HTTP %s); continuing." % (label, st2),
+                          file=sys.stderr)
             return fid
     st, obj = _drive_api("POST", "%s?fields=id,name" % drive_files_url(), token,
-                         {"name": LEDGER_FOLDER_NAME, "mimeType": DRIVE_FOLDER_MIME})
+                         {"name": name, "mimeType": DRIVE_FOLDER_MIME, "description": note})
     if st not in (200, 201) or not obj.get("id"):
-        raise GcalError("drive_http", "Could not create the History Ledger folder: HTTP %s" % st, step="drive")
-    _store().set_meta(scon, "drive_ledger_folder_id", obj["id"])
+        raise GcalError("drive_http", "Could not create %s folder: HTTP %s" % (label, st), step="drive")
+    _store().set_meta(scon, key, obj["id"])
     return obj["id"]
+
+
+def _live_names(scon):
+    """The backed-up names that already have a Drive file and belong in the Live folder. rivia-scheduler.db
+    is left where it is: Jordan's standing rule keeps that file's name and place."""
+    names = list(_backup_names()) + list(ARCHIVES) + list(EXTRA_FILES)
+    return [n for n in names if n != "scheduler" and _drive_file_id(scon, n)]
+
+
+def _moves_pending(scon):
+    live = _store().get_meta(scon, "drive_live_folder_id")
+    return any(not live or _store().get_meta(scon, "drive_live_parent." + n) != live for n in _live_names(scon))
+
+
+def _move_into_live(scon, token, live_id, out):
+    """Move each existing Drive file (made at the top of My Drive) into the Live folder, once. Same file id,
+    so nothing changes for the backup; a move that fails is reported and tried again next run."""
+    for name in _live_names(scon):
+        if _store().get_meta(scon, "drive_live_parent." + name) == live_id:
+            continue
+        q = urllib.parse.quote(_drive_file_id(scon, name), safe="")
+        st, obj = _drive_api("GET", "%s/%s?fields=id,parents" % (drive_files_url(), q), token)
+        if st != 200:
+            out.setdefault("not_moved", []).append({"name": _drive_name(name), "status": st})
+            continue
+        parents = [p for p in (obj.get("parents") or []) if p != live_id]
+        if live_id not in (obj.get("parents") or []):
+            url = "%s/%s?addParents=%s&fields=id,parents" % (drive_files_url(), q, urllib.parse.quote(live_id, safe=""))
+            if parents:
+                url += "&removeParents=" + urllib.parse.quote(",".join(parents), safe="")
+            st, obj = _drive_api("PATCH", url, token, {})
+            if st not in (200, 201):
+                out.setdefault("not_moved", []).append({"name": _drive_name(name), "status": st})
+                continue
+            out.setdefault("moved", []).append(_drive_name(name))
+        _store().set_meta(scon, "drive_live_parent." + name, live_id)
 
 
 def _ledger_copy(file_id, name, ledger_id, token):
@@ -1133,6 +1351,35 @@ def _ledger_copy(file_id, name, ledger_id, token):
             "kind": "previous version"}
 
 
+EXTRA_MIME = {"restore": "text/markdown"}
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _extra_file(kind):
+    """(path, digest) for a file that goes up as itself, or (None, None) when it is missing."""
+    if kind == "embed-model":
+        path = _embed_model_path()
+        if not os.path.isfile(path):
+            return None, None
+        return path, _file_sha256(path)
+    if kind == "restore":
+        text = restore_text().encode("utf-8")
+        folder = os.path.join(_store().rivia_dir(), "backup")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "RESTORE.md")
+        with open(path, "wb") as fh:
+            fh.write(text)
+        return path, hashlib.sha256(text).hexdigest()
+    return None, None
+
+
 def _drive_file_id(scon, name):
     fid = _store().get_meta(scon, "drive_file_id." + name)
     if not fid and name == "scheduler":
@@ -1140,14 +1387,18 @@ def _drive_file_id(scon, name):
     return fid or None
 
 
-def run_drive_backup(*, force=False, only=None):
+def run_drive_backup(*, force=False, only=None, light=False):
     """Back up all of Rivia to Drive: every .db (places, scheduler, approvals, core, emotion, body, auth and
-    any other .db in ~/rivia), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz and
-    rivia-logs.tar.gz, each when it changed since its last upload. Before a Drive file is updated, its
+    any other .db in ~/rivia), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz,
+    rivia-logs.tar.gz, rivia-app.tar.gz, the embedding model and RESTORE.md, each when it changed since its
+    last upload. New files go into the "Rivia (Live) [Rivia-managed]" folder, and files made before it existed
+    are moved there once (rivia-scheduler.db stays where it is). Before a Drive file is updated, its
     current version is copied into the History Ledger; every .bak* copy goes there once. Nothing in Drive
     is deleted. only=("core",) limits it to those names. A new, empty places.db is never uploaded over
     the Drive copy (restore_first). An existing read-only token is left in place; missing
-    drive.file returns needs_relogin instead of crashing."""
+    drive.file returns needs_relogin instead of crashing. light=True (the backup after each ride, which runs
+    inside the server) leaves out the big, slow-changing files (the app source, the model, RESTORE.md) and the
+    one-time folder moves; the daily backup does those."""
     import rivia_places
     out = {"ok": True, "uploaded": False, "written": False, "files": [], "ledger": [],
            "not_backed_up": list(NOT_BACKED_UP)}
@@ -1180,28 +1431,44 @@ def run_drive_backup(*, force=False, only=None):
                 finally:
                     con.close()
             for kind in ARCHIVES:
-                if only is not None and kind not in only:
+                if (only is not None and kind not in only) or (light and kind in HEAVY):
                     continue
                 entries = archive_entries(kind)
                 digest = _entries_hash(entries)
                 if entries and (force or digest != _store().get_meta(scon, "drive_hash." + kind)):
                     todo.append((kind, _write_archive(kind, entries), digest))
+            for kind in EXTRA_FILES:
+                if (only is not None and kind not in only) or (light and kind in HEAVY):
+                    continue
+                path, digest = _extra_file(kind)
+                if path and (force or digest != _store().get_meta(scon, "drive_hash." + kind)):
+                    todo.append((kind, path, digest))
             baks = [] if only is not None else [
                 b for b in bak_items() if not _store().get_meta(scon, "drive_bak." + b[0])]
-            if not todo and not baks:
+            folders_due = only is None and not light and (_store().get_meta(scon, "drive_marked") != MANAGED_MARK
+                                            or _moves_pending(scon))
+            if not todo and not baks and not folders_due:
                 out["reason"] = out["message"] = "No new rides or changes since the last upload."
                 return out
             require_scopes(SCOPE_DRIVE_FILE, tokens=tokens)
             token, _ = access_token()
             ledger_id = _ledger_folder(scon, token)
             out["ledger_folder_id"] = ledger_id
+            live_id = _live_folder(scon, token)
+            out["live_folder_id"] = live_id
+            _store().set_meta(scon, "drive_marked", MANAGED_MARK)
+            if only is None and not light:
+                _move_into_live(scon, token, live_id, out)
             for name, path, digest in todo:
                 fid = _drive_file_id(scon, name)
                 if fid:
                     kept = _ledger_copy(fid, _drive_name(name), ledger_id, token)
                     if kept:
                         out["ledger"].append(kept)
-                uploaded = upload_scheduler_db(path, file_id=fid, name=_drive_name(name), token=token)
+                uploaded = upload_scheduler_db(path, file_id=fid, name=_drive_name(name), token=token,
+                                               parents=[live_id], mime=EXTRA_MIME.get(name))
+                if not fid and name != "scheduler":
+                    _store().set_meta(scon, "drive_live_parent." + name, live_id)
                 try:
                     _store().set_meta(scon, "drive_file_id." + name, uploaded["id"])
                     _store().set_meta(scon, "drive_hash." + name, digest)

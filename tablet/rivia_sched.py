@@ -857,7 +857,8 @@ def morning_rundown_sync(t_s, now=None, now_s=None):
 
 
 def _after_ride_hook(ride_out):
-    return gcal.run_drive_backup()
+    # light: inside the server, so the big files (app source, model) wait for the daily backup.
+    return gcal.run_drive_backup(light=True)
 
 
 places.set_hook("plan_arrival", _plan_arrival_hook)
