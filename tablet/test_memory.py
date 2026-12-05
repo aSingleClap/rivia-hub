@@ -237,6 +237,14 @@ v = mapp.view()
 ok(v["ok"] and v["on"] is True and set(v["counts"]) == {"today_events", "today_days", "memories", "open_questions",
                                                         "archives"}, "the screen's data: on, and the counts")
 ok([x["id"] for x in v["steps"]] == ["M1", "M2", "M3", "M4", "M5", "M6"], "the six steps in the spec's order")
+# Dec 5: each step says whether its switch runs now (LIVE or OFF on the app); "state" stays "built" for older app builds
+import rivia_toggles as _tg  # noqa: E402
+by_id = {x["id"]: x for x in v["steps"]}
+ok(all(x["state"] == "built" for x in v["steps"]), "every step still says built, for app builds that don't read on")
+ok(by_id["M4"]["switch"] == "l9.dream_live" and by_id["M4"]["on"] == _tg.runs("l9.dream_live") == v["saves_on"],
+   "M4 is on exactly when 9.4 runs, and saves_on says the same")
+ok(by_id["M6"]["switch"] is None and by_id["M6"]["on"] is True, "the memory screen has no switch: always on")
+ok(all(by_id[i]["on"] == _tg.runs(by_id[i]["switch"]) for i in ("M1", "M2", "M3", "M5")), "the others follow their switches")
 dumped = json.dumps(v)
 ok("long week" not in dumped and "clinic" not in dumped, "the screen's data never carries a message")
 ok([r.path for r in mapp.routes()] == ["/app/memory", "/app/memory/context", "/app/memory/items", "/app/memory/item",
