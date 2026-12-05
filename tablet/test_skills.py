@@ -69,8 +69,9 @@ con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?
 con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?,?,?)",
             (NOW - 4000, day(NOW - 4000), "frustrated", "m-frus"))        # frustrated at something, not her
 core = tools.open_db()
-for name, enabled, model in (("ride_time", 1, 1), ("delete_pin", 1, 1), ("health_status", 1, 1),
-                             ("plan_day", 0, 1), ("app_open", 1, 0)):   # active, active, active, parked, app route
+for name, enabled, model in (("ride_time", 1, 1), ("delete_pin", 1, 1),
+                             ("plan_day", 0, 1), ("app_open", 1, 0)):   # active, active, parked, app route
+    # (health_status isn't a row: it's one of the app door's fixed tools, hers while 4.8 runs)
     core.execute("insert or replace into tools(name, door, action, preset, description, model, enabled, updated) "
                  "values (?,?,?,?,?,?,?,?)", (name, "app", "x." + name, "{}", "test", model, enabled, "2026-12-04"))
 core.commit()
@@ -139,7 +140,7 @@ core.commit()
 core.close()
 sk.tick(con, NOW + 90, force=True)
 ok(not con.execute("select 1 from skill_evidence where skill = 'tool:plan_day'").fetchone(),
-   "a parked tool's use isn't her evidence (Dec 4: she has no active tools)")
+   "a parked tool's use isn't her evidence")
 sk._add(con, NOW, "tool:plan_day", "test", "stale", "hit", 1.0)
 sk.tick(con, NOW + 95, force=True)
 ok(not con.execute("select 1 from skill_evidence where skill = 'tool:plan_day'").fetchone(),
@@ -149,6 +150,18 @@ ok(not con.execute("select 1 from skill_evidence where skill = 'tool:plan_day'")
 row = {r["skill"]: r for r in state["skills"]}
 ok(set(sk.CORE) <= set(row) and "tool:ride_time" in row, "the five core skills and her tools")
 ok("tool:plan_day" not in row and "tool:app_open" not in row, "parked tools and app routes aren't skills")
+# Dec 4 (Jordan: "rivia should have access to all of the tools in any modality of communication"): the app door's
+# fixed read-only tools are hers, the health check only while 4.8 runs
+import rivia_admin as admin  # noqa: E402
+import rivia_toggles as tg  # noqa: E402
+ok(set(sk.FIXED_APP_TOOLS) == {"get_tablet_battery"} | set(admin.READ_ONLY_APP_TOOLS),
+   "the fixed tools match what the server puts on the app door")
+ok(all("tool:%s" % t in row for t in sk.FIXED_APP_TOOLS), "her read-only tools are skills")
+ok(("health_status" in sk.tool_names()) == tg.runs("l4.8"), "the health check is hers while 4.8 runs")
+tg.set_switch("l4.8", False, door="app_button", note="test")
+ok("health_status" not in sk.tool_names() and "get_tablet_battery" in sk.tool_names(),
+   "4.8 off: no health check skill; the other read-only tools stay")
+tg.set_switch("l4.8", True, door="app_button", note="test")
 ok(row["memory"]["score"] == 0.2 and row["memory"]["level"] == 1, "no evidence: 0.20, level 1")
 s_none, _, _ = sk.score_rows([], NOW, sk.SAT_PRIOR_HIT, sk.SAT_PRIOR_TOTAL)
 ok(abs(s_none - 0.6) < 1e-9, "satisfaction starts at 0.60")
