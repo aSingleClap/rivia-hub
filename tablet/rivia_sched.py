@@ -1399,6 +1399,9 @@ def run_morning_tick(now=None):
     except Exception as e:  # noqa: BLE001
         print("rivia: tomorrow proposal failed (%s); continuing." % type(e).__name__, file=sys.stderr)
         out["propose"] = {"proposed": False, "error": type(e).__name__}
+    if not gcal.server_backup_enabled():   # Dec 5: Antigravity does the daily backup, outside the server
+        out["backup"] = {"ok": True, "skipped": "Antigravity does the daily backup (~/bin/rivia-agy-backup)"}
+        return out
     try:
         out["backup"] = gcal.run_drive_backup()
     except Exception as e:  # noqa: BLE001
