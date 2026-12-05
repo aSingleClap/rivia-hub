@@ -24,16 +24,24 @@ from starlette.routing import Route
 PATH = "/app/memory"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
-# What is built so far, in the spec's order. The app shows these as they are.
+# The six parts in the spec's order, each with the switch it runs under (None: no switch of its own). All are built.
+# Dec 5 (Jordan: "Yes do both", on showing whether each part is on): each step also says "on", whether its switch runs
+# right now, so the app can show LIVE or OFF. "state" stays "built" for app builds that don't read "on".
 STEPS = (
-    ("M1", "Day log", "built", "Your typed messages and her replies, kept one day in today.db, never sent to Drive."),
-    ("M2", "Chats and her replies", "built", "Her finished replies and which chat each message was in."),
-    ("M3", "Dream", "built", "Each night at 03:30 a stronger model writes a dream report and grades her."),
-    ("M4", "Dream saves memories", "built", "With switch 9.4 on: saves her memories, archives the day (3 nights), "
-                                           "clears it."),
-    ("M5", "Recall", "built", "What she knows about you goes into her replies, plus one question in casual chat."),
-    ("M6", "Memory screen", "built", "See, edit, forget and delete what she remembers; drop her questions."),
+    ("M1", "Day log", "built", "l9", "Your typed messages and her replies, kept one day in today.db, never sent to Drive."),
+    ("M2", "Chats and her replies", "built", "l9", "Her finished replies and which chat each message was in."),
+    ("M3", "Dream", "built", "l9.dream", "Each night at 03:30 a stronger model writes a dream report and grades her."),
+    ("M4", "Dream saves memories", "built", "l9.dream_live", "With switch 9.4 on: saves her memories, archives the day "
+                                                            "(3 nights), clears it."),
+    ("M5", "Recall", "built", "l9.recall", "What she knows about you goes into her replies, plus one question in casual "
+                                           "chat."),
+    ("M6", "Memory screen", "built", None, "See, edit, forget and delete what she remembers; drop her questions."),
 )
+
+
+def _step(i, t, st, sw, w):
+    import rivia_toggles as toggles
+    return {"id": i, "title": t, "state": st, "switch": sw, "on": True if sw is None else toggles.runs(sw), "what": w}
 
 
 def _err(status, code, msg):
@@ -44,7 +52,7 @@ def view():
     import rivia_memory as memory
     import rivia_toggles as toggles
     out = {"ok": True, "on": toggles.runs("l9"), "keeps": {"raw_days": 1, "archive_nights": 3},
-           "dream_at": "03:30", "steps": [{"id": i, "title": t, "state": st, "what": w} for i, t, st, w in STEPS]}
+           "dream_at": "03:30", "steps": [_step(*s) for s in STEPS], "saves_on": toggles.runs("l9.dream_live")}
     try:
         out["counts"] = memory.counts()
     except Exception as e:  # noqa: BLE001
