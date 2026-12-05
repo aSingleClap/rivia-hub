@@ -262,7 +262,7 @@ def _from_tools(con, since, now):
     n = 0
     for ts, tool, action, ok, code in rows:
         if tool not in active:
-            continue   # not one of her active tools (Labs chats, tests, parked tools)
+            continue   # not one of her active tools (parked tools, app routes, tests)
         try:
             at = datetime.fromisoformat(ts).timestamp()
         except (TypeError, ValueError):
@@ -331,12 +331,27 @@ def hard(skill):
     return skill.startswith("tool:") and any(w in name for w in HARD_WORDS)
 
 
+# The app door's fixed read-only tools (rivia_server.build_doors): the battery reading plus rivia_admin's
+# READ_ONLY_APP_TOOLS (test_skills checks the two match). They aren't rows in core.db's tools table.
+FIXED_APP_TOOLS = ("get_tablet_battery", "hub_status", "list_tools", "list_calls")
+HEALTH_TOOL = "health_status"   # step 4.8's lookup; the phone hides it from Gemini while 4.8 is off (LayerSwitches)
+
+
 def tool_names():
-    """Her ACTIVE tools: switched on (enabled) and offered to the model, not the phone app's own app_* routes.
-    Jordan, Dec 4: "Right now she should have 0 active tools". The scheduling tools are parked (enabled 0), the
-    fixed tools (health check, tool list) aren't in this table, and the app gives tablet tools only to Labs chats,
-    so tool uses seen in the call log weren't hers. A tool skill exists only while its tool is active."""
-    names = set()
+    """Her ACTIVE tools: every tool the app door offers Gemini in her chats. Dec 4 (Jordan: "rivia should have
+    access to all of the tools in any modality of communication (when we give them to her)"): the phone now gives
+    Rivia every tool the tablet offers, typed and in voice. So her tools are the fixed read-only ones (battery, hub
+    status, tool list, call log, and the health check while 4.8 runs) plus any row switched on and offered to the
+    model; never the phone app's own app_* routes. The scheduling rows are parked (enabled 0). The call log has no
+    chat id, so a Labs chat's use of one of these tools counts as hers too. A tool skill exists only while its tool
+    is active."""
+    names = set(FIXED_APP_TOOLS)
+    try:
+        import rivia_toggles as toggles
+        if toggles.runs("l4.8"):
+            names.add(HEALTH_TOOL)
+    except Exception:  # noqa: BLE001
+        pass
     core = _ro("core")
     if core is not None:
         try:
