@@ -69,7 +69,7 @@ end;
 MEMORY_SCHEMA = """
 create table if not exists memories(
   id integer primary key,
-  kind text not null check (kind in ('person','fact','event','preference','lesson')),
+  kind text not null check (kind in ('person','fact','event','preference','lesson','self')),
   text text not null,            -- one fact in her words, never his raw message
   about text,                    -- a person, place or topic key, for grouping
   happened text,                 -- YYYY-MM-DD for events, null for lasting facts
@@ -148,7 +148,35 @@ def today_open():
 
 
 def memory_open():
-    return store.connect(MEMORY, MEMORY_SCHEMA)
+    con = store.connect(MEMORY, MEMORY_SCHEMA)
+    _allow_self(con)
+    return con
+
+
+def _allow_self(con):
+    """Dec 4 (Jordan: "yes add both before tonight's dream"): memories gain the kind 'self', what Jordan tells Rivia
+    about herself. SQLite can't change a CHECK, so a memories table made before then is rebuilt once with every row
+    kept (same ids, so vectors and links still match) and its search index rebuilt. Safe to call on every open."""
+    sql = (con.execute("select sql from sqlite_master where type = 'table' and name = 'memories'").fetchone() or [""])[0]
+    if "'self'" in sql:
+        return
+    con.execute("begin immediate")
+    try:
+        cols = "id, kind, text, about, happened, confidence, source, status, replaced_by, created_at, updated_at, " \
+               "last_used"
+        con.execute("alter table memories rename to memories_before_self")
+        for name in ("memories_ai", "memories_ad", "memories_au"):
+            con.execute("drop trigger if exists %s" % name)
+        ddl = MEMORY_SCHEMA.split("create index if not exists memories_status")[0]
+        con.execute(ddl.strip().rstrip(";"))
+        con.execute("insert into memories(%s) select %s from memories_before_self" % (cols, cols))
+        con.execute("drop table memories_before_self")
+        con.execute("commit")
+    except Exception:
+        con.execute("rollback")
+        raise
+    con.executescript(MEMORY_SCHEMA)   # indexes, triggers and the search table, as before
+    con.execute("insert into memories_fts(memories_fts) values ('rebuild')")
 
 
 def archive_dir():

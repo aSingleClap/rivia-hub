@@ -42,7 +42,7 @@ MAX_NEW, MAX_QUESTIONS, MAX_REPORT = 60, 5, 20
 COPY_WORDS = 12
 TEXT_MAX = 300                            # one memory, question or report line
 INPUT_MAX = 400_000                       # characters of day log sent (about 100k tokens); oldest lines dropped past it
-KINDS = ("person", "fact", "event", "preference", "lesson")
+KINDS = ("person", "fact", "event", "preference", "lesson", "self")   # self: about Rivia herself (Dec 4)
 META_LAST = "dream_last_night"
 META_UPTO = "dream_upto"          # M4: the log is read and saved up to this time; older rows are archived and cleared
 ARCHIVE_NIGHTS = 3
@@ -56,10 +56,13 @@ INSTRUCTION = (
     "Rules:\n"
     "- Write each memory as one short fact in your own words, about Jordan in the third person (\"He ...\"). Never "
     "copy his sentences, and never copy 12 or more words in a row from the log.\n"
+    "- When Jordan tells Rivia something about herself (what she is, how she works, what she's for, how he wants her "
+    "to be), keep it as kind self, written about her in the third person (\"She ...\"), not about him. Keep these "
+    "even when they seem small: they are how she comes to know herself.\n"
     "- Keep what will matter later: people and how they relate to him, lasting facts and preferences, dated events "
     "and plans, and lessons about how he wants Rivia to talk with him. Skip small talk, one-off logistics, and "
     "anything already in her memories.\n"
-    "- kind is one of: person, fact, event, preference, lesson. An event has happened as YYYY-MM-DD; otherwise "
+    "- kind is one of: person, fact, event, preference, lesson, self. An event has happened as YYYY-MM-DD; otherwise "
     "happened is \"\". about is a short lowercase key for grouping (a name, place or topic), or \"\".\n"
     "- When the log shows a memory is outdated or wrong, put it in replaces with its memory_id and the corrected "
     "fact. When it only adds detail, put it in updates. When he asked her to forget something, put the matching "

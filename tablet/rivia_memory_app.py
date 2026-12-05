@@ -79,7 +79,18 @@ TODAY_HITS_MAX = 3
 LINE_CHARS = 220
 QUESTION_GAP_S = 30 * 60      # a question shown in the last half hour isn't shown again yet
 QUESTION_SHOWS = 3            # shown this many times without an answer: it expires
-KIND_ORDER = {"lesson": 0, "person": 1, "preference": 2, "fact": 3, "event": 4}
+KIND_ORDER = {"self": -1, "lesson": 0, "person": 1, "preference": 2, "fact": 3, "event": 4}
+SELF_MAX = 8
+SELF_CHARS = 900
+# Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
+# to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
+SELF_FACTS = (
+    "About yourself, always true: you are Rivia. Your thinking runs on Google's Gemini, in the cloud, not on the "
+    "tablet. Jordan's Galaxy Tab S7+ runs your server: it keeps your mood, how you sound, your skills and your "
+    "memory, and adds them to your instructions before each reply. Each night your dream (a stronger Gemini model) "
+    "sorts the day into what you remember, so you keep memories across chats. You can't see your own code; when "
+    "you're unsure how part of you works, say so and ask him."
+)
 
 
 def recall_on():
@@ -120,8 +131,16 @@ def context_view(after=None, now=None, record=True):
             prof = mcon.execute("select id, kind, text, about, happened, confidence from memories where status = "
                                 "'active'").fetchall()
             prof.sort(key=lambda r: (KIND_ORDER.get(r[1], 9), -float(r[5] or 0), -r[0]))
-            lines, used, size = [], [], 0
-            for mid, kind, text, about, happened, conf in prof[:PROFILE_MAX]:
+            selves, used, size = [], [], 0
+            for mid, kind, text, about, happened, conf in [r for r in prof if r[1] == "self"][:SELF_MAX]:
+                line = "- " + _cut(text)
+                if size + len(line) > SELF_CHARS:
+                    break
+                selves.append(line)
+                used.append(mid)
+                size += len(line)
+            lines, size = [], 0
+            for mid, kind, text, about, happened, conf in [r for r in prof if r[1] != "self"][:PROFILE_MAX]:
                 line = "- %s%s" % (_cut(text), " (%s)" % happened if happened else "")
                 if size + len(line) > PROFILE_CHARS:
                     break
@@ -163,7 +182,9 @@ def context_view(after=None, now=None, record=True):
                     store_meta(mcon, "question_shown_at", now)
         finally:
             mcon.close()
-        parts = []
+        parts = [SELF_FACTS]
+        if selves:
+            parts.append("What Jordan has told you about yourself (trust these over guesses):\n" + "\n".join(selves))
         if lines:
             parts.append("What you remember about him (you keep memories across chats; each night your dream sorts "
                          "the day, so older things are summaries):\n" + "\n".join(lines))
@@ -180,7 +201,7 @@ def context_view(after=None, now=None, record=True):
             parts.append("Something you've been wanting to ask him. Only if he's just chatting and it fits; otherwise "
                          "leave it for another time: " + _cut(q[1]))
         out["text"] = "\n\n".join(parts)
-        out["counts"].update(profile=len(lines), hits=len(hits), question=1 if q else 0)
+        out["counts"].update(profile=len(lines), hits=len(hits), question=1 if q else 0, self=len(selves))
         return out
     except Exception as e:  # noqa: BLE001
         import sys

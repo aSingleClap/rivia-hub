@@ -181,6 +181,23 @@ tg.set_switch("l9.recall", False, door="app_button", note="test")
 ok(mapp.context_view("m2")["text"] == "", "9.3 off: nothing")
 tg.set_switch("l9.recall", True, door="app_button", note="test")
 
+# 5b. Dec 4: what Jordan tells her about herself, and the facts that are always true
+ok(ctx["text"].startswith(mapp.SELF_FACTS), "the always-true facts about herself come first")
+ok("not on the tablet" in mapp.SELF_FACTS and "Gemini" in mapp.SELF_FACTS, "she runs on Gemini, not the tablet")
+mcon = memory.memory_open()
+mcon.execute("insert into memories(kind, text, created_at, updated_at) values ('self', ?, ?, ?)",
+             ("She exists to understand Jordan, not to impress him.", NOW, NOW))
+mcon.close()
+ctx3 = mapp.context_view("m2", now=NOW + 4000, record=False)
+t3 = ctx3["text"]
+ok("What Jordan has told you about yourself" in t3 and "She exists to understand Jordan" in t3
+   and t3.index("about yourself (trust") < t3.index("What you remember about him") and ctx3["counts"]["self"] == 1,
+   "what he told her about herself has its own heading, before what she knows about him")
+ok(t3.count("She exists to understand Jordan") == 1, "a self memory isn't repeated under his heading")
+mcon = memory.memory_open()
+mcon.execute("delete from memories where kind = 'self'")   # the memory screen checks below use the one Maya memory
+mcon.close()
+
 # 6. M6
 v = mapp.items_view()
 mid = v["memories"][0]["id"]
