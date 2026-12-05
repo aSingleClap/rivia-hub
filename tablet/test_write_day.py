@@ -263,10 +263,8 @@ again = sched.write_day_sync("tomorrow", door="app", now=NOW)
 ok(again["duplicate"] is True and again["change_id"] == cid, "a second write_day is a duplicate pending")
 ok(not fake.writes, "duplicate does not write")
 
-# tool envelope
-env = sched.write_day("tomorrow")
-# tool uses now=real clock by default; still should be pending or need day=
-# Use the sync path for clock-sensitive cases. The tool exists and is app-only.
+# tool envelope: not called here. The tool runs on the real clock, and once the real date
+# reaches the fixture day it would expire the pending change above. The sync path covers it.
 ok(sched.ACTIONS["sched.write_day"]["doors"] == ("app",), "write_day action is app door only")
 ok("bot" not in sched.ACTIONS["sched.write_day"]["doors"], "write_day is off the bot door")
 ok("write_day" in {r[0] for r in tools.open_db().execute("select name from tools")},
