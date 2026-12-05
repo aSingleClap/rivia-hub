@@ -76,7 +76,7 @@ def standing(key, con=None):
 
 # ── first start seeds 17/15 through the same checks; a second start is a no-op ──
 sched.set_selftest(True)
-seeded = sched.ensure_store()
+seeded = sched.ensure_store(now=NOW - timedelta(hours=1))
 ok(standing("ride_estimate.farm_pf") == 17 and standing("ride_estimate.hmc_pf") == 15,
    "first start seeds farm_pf=17 and hmc_pf=15")
 rows = changes()
