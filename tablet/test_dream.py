@@ -86,6 +86,10 @@ GOOD = {"new": [{"text": "His sister is Maya; he told her he is moving to Denver
         "answered_questions": [],
         "report": ["Would keep: Maya is his sister.", "Would keep: the Denver move.", "Would ask: the move date."]}
 ok(dream.check(GOOD, g) == [], "a good answer passes")
+SELFY = dict(GOOD, new=GOOD["new"] + [{"text": "She runs on Gemini; the tablet keeps her mood and memory.",
+                                       "kind": "self", "about": "rivia", "happened": "", "confidence": 0.9,
+                                       "source_event_ids": [ids["m1"]]}])
+ok(dream.check(SELFY, g) == [] and "kind self" in dream.INSTRUCTION, "the dream can keep what he tells her about herself")
 
 
 def bad(change, label):
