@@ -556,6 +556,15 @@ def signin_check_due(now, last_ran_day=None, check_hour=None, check_minute=None)
     return last != now.date().isoformat()
 
 
+def server_backup_enabled():
+    """Jordan, Dec 5 2026: "id like for agy to run this automatically at 530 am as a replacement for server back up".
+    The daily Drive backup is done by Antigravity (~/bin/rivia-agy-backup, started by termux-job-scheduler), outside
+    the server: the server's own 05:30 run uploaded on the event loop and stalled it every morning (health check
+    timeouts Nov 30 and Dec 2; on Dec 5, about 200 .bak copies got the server restarted by the watchdog). Off unless
+    RIVIA_SERVER_BACKUP=1. `rivia sched backup` (what Antigravity runs) and the after-ride backup are unchanged."""
+    return os.environ.get("RIVIA_SERVER_BACKUP", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
 def signin_check_enabled():
     return os.environ.get("RIVIA_SIGNIN_CHECK", "1").strip().lower() not in ("0", "false", "off", "no")
 
@@ -649,11 +658,12 @@ async def signin_check_loop(*, get_now=None, sleep=None, interval_s=None):
                 except Exception as e:  # noqa: BLE001
                     print("rivia: sign-in check failed (%s); continuing." % type(e).__name__,
                           file=sys.stderr)
-                try:
-                    run_drive_backup()
-                except Exception as e:  # noqa: BLE001
-                    print("rivia: daily Drive backup failed (%s); continuing." % type(e).__name__,
-                          file=sys.stderr)
+                if server_backup_enabled():   # off: Antigravity does the daily backup (Dec 5)
+                    try:
+                        run_drive_backup()
+                    except Exception as e:  # noqa: BLE001
+                        print("rivia: daily Drive backup failed (%s); continuing." % type(e).__name__,
+                              file=sys.stderr)
             elif due:
                 try:
                     import rivia_sched as sched
@@ -663,7 +673,8 @@ async def signin_check_loop(*, get_now=None, sleep=None, interval_s=None):
                           file=sys.stderr)
                     run_signin_check(now=now, mark_ran=True)
                     try:
-                        run_drive_backup()
+                        if server_backup_enabled():   # off: Antigravity does the daily backup (Dec 5)
+                            run_drive_backup()
                     except Exception as e2:  # noqa: BLE001
                         print("rivia: daily Drive backup failed (%s); continuing." % type(e2).__name__,
                               file=sys.stderr)

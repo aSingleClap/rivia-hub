@@ -597,9 +597,11 @@ gcal.run_signin_check = _signin
 sched.auto_write_due = _auto
 sched.propose_tomorrow = _prop
 gcal.run_drive_backup = _bak
+os.environ["RIVIA_SERVER_BACKUP"] = "1"   # the server's own backup (off by default since Dec 5)
 try:
     tick = sched.run_morning_tick(now=sat_530)
 finally:
+    os.environ.pop("RIVIA_SERVER_BACKUP", None)
     gcal.run_signin_check = _real_signin
     sched.auto_write_due = _real_auto
     sched.propose_tomorrow = _real_prop
@@ -608,6 +610,14 @@ ok(order == ["signin", "auto_write", "propose", "backup"],
    "morning tick order is sign-in, auto-write, propose tomorrow, backup")
 ok(tick.get("auto_write") is not None and tick.get("propose") is not None,
    "morning tick returns auto_write and propose results")
+order.clear()
+gcal.run_drive_backup = _bak
+try:
+    tick = sched.run_morning_tick(now=sat_530)
+finally:
+    gcal.run_drive_backup = _real_bak
+ok("backup" not in order and tick["backup"].get("skipped"),
+   "Dec 5: by default the morning tick leaves the daily backup to Antigravity")
 no_primary_writes("morning tick")
 
 
