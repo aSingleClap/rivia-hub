@@ -102,6 +102,9 @@ LEDGER_FOLDER_NOTE = ("Rivia-managed: Rivia's daily backup adds files here. Only
 LIVE_FOLDER_NOTE = ("Rivia-managed: Rivia's daily backup keeps everything here up to date. Everything needed to start "
                     "Rivia on a new device; see RESTORE.md. Before a file is replaced, its old version goes to the "
                     "History Ledger.")
+IMAGES_FOLDER_NAME = "images " + MANAGED_MARK
+IMAGES_FOLDER_NOTE = ("Rivia-managed: photos and screenshots Jordan sent Rivia, one file each, named <day>_<sha256>.jpg. "
+                      "Each goes up once and never changes; deleting one on the tablet never deletes it here.")
 
 
 def drive_files_url():
@@ -869,7 +872,7 @@ ARCHIVES = ("code", "secrets", "logs", "app")
 # Android app's source (its tracked and new files, as git sees them); the embedding model memory uses goes up as its
 # own file when it changes; RESTORE.md says how to start Rivia from these files.
 EXTRA_FILES = ("embed-model", "restore")
-HEAVY = ("app", "embed-model", "restore")  # left out of the light backup after each ride
+HEAVY = ("app", "embed-model", "restore", "images")  # left out of the light backup after each ride
 NOT_BACKED_UP = (
     "~/models chat models (Hermes and Qwen coder, about 4.6 GB; your coder tools use them, Rivia does not)",
     "the Android app's build output, .gradle, local.properties and git history (the history is on GitHub)",
@@ -1077,6 +1080,7 @@ files up to date. Older versions are in **Rivia (History Ledger) [Rivia-managed]
   branch and commit).
 - `rivia-logs.tar.gz`: the logs.
 - `rivia-embed-model.gguf`: the embedding model memory uses.
+- `images [Rivia-managed]/`: photos and screenshots Jordan sent, one file each, named `<day>_<sha256>.jpg`.
 - The databases, one file each: %s.
 
 ## Not included
@@ -1090,7 +1094,8 @@ files up to date. Older versions are in **Rivia (History Ledger) [Rivia-managed]
 3. Unpack `rivia-secrets.tar.gz`: `secrets/rivia-dotdir/` goes to ~/.rivia, `secrets/cloudflared/`
    to ~/.cloudflared and `secrets/rivia-data/` to ~/rivia. Keep these files private (chmod 600).
 4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points).
-5. Put `rivia-embed-model.gguf` at ~/models/embed/bge-small-en-v1.5-q8_0.gguf.
+5. Put `rivia-embed-model.gguf` at ~/models/embed/bge-small-en-v1.5-q8_0.gguf, and each
+   `images [Rivia-managed]/<day>_<sha256>.jpg` at ~/rivia/images/<day>/<sha256>.jpg.
 6. Make the venv: `python -m venv ~/rivia-venv`, then pip install the Python list from
    `setup/packages.txt`.
 7. Start it: `bash rivia.sh start` from the code folder, then `bash rivia.sh test`.
@@ -1274,7 +1279,7 @@ def _live_folder(scon, token):
     return _managed_folder(scon, token, "drive_live_folder_id", LIVE_FOLDER_NAME, LIVE_FOLDER_NOTE, "the Live")
 
 
-def _managed_folder(scon, token, key, name, note, label):
+def _managed_folder(scon, token, key, name, note, label, parents=None):
     """A folder Rivia made and edits, by its stored id; created once if missing or trashed. Its name and
     description carry the Rivia-managed mark (an older folder without it, such as the first History Ledger,
     is renamed to add it; only folders Rivia made are ever renamed)."""
@@ -1290,12 +1295,49 @@ def _managed_folder(scon, token, key, name, note, label):
                     print("rivia: could not mark %s folder as Rivia-managed (HTTP %s); continuing." % (label, st2),
                           file=sys.stderr)
             return fid
-    st, obj = _drive_api("POST", "%s?fields=id,name" % drive_files_url(), token,
-                         {"name": name, "mimeType": DRIVE_FOLDER_MIME, "description": note})
+    body = {"name": name, "mimeType": DRIVE_FOLDER_MIME, "description": note}
+    if parents:
+        body["parents"] = list(parents)
+    st, obj = _drive_api("POST", "%s?fields=id,name" % drive_files_url(), token, body)
     if st not in (200, 201) or not obj.get("id"):
         raise GcalError("drive_http", "Could not create %s folder: HTTP %s" % (label, st), step="drive")
     _store().set_meta(scon, key, obj["id"])
     return obj["id"]
+
+
+def _images_folder(scon, token, live_id):
+    """The "images [Rivia-managed]" folder inside the Live folder, made once."""
+    return _managed_folder(scon, token, "drive_images_folder_id", IMAGES_FOLDER_NAME, IMAGES_FOLDER_NOTE,
+                           "the images", parents=[live_id])
+
+
+_IMAGE_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_IMAGE_FILE = re.compile(r"^[0-9a-f]{64}\.(jpg|jpeg|png|webp)$")
+IMAGE_MIME = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+def _images_dir():
+    return os.environ.get("RIVIA_IMAGES_DIR") or os.path.join(_store().rivia_dir(), "images")
+
+
+def image_items():
+    """Every image Rivia keeps, as (key, Drive name, path): ~/rivia/images/<YYYY-MM-DD>/<sha256>.jpg. Images
+    are written once and never change, so each goes to Drive once (by key) and never to the History Ledger."""
+    out = []
+    root = _images_dir()
+    try:
+        days = sorted(d for d in os.listdir(root) if _IMAGE_DAY.match(d))
+    except OSError:
+        return out
+    for day in days:
+        folder = os.path.join(root, day)
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            continue
+        for f in sorted(os.listdir(folder)):
+            full = os.path.join(folder, f)
+            if _IMAGE_FILE.match(f.lower()) and os.path.isfile(full) and not os.path.islink(full):
+                out.append(("%s/%s" % (day, f), "%s_%s" % (day, f), full))
+    return out
 
 
 def _live_names(scon):
@@ -1397,8 +1439,10 @@ def run_drive_backup(*, force=False, only=None, light=False):
     is deleted. only=("core",) limits it to those names. A new, empty places.db is never uploaded over
     the Drive copy (restore_first). An existing read-only token is left in place; missing
     drive.file returns needs_relogin instead of crashing. light=True (the backup after each ride, which runs
-    inside the server) leaves out the big, slow-changing files (the app source, the model, RESTORE.md) and the
-    one-time folder moves; the daily backup does those."""
+    inside the server) leaves out the big, slow-changing files (the app source, the model, RESTORE.md, images) and
+    the one-time folder moves; the daily backup does those. Images (~/rivia/images/<day>/<sha256>.jpg) each go up
+    once, as their own file, into "images [Rivia-managed]" inside the Live folder; never to the History Ledger, and
+    never deleted in Drive."""
     import rivia_places
     out = {"ok": True, "uploaded": False, "written": False, "files": [], "ledger": [],
            "not_backed_up": list(NOT_BACKED_UP)}
@@ -1445,9 +1489,12 @@ def run_drive_backup(*, force=False, only=None, light=False):
                     todo.append((kind, path, digest))
             baks = [] if only is not None else [
                 b for b in bak_items() if not _store().get_meta(scon, "drive_bak." + b[0])]
+            # Images (heavy, so never in the light backup): each one goes up once, by its key.
+            images = [] if light or (only is not None and "images" not in only) else [
+                i for i in image_items() if not _store().get_meta(scon, "drive_image." + i[0])]
             folders_due = only is None and not light and (_store().get_meta(scon, "drive_marked") != MANAGED_MARK
                                             or _moves_pending(scon))
-            if not todo and not baks and not folders_due:
+            if not todo and not baks and not images and not folders_due:
                 out["reason"] = out["message"] = "No new rides or changes since the last upload."
                 return out
             require_scopes(SCOPE_DRIVE_FILE, tokens=tokens)
@@ -1489,11 +1536,24 @@ def run_drive_backup(*, force=False, only=None, light=False):
                 _store().set_meta(scon, "drive_bak." + key, up["id"])
                 out["ledger"].append({"name": up.get("name") or dname, "drive_file_id": up["id"],
                                       "bytes": os.path.getsize(path), "kind": ".bak copy"})
+            if images:
+                images_id = _images_folder(scon, token, live_id)
+                out["images_folder_id"] = images_id
+                out["images"] = []
+                for key, dname, path in images:
+                    ext = path.rsplit(".", 1)[-1].lower()
+                    up = upload_scheduler_db(path, name=dname, token=token, parents=[images_id],
+                                             mime=IMAGE_MIME.get(ext, "image/jpeg"))
+                    _store().set_meta(scon, "drive_image." + key, up["id"])
+                    out["images"].append({"name": up.get("name") or dname, "drive_file_id": up["id"],
+                                          "bytes": os.path.getsize(path)})
         finally:
             scon.close()
         out["uploaded"] = True
         out["message"] = "Uploaded %s to Drive; %d item(s) to the History Ledger." % (
             ", ".join(f["name"] for f in out["files"]) or "nothing new", len(out["ledger"]))
+        if out.get("images"):
+            out["message"] += " %d new image(s)." % len(out["images"])
         return out
     except GcalError as e:
         if e.code == "needs_relogin":

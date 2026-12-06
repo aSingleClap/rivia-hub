@@ -201,7 +201,8 @@ class FakeGoogle:
             self.next_id += 1
             self.files[fid] = {"id": fid, "name": meta.get("name"), "mimeType": meta.get("mimeType"),
                                "description": meta.get("description"),
-                               "modifiedTime": self._modified(), "bytes": 0, "content": b"", "parents": None}
+                               "modifiedTime": self._modified(), "bytes": 0, "content": b"",
+                               "parents": meta.get("parents")}
             return 200, {"id": fid, "name": meta.get("name")}
         if method == "POST" and rest.endswith("/copy"):
             src = self.files.get(rest[:-len("/copy")])
@@ -542,6 +543,54 @@ ok(forced["ok"] is True and [f["db"] for f in forced["files"]] == ["approvals"],
    "a new changes row uploads approvals.db, nothing else")
 stable = g.run_drive_backup()
 ok(stable["ok"] is True and stable["uploaded"] is False, "after that, a quiet run is again a no-op")
+
+# ── images: each goes up once, as its own file, into "images [Rivia-managed]" inside Live; never to the ledger ──
+IMG = os.path.join(RIVIA, "images")
+pics = {}
+for day, seed in (("2026-12-05", b"a"), ("2026-12-05", b"b"), ("2026-12-06", b"c")):
+    data = b"\xff\xd8\xff\xe0" + seed * 300
+    sha = hashlib.sha256(data).hexdigest()
+    _w(os.path.join(IMG, day, sha + ".jpg"), data)
+    pics["%s_%s.jpg" % (day, sha)] = data
+_w(os.path.join(IMG, "2026-12-06", "notes.txt"), "not an image\n")
+_w(os.path.join(IMG, "2026-12-06", "1" * 64 + ".jpg.part"), b"\xff\xd8 half written")
+_w(os.path.join(IMG, "not-a-day", "0" * 64 + ".jpg"), b"x")
+n_img, n_copies = len(fake.uploads), len(fake.copies)
+light_img = g.run_drive_backup(light=True)
+ok(light_img["ok"] is True and not light_img.get("images") and len(fake.uploads) == n_img,
+   "the light backup after a ride does not send images")
+pic_run = g.run_drive_backup()
+img_folder = pic_run.get("images_folder_id")
+ok(pic_run["ok"] is True and sorted(i["name"] for i in pic_run.get("images") or []) == sorted(pics),
+   "the first full run uploads each image once, named <day>_<sha256>.jpg: %s" % pic_run.get("images"))
+ok(img_folder and fake.files[img_folder]["name"] == "images [Rivia-managed]"
+   and fake.files[img_folder]["parents"] == [pic_run["live_folder_id"]]
+   and fake.files[img_folder]["description"].startswith("Rivia-managed:"),
+   "the images folder is marked Rivia-managed and sits inside the Live folder")
+sent = [u for u in fake.uploads[n_img:] if u["name"] in pics]
+ok(len(sent) == 3 and all(u["method"] == "POST" and u["parents"] == [img_folder] for u in sent),
+   "each image is a new file in the images folder")
+ok(all(fake.files[u["id"]]["content"] == pics[u["name"]] for u in sent), "the image bytes arrive unchanged")
+ok(len(fake.copies) == n_copies and not [l for l in pic_run["ledger"] if l["name"] in pics],
+   "no image goes to the History Ledger")
+ok("3 new image(s)" in pic_run["message"], "the message counts the new images")
+n_img = len(fake.uploads)
+pic_again = g.run_drive_backup()
+ok(pic_again["ok"] is True and pic_again["uploaded"] is False and len(fake.uploads) == n_img,
+   "the second run uploads 0 images (and nothing else)")
+data = b"\xff\xd8\xff\xe0" + b"d" * 300
+sha = hashlib.sha256(data).hexdigest()
+_w(os.path.join(IMG, "2026-12-06", sha + ".jpg"), data)
+os.remove(os.path.join(IMG, "2026-12-05", hashlib.sha256(b"\xff\xd8\xff\xe0" + b"a" * 300).hexdigest() + ".jpg"))
+pic_new = g.run_drive_backup()
+ok([i["name"] for i in pic_new.get("images") or []] == ["2026-12-06_%s.jpg" % sha]
+   and pic_new.get("images_folder_id") == img_folder, "a new image goes up alone, into the same folder")
+ok(not fake.deletes and len([f for f in fake.files.values() if f["name"] in pics]) == 3,
+   "deleting an image on the tablet never deletes it in Drive")
+ok(b"images [Rivia-managed]" in open(os.path.join(RIVIA, "backup", "RESTORE.md"), "rb").read(),
+   "RESTORE.md says where the images go")
+ok(not [n for k in ("code", "logs") for n, _ in g.archive_entries(k) if n.endswith(".jpg")],
+   "images are never put in a tar")
 ok(g.run_drive_backup(force=True)["uploaded"] is True, "--force uploads anyway")
 n_before = len(fake.uploads)
 core_only = g.run_drive_backup(force=True, only=("core",))
