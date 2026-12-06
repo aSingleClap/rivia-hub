@@ -86,8 +86,12 @@ def workout(day=None, now=None):
     return w["value"], w["source"]
 
 
-NOW = datetime(2026, 12, 4, 20, 0, tzinfo=gcal.TZ)
-SAT = "2026-12-05"
+# The next Friday at 20:00 after today (tomorrow is a Saturday), so calls that use the real clock always run
+# before NOW and nothing the test makes at NOW has expired by the time they look at it.
+_today = datetime.now(gcal.TZ).date()
+_fri = _today + timedelta(days=((4 - _today.weekday()) % 7) or 7)
+NOW = datetime(_fri.year, _fri.month, _fri.day, 20, 0, tzinfo=gcal.TZ)
+SAT = (_fri + timedelta(days=1)).isoformat()
 LATER = NOW + timedelta(hours=25)
 
 sched.set_selftest(True)
