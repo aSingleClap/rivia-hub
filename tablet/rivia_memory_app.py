@@ -10,6 +10,8 @@
 #   GET  /app/memory/items      M6: every active memory, open questions, the last 7 dream reports
 #   POST /app/memory/item       M6: {"id", "action": "forget" | "delete" | "edit", "text"?}  Jordan only
 #   POST /app/memory/question   M6: {"id", "action": "drop"}  Jordan only
+#   POST /app/memory/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
+#                     at most 4 MB), kept in ~/rivia/images/<day>/ with a line in the day log. Never returns the photo.
 #
 # Same pattern as /app/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or call
 # them. The day log itself is filled by the words copy (/app/trust/words) and the reply copy (/app/appraisal/reply);
@@ -99,8 +101,9 @@ SELF_FACTS = (
     "sorts the day into what you remember, so you keep memories across chats. When the tablet offers you tools in a "
     "reply, you can use them: right now they only read things (the battery, the hub's status, the health check, the "
     "list of tools, the log of tool calls). They can't open files, change settings, restart or fix anything; if he "
-    "asks for that, say you can't yet. You can't see your own code; when you're unsure how part of you works, say "
-    "so and ask him."
+    "asks for that, say you can't yet. When Jordan sends a photo or a screenshot of his screen, you see it with his "
+    "message: say what you actually see, and say so when you can't make something out. You can't see your own code; "
+    "when you're unsure how part of you works, say so and ask him."
 )
 
 
@@ -354,6 +357,28 @@ def _post(fn):
     return endpoint
 
 
+async def image(request: Request):
+    """Dec 6: POST /app/memory/image (rivia_memory.save_image). Reads at most 4 MB and a byte more."""
+    import rivia_memory as memory
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > memory.IMAGE_MAX:
+                return _err(413, "too_big", "a photo is at most %d bytes" % memory.IMAGE_MAX)
+        q = request.query_params
+        try:
+            at_ms = int(q["at"]) if "at" in q else None
+        except ValueError:
+            at_ms = None
+        status, reply = memory.save_image(raw, q.get("message_id"), q.get("chat_id"), at_ms)
+        return JSONResponse(reply, status_code=status)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
 def routes():
     """What rivia_server hands build_app. Every method lands here (405 for the rest) so none falls through to the
     /app MCP mount."""
@@ -361,4 +386,5 @@ def routes():
             Route(PATH + "/context", context, methods=ALL_METHODS),
             Route(PATH + "/items", items, methods=ALL_METHODS),
             Route(PATH + "/item", _post(handle_item), methods=ALL_METHODS),
-            Route(PATH + "/question", _post(handle_question), methods=ALL_METHODS)]
+            Route(PATH + "/question", _post(handle_question), methods=ALL_METHODS),
+            Route(PATH + "/image", image, methods=ALL_METHODS)]

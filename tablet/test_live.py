@@ -186,6 +186,8 @@ ok(ctx["text"].startswith(mapp.SELF_FACTS), "the always-true facts about herself
 ok("not on the tablet" in mapp.SELF_FACTS and "Gemini" in mapp.SELF_FACTS, "she runs on Gemini, not the tablet")
 ok("only read things" in mapp.SELF_FACTS and "can't open files, change settings, restart or fix anything"
    in mapp.SELF_FACTS, "Dec 4: she knows her tools only read, and says she can't when asked to change or fix things")
+ok("sends a photo or a screenshot" in mapp.SELF_FACTS and "say what you actually see" in mapp.SELF_FACTS,
+   "Dec 6: she knows she can see the photos and screenshots Jordan sends")
 mcon = memory.memory_open()
 mcon.execute("insert into memories(kind, text, created_at, updated_at) values ('self', ?, ?, ?)",
              ("She exists to understand Jordan, not to impress him.", NOW, NOW))
@@ -216,6 +218,6 @@ ok(mcon.execute("select action from changes where memory_id = ? order by id", (m
    "the change log keeps that it happened, not what it said")
 mcon.close()
 ok([r.path for r in mapp.routes()][1:] == ["/app/memory/context", "/app/memory/items", "/app/memory/item",
-                                           "/app/memory/question"], "the M5 and M6 routes")
+                                           "/app/memory/question", "/app/memory/image"], "the M5, M6 and photo routes")
 
 print("test_live: %d checks passed" % COUNT["n"])

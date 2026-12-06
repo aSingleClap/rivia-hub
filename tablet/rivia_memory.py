@@ -9,6 +9,9 @@
 #   ~/rivia/dream_archive/   one sealed copy per cleared day, kept 3 nights (M4). Never backed up to Drive.
 #   ~/rivia/memory.db        long-term memory: memories, the question queue, dream reports, a change log. Facts in
 #                            her own words only, never his raw messages. Backed up like every other DB.
+#   ~/rivia/images/          Dec 6 (Jordan: "Let's give rivia the ability you see my screen and images"; photos:
+#                            "Keep everywhere"): each photo or screen capture he sends, as YYYY-MM-DD/<sha256>.jpg,
+#                            with an 'image' row in the day log. Kept (the dream doesn't clear it); backed up to Drive.
 #
 # Rules:
 #   - The raw-text rule here replaces "Don't store Jordan's message text" for memory only. Every other part of
@@ -35,13 +38,17 @@ REPLY_MAX = 6000           # her replies (the reply copy sends up to 6,000; the 
 HEAD = 200                 # her reply's first characters, to spot a cut copy of a reply already logged
 ID_MAX = 80
 SEARCH_MAX = 5
+IMAGES_DIR = "images"
+IMAGE_MAX = 4 * 1024 * 1024    # the app sends JPEGs of at most 1600 px a side (a few hundred KB); this is the ceiling
+IMAGE_TEXT = "Jordan sent a photo."
 
 TODAY_SCHEMA = """
 create table if not exists events(
   id integer primary key,
   at real not null,              -- when it was said (the app's time when trusted, else the tablet's)
   day text not null,             -- New York day, YYYY-MM-DD
-  kind text not null,            -- 'message' (his), 'reply' (hers) or 'line' (the mood/style line her reply got)
+  kind text not null,            -- 'message' (his), 'reply' (hers), 'line' (the mood/style line her reply got) or
+                                 -- 'image' (a photo he sent, Dec 6; meta has the file and his message id)
   chat_id text,                  -- the app's chat id, once the phone sends it (M2)
   message_id text,               -- his message's id; for a reply, its own id (M2) or 'before:<his id>'
   text text not null,
@@ -221,7 +228,7 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
     the row id, or None when nothing was written."""
     now = time.time() if now is None else now
-    if kind not in ("message", "reply", "line") or not isinstance(text, str) or not text.strip():
+    if kind not in ("message", "reply", "line", "image") or not isinstance(text, str) or not text.strip():
         return None
     text = text[:TEXT_MAX if kind == "message" else REPLY_MAX]
     h, day = _hash(text), _day(at)
@@ -309,6 +316,55 @@ def log_words(body, now=None, con=None):
     finally:
         if own and con is not None:
             con.close()
+
+
+def images_dir():
+    return os.path.join(store.rivia_dir(), IMAGES_DIR)
+
+
+def save_image(data, message_id, chat_id=None, at_ms=None, now=None):
+    """Dec 6: a photo he sent (POST /app/memory/image), kept as ~/rivia/images/<day>/<sha256>.jpg with an 'image' row
+    in the day log, when Layer 9 is on. The same photo again is kept once. Returns (http status, reply); never
+    raises. The reply never carries the photo."""
+    now = time.time() if now is None else now
+    try:
+        if not logging_on():
+            return 200, {"ok": True, "kept": False, "why": "the day log is off"}
+        mid = _clean_id(message_id)
+        if mid is None:
+            return 400, {"ok": False, "code": "bad_request", "error": "send message_id (1-%d characters)" % ID_MAX}
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            return 400, {"ok": False, "code": "bad_request", "error": "send the JPEG as the body"}
+        if len(data) > IMAGE_MAX:
+            return 413, {"ok": False, "code": "too_big", "error": "a photo is at most %d bytes" % IMAGE_MAX}
+        if not bytes(data[:3]) == b"\xff\xd8\xff":
+            return 415, {"ok": False, "code": "not_jpeg", "error": "send a JPEG"}
+        at = now
+        if isinstance(at_ms, (int, float)) and not isinstance(at_ms, bool) and abs(at_ms / 1000.0 - now) < 7 * 86400:
+            at = at_ms / 1000.0
+        sha = hashlib.sha256(bytes(data)).hexdigest()
+        day = _day(at)
+        folder = os.path.join(images_dir(), day)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        rel = "%s/%s.jpg" % (day, sha)
+        path = os.path.join(images_dir(), rel)
+        new = not os.path.exists(path)
+        if new:
+            tmp = path + ".part"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(bytes(data))
+            os.replace(tmp, path)
+        con = today_open()
+        try:
+            add_event(con, "image", IMAGE_TEXT, at=at, message_id="image:" + sha[:64], chat_id=chat_id,
+                      meta={"for": mid, "file": rel, "bytes": len(data)}, now=now)
+        finally:
+            con.close()
+        return 200, {"ok": True, "kept": True, "new": new, "file": rel}
+    except Exception as e:  # noqa: BLE001
+        _log("photo not kept (%s)" % type(e).__name__)
+        return 500, {"ok": False, "code": "internal", "error": type(e).__name__}
 
 
 def log_line(after_id, mood, style, now=None, con=None):
