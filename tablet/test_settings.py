@@ -43,9 +43,13 @@ def ok(cond, label):
     print("  ok ·", label)
 
 
-NOW = datetime(2026, 12, 4, 20, 0, tzinfo=gcal.TZ)  # Friday evening; tomorrow is Sat Dec 5
-SAT = "2026-12-05"
-SUN = "2026-12-06"
+# The next Friday at 20:00 after today (tomorrow is a Saturday), so calls that use the real clock always run
+# before NOW and nothing the test makes at NOW has expired by the time they look at it.
+_today = datetime.now(gcal.TZ).date()
+_fri = _today + timedelta(days=((4 - _today.weekday()) % 7) or 7)
+NOW = datetime(_fri.year, _fri.month, _fri.day, 20, 0, tzinfo=gcal.TZ)
+SAT = (_fri + timedelta(days=1)).isoformat()
+SUN = (_fri + timedelta(days=2)).isoformat()
 
 
 def changes(con=None):
@@ -160,12 +164,12 @@ ok(hmc_pf["ok"] is True and hmc_pf["data"]["minutes"] == 15
    "ride_time hmc>pf is 15 minutes (your estimate)")
 
 
-# ── fake Google with Sat Dec 5 and Sun Dec 6 2:30-11:00 PM ET shifts ──
+# ── fake Google with Saturday and Sunday 2:30-11:00 PM ET shifts ──
 def shift_item(day):
     return {
         "summary": "Work Shift - HMC", "status": "confirmed",
-        "start": {"dateTime": day + "T14:30:00-05:00"},
-        "end": {"dateTime": day + "T23:00:00-05:00"},
+        "start": {"dateTime": datetime.fromisoformat(day + "T14:30:00").replace(tzinfo=gcal.TZ).isoformat()},
+        "end": {"dateTime": datetime.fromisoformat(day + "T23:00:00").replace(tzinfo=gcal.TZ).isoformat()},
         "location": "500 University Dr, Hershey, PA 17033",
     }
 
@@ -233,19 +237,19 @@ def rides_text(plan):
 
 sat = sched.plan_day_sync(SAT, now=NOW)
 ok(sat["ok"] is True and sat["data"]["status"] == "planned" and sat["data"]["written"] is False,
-   "Sat Dec 5 plans without need_estimate (status planned)")
+   "Saturday plans without need_estimate (status planned)")
 ok(sat["data"]["gym"] == "pf" or (sat["data"].get("gym") or {}).get("id") == "pf",
-   "Sat Dec 5 uses Planet Fitness")
+   "Saturday uses Planet Fitness")
 text = rides_text(sat)
 ok("17" in text and "15" in text and "your estimate" in text,
-   "Sat Dec 5 uses 17 and 15 minutes (your estimate)")
-ok(sat["error"] is None, "Sat Dec 5 has no error")
+   "Saturday uses 17 and 15 minutes (your estimate)")
+ok(sat["error"] is None, "Saturday has no error")
 
 sun = sched.plan_day_sync(SUN, now=NOW)
 ok(sun["ok"] is True and sun["data"]["status"] == "planned",
-   "Sun Dec 6 plans without need_estimate (status planned)")
+   "Sunday plans without need_estimate (status planned)")
 ok("17" in rides_text(sun) and "15" in rides_text(sun) and "your estimate" in rides_text(sun),
-   "Sun Dec 6 uses 17 and 15 minutes (your estimate)")
+   "Sunday uses 17 and 15 minutes (your estimate)")
 default_gym_m = gym_minutes(sat)
 ok(default_gym_m == 150, "default Saturday gym block is 120+30 minutes (got %s)" % default_gym_m)
 
@@ -276,7 +280,7 @@ ok(bad["ok"] is False and bad["error"]["code"] == "out_of_range" and bad["error"
 
 
 # ── day change: tomorrow's workout 90 applies only to tomorrow; undo restores ──
-# now is Friday Dec 4, tomorrow is Sat Dec 5
+# now is Friday evening, tomorrow is Saturday
 chg = sched.change_setting_sync("workout_minutes", 90, "day", day="tomorrow",
                                 door="app", now=NOW, reason="make tomorrow's workout 90 minutes",
                                 request_id="req-workout-90")
