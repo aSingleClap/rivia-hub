@@ -218,6 +218,6 @@ ok(mcon.execute("select action from changes where memory_id = ? order by id", (m
    "the change log keeps that it happened, not what it said")
 mcon.close()
 ok([r.path for r in mapp.routes()][1:] == ["/app/memory/context", "/app/memory/items", "/app/memory/item",
-                                           "/app/memory/question"], "the M5 and M6 routes")
+                                           "/app/memory/question", "/app/memory/image"], "the M5, M6 and photo routes")
 
 print("test_live: %d checks passed" % COUNT["n"])

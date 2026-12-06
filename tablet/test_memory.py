@@ -12,6 +12,8 @@ touches ~/rivia. Made-up messages only.
   9. M2: her finished reply (the reply copy) is logged with its own id and chat; the cut copy in the next words copy
      doesn't add a second row; an old-style reply copy (no chat_id) still works
  10. M2: GET /app/memory: the Memory Suite screen's data, numbers only, never an MCP tool
+ 11. Dec 6: POST /app/memory/image keeps a photo in images/<day>/<sha256>.jpg with an 'image' line in the day log;
+     once per photo; JPEG only, at most 4 MB; nothing kept with the Day Log off; the dream reads it as his photo
     python test_memory.py
 """
 import contextlib, io, json, os, secrets, stat, sys, tempfile, time
@@ -248,12 +250,55 @@ ok(all(by_id[i]["on"] == _tg.runs(by_id[i]["switch"]) for i in ("M1", "M2", "M3"
 dumped = json.dumps(v)
 ok("long week" not in dumped and "clinic" not in dumped, "the screen's data never carries a message")
 ok([r.path for r in mapp.routes()] == ["/app/memory", "/app/memory/context", "/app/memory/items", "/app/memory/item",
-                                      "/app/memory/question"], "the screen's routes (M5, M6 since Dec 4)")
+                                      "/app/memory/question", "/app/memory/image"],
+   "the screen's routes (M5, M6 since Dec 4, photos since Dec 6)")
 import ast  # noqa: E402
 src = open(os.path.join(HERE, "rivia_memory_app.py")).read()
 ok("mcp" not in {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} and "@mcp" not in src,
    "never an MCP tool")
 server_src = open(os.path.join(HERE, "rivia_server.py")).read()
 ok("+ memory_routes()" in server_src and "rivia_memory_app.routes()" in server_src, "rivia_server hands it over as routes")
+
+# 11. Dec 6: photos (Jordan: "Let's give rivia the ability you see my screen and images"; "Keep everywhere")
+import asyncio  # noqa: E402
+from starlette.applications import Starlette  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
+JPEG = b"\xff\xd8\xff\xe0" + b"made-up photo bytes" * 10
+img_client = TestClient(Starlette(routes=mapp.routes()))
+r = img_client.post("/app/memory/image?message_id=m-photo-1&chat_id=chat-p&at=%d" % NOW_MS, content=JPEG,
+                    headers={"content-type": "image/jpeg"})
+j = r.json()
+import hashlib  # noqa: E402
+sha = hashlib.sha256(JPEG).hexdigest()
+day = memory._day(NOW_MS / 1000.0)
+ok(r.status_code == 200 and j["kept"] and j["new"] and j["file"] == "%s/%s.jpg" % (day, sha), "a photo is kept by day and hash")
+fpath = os.path.join(os.environ["RIVIA_DIR"], "images", day, sha + ".jpg")
+ok(open(fpath, "rb").read() == JPEG, "the file is the photo, byte for byte")
+ok(stat.S_IMODE(os.stat(fpath).st_mode) == 0o600, "and private (0600)")
+ok("made-up" not in r.text, "the answer never carries the photo")
+img_rows = [x for x in rows() if x["kind"] == "image"]
+ok(len(img_rows) == 1 and img_rows[0]["text"] == memory.IMAGE_TEXT and img_rows[0]["chat_id"] == "chat-p" and
+   json.loads(img_rows[0]["meta"]) == {"for": "m-photo-1", "file": j["file"], "bytes": len(JPEG)},
+   "the day log says he sent a photo, with the file and his message")
+r2 = img_client.post("/app/memory/image?message_id=m-photo-1&at=%d" % NOW_MS, content=JPEG)
+ok(r2.json()["kept"] and r2.json()["new"] is False and len([x for x in rows() if x["kind"] == "image"]) == 1,
+   "the same photo again is kept once")
+ok(img_client.post("/app/memory/image?message_id=m-photo-2", content=b"GIF89a not a jpeg").status_code == 415,
+   "JPEG only")
+ok(img_client.post("/app/memory/image", content=JPEG).status_code == 400, "his message id is needed")
+ok(img_client.post("/app/memory/image?message_id=m-big", content=JPEG + b"x" * memory.IMAGE_MAX).status_code == 413,
+   "at most 4 MB")
+ok(img_client.get("/app/memory/image").status_code == 405, "POST only")
+_tg.set_switch("l9", False, door="app_button", note="test")
+r3 = img_client.post("/app/memory/image?message_id=m-photo-3", content=JPEG + b"3")
+ok(r3.status_code == 200 and r3.json()["kept"] is False and
+   not os.path.exists(os.path.join(os.environ["RIVIA_DIR"], "images", day, hashlib.sha256(JPEG + b"3").hexdigest() + ".jpg")),
+   "with the Day Log off nothing is kept")
+_tg.set_switch("l9", True, door="app_button", note="test")
+import rivia_dream as dream  # noqa: E402
+ptext, _dropped = dream.prompt_text({"events": [{"id": 7, "at": NOW_MS / 1000.0, "kind": "image", "chat": "", "text": memory.IMAGE_TEXT,
+                                       "order": None}], "moods": [], "memories": [], "questions": []})
+ok("Jordan sent a photo" in ptext and "Rivia" not in ptext.split("[7]")[1].split("\n")[0].replace("her reply", ""),
+   "the dream reads it as his photo, not her line")
 
 print("test_memory: %d checks passed" % COUNT["n"])

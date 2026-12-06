@@ -228,6 +228,11 @@ def prompt_text(g):
             lines.append("[%d] %s INSTRUCTIONS for her next reply: %s" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
                                                                        " ".join(e["text"].split())))
             continue
+        if e["kind"] == "image":
+            # Dec 6: a photo he sent; what was in it is in her reply (she describes what she sees)
+            lines.append("[%d] %s Jordan sent a photo (her reply says what was in it)" %
+                         (e["id"], local(e["at"]).strftime("%b %d %H:%M")))
+            continue
         who = "Jordan" if e["kind"] == "message" else "Rivia"
         t = local(e["at"])
         tag = " (order: %s)" % e["order"] if e["order"] else ""
