@@ -3,8 +3,8 @@
 # Two doors behind the bearer gate (rivia_auth.py):
 #   /app/mcp    the Rivia app (app token: `rivia token`, or POST /app/login with Google):
 #               get_tablet_battery (rivia_battery), the read-only hub tools hub_status /
-#               list_tools / list_calls, and the tool-table rows: places tools (always) and
-#               scheduling tools (when scheduling loaded).
+#               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows: the
+#               places tools. Scheduling registers no tools since Dec 6 (refactor piece 1).
 #   /admin/mcp  the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows.
 #   /app/emotion  the app's emotion button (rivia_emotion_app): plain HTTP, app token, not a tool.
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
@@ -38,7 +38,7 @@ SCHEDULING = {"loaded": False, "error": None}
 
 def load_parts():
     """Places always (it ships with core); scheduling if it loads. Returns the scheduling module or None."""
-    import rivia_places  # noqa: F401  registers app_places, app_pin_place, app_arrival, app_open, app_log_ride
+    import rivia_places  # noqa: F401  registers app_places, app_pin_place, app_arrival, app_open
     try:
         import rivia_sched
     except Exception as e:  # noqa: BLE001

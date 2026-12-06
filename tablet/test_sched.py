@@ -1,4 +1,4 @@
-"""Scheduler step 2: tool table, ride_time on the app door, call log.
+"""Scheduler step 2: the tool table (the four places tools since refactor piece 1), the app door, the call log.
 Throwaway RIVIA_DIR; never touches ~/rivia or ~/.rivia.
     python test_sched.py
 """
@@ -81,19 +81,14 @@ try:
     rows = list(con.execute("select name, door, action, model, enabled from tools"))
 finally:
     con.close()
-ok(set(rows) == {
-    ("ride_time", "app", "sched.ride_time", 1, 1),
-    ("plan_day", "app", "sched.plan_day", 1, 1),
-    ("get_schedule_settings", "app", "sched.get_settings", 1, 1),
-    ("change_schedule_setting", "app", "sched.change_setting", 1, 1),
-    ("undo_schedule_change", "app", "sched.undo_change", 1, 1),
+PLACE_ROWS = {
     ("app_places", "app", "sched.places", 0, 1),
     ("app_arrival", "app", "sched.arrival", 0, 1),
-    ("app_log_ride", "app", "sched.log_ride", 0, 1),
-    ("write_day", "app", "sched.write_day", 1, 1),
     ("app_pin_place", "app", "sched.pin_place", 0, 1),
     ("app_open", "app", "sched.app_open", 0, 1),
-}, "seeded tools: ride_time, plan_day, settings, app_places, app_arrival, app_log_ride, write_day, app_pin_place, app_open on the app door only")
+}
+# Refactor piece 1 (Dec 6): scheduling registers no tools, and app_log_ride is gone; only the four places tools
+ok(set(rows) == PLACE_ROWS, "seeded tools: app_places, app_arrival, app_pin_place, app_open on the app door only")
 # second open does not duplicate
 tools.open_db().close()
 con = tools.open_db()
@@ -101,39 +96,33 @@ try:
     n = con.execute("select count(*) from tools").fetchone()[0]
 finally:
     con.close()
-ok(n == 11, "seed is idempotent")
-# JOB-007: an untouched old seed description is refreshed; a hand-edited one is left alone
+ok(n == 4, "seed is idempotent")
+# a retired tool's row (left in an older core.db) is deleted on the next open; other rows are kept
 con = tools.open_db()
 try:
-    con.execute("update tools set description=? where name='change_schedule_setting'",
-                (tools.OLD_DESCRIPTIONS["change_schedule_setting"][-1],))
-    con.execute("update tools set description='hand edited' where name='undo_schedule_change'")
-    tools.seed_tools(con)
-    desc = dict(con.execute("select name, description from tools"))
+    for name, action in (("ride_time", "sched.ride_time"), ("write_day", "sched.write_day"),
+                         ("app_log_ride", "sched.log_ride")):
+        con.execute("insert into tools(name, door, action, preset, description, model, enabled, updated) "
+                    "values (?, 'app', ?, '{}', 'old', 1, 0, 'x')", (name, action))
+    con.execute("insert into tools(name, door, action, preset, description, model, enabled, updated) "
+                "values ('my_own_tool', 'app', 'sched.places', '{}', 'kept', 0, 1, 'x')")
+    con.execute("insert into tools(name, door, action, preset, description, model, enabled, updated) "
+                "values ('plan_day', 'app', 'calendar.plan', '{}', 'a new tool reusing the name', 1, 1, 'x')")
 finally:
     con.close()
-ok(desc["change_schedule_setting"] == sched.CHANGE_SETTING_DESCRIPTION and "radius_m" in desc["change_schedule_setting"],
-   "an old seeded description is refreshed to the zone-size text")
-ok(desc["undo_schedule_change"] == "hand edited", "a hand-edited description is never overwritten")
 con = tools.open_db()
 try:
-    con.execute("update tools set description=? where name='undo_schedule_change'", (sched.UNDO_CHANGE_DESCRIPTION,))
+    rows_now = set(con.execute("select name, action from tools"))
+    con.execute("delete from tools where name in ('my_own_tool', 'plan_day')")
 finally:
     con.close()
-ok(sched.ACTIONS["sched.get_settings"]["doors"] == ("app",), "get_settings is app door only")
-ok(sched.ACTIONS["sched.change_setting"]["doors"] == ("app",), "change_setting is app door only")
-ok(sched.ACTIONS["sched.undo_change"]["doors"] == ("app",), "undo_change is app door only")
-ok(tools.ACTIONS["sched.places"]["doors"] == ("app",), "places is app door only")
-ok(tools.ACTIONS["sched.arrival"]["doors"] == ("app",), "arrival is app door only")
-ok(tools.ACTIONS["sched.log_ride"]["doors"] == ("app",), "log_ride is app door only")
-ok(sched.ACTIONS["sched.write_day"]["doors"] == ("app",), "write_day is app door only")
-ok("bot" not in sched.ACTIONS["sched.get_settings"]["doors"]
-   and "bot" not in sched.ACTIONS["sched.change_setting"]["doors"]
-   and "bot" not in sched.ACTIONS["sched.undo_change"]["doors"]
-   and "bot" not in tools.ACTIONS["sched.places"]["doors"]
-   and "bot" not in tools.ACTIONS["sched.arrival"]["doors"]
-   and "bot" not in tools.ACTIONS["sched.log_ride"]["doors"],
-   "settings, places, arrival, and log_ride actions are not on the bot door")
+ok(not (rows_now & set(tools.RETIRED)) and ("my_own_tool", "sched.places") in rows_now
+   and ("plan_day", "calendar.plan") in rows_now,
+   "retired rows are deleted; other rows, and a new tool reusing a retired name, are kept")
+ok(not hasattr(sched, "ACTIONS") and not hasattr(sched, "SEED"), "scheduling registers no tools")
+ok(set(tools.ACTIONS) == {"sched.places", "sched.arrival", "sched.pin_place", "sched.app_open"},
+   "the action catalog is the four places actions")
+ok(all(a["doors"] == ("app",) for a in tools.ACTIONS.values()), "every action is on the app door only (no bot door)")
 
 
 # ── plan_day / plan_week against a fake Google on loopback ──
@@ -323,55 +312,29 @@ async def main():
     except urllib.error.HTTPError as e:
         bot_status = e.code
     ok(bot_status == 404, "the Grok bot door /mcp is gone (404)")
-    ok("ride_time" in at, "app door lists ride_time")
-    ok("plan_day" in at, "app door lists plan_day")
-    ok("get_schedule_settings" in at and "change_schedule_setting" in at and "undo_schedule_change" in at,
-       "app door lists the schedule settings tools")
-    ok("app_places" in at, "app door lists app_places")
-    ok("app_arrival" in at and "app_log_ride" in at and "write_day" in at, "app door lists app_arrival, app_log_ride, and write_day")
-    ok("plan_week" not in at, "plan_week has no seeded row")
+    ok({"app_places", "app_arrival", "app_pin_place", "app_open"} <= set(at), "app door lists the four places tools")
+    ok(not (set(tools.RETIRED_NAMES) & set(at)), "no retired tool is on the app door (refactor piece 1)")
+    ok("plan_week" not in at, "plan_week has no tool")
     ok(not ({"ask_bot", "check_reply", "post_reply"} & set(at)), "no bot tools on the app door")
     ok(set(admin.READ_ONLY_APP_TOOLS) <= set(at), "hub_status, list_tools and list_calls are on the app door (read only)")
     ok(not (set(at) & (set(admin.ADMIN_TOOLS) - set(admin.READ_ONLY_APP_TOOLS))),
        "set_setting, restart_server and the approval tools stay off the app door")
-    schema = getattr(at["ride_time"], "input_schema", None) or at["ride_time"].inputSchema
-    props = (schema or {}).get("properties") or {}
-    ok("from" in props and "to" in props, "ride_time schema uses public names from and to")
-    ok("from_place" not in props and "to_place" not in props, "python parameter names are not exposed")
-    ok(sched.FAIL_RULE.split(".")[0] in (at["ride_time"].description or ""),
-       "ride_time description includes the failed-tool rule")
+    ok(tools.FAIL_RULE.split(".")[0] in (at["app_places"].description or ""),
+       "a row tool's description includes the failed-tool rule")
 
     t0 = time.perf_counter()
-    got = await call(A, APP, "ride_time", {"from": "home", "to": "hmc"})
+    got = await call(A, APP, "app_places", {})
     ms = int((time.perf_counter() - t0) * 1000)
-    expect = rp.cmd_legs({"pairs": [["home", "hmc"]]})["legs"][0]
-    ok(got.get("ok") is True and got.get("kind") == "legs", "MCP ride_time succeeds")
-    ok(got["data"]["minutes"] == expect["minutes"] and got["data"]["source"] == expect["source"],
-       "MCP ride_time matches planner legs")
-    ok(ms < 1000, "MCP ride_time returned in under a second (%d ms wall)" % ms)
-
-    need = await call(A, APP, "ride_time", {"from": "gym", "to": "pf"})
-    ok(need.get("ok") is False and (need.get("error") or {}).get("code") == "need_estimate",
-       "MCP need_estimate for gym>pf")
-    ok("minutes" not in (need.get("data") or {}), "MCP need_estimate has no minutes")
+    ok(got.get("ok") is True and got.get("kind") == "places", "MCP app_places succeeds")
+    ok(ms < 1000, "MCP app_places returned in under a second (%d ms wall)" % ms)
 
     con = sqlite3.connect(os.path.join(os.environ["RIVIA_DIR"], "core.db"))  # the call log is core's
     calls = list(con.execute("select door, tool, action, ok, code, ms from calls order by rowid"))
     con.close()
-    ok(len(calls) >= 2, "calls log has a row per ride_time call")
-    last_ok = [c for c in calls if c[3] == 1]
-    last_need = [c for c in calls if c[4] == "need_estimate"]
-    ok(last_ok and last_ok[-1][:4] == ("app", "ride_time", "sched.ride_time", 1),
-       "successful call logged (door=app, tool=ride_time, action=sched.ride_time, ok=1)")
-    ok(last_need and last_need[-1][5] is not None, "need_estimate call logged with ms")
-    ok(all(c[5] < 1000 for c in calls), "every logged ride_time was under 1000 ms: %s" % [c[5] for c in calls])
-
-    t0 = time.perf_counter()
-    plan = await call(A, APP, "plan_day", {"day": "tomorrow"})
-    # "tomorrow" on the box clock may not be 2026-11-16; just check the tool answers quickly with the envelope
-    ok(plan.get("ok") is True and plan.get("kind") == "plan", "MCP plan_day answers")
-    ok(plan.get("data", {}).get("written") is False, "MCP plan_day never writes")
-    ok((time.perf_counter() - t0) < 5, "MCP plan_day returned in a few seconds")
+    last_ok = [c for c in calls if c[1] == "app_places" and c[3] == 1]
+    ok(last_ok and last_ok[-1][:4] == ("app", "app_places", "sched.places", 1),
+       "successful call logged (door=app, tool=app_places, action=sched.places, ok=1)")
+    ok(last_ok and last_ok[-1][5] is not None and last_ok[-1][5] < 1000, "the call is logged with its ms")
 
 
 asyncio.run(main())

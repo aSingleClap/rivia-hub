@@ -33,7 +33,7 @@ from rivia_approvals import change_public as _change_public, new_id as _new_id  
 from rivia_approvals import log_change as _log_change, load_value as _load_value  # noqa: F401
 from rivia_places import (  # noqa: F401  re-exported
     RIDE_PLACES, PLACE_FIELDS, PLACE_DOORS, RADIUS_MIN, RADIUS_MAX, RADIUS_STEP, _PLACES_SAY_DEFAULT,
-    DUP_ARRIVAL_S, PLACES_DESCRIPTION, ARRIVAL_DESCRIPTION, LOG_RIDE_DESCRIPTION, PIN_PLACE_DESCRIPTION,
+    DUP_ARRIVAL_S, PLACES_DESCRIPTION, ARRIVAL_DESCRIPTION, PIN_PLACE_DESCRIPTION,
     APP_OPEN_DESCRIPTION, LAST_ARRIVAL_KEY, META_LAST_DEPARTURE, META_MORNING_RUNDOWN, MORNING_FROM_H,
     RUNDOWN_CUTOFF, rewrite_places_file, places_sync, places_tool, seed_places, list_places, add_place,
     rename_place, remove_place, set_zone, pin_place_sync, pin_place_tool, cmd_pin, log_ride_sync,
@@ -1425,107 +1425,10 @@ def cmd_evening_refresh():
     return out
 
 
-ACTIONS = {
-    "sched.ride_time": {
-        "fn": ride_time,
-        "lockable": ("from", "to"),
-        "py_params": RIDE_TIME_ARGS,
-        "doors": ("app", "bot"),
-        "kind": "legs",
-        "time_bearing": False,
-        "description": RIDE_TIME_DESCRIPTION,
-    },
-    "sched.plan_day": {
-        "fn": plan_day,
-        "lockable": ("day",),
-        "py_params": {"day": "day"},
-        "doors": ("app", "bot"),
-        "kind": "plan",
-        "time_bearing": True,
-        "description": PLAN_DAY_DESCRIPTION,
-    },
-    "sched.plan_week": {
-        "fn": plan_week,
-        "lockable": (),
-        "py_params": {},
-        "doors": ("app", "bot"),
-        "kind": "plan",
-        "time_bearing": True,
-        "description": PLAN_WEEK_DESCRIPTION,
-    },
-    "sched.get_settings": {
-        "fn": get_settings,
-        "lockable": ("group", "day"),
-        "py_params": {"group": "group", "day": "day"},
-        "doors": ("app",),
-        "kind": "settings",
-        "time_bearing": False,
-        "description": GET_SETTINGS_DESCRIPTION,
-    },
-    "sched.change_setting": {
-        "fn": change_setting,
-        "lockable": ("key", "scope", "value", "day"),
-        "py_params": {"key": "key", "scope": "scope", "value": "value", "day": "day",
-                      "reason": "reason", "request_id": "request_id"},
-        "doors": ("app",),
-        "kind": "change",
-        "time_bearing": False,
-        "description": CHANGE_SETTING_DESCRIPTION,
-    },
-    "sched.undo_change": {
-        "fn": undo_change,
-        "lockable": ("change_id",),
-        "py_params": {"change_id": "change_id"},
-        "doors": ("app",),
-        "kind": "undo",
-        "time_bearing": False,
-        "description": UNDO_CHANGE_DESCRIPTION,
-    },
-    "sched.write_day": {
-        "fn": write_day,
-        "lockable": ("day",),
-        "py_params": {"day": "day", "request_id": "request_id"},
-        "doors": ("app",),
-        "kind": "pending",
-        "time_bearing": True,
-        "description": WRITE_DAY_DESCRIPTION,
-    },
-}
-ACTIONS["sched.change_setting"]["pending_line"] = True
-ACTIONS["sched.write_day"]["pending_line"] = True
-
-# Seeded on first start, only for actions that exist now (G5). plan_week has no seeded row.
-SEED = (
-    {"name": "ride_time", "door": "app", "action": "sched.ride_time",
-     "preset": {}, "description": RIDE_TIME_DESCRIPTION, "model": 1, "enabled": 1},
-    {"name": "plan_day", "door": "app", "action": "sched.plan_day",
-     "preset": {}, "description": PLAN_DAY_DESCRIPTION, "model": 1, "enabled": 1},
-    {"name": "get_schedule_settings", "door": "app", "action": "sched.get_settings",
-     "preset": {"group": "schedule"}, "description": GET_SETTINGS_DESCRIPTION, "model": 1, "enabled": 1},
-    {"name": "change_schedule_setting", "door": "app", "action": "sched.change_setting",
-     "preset": {}, "description": CHANGE_SETTING_DESCRIPTION, "model": 1, "enabled": 1},
-    {"name": "undo_schedule_change", "door": "app", "action": "sched.undo_change",
-     "preset": {}, "description": UNDO_CHANGE_DESCRIPTION, "model": 1, "enabled": 1},
-    {"name": "write_day", "door": "app", "action": "sched.write_day",
-     "preset": {}, "description": WRITE_DAY_DESCRIPTION, "model": 1, "enabled": 1},
-)
-# Seeded descriptions that a later version rewrote (refreshed only if a row still holds one exactly).
-OLD_DESCRIPTIONS = {
-    "change_schedule_setting": (
-        "Change one of Jordan's schedule settings. scope is day (that date only, today "
-        "through 14 days ahead) or standing. A standing change from this door is not "
-        "applied until it is approved; the reply is pending. A pending result has not "
-        "happened yet. Out-of-range or inconsistent values are refused with the reason.",
-        "Change one of Jordan's schedule settings. scope is day (that date only, today "
-        "through 14 days ahead) or standing. A standing change from this door is not "
-        "applied. Out-of-range or inconsistent values are refused with the reason.",
-    ),
-    "undo_schedule_change": (
-        "Undo a schedule setting change. With no change_id, undo the latest change made "
-        "through this door in the last 24 hours. Restores the old value and logs a new change.",
-    ),
-}
-tools.register(ACTIONS, SEED, OLD_DESCRIPTIONS)
+# Refactor piece 1 (Jordan, Dec 6: "Yes", on removing what nothing uses): scheduling no longer registers any tools.
+# Its six app-door tools (ride_time, plan_day, get_schedule_settings, change_schedule_setting, undo_schedule_change,
+# write_day) were parked, and sched.plan_week had no tool; rivia_tools.RETIRED deletes their rows. The functions
+# behind them stay for the morning tick, the approval queue and Termux until pieces 2 and 3 decide on scheduling.
 
 settings.register_owner({
     "name": "scheduling", "open": db_open, "parse": _sched_parse, "keys": _sched_keys,
@@ -1550,7 +1453,7 @@ def cmd_reject(change_id):
     return out
 
 
-_PLACE_TOOLS = ("app_places", "app_pin_place", "app_arrival", "app_open", "app_log_ride")
+_PLACE_TOOLS = ("app_places", "app_pin_place", "app_arrival", "app_open")
 
 
 def main(argv=None):

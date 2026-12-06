@@ -41,6 +41,13 @@ ACTIONS = {}
 SEED = {}
 # seeded descriptions a later version rewrote: refreshed only if the row still holds one exactly
 OLD_DESCRIPTIONS = {}
+# Refactor piece 1 (Dec 6): tools that no longer exist, as (name, action). Their old rows are deleted on every open;
+# a row is matched on both, so a new tool that reuses a name (with its own action) is never touched.
+RETIRED = (("ride_time", "sched.ride_time"), ("plan_day", "sched.plan_day"),
+           ("get_schedule_settings", "sched.get_settings"), ("change_schedule_setting", "sched.change_setting"),
+           ("undo_schedule_change", "sched.undo_change"), ("write_day", "sched.write_day"),
+           ("app_log_ride", "sched.log_ride"))
+RETIRED_NAMES = tuple(n for n, _ in RETIRED)
 
 
 def envelope(*, ok, kind, ref=None, message=None, data=None, alerts=None,
@@ -96,6 +103,8 @@ def ensure_schema(con):
 
 def seed_tools(con):
     now = _now_iso()
+    for name, action in RETIRED:
+        con.execute("delete from tools where door = 'app' and name = ? and action = ?", (name, action))
     for row in SEED.values():
         con.execute(
             "insert or ignore into tools(name, door, action, preset, description, model, enabled, updated) "

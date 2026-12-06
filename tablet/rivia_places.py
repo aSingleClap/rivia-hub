@@ -1,8 +1,9 @@
 # rivia_places.py: places, pins, arrivals and rides, in places.db. Ships with core.
 #
-# Tools (app door): app_places, app_pin_place, app_arrival, app_open, app_log_ride. Their names
-# and arguments are unchanged by the core split, and so are the stored action ids
-# (sched.places, sched.pin_place, sched.arrival, sched.app_open, sched.log_ride).
+# Tools (app door): app_places, app_pin_place, app_arrival, app_open. Their names and arguments
+# are unchanged by the core split, and so are the stored action ids (sched.places, sched.pin_place,
+# sched.arrival, sched.app_open). app_log_ride was removed Dec 6 (refactor piece 1): nothing called it,
+# and rides are logged through app_arrival.
 #
 # Places never imports scheduling (rivia_sched, rivia_planner, rivia_gcal). Scheduling reads
 # from places and plugs in here through HOOKS when it loads:
@@ -69,10 +70,6 @@ ARRIVAL_DESCRIPTION = (
     "Jordan just arrived at a place. Logs a ride if one is given (safe to repeat "
     "on the same ride_id), reads the calendar, and returns the leave-by message, "
     "alerts, and fallback_text. title 'test' returns a plumbing alert two minutes out."
-)
-LOG_RIDE_DESCRIPTION = (
-    "Log one bike ride between two of Jordan's places. Safe to repeat on the same "
-    "ride_id (returns duplicate and does not store a second copy)."
 )
 PIN_PLACE_DESCRIPTION = (
     "Pin one of Jordan's places at the phone's current position. coords is lat,lng from "
@@ -1502,23 +1499,9 @@ def arrival_tool(place: str | None = None, title: str | None = None,
     return arrival_sync(place=place, title=title, coords=coords, time=time, ride=ride, left_at=left_at)
 
 
-def log_ride_tool(ride_id: str, from_place: str | None = None, to_place: str | None = None,
-                  departed: Union[str, int, float, None] = None,
-                  arrived: Union[str, int, float, None] = None,
-                  distance_km: Union[int, float, None] = None,
-                  avg_kmh: Union[int, float, None] = None,
-                  polyline: str | None = None) -> dict:
-    ride = {"ride_id": ride_id, "from": from_place, "to": to_place,
-            "departed": departed, "arrived": arrived,
-            "distance_km": distance_km, "avg_kmh": avg_kmh, "polyline": polyline}
-    ride = {k: v for k, v in ride.items() if v is not None}
-    return log_ride_sync(ride)
-
-
 places = tool(places_tool)
 pin_place = tool(pin_place_tool)
 arrival = tool(arrival_tool)
-log_ride_t = tool(log_ride_tool)
 app_open = tool(app_open_tool)
 
 ACTIONS = {
@@ -1528,11 +1511,6 @@ ACTIONS = {
                       "py_params": {"place": "place", "title": "title", "coords": "coords",
                                     "time": "time", "ride": "ride", "left_at": "left_at"},
                       "doors": ("app",), "kind": "arrival", "time_bearing": True, "description": ARRIVAL_DESCRIPTION},
-    "sched.log_ride": {"fn": log_ride_t, "lockable": (),
-                       "py_params": {"ride_id": "ride_id", "from_place": "from", "to_place": "to",
-                                     "departed": "departed", "arrived": "arrived",
-                                     "distance_km": "distance_km", "avg_kmh": "avg_kmh", "polyline": "polyline"},
-                       "doors": ("app",), "kind": "ride", "time_bearing": False, "description": LOG_RIDE_DESCRIPTION},
     "sched.pin_place": {"fn": pin_place, "lockable": (),
                         "py_params": {"coords": "coords", "place": "place", "name": "name", "radius_m": "radius_m"},
                         "doors": ("app",), "kind": "change", "time_bearing": False, "description": PIN_PLACE_DESCRIPTION},
@@ -1544,8 +1522,6 @@ SEED = (
      "preset": {}, "description": PLACES_DESCRIPTION, "model": 0, "enabled": 1},
     {"name": "app_arrival", "door": "app", "action": "sched.arrival",
      "preset": {}, "description": ARRIVAL_DESCRIPTION, "model": 0, "enabled": 1},
-    {"name": "app_log_ride", "door": "app", "action": "sched.log_ride",
-     "preset": {}, "description": LOG_RIDE_DESCRIPTION, "model": 0, "enabled": 1},
     {"name": "app_pin_place", "door": "app", "action": "sched.pin_place",
      "preset": {}, "description": PIN_PLACE_DESCRIPTION, "model": 0, "enabled": 1},
     {"name": "app_open", "door": "app", "action": "sched.app_open",

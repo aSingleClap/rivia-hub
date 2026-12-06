@@ -265,10 +265,11 @@ ok(not fake.writes, "duplicate does not write")
 
 # tool envelope: not called here. The tool runs on the real clock, and once the real date
 # reaches the fixture day it would expire the pending change above. The sync path covers it.
-ok(sched.ACTIONS["sched.write_day"]["doors"] == ("app",), "write_day action is app door only")
-ok("bot" not in sched.ACTIONS["sched.write_day"]["doors"], "write_day is off the bot door")
-ok("write_day" in {r[0] for r in tools.open_db().execute("select name from tools")},
-   "write_day is seeded on the app door")
+# Refactor piece 1 (Dec 6): write_day is no longer a tool on any door; the write itself (proposal, approval,
+# calendar) is unchanged and is what this file tests
+ok(not hasattr(sched, "ACTIONS"), "scheduling registers no tools")
+ok("write_day" not in {r[0] for r in tools.open_db().execute("select name from tools")},
+   "write_day is not in the tool table")
 
 
 # ── 2. approve writes the Rivia calendar only; primary is untouched ──

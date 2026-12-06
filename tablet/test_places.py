@@ -199,12 +199,14 @@ def zones():
     return {p["id"]: p["radius_m"] for p in sched.places_sync()["places"]}
 
 
+# Refactor piece 1 (Dec 6): change_schedule_setting and undo_schedule_change are no longer tools; the functions
+# behind them (door "app") stay until pieces 2 and 3 decide on scheduling, so they're called directly here.
 def change(key, value):
-    return sched.cmd_call("change_schedule_setting", json.dumps({"key": key, "scope": "standing", "value": value}))
+    return sched.change_setting_tool(key=key, scope="standing", value=value)
 
 
 def undo():
-    return sched.cmd_call("undo_schedule_change", "{}")
+    return sched.undo_change_tool()
 
 
 # ── Fix 1: each place has its own zone size; unset means the default 150 m ──
