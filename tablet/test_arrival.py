@@ -253,16 +253,11 @@ ok(sched.cmd_rides()["rides"] == 1, "ride count goes up by exactly 1")
 ok(len(fake.uploads) == uploads_after_first,
    "a duplicate ride does not trigger another Drive upload")
 
-# also through app_log_ride
-cli_dup = sh_sched("call", "app_log_ride", json.dumps({
-    "ride_id": RIDE["ride_id"], "from": "home", "to": "farm",
-    "departed": RIDE["departed"], "arrived": RIDE["arrived"],
-}))
-ok(cli_dup.returncode == 0, "rivia sched call app_log_ride exits 0")
-dup_out = json.loads(cli_dup.stdout)
-ok(dup_out["ok"] is True and dup_out["data"].get("duplicate") is True,
-   "app_log_ride of the same ride_id is duplicate")
-ok(sched.cmd_rides()["rides"] == 1, "app_log_ride duplicate leaves the count at 1")
+# Refactor piece 1 (Dec 6): app_log_ride is gone (nothing called it; rides come in with app_arrival)
+gone = sh_sched("call", "app_log_ride", json.dumps({"ride_id": RIDE["ride_id"]}))
+ok(gone.returncode != 0 and "No app-door tool named app_log_ride" in (gone.stdout + gone.stderr),
+   "rivia sched call app_log_ride is refused: the tool no longer exists")
+ok(sched.cmd_rides()["rides"] == 1, "the ride count stays at 1")
 
 # ── a day change to farm_minutes returns new alerts; undo restores the old ones ──
 changed = sched.change_setting_sync(

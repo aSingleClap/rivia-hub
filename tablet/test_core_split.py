@@ -154,8 +154,6 @@ async def main():
         names = sorted(t.name for t in await c.list_tools())
         res = {}
         for tool, args in (("app_places", {}), ("app_arrival", {"place": "farm"}),
-                           ("app_log_ride", {"ride_id": "x1", "from": "home", "to": "farm",
-                                             "departed": "2026-11-16T09:00:00-05:00", "arrived": "2026-11-16T09:06:00-05:00"}),
                            ("app_open", {}), ("hub_status", {}), ("get_tablet_battery", {})):
             r = await c.call_tool(tool, args, raise_on_error=False)
             res[tool] = r.structured_content or {}
@@ -167,15 +165,14 @@ ok(r.returncode == 0, "the doors build without scheduling")
 ns = json.loads(r.stdout.strip().splitlines()[-1])
 ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling did not load")
 ok(set(ns["names"]) == {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "app_places",
-                        "app_arrival", "app_log_ride", "app_pin_place", "app_open", "health_status"},
-   "without scheduling the app door still has battery, the hub tools and the five places tools: %s" % ns["names"])
+                        "app_arrival", "app_pin_place", "app_open", "health_status"},
+   "without scheduling the app door still has battery, the hub tools and the four places tools: %s" % ns["names"])
 res = ns["res"]
 ok(res["app_places"].get("ok") is True and len(res["app_places"]["data"]["places"]) == 5, "app_places works")
 arr = res["app_arrival"]
 ok(arr.get("ok") is True and arr["data"].get("planned") is False and arr["fallback_text"] == "Arrived at the farm."
    and arr["alerts"] is None and arr["message"]["delivery"]["say"] is True,
    "app_arrival is recorded and answered plainly, alarms left alone")
-ok(res["app_log_ride"].get("ok") is True and res["app_log_ride"]["data"]["stored"] is True, "app_log_ride stores the ride")
 ok(res["app_open"].get("ok") is True and res["app_open"]["message"]["delivery"]["say"] is False, "app_open stays quiet")
 ok(res["hub_status"].get("ok") is True and res["hub_status"].get("scheduling") == "unavailable",
    "hub_status works and says scheduling is unavailable")
@@ -196,7 +193,7 @@ ok(admin.set_setting("geofence_radius_meters", 160).get("ok") is True, "or a pla
 bad = admin.set_setting("workout_minutes", 100)
 ok(bad.get("ok") is False and bad["error"]["code"] == "selftest_failed", "but schedule settings wait for the selftest")
 rt_ = sched.ride_time.fn("home", "hmc") if hasattr(sched.ride_time, "fn") else sched.ride_time("home", "hmc")
-ok(rt_.get("ok") is False and rt_["error"]["code"] == "selftest_failed", "and scheduling tools are blocked")
+ok(rt_.get("ok") is False and rt_["error"]["code"] == "selftest_failed", "and scheduling's functions are blocked")
 sched.set_selftest(True)
 admin.set_setting("geofence_radius_meters", 150)
 
@@ -221,10 +218,9 @@ for _ in range(200):
 ok(server.started and PORT != 8787, "a test server is up on port %d (not the live 8787)" % PORT)
 APP_TOKEN = ra.mint_door_token("app")["token"]
 ADMIN_TOKEN = ra.mint_door_token("admin")["token"]
+# Refactor piece 1 (Dec 6): scheduling registers no tools, and app_log_ride is gone
 EXPECTED = {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status",  # 4.8
-            "app_places", "app_arrival", "app_log_ride", "app_pin_place", "app_open",
-            "ride_time", "plan_day", "get_schedule_settings", "change_schedule_setting", "undo_schedule_change",
-            "write_day"}
+            "app_places", "app_arrival", "app_pin_place", "app_open"}
 
 
 async def over_http():
@@ -232,19 +228,17 @@ async def over_http():
         names = {t.name for t in await c.list_tools()}
         pl = (await c.call_tool("app_places", {}, raise_on_error=False)).structured_content or {}
         lt = (await c.call_tool("list_tools", {}, raise_on_error=False)).structured_content or {}
-        rt2 = (await c.call_tool("ride_time", {"from": "home", "to": "hmc"}, raise_on_error=False)).structured_content or {}
         hs = (await c.call_tool("hub_status", {}, raise_on_error=False)).structured_content or {}
     async with Client("http://127.0.0.1:%d/admin/mcp" % PORT, auth=ADMIN_TOKEN) as c:
         admin_names = {t.name for t in await c.list_tools()}
-    return names, pl, lt, rt2, hs, admin_names
+    return names, pl, lt, hs, admin_names
 
 
-names, pl, lt, rt2, hs, admin_names = asyncio.run(over_http())
+names, pl, lt, hs, admin_names = asyncio.run(over_http())
 ok(names == EXPECTED, "tools/list on /app/mcp returns exactly the expected tools: %s" % sorted(names))
 ok(pl.get("ok") is True and pl.get("kind") == "places" and {p_["id"] for p_ in pl["data"]["places"]}
    == {"home", "farm", "gym", "pf", "hmc"}, "app_places round-trips over HTTP")
 ok(lt.get("ok") is True and "app_arrival" in {t["name"] for t in lt["tools"]}, "list_tools (read only) round-trips")
-ok(rt2.get("ok") is True and rt2["data"]["minutes"] == 25, "ride_time round-trips (home to work 25 min)")
 ok(hs.get("ok") is True and hs.get("scheduling") == "running", "hub_status round-trips and says scheduling is running")
 ok({"set_setting", "restart_server", "approve_change"} <= admin_names and "set_setting" not in names,
    "set_setting and restart_server stay on /admin/mcp only")
@@ -273,7 +267,7 @@ ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "pe
 ok(_get("/app/emotion/line", ADMIN_TOKEN)[0] == 403 and _get("/app/emotion/line")[0] == 401,
    "and only to the app token (admin 403, none 401)")
 calls = tools.list_call_rows(limit=50)
-ok({c_["tool"] for c_ in calls} >= {"app_places", "ride_time"} and all(c_["door"] == "app" for c_ in calls),
+ok({c_["tool"] for c_ in calls} >= {"app_places"} and all(c_["door"] == "app" for c_ in calls),
    "the calls land in core.db's call log")
 server.should_exit = True
 print("\nCORE SPLIT PASS")

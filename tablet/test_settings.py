@@ -354,13 +354,14 @@ cli = sched.get_settings_sync(group="schedule", day=SAT, now=NOW)
 ok(cli["day"] == SAT and any(s["key"] == "workout_minutes" for s in cli["settings"]),
    "get_settings returns the schedule group for the day")
 
-# tools seed on the app door (idempotent with existing rows)
+# Refactor piece 1 (Dec 6): the schedule settings are no longer tools; they live on as functions (above) and as
+# the hub's settings tools. No settings tool is seeded on the app door.
 con = tools.open_db()
 try:
     names = {r[0] for r in con.execute("select name from tools where door='app'")}
 finally:
     con.close()
-ok({"get_schedule_settings", "change_schedule_setting", "undo_schedule_change"} <= names,
-   "settings tools are seeded on the app door")
+ok(not ({"get_schedule_settings", "change_schedule_setting", "undo_schedule_change"} & names),
+   "no schedule settings tool is on the app door")
 
 print("\nSETTINGS PASS")
