@@ -82,11 +82,39 @@ _w(MODEL, b"GGUF" + b"\0" * 64)
 import rivia_gcal as g
 import rivia_planner as rp
 import rivia_sched as sched
+import rivia_settings as _settings
+import rivia_store as _rstore
+import rivia_tools as _tools
+import rivia_approvals as _appr
+
 
 
 def ok(cond, label):
     assert cond, label
     print("  ok ·", label)
+
+
+# The backup never creates a DB, so make the parts it should find. scheduler.db also carries the old
+# bookkeeping (drive_* and gcal_* in meta) plus scheduling's own keys, for the one-time move to backup-state.db.
+_c = _rstore.connect("scheduler", _settings.SETTINGS_SCHEMA)
+for _k, _v in (("drive_marked", "old-mark"), ("gcal_signin_check_day", "2026-11-30"),
+               ("morning_rundown_date", "2026-11-30"), ("selftest", "ok"), ("ride_excluded.r1", "1"),
+               ("driveXhash", "not ours")):
+    _rstore.set_meta(_c, _k, _v)
+_c.close()
+_tools.open_db().close()
+_appr.db_open().close()
+_state = g._state_db()
+_skeys = {r[0] for r in _state.execute("select key from meta")}
+_state.close()
+ok(g.state_meta_readonly("gcal_signin_check_day") == "2026-11-30" and g.state_meta_readonly("drive_marked") == "old-mark",
+   "first open of backup-state.db copies the drive_* and gcal_* notes from scheduler.db")
+ok(not {"morning_rundown_date", "selftest", "ride_excluded.r1", "driveXhash"} & _skeys,
+   "scheduling's own keys stay behind: %s" % sorted(_skeys))
+_c = _rstore.connect("scheduler", _settings.SETTINGS_SCHEMA)
+_rstore.set_meta(_c, "drive_marked", "changed-later")
+_c.close()
+ok(g.state_meta_readonly("drive_marked") == "old-mark", "the copy runs once; later scheduler.db rows are ignored")
 
 
 def ride(rid, frm="farm", to="gym", start="2026-11-09T09:00:00-05:00", minutes=19):
@@ -621,6 +649,31 @@ cli2_out = json.loads(cli2.stdout)
 ok(cli2_out["ok"] is True and cli2_out["uploaded"] is False
    and "no new rides" in (cli2_out.get("message") or "").lower(),
    "rivia sched backup with no change reports nothing new")
+
+# ── Zones and scheduling removed: places.db, approvals.db and scheduler.db are gone ──
+# Their last Drive copies stay exactly as they are (no update, no ledger copy, no delete), and the backup never
+# re-creates the files. Its own notes are in backup-state.db, which is never uploaded.
+gone = ("places", "approvals", "scheduler")
+gone_ids = {n: g._meta_get("drive_file_id." + n) or (g._meta_get("drive_file_id") if n == "scheduler" else None)
+            for n in gone}
+gone_before = {n: dict(fake.files[gone_ids[n]]) for n in gone if gone_ids[n] in fake.files}
+for n in gone:
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(os.path.join(RIVIA, n + ".db" + suffix)):
+            os.remove(os.path.join(RIVIA, n + ".db" + suffix))
+n_up, n_cp = len(fake.uploads), len(fake.copies)
+after = g.run_drive_backup(force=True)
+ok(after["ok"] is True and not {f["db"] for f in after["files"]} & set(gone),
+   "with their DBs deleted, the backup sends neither places, approvals nor scheduler: %s"
+   % [f["db"] for f in after["files"]])
+ok(not [n for n in gone if os.path.exists(os.path.join(RIVIA, n + ".db"))], "and never re-creates those DB files")
+ok(len(gone_before) == 3 and all(fake.files[gone_ids[n]] == gone_before[n] for n in gone)
+   and not [c for c in fake.copies[n_cp:] if c["from"] in gone_ids.values()]
+   and not [u for u in fake.uploads[n_up:] if u["id"] in gone_ids.values()] and not fake.deletes,
+   "their last Drive copies (rivia-scheduler.db too) are left exactly as they were")
+ok("backup-state" not in [f["db"] for f in after["files"]] and "rides" not in after,
+   "backup-state.db is never uploaded, and no places check runs without places.db")
+ok(g.state_meta_readonly("drive_file_id.core"), "the backup's notes are still there, in backup-state.db")
 
 # rivia.sh routes the command
 sh = open(os.path.join(HERE, "rivia.sh")).read()

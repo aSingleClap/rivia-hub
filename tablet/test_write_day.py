@@ -207,7 +207,7 @@ gcal.post_termux_notification = notify
 
 
 def clear_meta(*keys):
-    con = gcal._sched_db()  # scheduling's bookkeeping lives in scheduler.db
+    con = gcal._state_db()  # Google bookkeeping lives in backup-state.db
     try:
         for k in keys:
             try:
@@ -475,7 +475,7 @@ no_primary_writes("no_shift delete")
 # ── 12. writing to primary is refused; the test fails if a write is aimed there ──
 reset()
 # plant a primary id in meta and call write_rivia_day directly
-rp_con = gcal._sched_db()
+rp_con = gcal._state_db()
 try:
     rp.set_meta(rp_con, gcal.META_RIVIA_ID, "primary")
 finally:

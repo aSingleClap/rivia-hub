@@ -414,7 +414,7 @@ def record_calendar_auth_failure(err, now=None):
         return {"first_today": False, "reason": "not_auth"}
     day = (now or datetime.now(TZ)).date().isoformat()
     try:
-        con = _sched_db()
+        con = _state_db()
         try:
             last = _store().get_meta(con, NOTICE_DAY_KEY)
             if last == day:
@@ -501,15 +501,39 @@ def _store():
     return rivia_store
 
 
-def _sched_db():
-    """scheduler.db, where scheduling keeps its Google bookkeeping (meta)."""
-    import rivia_settings
-    return _store().connect("scheduler", rivia_settings.SETTINGS_SCHEMA)
+# The backup's and the sign-in check's own notes (which Drive file is which, content hashes, folder ids, the day
+# the sign-in check last ran). They lived in scheduler.db's meta until Dec 2026; scheduling is being removed, so
+# they moved to backup-state.db, copied once from scheduler.db (drive_* and gcal_* keys only; scheduling's own
+# keys stay behind). After that copy, the backup never opens scheduler.db for its notes.
+STATE_DB = "backup-state"
+_STATE_MIGRATE = [("meta", "where key like 'drive\\_%' escape '\\' or key like 'gcal\\_%' escape '\\'")]
+
+
+def _state_db():
+    """backup-state.db (created, and filled once from scheduler.db, on first open)."""
+    return _store().connect(STATE_DB, "", migrate=_STATE_MIGRATE)
+
+
+def state_meta_readonly(key):
+    """One note from backup-state.db without creating it (the Hub page's last-backup time); None if missing."""
+    import sqlite3
+    path = _store().db_path(STATE_DB)
+    if not os.path.exists(path):
+        return None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
+        try:
+            row = con.execute("select value from meta where key=?", (key,)).fetchone()
+            return row[0] if row else None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
 
 
 def _meta_get(key):
     try:
-        con = _sched_db()
+        con = _state_db()
         try:
             return _store().get_meta(con, key)
         finally:
@@ -519,7 +543,7 @@ def _meta_get(key):
 
 
 def _meta_set(key, value):
-    con = _sched_db()
+    con = _state_db()
     try:
         _store().set_meta(con, key, value)
     finally:
@@ -849,6 +873,7 @@ NOT_BACKED_UP = (
     "*.pid, *.db-wal and *.db-shm (live run files; each .db is copied whole with sqlite's backup API)",
     "~/rivia/today.db (the day log: Jordan's raw messages, kept one day until the nightly dream; Dec 3)",
     "~/rivia/dream_archive (the 3-night safety copies of cleared day logs; Dec 3)",
+    "~/rivia/backup-state.db (the backup's own notes on which Drive file is which; a new device starts them fresh)",
 )
 # Memory spec (Jordan, Dec 3: "Yes"): the day log holds his raw words for one day and must really be gone once the
 # dream clears it, so it never goes to Drive, the History Ledger, the local snapshots or the .bak* copies. This
@@ -868,7 +893,7 @@ def _backup_names():
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
-            if f.endswith(".db") and f[:-3] not in names and f[:-3] not in PRIVATE_DBS:
+            if f.endswith(".db") and f[:-3] not in names and f[:-3] not in PRIVATE_DBS and f[:-3] != STATE_DB:
                 names.append(f[:-3])
     except OSError:
         pass
@@ -887,7 +912,11 @@ def _db_path(name):
 
 
 def _open_part_db(name):
-    if name not in ("places", "approvals", "core", "scheduler"):
+    """The DB to back up, or None when its file is gone. A missing DB is never created: places.db, approvals.db and
+    scheduler.db are being removed with Zones and scheduling, and their last Drive copies stay as they are."""
+    if not os.path.exists(_db_path(name)):
+        return None
+    if name not in ("places", "approvals", "core"):
         # Read-only and never created: a backup must not change emotion.db, body.db, auth.db or any other DB.
         import sqlite3
         path = _db_path(name)
@@ -900,10 +929,8 @@ def _open_part_db(name):
     if name == "approvals":
         import rivia_approvals
         return rivia_approvals.db_open()
-    if name == "core":
-        import rivia_tools
-        return rivia_tools.open_db()
-    return _sched_db()
+    import rivia_tools
+    return rivia_tools.open_db()
 
 
 def _content_hash(con):
@@ -1410,7 +1437,11 @@ def run_drive_backup(*, force=False, only=None, light=False):
     the one-time folder moves; the daily backup does those. Images (~/rivia/images/<day>/<sha256>.jpg) each go up
     once, as their own file, into "images [Rivia-managed]" inside the Live folder; never to the History Ledger, and
     never deleted in Drive."""
-    import rivia_places
+    try:
+        import rivia_places
+    except ImportError:  # Zones removed: no places code, so no places check
+        rivia_places = None
+    places_error = getattr(rivia_places, "RiviaError", ())
     out = {"ok": True, "uploaded": False, "written": False, "files": [], "ledger": [],
            "not_backed_up": list(NOT_BACKED_UP)}
     try:
@@ -1420,13 +1451,15 @@ def run_drive_backup(*, force=False, only=None, light=False):
             if e.code in AUTH_FAIL_CODES:
                 maybe_notify_signin_expired(e)
             raise
-        pcon = rivia_places.db_open()
-        try:
-            rivia_places.need_restore(pcon)
-            out["rides"] = rivia_places.ride_count(pcon)
-        finally:
-            pcon.close()
-        scon = _sched_db()
+        if rivia_places is not None and os.path.exists(_db_path("places")):
+            # A new, empty places.db must not go up over the Drive copy (restore_first). Only while places.db exists.
+            pcon = rivia_places.db_open()
+            try:
+                rivia_places.need_restore(pcon)
+                out["rides"] = rivia_places.ride_count(pcon)
+            finally:
+                pcon.close()
+        scon = _state_db()
         try:
             todo = []
             for name in _backup_names():
@@ -1529,7 +1562,7 @@ def run_drive_backup(*, force=False, only=None, light=False):
         out["error"] = {"code": e.code, "msg": str(e), "step": e.step}
         out["status"] = clock_status()
         return out
-    except rivia_places.RiviaError as e:
+    except places_error as e:
         out["ok"] = False
         out["error"] = {"code": e.code, "msg": str(e), "step": getattr(e, "step", None) or "planner"}
         return out
