@@ -42,7 +42,6 @@ os.environ["PATH"] = BIN + os.pathsep + os.environ.get("PATH", "")
 
 sys.path.insert(0, HERE)
 import rivia_gcal as gcal
-import rivia_planner as rp
 
 
 def ok(cond, label):
@@ -340,12 +339,10 @@ ok(ran[0]["now"] == NOW and ran[1]["now"] == NEXT_DAY,
 ok(gcal.last_signin_check_day() == "2026-11-16", "loop recorded the later run")
 
 
-# ── Refactor piece 2 (Dec 6): the 05:30 slot runs only the sign-in check, and scheduling's morning tick and
-#    21:00 evening refresh never run (even if its code is still on the tablet, and with no RIVIA_SCHED_TIMER) ──
-import rivia_sched as _sched
+# ── Refactor piece 2 (Dec 6): the 05:30 slot runs only the sign-in check (scheduling, with its morning tick and
+#    evening refresh, is deleted) ──
 gcal.mark_signin_check_ran("2026-11-14")
-parked = {"tick": 0, "evening": 0, "backup": 0, "backup_kw": []}
-real_tick, real_due, real_evening = _sched.run_morning_tick, _sched.evening_refresh_due, _sched.run_evening_refresh
+parked = {"backup": 0, "backup_kw": []}
 real_backup = gcal.run_drive_backup
 
 
@@ -365,9 +362,6 @@ async def stop_after_one(_s):
 async def run_parked(signin=None):
     gcal.run_signin_check = signin or wrapped
     gcal.run_drive_backup = fake_backup
-    _sched.run_morning_tick = lambda now=None: parked.__setitem__("tick", parked["tick"] + 1)
-    _sched.evening_refresh_due = lambda now=None: True
-    _sched.run_evening_refresh = lambda now=None: parked.__setitem__("evening", parked["evening"] + 1)
     try:
         try:
             await gcal.signin_check_loop(get_now=lambda: clock["now"], sleep=stop_after_one, interval_s=1)
@@ -376,7 +370,6 @@ async def run_parked(signin=None):
     finally:
         gcal.run_signin_check = real
         gcal.run_drive_backup = real_backup
-        _sched.run_morning_tick, _sched.evening_refresh_due, _sched.run_evening_refresh = real_tick, real_due, real_evening
 
 
 asyncio.run(run_parked())
@@ -389,8 +382,8 @@ os.environ["RIVIA_SERVER_BACKUP"] = "1"
 asyncio.run(run_parked())
 ok(parked["backup"] == 1 and parked["backup_kw"] == [{}],
    "RIVIA_SERVER_BACKUP=1: 05:30 slot runs the full Drive backup after the sign-in check")
-ok(parked["tick"] == 0, "no morning tick (scheduling is removed)")
-ok(parked["evening"] == 0, "no evening refresh (scheduling is removed)")
+ok(not {"rivia_sched", "rivia_planner", "rivia_places", "rivia_settings", "rivia_approvals"} & set(sys.modules),
+   "the sign-in loop never loads the removed scheduling or places code")
 ok(gcal.last_signin_check_day() == NOW.strftime("%Y-%m-%d"), "today's run is recorded")
 
 
@@ -399,11 +392,10 @@ def broken_signin(now=None, *, mark_ran=True):
 
 
 gcal.mark_signin_check_ran("2026-11-14")
-parked.update(tick=0, evening=0, backup=0, backup_kw=[])
+parked.update(backup=0, backup_kw=[])
 asyncio.run(run_parked(signin=broken_signin))
 ok(parked["backup"] == 1, "a failing sign-in check doesn't stop the Drive backup")
 os.environ.pop("RIVIA_SERVER_BACKUP", None)
-ok(parked["tick"] == 0 and parked["evening"] == 0, "still no morning tick or evening refresh")
 
 # ── rivia.sh routes the command ──
 sh = open(os.path.join(HERE, "rivia.sh")).read()

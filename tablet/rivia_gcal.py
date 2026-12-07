@@ -80,7 +80,6 @@ from rivia_google import (  # noqa: F401  Google credentials and tokens (core); 
 
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
-DRIVE_BACKUP_NAME = "rivia-scheduler.db"
 DRIVE_BACKUP_MIME = "application/octet-stream"
 def events_url():
     return os.environ.get("RIVIA_GOOGLE_EVENTS_URL", EVENTS_URL)
@@ -111,9 +110,6 @@ def drive_files_url():
 def drive_upload_url():
     return (os.environ.get("RIVIA_GOOGLE_DRIVE_UPLOAD_URL", DRIVE_UPLOAD_URL) or DRIVE_UPLOAD_URL).rstrip("/")
 
-
-def drive_backup_name():
-    return (os.environ.get("RIVIA_DRIVE_BACKUP_NAME") or DRIVE_BACKUP_NAME).strip() or DRIVE_BACKUP_NAME
 
 WEEKDAYS = {
     "monday": 0, "mon": 0,
@@ -777,13 +773,12 @@ def _multipart_related(metadata, raw, mime):
     return b"".join(chunks), "multipart/related; boundary=%s" % boundary
 
 
-def upload_scheduler_db(path, *, file_id=None, name=None, token=None, parents=None, raw=None, mime=None):
-    """Create or update the Drive backup file with drive.file (multipart, urllib). parents (new files
+def upload_drive_file(path, *, name, file_id=None, token=None, parents=None, raw=None, mime=None):
+    """Create or update one Drive backup file with drive.file (multipart, urllib). parents (new files
     only) puts a new file in a folder; raw uploads those bytes instead of reading path; mime (default
     application/octet-stream) is the file's type, e.g. text/markdown for RESTORE.md."""
     if token is None:
         token, _ = access_token()
-    name = name or drive_backup_name()
     mime = mime or DRIVE_BACKUP_MIME
     if raw is None:
         with open(path, "rb") as f:
@@ -826,9 +821,12 @@ def upload_scheduler_db(path, *, file_id=None, name=None, token=None, parents=No
 # Drive backup (core split): each part's DB goes to its own Drive file. A DB is uploaded when
 # its content changed since its last upload (a hash of its rows; the backup's own bookkeeping
 # rows, meta keys drive_*, are left out so recording an upload never causes another one).
-BACKUP_DBS = ("places", "scheduler", "approvals", "core", "emotion", "body", "auth")
-DRIVE_NAMES = {"places": "rivia-places.db", "scheduler": DRIVE_BACKUP_NAME,
-               "approvals": "rivia-approvals.db", "core": "rivia-core.db",
+BACKUP_DBS = ("core", "emotion", "body", "auth")
+# Removed with Zones and scheduling (Dec 2026): never backed up again, even if a file is still around, and never sent
+# to the History Ledger as .bak copies (Jordan: no Ledger archive of scheduling or places data). Their last Drive
+# copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db) stay exactly as they are.
+RETIRED_DBS = ("places", "scheduler", "approvals")
+DRIVE_NAMES = {"core": "rivia-core.db",
                "emotion": "rivia-emotion.db", "body": "rivia-body.db", "auth": "rivia-auth.db",
                "code": "rivia-code.tar.gz", "secrets": "rivia-secrets.tar.gz", "logs": "rivia-logs.tar.gz",
                "app": "rivia-app.tar.gz", "embed-model": "rivia-embed-model.gguf", "restore": "RESTORE.md"}
@@ -864,6 +862,16 @@ PRIVATE_DIRS = ("dream_archive",)
 def _private_file(name):
     """today.db and anything named after it (today.db.bak-*, today.db-journal)."""
     return any(name == d + ".db" or name.startswith(d + ".db") for d in PRIVATE_DBS)
+
+
+RETIRED_CODE = ("rivia_sched", "rivia_planner", "rivia_places", "rivia_settings", "rivia_approvals")
+
+
+def _retired_file(name):
+    """A retired DB, places.json, or a removed scheduling/places module, and any copy of one (places.db.bak-*,
+    rivia_sched.py.bak-*, rivia_planner_tests.py.bak-*): never sent to the History Ledger."""
+    return (any(name.startswith(d + ".db") for d in RETIRED_DBS) or name.startswith("places.json")
+            or any(name.startswith(m + ".py") or name.startswith(m + "_") for m in RETIRED_CODE))
 _SECRET_FILE = re.compile(r"(token|secret|credential|\.env$|\.pem$|\.key$|\.jks$|\.keystore$|\.p12$)", re.I)
 
 
@@ -872,7 +880,8 @@ def _backup_names():
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
-            if f.endswith(".db") and f[:-3] not in names and f[:-3] not in PRIVATE_DBS and f[:-3] != STATE_DB:
+            if f.endswith(".db") and f[:-3] not in names and f[:-3] not in PRIVATE_DBS and f[:-3] != STATE_DB \
+                    and f[:-3] not in RETIRED_DBS:
                 names.append(f[:-3])
     except OSError:
         pass
@@ -891,23 +900,13 @@ def _db_path(name):
 
 
 def _open_part_db(name):
-    """The DB to back up, or None when its file is gone. A missing DB is never created: places.db, approvals.db and
-    scheduler.db are being removed with Zones and scheduling, and their last Drive copies stay as they are."""
+    """The DB to back up, or None when its file is gone (a missing DB is never created)."""
     if not os.path.exists(_db_path(name)):
         return None
-    if name not in ("places", "approvals", "core"):
-        # Read-only and never created: a backup must not change emotion.db, body.db, auth.db or any other DB.
+    if name != "core":
+        # Read-only: a backup must not change emotion.db, body.db, auth.db or any other DB.
         import sqlite3
-        path = _db_path(name)
-        if not os.path.exists(path):
-            return None
-        return sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10)
-    if name == "places":
-        import rivia_places
-        return rivia_places.db_open()
-    if name == "approvals":
-        import rivia_approvals
-        return rivia_approvals.db_open()
+        return sqlite3.connect("file:%s?mode=ro" % _db_path(name), uri=True, timeout=10)
     import rivia_tools
     return rivia_tools.open_db()
 
@@ -1040,12 +1039,11 @@ def restore_text():
     dbs = ", ".join(_drive_name(n) for n in _backup_names())
     return """# Restore Rivia on a new device
 
-Everything needed is in the **Rivia (Live) [Rivia-managed]** folder in Google Drive, plus
-`rivia-scheduler.db`, which sits next to it in the Rivia folder. Rivia's daily backup keeps these
-files up to date. Older versions are in **Rivia (History Ledger) [Rivia-managed]**.
+Everything needed is in the **Rivia (Live) [Rivia-managed]** folder in Google Drive. Rivia's daily
+backup keeps these files up to date. Older versions are in **Rivia (History Ledger) [Rivia-managed]**.
 
 ## What's here
-- `rivia-code.tar.gz`: the server code (`code/`), the tunnel config and places.json (`config/`),
+- `rivia-code.tar.gz`: the server code (`code/`), the tunnel config (`config/`),
   the app's settings and edit logs (`state/`), the tablet scripts from ~/bin (`home-bin/`) and the
   package list (`setup/packages.txt`).
 - `rivia-secrets.tar.gz`: .env, sign-in tokens, keys, tunnel credentials and the app's signing key.
@@ -1063,7 +1061,7 @@ files up to date. Older versions are in **Rivia (History Ledger) [Rivia-managed]
 1. `pkg install python sqlite llama-cpp cloudflared git`; see `setup/packages.txt` for the full list.
 2. Unpack `rivia-code.tar.gz`. Put `code/` in the Rivia code folder (on the tablet,
    /storage/emulated/0/rivia), `home-bin/` in ~/bin, `config/cloudflared-config.yml` in
-   ~/.cloudflared/config.yml, and `config/places.json` plus `state/*` in ~/rivia.
+   ~/.cloudflared/config.yml, and `state/*` in ~/rivia.
 3. Unpack `rivia-secrets.tar.gz`: `secrets/rivia-dotdir/` goes to ~/.rivia, `secrets/cloudflared/`
    to ~/.cloudflared and `secrets/rivia-data/` to ~/rivia. Keep these files private (chmod 600).
 4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points).
@@ -1117,8 +1115,7 @@ def archive_entries(kind):
     entries = []
     if kind == "code":
         entries += _files_under(_code_dir(), "code/", skip_secret=True)
-        for arc, path in (("config/cloudflared-config.yml", os.path.join(cf, "config.yml")),
-                          ("config/places.json", os.path.join(rdir, "places.json"))):
+        for arc, path in (("config/cloudflared-config.yml", os.path.join(cf, "config.yml")),):
             data = _read_file(path)
             if data is not None:
                 entries.append((arc, data))
@@ -1126,6 +1123,7 @@ def archive_entries(kind):
         # trust_*.json / trust_edits.jsonl, and any later ones): every top-level .json and .jsonl in ~/rivia.
         for f in sorted(os.listdir(rdir)) if os.path.isdir(rdir) else []:
             full = os.path.join(rdir, f)
+            # places.json (Zones, removed Dec 2026) is places data: never archived.
             if f.endswith((".json", ".jsonl")) and f != "places.json" and ".bak" not in f and os.path.isfile(full):
                 data = _read_file(full)
                 if data is not None:
@@ -1214,7 +1212,8 @@ def bak_items():
             continue
         for f in names:
             full = os.path.join(folder, f)
-            if ".bak" in f and os.path.isfile(full) and not os.path.islink(full) and not _private_file(f):
+            if ".bak" in f and os.path.isfile(full) and not os.path.islink(full) and not _private_file(f) \
+                    and not _retired_file(f):
                 out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
     parent = os.path.dirname(os.path.abspath(code))
     try:
@@ -1314,10 +1313,9 @@ def image_items():
 
 
 def _live_names(scon):
-    """The backed-up names that already have a Drive file and belong in the Live folder. rivia-scheduler.db
-    is left where it is: Jordan's standing rule keeps that file's name and place."""
+    """The backed-up names that already have a Drive file and belong in the Live folder."""
     names = list(_backup_names()) + list(ARCHIVES) + list(EXTRA_FILES)
-    return [n for n in names if n != "scheduler" and _drive_file_id(scon, n)]
+    return [n for n in names if _drive_file_id(scon, n)]
 
 
 def _moves_pending(scon):
@@ -1396,31 +1394,21 @@ def _extra_file(kind):
 
 
 def _drive_file_id(scon, name):
-    fid = _store().get_meta(scon, "drive_file_id." + name)
-    if not fid and name == "scheduler":
-        fid = _store().get_meta(scon, "drive_file_id")  # the single Drive file from before the split
-    return fid or None
+    return _store().get_meta(scon, "drive_file_id." + name) or None
 
 
 def run_drive_backup(*, force=False, only=None, light=False):
-    """Back up all of Rivia to Drive: every .db (places, scheduler, approvals, core, emotion, body, auth and
-    any other .db in ~/rivia), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz,
+    """Back up all of Rivia to Drive: every .db (core, emotion, body, auth and any other .db in ~/rivia, except
+    the retired places, scheduler and approvals DBs), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz,
     rivia-logs.tar.gz, rivia-app.tar.gz, the embedding model and RESTORE.md, each when it changed since its
     last upload. New files go into the "Rivia (Live) [Rivia-managed]" folder, and files made before it existed
-    are moved there once (rivia-scheduler.db stays where it is). Before a Drive file is updated, its
+    are moved there once. Before a Drive file is updated, its
     current version is copied into the History Ledger; every .bak* copy goes there once. Nothing in Drive
-    is deleted. only=("core",) limits it to those names. A new, empty places.db is never uploaded over
-    the Drive copy (restore_first). An existing read-only token is left in place; missing
-    drive.file returns needs_relogin instead of crashing. light=True (the backup after each ride, which runs
-    inside the server) leaves out the big, slow-changing files (the app source, the model, RESTORE.md, images) and
+    is deleted. only=("core",) limits it to those names. An existing read-only token is left in place; missing
+    drive.file returns needs_relogin instead of crashing. light=True (a quick run) leaves out the big, slow-changing files (the app source, the model, RESTORE.md, images) and
     the one-time folder moves; the daily backup does those. Images (~/rivia/images/<day>/<sha256>.jpg) each go up
     once, as their own file, into "images [Rivia-managed]" inside the Live folder; never to the History Ledger, and
     never deleted in Drive."""
-    try:
-        import rivia_places
-    except ImportError:  # Zones removed: no places code, so no places check
-        rivia_places = None
-    places_error = getattr(rivia_places, "RiviaError", ())
     out = {"ok": True, "uploaded": False, "written": False, "files": [], "ledger": [],
            "not_backed_up": list(NOT_BACKED_UP)}
     try:
@@ -1430,14 +1418,6 @@ def run_drive_backup(*, force=False, only=None, light=False):
             if e.code in AUTH_FAIL_CODES:
                 maybe_notify_signin_expired(e)
             raise
-        if rivia_places is not None and os.path.exists(_db_path("places")):
-            # A new, empty places.db must not go up over the Drive copy (restore_first). Only while places.db exists.
-            pcon = rivia_places.db_open()
-            try:
-                rivia_places.need_restore(pcon)
-                out["rides"] = rivia_places.ride_count(pcon)
-            finally:
-                pcon.close()
         scon = _state_db()
         try:
             todo = []
@@ -1474,7 +1454,7 @@ def run_drive_backup(*, force=False, only=None, light=False):
             folders_due = only is None and not light and (_store().get_meta(scon, "drive_marked") != MANAGED_MARK
                                             or _moves_pending(scon))
             if not todo and not baks and not images and not folders_due:
-                out["reason"] = out["message"] = "No new rides or changes since the last upload."
+                out["reason"] = out["message"] = "No changes since the last upload."
                 return out
             require_scopes(SCOPE_DRIVE_FILE, tokens=tokens)
             token, _ = access_token()
@@ -1491,9 +1471,9 @@ def run_drive_backup(*, force=False, only=None, light=False):
                     kept = _ledger_copy(fid, _drive_name(name), ledger_id, token)
                     if kept:
                         out["ledger"].append(kept)
-                uploaded = upload_scheduler_db(path, file_id=fid, name=_drive_name(name), token=token,
+                uploaded = upload_drive_file(path, file_id=fid, name=_drive_name(name), token=token,
                                                parents=[live_id], mime=EXTRA_MIME.get(name))
-                if not fid and name != "scheduler":
+                if not fid:
                     _store().set_meta(scon, "drive_live_parent." + name, live_id)
                 try:
                     _store().set_meta(scon, "drive_file_id." + name, uploaded["id"])
@@ -1511,7 +1491,7 @@ def run_drive_backup(*, force=False, only=None, light=False):
                     folder = os.path.join(_store().rivia_dir(), "backup")
                     os.makedirs(folder, exist_ok=True)
                     path = _tar_gz(entries, os.path.join(folder, "bak-folder.tar.gz"))
-                up = upload_scheduler_db(path, name=dname, token=token, parents=[ledger_id])
+                up = upload_drive_file(path, name=dname, token=token, parents=[ledger_id])
                 _store().set_meta(scon, "drive_bak." + key, up["id"])
                 out["ledger"].append({"name": up.get("name") or dname, "drive_file_id": up["id"],
                                       "bytes": os.path.getsize(path), "kind": ".bak copy"})
@@ -1521,7 +1501,7 @@ def run_drive_backup(*, force=False, only=None, light=False):
                 out["images"] = []
                 for key, dname, path in images:
                     ext = path.rsplit(".", 1)[-1].lower()
-                    up = upload_scheduler_db(path, name=dname, token=token, parents=[images_id],
+                    up = upload_drive_file(path, name=dname, token=token, parents=[images_id],
                                              mime=IMAGE_MIME.get(ext, "image/jpeg"))
                     _store().set_meta(scon, "drive_image." + key, up["id"])
                     out["images"].append({"name": up.get("name") or dname, "drive_file_id": up["id"],
@@ -1540,10 +1520,6 @@ def run_drive_backup(*, force=False, only=None, light=False):
         out["ok"] = False
         out["error"] = {"code": e.code, "msg": str(e), "step": e.step}
         out["status"] = clock_status()
-        return out
-    except places_error as e:
-        out["ok"] = False
-        out["error"] = {"code": e.code, "msg": str(e), "step": getattr(e, "step", None) or "planner"}
         return out
     except Exception as e:  # noqa: BLE001
         print("rivia: Drive backup failed (%s); continuing." % type(e).__name__, file=sys.stderr)
