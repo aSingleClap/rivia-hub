@@ -33,7 +33,6 @@ create table if not exists calls(
     ts text not null, door text not null, tool text not null,
     action text not null, ok integer not null, code text, ms integer not null);
 """
-MIGRATE = [("tools", ""), ("calls", "order by rowid")]
 
 # action id -> {fn, lockable, py_params, doors, kind, time_bearing, description, pending_line}
 ACTIONS = {}
@@ -123,8 +122,8 @@ def seed_tools(con):
 
 
 def open_db():
-    """core.db (tools + calls), migrated once from scheduler.db, with the seed rows filled in."""
-    con = store.connect("core", SCHEMA, migrate=MIGRATE)
+    """core.db (tools + calls), with the seed rows filled in."""
+    con = store.connect("core", SCHEMA)
     seed_tools(con)
     return con
 

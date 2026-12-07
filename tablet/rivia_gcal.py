@@ -495,16 +495,13 @@ def _store():
 
 
 # The backup's and the sign-in check's own notes (which Drive file is which, content hashes, folder ids, the day
-# the sign-in check last ran). They lived in scheduler.db's meta until Dec 2026; scheduling is being removed, so
-# they moved to backup-state.db, copied once from scheduler.db (drive_* and gcal_* keys only; scheduling's own
-# keys stay behind). After that copy, the backup never opens scheduler.db for its notes.
+# the sign-in check last ran). They have lived in backup-state.db since Dec 2026 (scheduler.db was retired Dec 7).
 STATE_DB = "backup-state"
-_STATE_MIGRATE = [("meta", "where key like 'drive\\_%' escape '\\' or key like 'gcal\\_%' escape '\\'")]
 
 
 def _state_db():
-    """backup-state.db (created, and filled once from scheduler.db, on first open)."""
-    return _store().connect(STATE_DB, "", migrate=_STATE_MIGRATE)
+    """backup-state.db (created on first open)."""
+    return _store().connect(STATE_DB, "")
 
 
 def state_meta_readonly(key):

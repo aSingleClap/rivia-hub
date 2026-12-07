@@ -1,5 +1,6 @@
-"""The core split, after scheduling and places were deleted (refactor piece 2, Dec 6): core.db still migrates
-once from a pre-split scheduler.db, no module imports the deleted code, and the doors on a real test server.
+"""The core split, after scheduling, places and scheduler.db were retired (refactor pieces 2 & 3d, Dec 2026):
+a stray scheduler.db is ignored, old DBs with a 'migrated_from_scheduler' meta row still open fine, no module
+imports the deleted code, and the doors work on a real test server.
 Throwaway RIVIA_DIRs and secrets; never touches ~/rivia or ~/.rivia.
     python test_core_split.py
 """
@@ -27,76 +28,96 @@ def run_py(code, rivia_dir, extra_env=None):
     return r
 
 
-# ── 1. the migration out of a pre-split scheduler.db ──
+# ── 1. scheduler.db is retired: never read, never copied, never changed ──
 LEGACY = os.path.join(TMP, "legacy")
 os.makedirs(LEGACY)
-src = sqlite3.connect(os.path.join(LEGACY, "scheduler.db"))
+sched_path = os.path.join(LEGACY, "scheduler.db")
+src = sqlite3.connect(sched_path)
 src.executescript("""
-create table rides(ride_id text primary key, day text, from_place text, to_place text, departed text, arrived text,
-    left_local text, arrived_local text, minutes real, used integer, note text, distance_km real, avg_kmh real,
-    polyline text, logged text);
 create table meta(key text primary key, value text);
-create table settings(key text primary key, value text not null, updated text not null, change_id text);
-create table overrides(day text not null, key text not null, value text not null, created text not null,
-    change_id text, primary key (day, key));
-create table changes(change_id text primary key, created text not null, door text, kind text, scope text, day text,
-    key text, old text, new text, preview text, status text, decided text, reason text, request_id text);
 create table tools(name text not null, door text not null, action text not null, preset text not null default '{}',
     description text not null, model integer not null default 1, enabled integer not null default 1,
     updated text not null, primary key (door, name));
 create table calls(ts text not null, door text not null, tool text not null, action text not null, ok integer not null,
     code text, ms integer not null);
 """)
-for i, (a, b, m) in enumerate((("home", "farm", 5.0), ("farm", "gym", 19.0), ("gym", "hmc", 6.0))):
-    src.execute("insert into rides values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("r%d" % i, "2026-11-16", a, b, "2026-11-16T09:00:00-05:00", "2026-11-16T09:10:00-05:00",
-                 "9:00 AM", "9:10 AM", m, 1, "", None, None, None, "2026-11-16T09:10:01-05:00"))
-for k, v in (("change", "5"), ("created", "2026-11-15T02:36:15-05:00"), ("last_arrival", '{"place":"home","title":"","time":"2026-11-16T23:48:00-05:00"}'),
-             ("ride_excluded.r9", '{"used":true,"note":""}'), ("gcal_rivia_id", "cal-1"), ("selftest", '{"ok":true}'),
-             ("drive_file_id", "legacy-file"), ("morning_rundown_date", "2026-11-17")):
+for k, v in (("gcal_rivia_id", "cal-1"), ("drive_file_id", "legacy-file"), ("drive_marked", "old-mark"),
+             ("morning_rundown_date", "2026-11-17")):
     src.execute("insert into meta values(?,?)", (k, v))
-for k, v in (("place.home.pin", '{"lat":40.2,"lng":-76.72}'), ("place.home.radius_m", "60"),
-             ("geofence_radius_meters", "150"), ("ride_estimate.farm_pf", "17"), ("workout_minutes", "120")):
-    src.execute("insert into settings values(?,?,?,?)", (k, v, "2026-11-15T07:55:11-05:00", None))
-src.execute("insert into overrides values('2026-11-20','farm_minutes','30','2026-11-19T10:00:00-05:00',NULL)")
-for i in range(4):
-    src.execute("insert into changes(change_id, created, door, kind, key, new, status) values(?,?,?,?,?,?,?)",
-                ("chg_%d" % i, "2026-11-15T09:0%d:00-05:00" % i, "termux", "setting", "place.home.pin", "1", "applied"))
-src.execute("insert into tools values('app_places','app','sched.places','{}','old text',0,1,'2026-11-15')")
-src.execute("insert into tools values('ride_time','app','sched.ride_time','{}','old text',1,1,'2026-11-15')")
+src.execute("insert into tools values('custom_tool','app','test.custom','{}','old text',0,1,'2026-11-15')")
 for i in range(3):
     src.execute("insert into calls values(?,?,?,?,?,?,?)", ("2026-11-16T10:0%d:00-05:00" % i, "app", "app_arrival",
                                                              "sched.arrival", 1, None, 300))
 src.commit()
 src.close()
+sched_before = open(sched_path, "rb").read()
 
-MIGRATE = """
-import json, sqlite3, rivia_store as store, rivia_tools as tools
+OPEN_BOTH = """
+import json, rivia_gcal as gcal, rivia_store as store, rivia_tools as tools
 con = tools.open_db()
-out = {"report": store.migration_report(con),
-       "tables": {t: con.execute("select count(*) from %s" % t).fetchone()[0] for t in ("tools", "calls")}}
+state = gcal._state_db()
+out = {"tools": con.execute("select count(*) from tools").fetchone()[0],
+       "calls": con.execute("select count(*) from calls").fetchone()[0],
+       "core_meta": dict(con.execute("select key, value from meta")),
+       "state_meta": dict(state.execute("select key, value from meta"))}
 con.close()
-if __import__("os").path.exists(store.scheduler_db_path()):
-    old = sqlite3.connect(store.scheduler_db_path())
-    out["old"] = {t: old.execute("select count(*) from %s" % t).fetchone()[0]
-                  for t in ("rides", "meta", "settings", "overrides", "changes", "tools", "calls")}
+state.close()
 print(json.dumps(out))
 """
-r = run_py(MIGRATE, LEGACY)
-ok(r.returncode == 0, "core.db opens on a pre-split scheduler.db (an old backup restored)")
+r = run_py(OPEN_BOTH, LEGACY)
+ok(r.returncode == 0, "core.db and backup-state.db open cleanly alongside a stray scheduler.db")
 m1 = json.loads(r.stdout.strip().splitlines()[-1])
-ok(m1["report"]["source"] == "scheduler.db" and m1["report"]["counts"] == {"tools": 2, "calls": 3}
-   and m1["tables"]["calls"] == 3, "core.db took the 2 tool rows and the 3 calls")
-ok(m1["tables"]["tools"] == 0, "and dropped both tool rows at once: ride_time and app_places are retired")
-ok(m1["old"] == {"rides": 3, "meta": 8, "settings": 5, "overrides": 1, "changes": 4, "tools": 2, "calls": 3},
-   "scheduler.db itself is left exactly as it was (nothing deleted)")
-r = run_py(MIGRATE, LEGACY)
-m2 = json.loads(r.stdout.strip().splitlines()[-1])
-ok(m2["tables"]["calls"] == 3 and m2["report"]["at"] == m1["report"]["at"], "a second open copies nothing again")
-r = run_py(MIGRATE, os.path.join(TMP, "fresh"))
+ok(m1["tools"] == 0 and m1["calls"] == 0 and m1["core_meta"] == {} and m1["state_meta"] == {},
+   "a stray scheduler.db is ignored: nothing is copied into core.db or backup-state.db")
+ok(open(sched_path, "rb").read() == sched_before,
+   "a stray scheduler.db is left byte-for-byte unchanged")
+
+# A corrupt (non-SQLite) scheduler.db also never causes an error, proving it is never even opened/read.
+UNREAD = os.path.join(TMP, "unread")
+os.makedirs(UNREAD)
+bad_sched = os.path.join(UNREAD, "scheduler.db")
+open(bad_sched, "wb").write(b"not a sqlite database")
+r = run_py(OPEN_BOTH, UNREAD)
+ok(r.returncode == 0 and open(bad_sched, "rb").read() == b"not a sqlite database",
+   "a non-SQLite scheduler.db in RIVIA_DIR is neither read nor changed on fresh open")
+
+# An existing DB carrying the old harmless 'migrated_from_scheduler' meta row still opens fine.
+EXISTING = os.path.join(TMP, "existing")
+os.makedirs(EXISTING)
+old_marker = json.dumps({"at": "2026-11-16T00:00:00-0500", "source": "scheduler.db", "counts": {"calls": 1}})
+c_old = sqlite3.connect(os.path.join(EXISTING, "core.db"))
+c_old.executescript("""
+create table meta(key text primary key, value text);
+create table tools(name text not null, door text not null, action text not null, preset text not null default '{}',
+    description text not null, model integer not null default 1, enabled integer not null default 1,
+    updated text not null, primary key (door, name));
+create table calls(ts text not null, door text not null, tool text not null, action text not null, ok integer not null,
+    code text, ms integer not null);
+""")
+c_old.execute("insert into meta values(?,?)", ("migrated_from_scheduler", old_marker))
+c_old.execute("insert into calls values('2026-11-16T10:00:00-05:00','app','t','a',1,NULL,42)")
+c_old.commit()
+c_old.close()
+s_old = sqlite3.connect(os.path.join(EXISTING, "backup-state.db"))
+s_old.execute("create table meta(key text primary key, value text)")
+s_old.execute("insert into meta values(?,?)", ("migrated_from_scheduler", old_marker))
+s_old.execute("insert into meta values(?,?)", ("drive_file_id.core", "file-123"))
+s_old.commit()
+s_old.close()
+r = run_py(OPEN_BOTH, EXISTING)
+ok(r.returncode == 0, "existing core.db and backup-state.db with 'migrated_from_scheduler' meta row open fine")
+me = json.loads(r.stdout.strip().splitlines()[-1])
+ok(me["calls"] == 1 and me["core_meta"].get("migrated_from_scheduler") == old_marker
+   and me["state_meta"].get("drive_file_id.core") == "file-123"
+   and me["state_meta"].get("migrated_from_scheduler") == old_marker,
+   "existing rows and the harmless 'migrated_from_scheduler' meta row are preserved untouched")
+
+FRESH = os.path.join(TMP, "fresh")
+r = run_py(OPEN_BOTH, FRESH)
 mf = json.loads(r.stdout.strip().splitlines()[-1])
-ok(r.returncode == 0 and mf["report"]["source"] == "none" and "old" not in mf,
-   "without scheduler.db (the tablet since install 5) core.db starts empty and none is created")
+ok(r.returncode == 0 and mf["calls"] == 0 and mf["state_meta"] == {}
+   and not os.path.exists(os.path.join(FRESH, "scheduler.db")),
+   "without scheduler.db, core.db and backup-state.db start empty and no scheduler.db is created")
 
 # ── 2. the deleted code stays deleted, and nothing imports it ──
 DELETED = {"rivia_sched", "rivia_planner", "rivia_planner_tests", "rivia_places", "rivia_settings", "rivia_approvals",

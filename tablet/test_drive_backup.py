@@ -85,7 +85,6 @@ _w(MODEL, b"GGUF" + b"\0" * 64)
 
 import sqlite3 as _sq
 import rivia_gcal as g
-import rivia_store as _rstore
 import rivia_tools as _tools
 
 
@@ -95,15 +94,18 @@ def ok(cond, label):
     print("  ok ·", label)
 
 
-# The backup never creates a DB, so make the parts it should find. scheduler.db (retired with scheduling) also
-# carries the old bookkeeping (drive_* and gcal_* in meta) plus scheduling's own keys, for the one-time move to
-# backup-state.db. It, places.db and approvals.db stay on disk through the whole test: they must never go up.
-_c = _rstore.connect("scheduler", "")
+# The backup never creates a DB, so make the parts it should find. Stray retired DBs (scheduler.db, places.db,
+# approvals.db) stay on disk through the whole test: opening core.db or backup-state.db must neither read nor
+# change scheduler.db, and none of the three may ever be uploaded.
+_sched_path = os.path.join(RIVIA, "scheduler.db")
+_c = _sq.connect(_sched_path)
+_c.execute("create table meta(key text primary key, value text)")
 for _k, _v in (("drive_marked", "old-mark"), ("gcal_signin_check_day", "2026-11-30"),
-               ("morning_rundown_date", "2026-11-30"), ("selftest", "ok"), ("ride_excluded.r1", "1"),
-               ("driveXhash", "not ours")):
-    _rstore.set_meta(_c, _k, _v)
+               ("morning_rundown_date", "2026-11-30"), ("selftest", "ok")):
+    _c.execute("insert into meta values(?,?)", (_k, _v))
+_c.commit()
 _c.close()
+_sched_before = open(_sched_path, "rb").read()
 _tools.open_db().close()
 for _n in ("places", "approvals"):
     _c = _sq.connect(os.path.join(RIVIA, _n + ".db"))
@@ -120,17 +122,16 @@ def touch_db(name, value):
     c.execute("insert into test_rows values (?)", (value,))
     c.commit()
     c.close()
+
+
 _state = g._state_db()
 _skeys = {r[0] for r in _state.execute("select key from meta")}
 _state.close()
-ok(g.state_meta_readonly("gcal_signin_check_day") == "2026-11-30" and g.state_meta_readonly("drive_marked") == "old-mark",
-   "first open of backup-state.db copies the drive_* and gcal_* notes from scheduler.db")
-ok(not {"morning_rundown_date", "selftest", "ride_excluded.r1", "driveXhash"} & _skeys,
-   "scheduling's own keys stay behind: %s" % sorted(_skeys))
-_c = _rstore.connect("scheduler", "")
-_rstore.set_meta(_c, "drive_marked", "changed-later")
-_c.close()
-ok(g.state_meta_readonly("drive_marked") == "old-mark", "the copy runs once; later scheduler.db rows are ignored")
+ok(_skeys == set() and g.state_meta_readonly("gcal_signin_check_day") is None
+   and g.state_meta_readonly("drive_marked") is None,
+   "first open of backup-state.db copies nothing from a stray scheduler.db: %s" % sorted(_skeys))
+ok(open(_sched_path, "rb").read() == _sched_before,
+   "stray scheduler.db is untouched on disk after opening core.db and backup-state.db")
 
 
 class FakeGoogle:
