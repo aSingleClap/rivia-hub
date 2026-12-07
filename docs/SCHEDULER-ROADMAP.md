@@ -1,5 +1,7 @@
 # Scheduler on the tablet: full spec
 
+> **Removed Dec 6 2026** (server refactor piece 2: "All of the scheduling stuff", "Get rid of zones"). Scheduling, places, the settings store and the approval queue were deleted from the tablet, and Zones from the app (version 86). This spec is kept for history only; none of its commands or tools exist anymore.
+
 As of Nov 14 2026. The detailed design behind `docs/SCHEDULER-ROADMAP.md`. Written from the code in the project (`rivia_planner.py` 4.1, `rivia_server.py`, `rivia_auth.py`, `rivia_bots.py`, `rivia.sh`) and checked against Google's and FastMCP's current documentation. **None of it has been built or run.** It assumes no roadmap step is done yet; skip any that are.
 
 ## 1. What this builds
