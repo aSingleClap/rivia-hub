@@ -538,12 +538,7 @@ def mark_signin_check_ran(day):
 
 
 def signin_check_at_hm():
-    """Morning tick time: honor auto_write_time, else RIVIA_SIGNIN_CHECK_TIME, else 05:30."""
-    try:
-        import rivia_sched as sched
-        return sched.auto_write_hm()
-    except Exception:
-        pass
+    """Sign-in check time: RIVIA_SIGNIN_CHECK_TIME, else 05:30 (scheduling's auto_write_time went with it, Dec 6)."""
     raw = (os.environ.get("RIVIA_SIGNIN_CHECK_TIME") or "05:30").strip()
     try:
         h, m = raw.split(":")
@@ -580,13 +575,6 @@ def server_backup_enabled():
 
 def signin_check_enabled():
     return os.environ.get("RIVIA_SIGNIN_CHECK", "1").strip().lower() not in ("0", "false", "off", "no")
-
-
-def sched_timer_enabled():
-    """RIVIA_SCHED_TIMER=0 parks scheduling's part of the daily timer: the 05:30 slot runs only
-    the sign-in check and then the full Drive backup (no auto-write or tomorrow proposal),
-    and the 21:00 evening refresh is skipped."""
-    return os.environ.get("RIVIA_SCHED_TIMER", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
 def plan_window(first_day, last_day, *, before=2, after=2):
@@ -663,9 +651,9 @@ async def signin_check_loop(*, get_now=None, sleep=None, interval_s=None):
     while True:
         try:
             now = get_now()
-            sched_on = sched_timer_enabled()
-            due = signin_check_due(now)
-            if due and not sched_on:
+            # Refactor piece 2 (Dec 6): scheduling's morning tick and evening refresh are gone; the sign-in check
+            # runs on its own
+            if signin_check_due(now):
                 try:
                     run_signin_check(now=now, mark_ran=True)
                 except Exception as e:  # noqa: BLE001
@@ -677,27 +665,6 @@ async def signin_check_loop(*, get_now=None, sleep=None, interval_s=None):
                     except Exception as e:  # noqa: BLE001
                         print("rivia: daily Drive backup failed (%s); continuing." % type(e).__name__,
                               file=sys.stderr)
-            elif due:
-                try:
-                    import rivia_sched as sched
-                    sched.run_morning_tick(now=now)
-                except Exception as e:  # noqa: BLE001
-                    print("rivia: morning tick failed (%s); falling back to sign-in check." % type(e).__name__,
-                          file=sys.stderr)
-                    run_signin_check(now=now, mark_ran=True)
-                    try:
-                        if server_backup_enabled():   # off: Antigravity does the daily backup (Dec 5)
-                            run_drive_backup()
-                    except Exception as e2:  # noqa: BLE001
-                        print("rivia: daily Drive backup failed (%s); continuing." % type(e2).__name__,
-                              file=sys.stderr)
-            try:
-                import rivia_sched as sched
-                if sched_on and sched.evening_refresh_due(now):
-                    sched.run_evening_refresh(now=now)
-            except Exception as e:  # noqa: BLE001
-                print("rivia: evening refresh failed (%s); continuing." % type(e).__name__,
-                      file=sys.stderr)
             try:
                 # Emotion spec Step 2.8: weekly Gemini drift check (off unless RIVIA_DRIFT_WEEKLY=1).
                 # No Gemini calls; at most one notification. The network reads (4 small GitHub

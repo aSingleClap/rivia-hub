@@ -541,23 +541,12 @@ ok(wd == "pending", "write_day stays pending after 24 h if it is still eligible"
 ok(st == "expired", "a standing change still expires after 24 h")
 
 
-# ── 15. auto_write_time is honored instead of a hard-coded 05:30 ──
-# apply as termux so it is not queued
+# ── 15. Refactor piece 2 (Dec 6): the sign-in check no longer follows scheduling's auto_write_time ──
 changed_t = sched.change_setting_sync(
     "auto_write_time", "06:15", "standing", door="termux", now=NOW,
 )
-ok(changed_t.get("status") == "applied" or changed_t.get("value") == "06:15",
-   "auto_write_time can be set from termux")
-ok(gcal.signin_check_at_hm() == (6, 15), "morning tick reads auto_write_time")
-ok(not gcal.signin_check_due(datetime(2026, 12, 5, 5, 30, tzinfo=gcal.TZ),
-                             last_ran_day="2026-12-04"),
-   "05:30 is not due when auto_write_time is 06:15")
-ok(gcal.signin_check_due(datetime(2026, 12, 5, 6, 15, tzinfo=gcal.TZ),
-                         last_ran_day="2026-12-04"),
-   "06:15 is due when auto_write_time is 06:15")
-# restore default so later ticks stay at 05:30
+ok(gcal.signin_check_at_hm() == (5, 30), "the sign-in check stays at 05:30 whatever auto_write_time says")
 sched.change_setting_sync("auto_write_time", "05:30", "standing", door="termux", now=NOW)
-ok(gcal.signin_check_at_hm() == (5, 30), "auto_write_time restored to 05:30")
 
 
 # ── 16. morning tick order: sign-in, auto-write, propose tomorrow, backup ──

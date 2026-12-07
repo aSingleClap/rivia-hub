@@ -38,15 +38,6 @@ READ_ONLY_APP_TOOLS = ("hub_status", "list_tools", "list_calls")
 _restart_impl = None
 
 
-def _sched():
-    """The scheduling module, or None if it is not running."""
-    try:
-        import rivia_sched
-        return rivia_sched
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def _battery():
     return battery.read_battery()
 
@@ -86,12 +77,9 @@ def _backup_status():
 
 
 def _selftest_status():
-    sched = _sched()
-    try:
-        ok = bool(sched and sched.selftest_ok())
-    except Exception:
-        ok = False
-    return {"selftest_ok": ok, "scheduling": "running" if sched else "unavailable"}
+    # Refactor piece 2 (Dec 6): scheduling is removed, and its planner selftest with it (the Hub page skips a
+    # missing selftest_ok)
+    return {"scheduling": "removed"}
 
 
 def hub_status() -> dict:

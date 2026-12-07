@@ -10,8 +10,7 @@
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
 # git tag oauth-bot-archive keeps it.
 #
-# Core never depends on scheduling: it is imported in a try, and if it fails (or its planner
-# selftest fails) core and places keep serving.
+# Scheduling no longer loads (refactor piece 2, Dec 6); places, the sign-in check and the Drive backup run without it.
 import asyncio
 import sys
 import traceback
@@ -33,34 +32,27 @@ admin_mcp = FastMCP(
                   "Standing settings applied here take effect at once. " + tools.FAIL_RULE),
 )
 
-SCHEDULING = {"loaded": False, "error": None}
+# Refactor piece 2, install 1 (Jordan, Dec 6: "All of the scheduling stuff"): scheduling no longer loads. Its code
+# stays on the tablet until install 3 deletes it; nothing in the server imports it.
+SCHEDULING = {"loaded": False, "error": "removed"}
+
+
+def _after_ride_backup(ride_out):
+    # light: inside the server, so the big files (app source, model) wait for the daily backup. Was scheduling's hook.
+    import rivia_gcal as gcal
+    return gcal.run_drive_backup(light=True)
 
 
 def load_parts():
-    """Places always (it ships with core); scheduling if it loads. Returns the scheduling module or None."""
-    import rivia_places  # noqa: F401  registers app_places, app_pin_place, app_arrival, app_open
-    try:
-        import rivia_sched
-    except Exception as e:  # noqa: BLE001
-        SCHEDULING.update(loaded=False, error=type(e).__name__)
-        print("rivia: scheduling did not load (%s); core and places keep running." % type(e).__name__,
-              file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
-        return None
-    SCHEDULING.update(loaded=True, error=None)
-    try:
-        # Run the planner selftest once at startup (cached; scheduling tools check it). A failure
-        # only blocks scheduling's own tools, never core or places.
-        if not rivia_sched.selftest_ok():
-            print("rivia: planner selftest failed; scheduling tools are blocked, core and places keep running.",
-                  file=sys.stderr)
-    except Exception as e:  # noqa: BLE001
-        print("rivia: planner selftest crashed (%s)." % type(e).__name__, file=sys.stderr)
-    return rivia_sched
+    """Places (it ships with core), with the after-ride Drive backup. Scheduling no longer loads (refactor piece 2).
+    Returns None (kept for callers that expected the scheduling module)."""
+    import rivia_places
+    rivia_places.set_hook("after_ride", _after_ride_backup)
+    return None
 
 
 def build_doors():
-    """Register every tool on the two FastMCP apps. Returns the scheduling module or None."""
+    """Register every tool on the two FastMCP apps. Returns None (scheduling no longer loads)."""
     import rivia_admin
     import rivia_battery
     sched = load_parts()
@@ -90,12 +82,12 @@ def public_app():
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(app_inner.lifespan(app))
             await stack.enter_async_context(admin_inner.lifespan(app))
-            # The daily timer (05:30 ET morning tick, 21:00 evening refresh) belongs to scheduling.
+            # The daily Google sign-in check (05:30 ET). It belonged to scheduling's timer; since refactor piece 2 it
+            # runs on its own, because the Drive backup needs a healthy sign-in.
             task = None
-            if sched is not None:
-                import rivia_gcal as gcal
-                if gcal.signin_check_enabled():
-                    task = asyncio.create_task(gcal.signin_check_loop(), name="rivia-signin-check")
+            import rivia_gcal as gcal
+            if gcal.signin_check_enabled():
+                task = asyncio.create_task(gcal.signin_check_loop(), name="rivia-signin-check")
             # Her body signals (emotion spec Step 4.2): a task of its own, started after the sign-in check and
             # never inside it, so a broken collector can't stop or delay the sign-in check.
             body_task = start_body_collector()
