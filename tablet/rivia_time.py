@@ -1,6 +1,5 @@
 # rivia_time.py (core library): New York times for every part of Rivia, and RiviaError.
-# Moved out of rivia_planner.py in the core split so places can use them without the planner;
-# rivia_planner re-exports every name, so rp.RiviaError and rp.to_epoch are the same objects.
+# Moved out of rivia_planner.py in the core split (rivia_planner is now deleted).
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
