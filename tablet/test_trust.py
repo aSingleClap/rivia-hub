@@ -138,7 +138,7 @@ try:
     ok(False, "emotion.db refused")
 except ValueError:
     ok(True, "emotion.db is refused")
-for f in glob.glob(os.path.join(HERE, "rivia_trust*.py")) + [os.path.join(HERE, "rivia_predict.py")]:
+for f in glob.glob(os.path.join(HERE, "rivia_trust*.py")):   # rivia_predict.py went with scheduling (Dec 6)
     s = open(f).read().lower()
     ok(not any(w in s for w in ("scared", "afraid", "fearful")), "%s: no fear words" % os.path.basename(f))
 ok(json.dumps(tr.UNLOCKS), "the unlock list is plain data")

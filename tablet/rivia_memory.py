@@ -27,8 +27,11 @@ import re
 import sqlite3
 import sys
 import time
+from zoneinfo import ZoneInfo
 
 import rivia_store as store
+
+TZ = ZoneInfo("America/New_York")   # Jordan's day (was rivia_plan_score.TZ until Dec 6)
 
 TODAY = "today"
 MEMORY = "memory"
@@ -214,9 +217,8 @@ def _hash(text):
 
 
 def _day(at):
-    import rivia_plan_score as score
     from datetime import datetime
-    return datetime.fromtimestamp(at, score.TZ).date().isoformat()
+    return datetime.fromtimestamp(at, TZ).date().isoformat()
 
 
 def _clean_id(v):

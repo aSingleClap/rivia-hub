@@ -32,6 +32,7 @@
 # test_trust_app.py checks all three.
 import json
 import time
+from zoneinfo import ZoneInfo
 from datetime import datetime
 
 from starlette.background import BackgroundTask
@@ -42,6 +43,8 @@ from starlette.routing import Route
 import rivia_satisfaction as sat
 import rivia_trust as trust
 import rivia_trust_settings as tsettings
+
+TZ = ZoneInfo("America/New_York")   # Jordan's day (was rivia_plan_score.TZ until Dec 6)
 
 PATH = "/app/trust"
 FEEDBACK_PATH = "/app/trust/feedback"
@@ -68,8 +71,7 @@ def _open(con):
 
 
 def _today(now):
-    import rivia_plan_score as score
-    return datetime.fromtimestamp(now, score.TZ).date().isoformat()
+    return datetime.fromtimestamp(now, TZ).date().isoformat()
 
 
 def view(con=None, now=None):
@@ -79,7 +81,6 @@ def view(con=None, now=None):
     con, own = _open(con)
     try:
         state = ts.last_state(con)
-        days = ts.recent_days(con, 14)
         acts = trust.actions(con, 30)
         sigs = sat.rows(con, now - 30 * 86400)
         try:
@@ -96,7 +97,7 @@ def view(con=None, now=None):
     return {
         "ok": True, "layer": tsettings.LAYER, "shadow": True,
         "state": state,
-        "note": None if state else "nothing judged yet: Step 6 needs Step 5's scored days, and scheduling is parked",
+        "note": None if state else "nothing yet: Step 6 reads your thumbs, words and corrections as they come in",
         "unlocks": {uid: {"words": u["words"], "switched_on": uid in on,
                           "state": ((state or {}).get("ladder") or {}).get(uid, {}).get("state", "earning"),
                           "lines": tsettings.unlock_lines(eff["values"])[uid]} for uid, u in trust.UNLOCKS.items()},
@@ -105,7 +106,7 @@ def view(con=None, now=None):
         # The adjustable values, in /app/progress's shape (layers, notes, locked, history, changed, problems).
         **sv,
         "problems": sv["problems"] + ([on_problem] if on_problem else []),
-        "days": days,
+        "days": [],   # judged day plans went with scheduling (Dec 6); kept empty for app builds that read it
         "actions": acts,
         "thumbs": [s for s in sigs if s["source"] == "thumb"][-20:],
         "skills": skill_view,

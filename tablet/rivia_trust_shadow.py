@@ -1,7 +1,7 @@
 # rivia_trust_shadow.py: Step 6 in one piece, in shadow (emotion spec, Step 6.1 to 6.8 tied together). DRAFT.
 #
-# The collector calls shadow_tick() every reading, right after Step 5's tick (so the day Step 5 just scored is
-# there to judge). Each tick:
+# The collector calls shadow_tick() every reading, right after Step 5's tick. Each tick (Dec 6: the day-plan
+# predictions of 6.1 and 6.2 went with scheduling, so step 1 and 6.3's quiet good day no longer happen):
 #   1. 6.1 + 6.2: every day Step 5 has scored (plan_days) and Step 6 hasn't judged yet is judged once: her plan's
 #      predictions, hit or miss, and whose miss. Step 5's outage stretches are reused, so an outage is chance here
 #      too, never her miss (counted once). Stored in trust_predictions; the day goes in trust_days.
@@ -23,25 +23,19 @@ import os
 import sys
 
 import rivia_area_confidence as aconf
-import rivia_plan_score as score
-import rivia_predict as predict
 import rivia_satisfaction as sat
 import rivia_trust as trust
 import rivia_trust_settings as tsettings
 
-KEEP_DAYS = 120          # judged predictions kept (trust fades by half every 30 days; 120 days is ~6% left)
 STATE_KEEP_S = 31 * 86400
 STATE_EVERY_S = 3600
 
+# Dec 6 (refactor piece 2, Jordan: "All of the scheduling stuff"): her day plans were her predictions (6.1, 6.2);
+# with scheduling gone there are none, so the judged-prediction tables are dropped. Satisfaction, area confidence
+# from his corrections, the off switch and the skill tree carry on.
 SCHEMA = """
-create table if not exists trust_predictions(
-    pred_id text primary key, day text not null, kind text not null, area text not null, plan_id text,
-    door text, made_at integer, said text not null, result text not null, owner text, why text not null,
-    got text not null, counted integer not null, judged_at integer not null);
-create index if not exists trust_predictions_day on trust_predictions(day);
-create table if not exists trust_days(
-    day text primary key, judged_at integer not null, predictions integer not null, summary text not null,
-    quiet integer not null, quiet_why text not null);
+drop table if exists trust_predictions;
+drop table if exists trust_days;
 """
 
 
@@ -58,59 +52,6 @@ def _schema(con):
     con.executescript(SCHEMA)
     con.executescript(sat.SCHEMA)
     con.executescript(trust.ACTIONS_SCHEMA)
-
-
-def due_days(con):
-    """Days Step 5 has scored and Step 6 hasn't judged, oldest first. No plan_days table yet: none."""
-    try:
-        rows = con.execute("select day, scores, outage_info, outages from plan_days "
-                           "where day not in (select day from trust_days) order by day").fetchall()
-    except Exception:  # noqa: BLE001  (Step 5 hasn't made its table yet)
-        return []
-    out = []
-    for day, scores, info, outs in rows:
-        try:
-            sc = json.loads(scores or "{}")
-        except ValueError:
-            sc = {}
-        try:
-            o = None if info == "unknown" else [tuple(x) for x in json.loads(outs or "[]")]
-        except ValueError:
-            o = None
-        out.append({"day": day, "plan_held": sc.get("plan_held"), "outages": o})
-    return out
-
-
-def judge_and_store(con, d, now, folder=None, values=None):
-    """Judge one day (6.1 + 6.2), store it, and record a quiet good day (6.3). Returns the day's summary."""
-    values = values if values is not None else tsettings.effective()["values"]
-    verdicts = predict.judge(d["day"], score.read_day(d["day"], folder), d["outages"], tsettings.hit_lines(values))
-    for v in verdicts:
-        con.execute("insert or replace into trust_predictions values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (v["pred_id"], v["day"], v["kind"], v["area"], v.get("plan_id"), v.get("door"), v.get("made_at"),
-                     json.dumps(v.get("said") or {}, sort_keys=True), v["result"], v["owner"], v["why"],
-                     json.dumps(v.get("got") or {}, sort_keys=True, default=str), int(v["counted"]), int(now)))
-    quiet, why = sat.is_quiet_good(verdicts, d["plan_held"], sat.said_anything(con, d["day"]))
-    if quiet:
-        try:
-            sat.add(con, "quiet", 0.5, door="judge", day=d["day"], now=now, area="chat", note=why)
-        except sat.FeedbackError as e:
-            if e.code != "already":
-                raise
-    summ = predict.summary(verdicts)
-    con.execute("insert or replace into trust_days values(?,?,?,?,?,?)",
-                (d["day"], int(now), len(verdicts), json.dumps(summ, sort_keys=True), int(quiet), why))
-    return {"day": d["day"], "predictions": len(verdicts), "summary": summ, "quiet": quiet, "quiet_why": why}
-
-
-def stored_verdicts(con, since=None):
-    q = ("select pred_id, day, kind, area, result, owner, why, counted, judged_at from trust_predictions")
-    args = ()
-    if since is not None:
-        q += " where judged_at >= ?"
-        args = (int(since),)
-    keys = ("pred_id", "day", "kind", "area", "result", "owner", "why", "counted", "judged_at")
-    return [dict(zip(keys, r), counted=bool(r[7])) for r in con.execute(q + " order by day, pred_id", args)]
 
 
 def last_state(con):
@@ -139,11 +80,7 @@ def shadow_tick(con, now, folder=None):
     kill = trust.kill_state()
     since = kill["since"]
 
-    judged = [judge_and_store(con, d, now, folder, vals) for d in due_days(con)]
-    con.execute("delete from trust_predictions where judged_at < ?", (now - KEEP_DAYS * 86400,))
-    con.execute("delete from trust_days where judged_at < ?", (now - KEEP_DAYS * 86400,))
-
-    verdicts = stored_verdicts(con)
+    verdicts = []   # no day plans to judge since scheduling went (Dec 6)
     signals = sat.rows(con)
     s = sat.satisfaction(signals, now, since=since, **tsettings.sat_tune(vals))
     conf = aconf.confidence(verdicts, sat.corrections(signals, since), now, tsettings.area_tune(vals), since)
@@ -180,7 +117,7 @@ def shadow_tick(con, now, folder=None):
     if kill["problem"]:
         problems.append(kill["problem"] + ", so the off switch reads ON")
     row = {
-        "at": now, "judged": [j["day"] for j in judged], "trust": tr, "satisfaction": s,
+        "at": now, "trust": tr, "satisfaction": s,
         "confidence": conf, "flags": fl, "caution": aconf.caution_lines(fl),
         "ladder": {k: {"state": v["state"], "met": v["met"], "lines": v["lines"], "switched_on": v["switched_on"]}
                    for k, v in lad.items()},
@@ -200,23 +137,6 @@ def shadow_tick(con, now, folder=None):
     return row
 
 
-def recent_days(con, limit=14):
-    """The newest judged days, newest first, for `rivia trust` and the app card. Read-only."""
-    _schema(con)
-    out = []
-    for day, n, summ, quiet, why in con.execute("select day, predictions, summary, quiet, quiet_why from trust_days "
-                                                "order by day desc limit ?", (int(limit),)):
-        out.append({"day": day, "predictions": n, "summary": json.loads(summ), "quiet": bool(quiet),
-                    "quiet_why": why})
-    return out
-
-
-def day_detail(con, day_s):
-    """Every judged prediction for one day, with its plain reason. Read-only."""
-    _schema(con)
-    return [v for v in stored_verdicts(con) if v["day"] == day_s]
-
-
 def main(argv):
     """`rivia trust` (show), `rivia trust kill` / `rivia trust unkill` (the off switch, from the tablet's terminal)."""
     import sys
@@ -230,7 +150,7 @@ def main(argv):
         if argv:
             print("use: rivia trust | rivia trust kill [note] | rivia trust unkill [note]", file=sys.stderr)
             return 2
-        print(json.dumps({"state": last_state(c), "days": recent_days(c, 7), "actions": trust.actions(c, 10),
+        print(json.dumps({"state": last_state(c), "actions": trust.actions(c, 10),
                           "kill": trust.kill_state()}, indent=1, default=str))
         return 0
     finally:

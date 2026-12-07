@@ -170,20 +170,21 @@ def collect_once(con=None, now=None, read=None):
                 try:
                     share = (out.get("shadow") or {}).get("share") or (0.0, 0.0, 0.0)
                     res = progress.shadow_tick(con, now_epoch, body_share=share)
-                    out["plan"] = {"scored": res["scored"], "direction": res["trend"]["direction"],
+                    out["plan"] = {"goal": res.get("goal"), "direction": res["trend"]["direction"],
                                    "would_read": res["mood"]["would_read"]}
                 except Exception as e:  # noqa: BLE001
                     out["plan_error"] = type(e).__name__
-            # Step 6: judge the days Step 5 just scored, then trust, satisfaction and the unlock ladder. After
-            # Step 5 so a newly scored day is there. Logged to body.db only; a failure is noted and changes nothing.
+            # Step 6: satisfaction, area confidence from his corrections, the off switch and the skill tree (the
+            # day-plan judging went with scheduling, Dec 6). Logged to body.db only; a failure is noted and changes
+            # nothing.
             if trust_on:
                 try:
                     res6 = trust_shadow.shadow_tick(con, now_epoch)
-                    out["trust"] = {"judged": res6["judged"], "trust": res6["trust"]["value"],
+                    out["trust"] = {"trust": res6["trust"]["value"],
                                     "satisfaction": res6["satisfaction"]["value"], "killed": res6["killed"]}
                 except Exception as e:  # noqa: BLE001
                     out["trust_error"] = type(e).__name__
-            # Step 3: code-detected events, after Step 6 so a plan Step 6 just judged is counted this tick. Body.db
+            # Step 3: code-detected events, after Step 6 (its order from when Step 6 judged plans). Body.db
             # only; tick() never raises, and a failure changes nothing else. Runs with Layer 4 off too (the split).
             if appraisal_on:
                 try:

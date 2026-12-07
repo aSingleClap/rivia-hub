@@ -21,7 +21,9 @@
 #   - It adds no mood. Step 5 already moves her mood from the same days.
 #
 # Emotion only adds caution: nothing here can make her surer than normal or skip a check. Pure functions.
-import rivia_predict as predict
+#
+# Dec 6 (refactor piece 2): the day-plan areas (arrivals, rides, pins, rules) went with scheduling; areas now come
+# only from his corrections (6.3), which are about her answers in chat.
 
 PENALTY = 0.15            # one day's miss in an area
 HALF_LIFE_DAYS = 7.0      # spec tuning list: about 1 week
@@ -30,6 +32,11 @@ FLAG_BELOW = 0.70         # Step 4.5's double-check line
 FLAG_CLEAR = 0.80         # Step 4.5's clear line
 TUNE = {"penalty": PENALTY, "half_life_days": HALF_LIFE_DAYS, "floor": FLOOR, "flag_below": FLAG_BELOW,
         "flag_clear": FLAG_CLEAR}
+
+
+def area_words(area):
+    """Plain words for an area, for the app and the flags. Every area is her answers in chat now (Dec 6)."""
+    return "her answers in chat"
 
 
 def strikes(verdicts, corrections, since=None):
@@ -66,7 +73,7 @@ def confidence(verdicts, corrections, now, tune=None, since=None):
         if total < 0.005:
             continue
         out[area] = {"value": round(max(t["floor"], 1.0 - total), 3), "strikes": len(pens),
-                     "words": predict.area_words(area)}
+                     "words": area_words(area)}
     return out
 
 
@@ -86,4 +93,4 @@ def flags(conf, prev=(), tune=None):
 def caution_lines(fl):
     """The caution flags Step 3's business pass would get (spec: code-generated caution flags only, "verify before
     answering"). Built here, logged only; nothing feeds them to her yet."""
-    return ["verify before answering about %s" % predict.area_words(f["area"]) for f in fl]
+    return ["verify before answering about %s" % area_words(f["area"]) for f in fl]

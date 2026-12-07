@@ -44,16 +44,17 @@ lst = ts.listing()
 ok(lst["layer"] == 6 and [p["piece"] for p in lst["pieces"]] == list(ts.PIECES), "listed by piece: a card each")
 
 print("2. only your app's button, checked first")
-ok(raises(lambda: ts.save({"hit.arrive_min": 15}, door="gemini"), "not_allowed"), "Gemini can't save")
-ok(raises(lambda: ts.save({"hit.arrive_min": 999}, door="app_button"), "out_of_range"), "out of range refused")
+# Dec 6: 6.2's hit lines went with scheduling; these checks use 6.4's fade instead
+ok(raises(lambda: ts.save({"area.half_life_days": 15}, door="gemini"), "not_allowed"), "Gemini can't save")
+ok(raises(lambda: ts.save({"area.half_life_days": 999}, door="app_button"), "out_of_range"), "out of range refused")
 ok(raises(lambda: ts.save({"unlock.speak_up.days": 10.5}, door="app_button"), "bad_value"), "days are whole")
-ok(raises(lambda: ts.save({"hit.arrive_min": "15"}, door="app_button"), "bad_value"), "text isn't a number")
-ok(raises(lambda: ts.save({"hit.arrive_min": 15, "nope": 1}, door="app_button"), "unknown"),
+ok(raises(lambda: ts.save({"area.half_life_days": "15"}, door="app_button"), "bad_value"), "text isn't a number")
+ok(raises(lambda: ts.save({"area.half_life_days": 15, "nope": 1}, door="app_button"), "unknown"),
    "one bad name refuses the whole save")
 ok(not os.path.exists(ts.path()), "nothing was saved")
-r = ts.save({"hit.arrive_min": 15, "sat.quiet_weight": 0.25}, door="app_button", note="looser")
-ok([c["what"] for c in r["changes"]] == ["hit.arrive_min", "sat.quiet_weight"], "two changes saved")
-ok(ts.hit_lines()["arrive_hit_min"] == 15.0 and ts.sat_tune()["quiet_weight"] == 0.25, "Step 6 reads them")
+r = ts.save({"area.half_life_days": 15, "sat.quiet_weight": 0.25}, door="app_button", note="looser")
+ok(sorted(c["what"] for c in r["changes"]) == ["area.half_life_days", "sat.quiet_weight"], "two changes saved")
+ok(ts.area_tune()["half_life_days"] == 15.0 and ts.sat_tune()["quiet_weight"] == 0.25, "Step 6 reads them")
 
 print("3. locked")
 for name in list(ts.LOCKED) + list(tr.HARD_LIMITS):
@@ -72,15 +73,16 @@ tt = ts.trust_tune(dict(ts.defaults(), **{"trust.start": 0.4}))
 ok(abs(tt["prior_good"] / (tt["prior_good"] + tt["prior_bad"]) - 0.4) < 1e-9, "trust start maps to the code's prior")
 
 print("5. reset and log")
-ts.save({"area.penalty": 0.2}, door="app_button")
-r = ts.reset("piece:6.2", door="app_button")
-ok([c["what"] for c in r["changes"]] == ["hit.arrive_min"], "reset one piece: only its values go back")
-ok(ts.effective()["values"]["area.penalty"] == 0.2, "the others stay")
+ts.save({"flag.below": 0.6}, door="app_button")
+r = ts.reset("piece:6.4", door="app_button")
+ok([c["what"] for c in r["changes"]] == ["area.half_life_days"], "reset one piece: only its values go back")
+ok(ts.effective()["values"]["flag.below"] == 0.6, "the others stay")
 ok(raises(lambda: ts.reset("piece:9.9", door="app_button"), "unknown"), "no such piece")
 ts.reset("all", door="app_button")
 ok(not os.path.exists(ts.path()) and not ts.effective()["changed"], "reset all: the file is gone, code's values")
 h = ts.history(10)
-ok(len(h) == 4 and h[-1]["note"] == "looser" and h[-1]["changes"][0]["old"] == 10.0, "every save and reset logged")
+ok(len(h) == 4 and h[-1]["note"] == "looser"
+   and {c["what"]: c["old"] for c in h[-1]["changes"]}["area.half_life_days"] == 7.0, "every save and reset logged")
 
 print("6. a broken file")
 with open(ts.path(), "w") as f:

@@ -284,10 +284,7 @@ ok(not sk.hard("tool:change_schedule_setting") and sk.hard("tool:delete_pin") an
    "his schedule settings aren't a hard limit; deleting and sending are")
 c7 = normal.db_open()
 c7.executescript(progress.SCHEMA)
-c7.execute("insert or replace into plan_days(day, scored_at, scores, gap, gap_detail, outage_info, outages, "
-           "outage_minutes) values (?,?,?,?,?,?,?,?)",
-           ((progress._today(NOW) - progress.timedelta(days=3)).isoformat(), NOW, "{}", 0.2, "{}", "{}", "[]", 0))
-ok(progress.goal_gaps(c7, NOW)[1] == "conversation", "one graded plan day isn't enough to switch back to plans")
+ok(progress.goal_gaps(c7, NOW)[1] == "conversation", "the goal is chat days (the day-plan goal went with scheduling)")
 c7.close()
 
 # 8. never a tool

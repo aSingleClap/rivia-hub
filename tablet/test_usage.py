@@ -60,7 +60,7 @@ ok(len(v["days"]) == 14 and v["days"][-1] == "2026-11-23" and v["days"][0] == "2
 ok(len(v["model_days"]) == 14 and v["model_days"][-1] == "2026-11-23", "1 Pacific days")
 ok(set(v["kinds"]) == set(gl.DEFAULT_LIMITS), "1 every kind listed")
 ok(all(len(x) == 14 for x in v["kinds"].values()), "1 one entry per day per kind")
-ok(v["kinds"]["plan_run"][0] == {"goals": 0, "tokens_avg": 0, "tokens_max": 0, "would_stop": 0}, "1 empty day")
+ok(v["kinds"]["question"][0] == {"goals": 0, "tokens_avg": 0, "tokens_max": 0, "would_stop": 0}, "1 empty day")
 ok(list(v["models"])[:3] == list(ml.MODELS), "1 Rivia's models first")
 ok(v["models"]["gemini-4-neon"][0] == {"requests": 0, "peak_rpm": 0, "peak_tpm": 0, "tokens_in": 0, "tokens_out": 0,
                                         "phone_requests": 0}, "1 empty model day")
@@ -72,9 +72,9 @@ ok(True, "1 JSON-safe")
 # 2. Day edges: New York for goals, Pacific for models.
 late = at(2026, 11, 22, 23, 30)            # 11:30 PM NY on the 22nd = 8:30 PM Pacific on the 22nd
 early = at(2026, 11, 23, 1, 30)            # 1:30 AM NY on the 23rd = 10:30 PM Pacific on the 22nd
-v = us.build([row("a", "plan_run", late, 100), row("b", "plan_run", early, 300)],
+v = us.build([row("a", "question", late, 100), row("b", "question", early, 300)],
              [{"model": "gemini-4-hydrogen", "at": early, "in": 50, "out": 5}], NOW)
-ok(v["kinds"]["plan_run"][-2]["goals"] == 1 and v["kinds"]["plan_run"][-1]["goals"] == 1, "2 goal days are NY days")
+ok(v["kinds"]["question"][-2]["goals"] == 1 and v["kinds"]["question"][-1]["goals"] == 1, "2 goal days are NY days")
 ok(v["models"]["gemini-4-hydrogen"][-2]["requests"] == 1 and v["models"]["gemini-4-hydrogen"][-1]["requests"] == 0,
    "2 model days are Pacific days (RPD resets midnight Pacific)")
 
@@ -88,18 +88,18 @@ ok(d["tokens_avg"] == 4000 and d["tokens_max"] == 5000, "3 average and most from
 ok(us.build(list(reversed(rows)), [], NOW)["kinds"]["question"][-1] == d, "3 order of rows doesn't matter")
 
 # 4. Would have stopped uses each goal's own caps (5.7 can change them), not the defaults.
-big = dict(gl.DEFAULT_LIMITS["plan_run"], tokens=200000)
-small = dict(gl.DEFAULT_LIMITS["plan_run"], tokens=10000)
-v = us.build([row("x", "plan_run", NOW - 60, 60000, caps=big),          # over default, under its own: no
-              row("y", "plan_run", NOW - 60, 20000, caps=small),        # under default, over its own: yes
-              row("z", "plan_run", NOW - 60, 100, would_stop=["tokens"])],  # logged would_stop: yes
+big = dict(gl.DEFAULT_LIMITS["question"], tokens=200000)
+small = dict(gl.DEFAULT_LIMITS["question"], tokens=10000)
+v = us.build([row("x", "question", NOW - 60, 60000, caps=big),          # over default, under its own: no
+              row("y", "question", NOW - 60, 20000, caps=small),        # under default, over its own: yes
+              row("z", "question", NOW - 60, 100, would_stop=["tokens"])],  # logged would_stop: yes
              [], NOW)
-ok(v["kinds"]["plan_run"][-1]["would_stop"] == 2, "4 own caps decide")
-old = row("o", "day_score", NOW - 60, 30000)
+ok(v["kinds"]["question"][-1]["would_stop"] == 2, "4 own caps decide")
+old = row("o", "debug", NOW - 60, 30000)
 del old["caps"]
-ok(us.build([old], [], NOW)["kinds"]["day_score"][-1]["would_stop"] == 0, "4 old line without caps uses would_stop")
-ok(us.build([row("e", "plan_run", NOW - 60, 100, would_stop=["tokens"], action="try"),
-             row("e", "plan_run", NOW - 30, 200)], [], NOW)["kinds"]["plan_run"][-1]["would_stop"] == 1,
+ok(us.build([old], [], NOW)["kinds"]["debug"][-1]["would_stop"] == 0, "4 old line without caps uses would_stop")
+ok(us.build([row("e", "question", NOW - 60, 100, would_stop=["tokens"], action="try"),
+             row("e", "question", NOW - 30, 200)], [], NOW)["kinds"]["question"][-1]["would_stop"] == 1,
    "4 a goal that would have stopped earlier still counts")
 
 # 5. Peaks: most requests and input tokens in any 60 seconds.
@@ -127,7 +127,7 @@ con = sqlite3.connect(os.path.join(tmp, "body.db"))
 ok(us.load_goal_rows(con, 0) == [], "7 no goal_log yet")
 con.executescript("create table goal_log(at integer not null, goal_id text not null, action text not null, "
                   "row text not null);")
-r = row("s1", "plan_run", NOW - 120, 4242)
+r = row("s1", "question", NOW - 120, 4242)
 con.execute("insert into goal_log values(?,?,?,?)", (r["at"], "s1", "done", json.dumps(r)))
 con.execute("insert into goal_log values(?,?,?,?)", (int(NOW - 100), "s2", "done", "not json"))
 us.record_call(con, "gemini-4-hydrogen", NOW - 50, input_tokens=700, output_tokens=40)
@@ -136,7 +136,7 @@ us.record_call(con, "gemini-4-hydrogen", NOW - 30, input_tokens=300)   # prunes 
 ok(len(us.load_calls(con, 0)) == 2, "7 calls older than a month pruned")
 raises(lambda: us.record_call(con, "gemini-4-hydrogen", NOW, input_tokens=-1), "bad_value", "7 bad tokens refused")
 v = us.usage_view(now=NOW, con=con)
-ok(v["kinds"]["plan_run"][-1]["tokens_max"] == 4242, "7 usage_view reads goal_log, skips a broken line")
+ok(v["kinds"]["question"][-1]["tokens_max"] == 4242, "7 usage_view reads goal_log, skips a broken line")
 ok(v["models"]["gemini-4-hydrogen"][-1] == {"requests": 2, "peak_rpm": 2, "peak_tpm": 1000,
                                               "tokens_in": 1000, "tokens_out": 40, "phone_requests": 0},
    "7 usage_view models")

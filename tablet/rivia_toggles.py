@@ -101,8 +101,8 @@ _p("l4.live", 4, "4.9", "4.9 Live: the tablet's health moves her mood", "switch"
 
 # Layer 5: progress trend
 _p("l5", 5, None, "Layer 5: Progress trend", "switch", default=True, env="RIVIA_PLAN_SHADOW")
-_p("l5.1", 5, "5.1", "5.1 Plan scores", needs=[("l5", H)])
-_p("l5.2", 5, "5.2", "5.2 Daily gap", needs=[("l5", H)], why="Score kinds are switched in Layer 5's own card.")
+_p("l5.1", 5, "5.1", "5.1 Daily score (chat days)", needs=[("l5", H)])
+_p("l5.2", 5, "5.2", "5.2 Daily gap", needs=[("l5", H)])
 _p("l5.3", 5, "5.3", "5.3 Trend", needs=[("l5", H)])
 _p("l5.4", 5, "5.4", "5.4 Trend mood", needs=[("l5", H)])
 _p("l5.5", 5, "5.5", "5.5 Goal limits and hard ceilings", "always_on", why=GUARD)
@@ -111,7 +111,6 @@ _p("l5.live", 5, "5.6", "5.6 Live: her progress trend moves her mood", "switch",
 _p("l5.7", 5, "5.7", "5.7 Adjust values", needs=[("l5", H)])
 
 # Layer 6: trust
-_p("l6.1", 6, "6.1", "6.1 Her predictions", needs=[("l6.score", H)])
 _p("l6.score", 6, "6.2", "Scoring her days", "switch", needs=[("l5", S)], default=True, env="RIVIA_TRUST_SHADOW")
 _p("l6.words", 6, "6.3", "Your words copy", "switch", default=True)
 _p("p6.3.thumbs", 6, "6.3", "Thumbs on her replies", "phone", where="phone")

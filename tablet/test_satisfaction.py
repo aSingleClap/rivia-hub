@@ -90,12 +90,10 @@ ok(abs(old["bad"] - 0.5) < 0.001, "a 30-day-old thumbs down counts half")
 ok(sat.satisfaction(downs, NOW, since=NOW + 1)["value"] == 0.5, "the off switch's fresh start ignores older ones")
 ok(len(sat.corrections(ups + downs + quiet)) == 2, "only the downs are corrections")
 
-print("6. areas from her words")
-for text, area in (("The ride from the farm to home took longer", "ride:farm|home"),
-                   ("Your workout starts at 6", "arrive:gym"), ("Leave for work at 1:50", "arrive:hmc"),
-                   ("That broke your farm rule", "rules"), ("Feed the horses at 11", "arrive:farm"),
-                   ("Sounds good!", "chat")):
-    ok(sat.area_from_text(text) == area, "%r -> %s" % (text, sat.area_from_text(text)))
+print("6. areas: every correction is about her answers in chat (Dec 6: the day-plan areas went with scheduling)")
+for text in ("The ride from the farm to home took longer", "Your workout starts at 6", "That broke your farm rule",
+             "Sounds good!"):
+    ok(sat.area_from_text(text) == "chat", "%r -> %s" % (text, sat.area_from_text(text)))
 r = sat.add(con, "thumb", 1, door="app_button", day="2026-12-02", now=NOW, text="Your workout starts at 6")
 ok(r["area"] == "chat", "a thumbs up doesn't name an area (only corrections lower one)")
 

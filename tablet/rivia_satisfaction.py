@@ -55,23 +55,6 @@ create unique index if not exists trust_feedback_quiet on trust_feedback(day, so
 """
 
 # Words in her message -> area (6.4). First match wins, checked in this order. Whole words, lower case.
-AREA_WORDS = (
-    ("rules", (r"rules?", r"too short", r"overlaps?", r"arrive early", r"workout floor")),
-    ("pin:farm", (r"pin at the farm", r"farm pin")),
-    ("pin:home", (r"home pin", r"pin at home")),
-    ("arrive:gym", (r"gym", r"workouts?", r"planet fitness", r"lifting")),
-    ("arrive:hmc", (r"work", r"shift", r"hmc", r"hershey")),
-    ("arrive:farm", (r"farm", r"horses?", r"barn")),
-    ("arrive:home", (r"home",)),
-)
-PLACE_PATTERNS = (("farm", (r"farm",)), ("home", (r"home",)), ("gym", (r"gym", r"planet fitness")),
-                  ("hmc", (r"work", r"hmc", r"hershey")))
-
-
-def _has(t, pats):
-    return any(re.search(r"\b%s\b" % p, t) for p in pats)
-
-
 class FeedbackError(ValueError):
     def __init__(self, code, msg):
         super().__init__(msg)
@@ -79,15 +62,8 @@ class FeedbackError(ValueError):
 
 
 def area_from_text(text):
-    """Her message's words -> an area. 'chat' when nothing clear. A ride mention makes it a ride area when two
-    places are named ('ride from the farm to home' -> ride:farm|home)."""
-    t = (text or "").lower()
-    places = [p for p, pats in PLACE_PATTERNS if _has(t, pats)]
-    if re.search(r"\bride\b|\bbike\b|\bcommute\b", t) and len(places) >= 2:
-        return "ride:%s" % "|".join(sorted(places[:2]))
-    for area, pats in AREA_WORDS:
-        if _has(t, pats):
-            return area
+    """The area a correction is about. Always 'chat' since Dec 6 (refactor piece 2): the day-plan areas (rides,
+    arrivals, pins, rules) went with scheduling, and every correction is about her answers in chat."""
     return "chat"
 
 
@@ -258,4 +234,4 @@ def corrections(signals, since=None):
 
 
 if __name__ == "__main__":
-    print(json.dumps({"example_area": area_from_text("The ride from the farm to home took longer")}, indent=1))
+    print(json.dumps({"example_area": area_from_text("That's wrong")}, indent=1))

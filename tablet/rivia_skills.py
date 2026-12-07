@@ -34,7 +34,10 @@ import os
 import sqlite3
 import sys
 import time
+from zoneinfo import ZoneInfo
 from datetime import datetime
+
+TZ = ZoneInfo("America/New_York")   # Jordan's day (was rivia_plan_score.TZ until Dec 6)
 
 
 CORE = {
@@ -116,8 +119,7 @@ def _meta(con, key, value=None):
 
 
 def _day(at):
-    import rivia_plan_score as score
-    return datetime.fromtimestamp(at, score.TZ).date().isoformat()
+    return datetime.fromtimestamp(at, TZ).date().isoformat()
 
 
 def _add(con, at, skill, source, ref, kind, weight, why=None):
