@@ -259,8 +259,8 @@ st, h, data = mcp_post({
     "params": {"name": "hub_status", "arguments": {}},
 })
 status = unwrap(data)
-ok(status.get("selftest_ok") is True and "time" in status,
-   "hub_status returns clock and selftest")
+ok(status.get("scheduling") == "removed" and "time" in status,
+   "hub_status returns the clock and says scheduling is removed")
 
 # console origin is not allowed
 st, h, _b = request("OPTIONS", MCP, headers={

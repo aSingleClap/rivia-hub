@@ -277,8 +277,8 @@ async def main():
         ok(name in dt, "admin door lists %s" % name)
 
     st = await call(D, ADMIN2, "hub_status", {})
-    ok(st.get("ok") is True and st.get("tz") == "America/New_York" and "selftest_ok" in st,
-       "hub_status returns clock and selftest")
+    ok(st.get("ok") is True and st.get("tz") == "America/New_York" and st.get("scheduling") == "removed",
+       "hub_status returns the clock and says scheduling is removed")
 
     acts = await call(D, ADMIN2, "list_actions", {})
     names = {a["action"] for a in acts.get("actions") or []}

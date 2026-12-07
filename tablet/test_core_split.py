@@ -174,8 +174,8 @@ ok(arr.get("ok") is True and arr["data"].get("planned") is False and arr["fallba
    and arr["alerts"] is None and arr["message"]["delivery"]["say"] is True,
    "app_arrival is recorded and answered plainly, alarms left alone")
 ok(res["app_open"].get("ok") is True and res["app_open"]["message"]["delivery"]["say"] is False, "app_open stays quiet")
-ok(res["hub_status"].get("ok") is True and res["hub_status"].get("scheduling") == "unavailable",
-   "hub_status works and says scheduling is unavailable")
+ok(res["hub_status"].get("ok") is True and res["hub_status"].get("scheduling") == "removed",
+   "hub_status works and says scheduling is removed (refactor piece 2)")
 
 # ── 4. the planner selftest fails: places still works; scheduling refuses ──
 import rivia_admin as admin
@@ -239,7 +239,8 @@ ok(names == EXPECTED, "tools/list on /app/mcp returns exactly the expected tools
 ok(pl.get("ok") is True and pl.get("kind") == "places" and {p_["id"] for p_ in pl["data"]["places"]}
    == {"home", "farm", "gym", "pf", "hmc"}, "app_places round-trips over HTTP")
 ok(lt.get("ok") is True and "app_arrival" in {t["name"] for t in lt["tools"]}, "list_tools (read only) round-trips")
-ok(hs.get("ok") is True and hs.get("scheduling") == "running", "hub_status round-trips and says scheduling is running")
+ok(hs.get("ok") is True and hs.get("scheduling") == "removed" and "selftest_ok" not in hs,
+   "hub_status round-trips and says scheduling is removed (its planner selftest with it)")
 ok({"set_setting", "restart_server", "approve_change"} <= admin_names and "set_setting" not in names,
    "set_setting and restart_server stay on /admin/mcp only")
 ADMIN_EXPECTED = {"approve_change", "get_settings", "hub_status", "list_actions", "list_calls", "list_changes",
