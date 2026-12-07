@@ -41,7 +41,6 @@ sys.path.insert(0, HERE)
 
 import rivia_auth as ra
 import rivia_admin as admin
-import rivia_sched as sched
 import rivia_server as rs
 import rivia_tools as tools
 import uvicorn
@@ -118,7 +117,6 @@ TOKEN = ra.load_admin_token()
 ok(bool(TOKEN) and TOKEN.startswith("eyJ"), "admin token is in the 600 file")
 ok(stat.S_IMODE(os.stat(ra.admin_token_path()).st_mode) == 0o600, "admin token file mode is 600")
 
-sched.set_selftest(True)
 tools.reset_install()
 admin._restart_impl = lambda: None
 
@@ -237,8 +235,6 @@ def unwrap(data):
 # tools/call for every card that used to hang with res.json() on a stream
 for tool, args, label in (
     ("hub_status", {}, "Status"),
-    ("get_settings", {"group": "all"}, "Settings"),
-    ("list_changes", {"status": "pending"}, "Pending"),
     ("list_calls", {"limit": 10}, "Logs"),
 ):
     started = time.time()

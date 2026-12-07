@@ -125,7 +125,7 @@ ok(all(a["reason"] and a["who"].startswith("jordan") for a in acts), "each with 
 ok(next(a for a in acts if a["kind"] == "unlock_on")["reason"] == "try it", "your note is the reason")
 step6 = ("rivia_trust", "rivia_predict", "rivia_satisfaction", "rivia_area_confidence", "rivia_trust_shadow",
          "rivia_trust_settings", "rivia_trust_app")
-for p in ("rivia_tools.py", "rivia_health_tool.py", "rivia_sched.py"):
+for p in ("rivia_tools.py", "rivia_health_tool.py"):
     path = os.path.join(HERE, p)
     if os.path.exists(path):
         src = open(path).read()

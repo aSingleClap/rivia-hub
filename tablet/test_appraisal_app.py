@@ -199,8 +199,7 @@ def imports(path):
     return out, tr_
 
 
-TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_places", "rivia_sched", "rivia_settings",
-                "rivia_approvals", "rivia_planner", "rivia_gcal", "rivia_google", "rivia_store"}
+TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_gcal", "rivia_google", "rivia_store"}
 STEP3 = {"rivia_appraisal", "rivia_appraisal_app", "rivia_appraisal_settings", "rivia_expression"}
 present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(HERE, m + ".py"))]
 leaks = [m for m in present if imports(os.path.join(HERE, m + ".py"))[0] & STEP3]

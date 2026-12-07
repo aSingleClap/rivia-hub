@@ -38,8 +38,6 @@ sys.path.insert(0, HERE)
 
 import rivia_auth as ra
 import rivia_admin as admin
-import rivia_planner as rp
-import rivia_sched as sched
 import rivia_server as rs
 import rivia_tools as tools
 import uvicorn
@@ -113,7 +111,6 @@ ok(origins == ["https://hub.rivia.observer"],
 os.environ["RIVIA_CORS_ORIGINS"] = "https://hub.rivia.observer"
 
 # ── live doors ──
-sched.set_selftest(True)
 tools.reset_install()
 admin._restart_impl = lambda: restarted.append("yes")
 restarted = []
@@ -199,8 +196,9 @@ status, _h, body = raw_post("/admin/mcp", ADMIN2, tools_list_body())
 ok(status == 200, "admin token opens /admin/mcp")
 listed = json.loads(body)
 admin_names = {t["name"] for t in listed["result"]["tools"]}
-ok(admin_names == set(admin.ADMIN_TOOLS),
-   "admin door lists the fixed admin tools and nothing else")
+ok(admin_names == set(admin.ADMIN_TOOLS) == {"hub_status", "list_tools", "list_calls", "restart_server"},
+   "admin door lists the four fixed admin tools and nothing else (install 5 removed the settings, approval and "
+   "catalog tools)")
 
 # CORS: hub origin is allowed, another origin is not
 status, headers, _body = raw_post("/admin/mcp", ADMIN2, tools_list_body(),
@@ -280,14 +278,6 @@ async def main():
     ok(st.get("ok") is True and st.get("tz") == "America/New_York" and st.get("scheduling") == "removed",
        "hub_status returns the clock and says scheduling is removed")
 
-    acts = await call(D, ADMIN2, "list_actions", {})
-    names = {a["action"] for a in acts.get("actions") or []}
-    ok(acts.get("ok") is True and "hub_status" not in names
-       and not any(n in names for n in ("sched.ride_time", "sched.plan_day", "sched.write_day", "sched.log_ride",
-                                         "sched.places", "sched.arrival", "sched.pin_place", "sched.app_open")),
-       "list_actions answers without scheduling's actions (piece 1) or the place actions (piece 2), "
-       "and never lists the admin tools")
-
     rows = await call(D, ADMIN2, "list_tools", {})
     tool_names = {t["name"] for t in rows.get("tools") or []}
     ok(rows.get("ok") is True and not ({"ride_time", "app_places", "app_arrival", "app_pin_place", "app_open"}
@@ -296,25 +286,10 @@ async def main():
     ok(not (tool_names & set(admin.ADMIN_TOOLS)),
        "admin tools are not tool-table rows")
 
-    # set_setting applies a standing value at once (admin door, not pending)
-    before = sched.get_settings_sync(group="schedule")
-    workout = next(s["value"] for s in before["settings"] if s["key"] == "workout_minutes")
-    changed = await call(D, ADMIN2, "set_setting",
-                         {"key": "workout_minutes", "value": 90, "scope": "standing",
-                          "reason": "admin standing apply"})
-    ok(changed.get("ok") is True and (changed.get("data") or {}).get("status") == "applied",
-       "set_setting applies a standing value at once")
-    ok((changed.get("data") or {}).get("value") == 90, "set_setting stored the new workout length")
-    after = sched.get_settings_sync(group="schedule")
-    now_val = next(s["value"] for s in after["settings"] if s["key"] == "workout_minutes")
-    ok(now_val == 90 and now_val != workout, "the standing workout value is in effect")
-
-    # pins through set_setting (admin / standing)
-    pins = await call(D, ADMIN2, "get_settings", {"group": "places"})
-    ok(pins.get("ok") is True, "get_settings can request the places group")
-    place_keys = {s["key"] for s in (pins.get("data") or {}).get("settings") or []}
-    ok(any(k.startswith("place.") and k.endswith(".pin") for k in place_keys),
-       "get_settings includes place pins")
+    for gone in ("get_settings", "set_setting", "list_changes", "approve_change", "reject_change", "undo_change",
+                 "list_actions"):
+        r = await call(D, ADMIN2, gone, {})
+        ok(r.get("ok") is not True, "%s is gone from the admin door" % gone)
 
     # restart_server is hooked in tests so it does not kill this process
     rst = await call(D, ADMIN2, "restart_server", {})

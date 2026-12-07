@@ -241,7 +241,7 @@ ok(asked and set(asked) <= ALLOWED_URLS, "4.1's own HTTP code only asks those ad
 
 print("sign-in safety: what it imports")
 FORBIDDEN = {"rivia_google", "rivia_gcal", "rivia_auth", "rivia_applogin", "rivia_tools", "rivia_admin",
-             "rivia_sched", "rivia_server", "rivia_emotion_app"}
+             "rivia_server", "rivia_emotion_app"}
 # 4.9 merge: rivia_emotion is now loaded, for its pure label() and the 4.6 cap maths used by the shadow dials
 # (rivia_body_shadow). It is never written: the audit above checks that body.db is the only file a tick writes,
 # with the shadow dials running. The check below makes sure the shadow module is the only way it comes in.

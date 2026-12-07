@@ -128,7 +128,6 @@
     .row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .row-title { font-size: 15px; font-weight: 500; }
     .row-sub { font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
-    .badge { flex: none; font-size: 12px; color: var(--bright); background: var(--fill-3); border-radius: 999px; padding: 2px 8px; }
 
     .page-view, .wizard { display: none; }
     .page-view.active, .wizard.active { display: block; }
@@ -168,21 +167,12 @@
     .kv dd { color: var(--text); overflow-wrap: anywhere; }
 
     .group-title { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; }
-    .setting {
-      display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px;
-      padding: 12px 0; border-top: 1px solid var(--line);
-    }
-    .setting .meta { margin-top: 0; }
-    .setting-fields { flex: 1; min-width: 180px; }
-    .pin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .setting .btn { height: 40px; padding: 0 14px; }
 
-    .pending-item, .log-item {
+    .log-item {
       padding: 14px 0;
       border-top: 1px solid var(--line);
     }
-    .pending-item:first-child, .log-item:first-child { border-top: 0; }
-    .pending-actions { display: flex; gap: 8px; margin-top: 12px; }
+    .log-item:first-child { border-top: 0; }
     .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
 
     table.logs { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -200,8 +190,6 @@
     <nav>
       <button type="button" class="nav-link active" id="nav-dashboard" onclick="showView('dashboard')">Home</button>
       <button type="button" class="nav-link" id="nav-status" onclick="showView('status')">Status</button>
-      <button type="button" class="nav-link" id="nav-settings" onclick="showView('settings')">Settings</button>
-      <button type="button" class="nav-link" id="nav-pending" onclick="showView('pending')">Pending</button>
       <button type="button" class="nav-link" id="nav-logs" onclick="showView('logs')">Logs</button>
       <button type="button" class="nav-link" id="nav-tools" onclick="showView('tools')">Tools</button>
       <button type="button" class="nav-link" id="nav-wizard" onclick="showView('wizard')">Connect</button>
@@ -228,7 +216,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"></path><path d="M20 4v5h-5"></path></svg>Restart
         </button>
       </div>
-      <div class="info" id="infoText">Connect with an admin token to see Status, Settings, Pending, and Logs.</div>
+      <div class="info" id="infoText">Connect with an admin token to see Status and Logs.</div>
       <div class="meta" id="serverMeta">URL: not set</div>
       <div id="connStatus" class="conn-status hidden"></div>
       <dl class="kv" id="statusPreview" style="margin-top:16px;"></dl>
@@ -239,22 +227,13 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v4l3 2"></path></svg>
         <span class="row-text"><span class="row-title">Status</span><span class="row-sub">Selftest, Google sign-in, clock, last backup, battery.</span></span>
       </button>
-      <button type="button" class="row" role="listitem" onclick="showView('settings')">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"></path></svg>
-        <span class="row-text"><span class="row-title">Settings</span><span class="row-sub">Standing values and place pins, applied at once.</span></span>
-      </button>
-      <button type="button" class="row" role="listitem" onclick="showView('pending')">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path></svg>
-        <span class="row-text"><span class="row-title">Pending</span><span class="row-sub">Approve or reject standing changes and writes. Shows who asked.</span></span>
-        <span class="badge hidden" id="pendingBadge"></span>
-      </button>
       <button type="button" class="row" role="listitem" onclick="showView('logs')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"></path></svg>
         <span class="row-text"><span class="row-title">Logs</span><span class="row-sub">Recent tool calls from the tablet (no arguments or results).</span></span>
       </button>
       <button type="button" class="row" role="listitem" onclick="showView('tools')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6.5a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3z"></path><path d="M10 15l-4.5 4.5"></path></svg>
-        <span class="row-text"><span class="row-title">Tools</span><span class="row-sub">Admin-door tools and the scheduler action catalog.</span></span>
+        <span class="row-text"><span class="row-title">Tools</span><span class="row-sub">The tools on the admin door, and what each one does.</span></span>
       </button>
       <button type="button" class="row" role="listitem" onclick="showView('wizard')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
@@ -277,32 +256,6 @@
     </div>
   </main>
 
-  <main id="view-settings" class="page-view">
-    <div class="wizard-head">
-      <h1>Settings</h1>
-      <p class="subtitle">Standing values, including place pins. Changes here apply at once.</p>
-    </div>
-    <div class="controls">
-      <button type="button" class="btn btn-secondary" onclick="loadSettings()">Refresh</button>
-    </div>
-    <div class="card" id="settingsCard">
-      <div class="empty">Connect with an admin token to see and change settings.</div>
-    </div>
-  </main>
-
-  <main id="view-pending" class="page-view">
-    <div class="wizard-head">
-      <h1>Pending</h1>
-      <p class="subtitle">Approve or reject queued changes. A standing change from Labs applies only after Approve.</p>
-    </div>
-    <div class="controls">
-      <button type="button" class="btn btn-secondary" onclick="loadPending()">Refresh</button>
-    </div>
-    <div class="card" id="pendingCard">
-      <div class="empty">Connect with an admin token to see the queue.</div>
-    </div>
-  </main>
-
   <main id="view-logs" class="page-view">
     <div class="wizard-head">
       <h1>Logs</h1>
@@ -319,7 +272,7 @@
   <main id="view-tools" class="page-view">
     <div class="wizard-head">
       <h1>Tools</h1>
-      <p class="subtitle">Tools on the admin door, plus the scheduler action catalog.</p>
+      <p class="subtitle">Tools on the admin door.</p>
     </div>
     <div class="controls">
       <button type="button" class="btn btn-secondary" onclick="loadTools()">Refresh</button>
@@ -541,20 +494,15 @@
       if (rememberBox) rememberBox.checked = rememberEnabled();
       document.getElementById('infoText').textContent = hasToken()
         ? (rememberEnabled()
-          ? 'Admin token is remembered on this device. Status, Settings, Pending, and Logs will load from /admin/mcp.'
-          : 'Admin token is in this tab only. Status, Settings, Pending, and Logs will load from /admin/mcp.')
-        : 'Connect with an admin token to see Status, Settings, Pending, and Logs.';
+          ? 'Admin token is remembered on this device. Status and Logs will load from /admin/mcp.'
+          : 'Admin token is in this tab only. Status and Logs will load from /admin/mcp.')
+        : 'Connect with an admin token to see Status and Logs.';
       document.getElementById('restartBtn').disabled = !hasToken();
-      if (!hasToken()) {
-        document.getElementById('statusPreview').innerHTML = '';
-        const badge = document.getElementById('pendingBadge');
-        badge.classList.add('hidden');
-        badge.textContent = '';
-      }
+      if (!hasToken()) document.getElementById('statusPreview').innerHTML = '';
     }
 
     function showView(view) {
-      const views = ['dashboard', 'status', 'settings', 'pending', 'logs', 'tools', 'wizard'];
+      const views = ['dashboard', 'status', 'logs', 'tools', 'wizard'];
       for (const v of views) {
         const el = document.getElementById('view-' + v);
         if (v === 'dashboard') el.style.display = view === 'dashboard' ? 'block' : 'none';
@@ -565,8 +513,6 @@
       if (view === 'wizard') showStep(1);
       if (view === 'tools') loadTools();
       if (view === 'status') loadStatus();
-      if (view === 'settings') loadSettings();
-      if (view === 'pending') loadPending();
       if (view === 'logs') loadLogs();
     }
 
@@ -635,8 +581,6 @@
       document.getElementById('statusKv').classList.add('hidden');
       document.getElementById('statusKv').textContent = '';
       document.getElementById('statusPreview').innerHTML = '';
-      document.getElementById('settingsCard').innerHTML = '<div class="empty">Connect with an admin token to see and change settings.</div>';
-      document.getElementById('pendingCard').innerHTML = '<div class="empty">Connect with an admin token to see the queue.</div>';
       document.getElementById('logsCard').innerHTML = '<div class="empty">Connect with an admin token to see logs.</div>';
       document.getElementById('toolsList').innerHTML = '<div class="info" style="padding:16px;">Connect with an admin token to list tools.</div>';
       buildReview();
@@ -671,12 +615,12 @@
           setIndicator('ok', hasToken() ? 'Reachable' : 'No token');
           infoEl.textContent = hasToken()
             ? 'Server is reachable. Loading status from /admin/mcp.'
-            : 'Server is reachable. Connect with an admin token to see Status, Settings, Pending, and Logs.';
+            : 'Server is reachable. Connect with an admin token to see Status and Logs.';
           if (hasToken()) {
             try {
               await refreshHome();
               setConnStatus('Health is 200. Admin status loaded.', 'ok');
-              infoEl.textContent = 'Server is reachable. Status, Settings, Pending, and Logs are loaded from /admin/mcp.';
+              infoEl.textContent = 'Server is reachable. Status and Logs are loaded from /admin/mcp.';
             } catch (adminErr) {
               const why = adminErr && adminErr.message ? adminErr.message : String(adminErr);
               setConnStatus('Health is 200, but admin status failed: ' + why, 'error');
@@ -911,223 +855,6 @@
       }
     }
 
-    function settingValue(item) {
-      const v = item.value;
-      if (v && typeof v === 'object' && 'lat' in v && 'lng' in v) return v;
-      return v;
-    }
-
-    function renderSettings(items) {
-      const card = document.getElementById('settingsCard');
-      card.textContent = '';
-      if (!items.length) {
-        card.innerHTML = '<div class="empty">No settings returned.</div>';
-        return;
-      }
-      const groups = [];
-      const seen = {};
-      for (const item of items) {
-        const k = String(item.key || '');
-        let g = item.group;
-        if (!g) {
-          if (k.startsWith('place.')) g = 'places';
-          else if (k.startsWith('ride_estimate.') || k.startsWith('gym_hours.') || item.day_change) g = 'schedule';
-          else g = 'system';
-        }
-        if (!seen[g]) { seen[g] = []; groups.push(g); }
-        seen[g].push(item);
-      }
-      for (const g of groups) {
-        const title = document.createElement('div');
-        title.className = 'group-title';
-        title.textContent = g;
-        card.appendChild(title);
-        for (const item of seen[g]) {
-          card.appendChild(renderSetting(item));
-        }
-      }
-    }
-
-    function renderSetting(item) {
-      const wrap = document.createElement('div');
-      wrap.className = 'setting';
-      const fields = document.createElement('div');
-      fields.className = 'setting-fields';
-      const label = document.createElement('label');
-      label.textContent = (item.label || item.key) + '  ·  ' + item.key;
-      fields.appendChild(label);
-      const val = settingValue(item);
-      let input;
-      if (item.unit === 'lat,lng' || (val && typeof val === 'object' && 'lat' in val)) {
-        const grid = document.createElement('div');
-        grid.className = 'pin-grid';
-        const lat = document.createElement('input');
-        lat.type = 'text'; lat.inputMode = 'decimal'; lat.placeholder = 'lat';
-        lat.value = val && val.lat != null ? String(val.lat) : '';
-        lat.dataset.field = 'lat';
-        const lng = document.createElement('input');
-        lng.type = 'text'; lng.inputMode = 'decimal'; lng.placeholder = 'lng';
-        lng.value = val && val.lng != null ? String(val.lng) : '';
-        lng.dataset.field = 'lng';
-        grid.appendChild(lat); grid.appendChild(lng);
-        fields.appendChild(grid);
-        input = grid;
-      } else {
-        input = document.createElement('input');
-        input.type = 'text';
-        input.value = val == null ? '' : String(val);
-        fields.appendChild(input);
-      }
-      const meta = document.createElement('div');
-      meta.className = 'meta';
-      const range = item.range && item.range[0] != null ? (' range ' + item.range[0] + '–' + item.range[1]) : '';
-      meta.textContent = (item.source || 'default') + (item.unit ? '  ·  ' + item.unit : '') + range;
-      fields.appendChild(meta);
-      const save = document.createElement('button');
-      save.type = 'button';
-      save.className = 'btn btn-secondary';
-      save.textContent = 'Save';
-      save.addEventListener('click', async () => {
-        let value;
-        if (input.classList && input.classList.contains('pin-grid')) {
-          const lat = input.querySelector('[data-field="lat"]').value.trim();
-          const lng = input.querySelector('[data-field="lng"]').value.trim();
-          value = { lat: Number(lat), lng: Number(lng) };
-        } else {
-          value = input.value;
-        }
-        save.disabled = true;
-        try {
-          const out = await mcpCall('set_setting', { key: item.key, value: value, scope: 'standing' });
-          if (out && out.ok === false) throw new Error((out.error && (out.error.msg || out.error.code)) || 'refused');
-          await loadSettings();
-        } catch (err) {
-          meta.textContent = 'Could not save: ' + err.message;
-          save.disabled = false;
-        }
-      });
-      wrap.appendChild(fields);
-      wrap.appendChild(save);
-      return wrap;
-    }
-
-    async function loadSettings() {
-      const card = document.getElementById('settingsCard');
-      if (!hasToken()) {
-        card.innerHTML = '<div class="empty">Connect with an admin token to see and change settings.</div>';
-        return;
-      }
-      card.innerHTML = '<div class="empty">Loading…</div>';
-      try {
-        const out = await mcpCall('get_settings', { group: 'all' });
-        const items = (out && out.data && out.data.settings) || out.settings || [];
-        renderSettings(items);
-      } catch (err) {
-        card.innerHTML = '<div class="empty">' + escapeHtml(err.code === 'no_token' ? 'Connect with an admin token to see and change settings.' : ('Could not load settings: ' + err.message)) + '</div>';
-        if (err.code !== 'no_token') throw err;
-      }
-    }
-
-    function previewText(item) {
-      if (item.key && item.key !== 'write_day') {
-        return (item.old == null ? 'default' : String(typeof item.old === 'object' ? JSON.stringify(item.old) : item.old))
-          + ' → '
-          + (item.value == null ? '—' : String(typeof item.value === 'object' ? JSON.stringify(item.value) : item.value));
-      }
-      if (item.preview) {
-        try {
-          const p = typeof item.preview === 'string' ? JSON.parse(item.preview) : item.preview;
-          if (p && p.status) return 'write ' + (item.day || '') + ' (' + p.status + ')';
-        } catch (e) {}
-      }
-      return item.day ? ('day ' + item.day) : '';
-    }
-
-    function renderPending(items) {
-      const card = document.getElementById('pendingCard');
-      card.textContent = '';
-      const pending = (items || []).filter(c => c.status === 'pending');
-      const badge = document.getElementById('pendingBadge');
-      if (pending.length) {
-        badge.textContent = String(pending.length);
-        badge.classList.remove('hidden');
-      } else {
-        badge.classList.add('hidden');
-        badge.textContent = '';
-      }
-      if (!pending.length) {
-        card.innerHTML = '<div class="empty">Nothing is waiting for approval.</div>';
-        return;
-      }
-      for (const item of pending) {
-        const el = document.createElement('div');
-        el.className = 'pending-item';
-        const title = document.createElement('div');
-        title.className = 'row-title';
-        title.textContent = (item.key || item.kind || 'change') + (item.day ? '  ·  ' + item.day : '');
-        const sub = document.createElement('div');
-        sub.className = 'row-sub';
-        sub.textContent = 'asked by ' + (item.asked || item.door || 'unknown')
-          + (item.reason ? '  ·  ' + item.reason : '')
-          + (item.expires ? '  ·  expires ' + item.expires : '')
-          + (item.change_id ? '  ·  ' + item.change_id : '');
-        const prev = document.createElement('div');
-        prev.className = 'meta';
-        prev.textContent = previewText(item);
-        const actions = document.createElement('div');
-        actions.className = 'pending-actions';
-        const approve = document.createElement('button');
-        approve.type = 'button';
-        approve.className = 'btn btn-primary';
-        approve.textContent = 'Approve';
-        const reject = document.createElement('button');
-        reject.type = 'button';
-        reject.className = 'btn btn-danger';
-        reject.textContent = 'Reject';
-        approve.addEventListener('click', () => decideChange('approve_change', item.change_id, approve, reject));
-        reject.addEventListener('click', () => decideChange('reject_change', item.change_id, approve, reject));
-        actions.appendChild(approve);
-        actions.appendChild(reject);
-        el.appendChild(title);
-        el.appendChild(sub);
-        el.appendChild(prev);
-        el.appendChild(actions);
-        card.appendChild(el);
-      }
-    }
-
-    async function decideChange(tool, changeId, approveBtn, rejectBtn) {
-      approveBtn.disabled = true;
-      rejectBtn.disabled = true;
-      try {
-        const out = await mcpCall(tool, { change_id: changeId });
-        if (out && out.ok === false) throw new Error((out.error && (out.error.msg || out.error.code)) || 'refused');
-        await loadPending();
-      } catch (err) {
-        approveBtn.disabled = false;
-        rejectBtn.disabled = false;
-        alert(err.message);
-      }
-    }
-
-    async function loadPending() {
-      const card = document.getElementById('pendingCard');
-      if (!hasToken()) {
-        card.innerHTML = '<div class="empty">Connect with an admin token to see the queue.</div>';
-        document.getElementById('pendingBadge').classList.add('hidden');
-        return;
-      }
-      card.innerHTML = '<div class="empty">Loading…</div>';
-      try {
-        const out = await mcpCall('list_changes', { status: 'pending' });
-        const items = (out && out.data && out.data.changes) || out.changes || [];
-        renderPending(items);
-      } catch (err) {
-        card.innerHTML = '<div class="empty">' + escapeHtml(err.code === 'no_token' ? 'Connect with an admin token to see the queue.' : ('Could not load pending: ' + err.message)) + '</div>';
-        if (err.code !== 'no_token') throw err;
-      }
-    }
-
     async function loadLogs() {
       const card = document.getElementById('logsCard');
       if (!hasToken()) {
@@ -1175,10 +902,8 @@
       listEl.innerHTML = '<div class="info" style="padding:16px;">Loading tools…</div>';
       try {
         const tools = await mcpList();
-        const catalog = await mcpCall('list_actions', {});
-        const actions = (catalog && catalog.actions) || [];
         listEl.textContent = '';
-        if (!tools.length && !actions.length) {
+        if (!tools.length) {
           listEl.innerHTML = '<div class="info" style="padding:16px;">No tools returned.</div>';
           return;
         }
@@ -1203,30 +928,6 @@
           text.appendChild(sub);
           row.appendChild(text);
           listEl.appendChild(row);
-        }
-        if (actions.length) {
-          const h2 = document.createElement('div');
-          h2.className = 'group-title';
-          h2.style.padding = '16px 12px 0';
-          h2.textContent = 'Actions';
-          listEl.appendChild(h2);
-          for (const a of actions) {
-            const row = document.createElement('div');
-            row.className = 'row';
-            row.style.cursor = 'default';
-            const text = document.createElement('div');
-            text.className = 'row-text';
-            const title = document.createElement('span');
-            title.className = 'row-title';
-            title.textContent = a.action;
-            const sub = document.createElement('span');
-            sub.className = 'row-sub';
-            sub.textContent = (a.doors || []).join(', ') + (a.description ? '  ·  ' + a.description : '');
-            text.appendChild(title);
-            text.appendChild(sub);
-            row.appendChild(text);
-            listEl.appendChild(row);
-          }
         }
       } catch (err) {
         listEl.innerHTML = '<div class="info" style="padding:16px; color:var(--error);">' + escapeHtml(err.code === 'no_token' ? 'Connect with an admin token to list tools.' : ('Could not load tools: ' + err.message)) + '</div>';
@@ -1287,7 +988,7 @@
 
     async function refreshHome() {
       if (!hasToken()) return;
-      await Promise.all([loadStatus(), loadPending()]);
+      await loadStatus();
     }
 
     function escapeHtml(str) {

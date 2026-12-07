@@ -5,12 +5,13 @@
 #               get_tablet_battery (rivia_battery), the read-only hub tools hub_status /
 #               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows (none today:
 #               scheduling went in refactor piece 1, places in piece 2, Dec 6 "Get rid of zones").
-#   /admin/mcp  the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows.
+#   /admin/mcp  the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows: hub_status,
+#               list_tools, list_calls and restart_server.
 #   /app/emotion  the app's emotion button (rivia_emotion_app): plain HTTP, app token, not a tool.
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
 # git tag oauth-bot-archive keeps it.
 #
-# Neither scheduling nor places loads (refactor piece 2, Dec 6); the sign-in check and the Drive backup run without them.
+# Scheduling and places are deleted (refactor piece 2, Dec 6); the sign-in check and the Drive backup run without them.
 import asyncio
 import sys
 import traceback
@@ -29,12 +30,12 @@ app_mcp = FastMCP(
 admin_mcp = FastMCP(
     "rivia-admin",
     instructions=("Admin tools for the Rivia Server Hub on the tablet. Fixed tools, not rows. "
-                  "Standing settings applied here take effect at once. " + tools.FAIL_RULE),
+                  + tools.FAIL_RULE),
 )
 
 # Refactor piece 2 (Jordan, Dec 6: "All of the scheduling stuff", then "Get rid of zones"): scheduling stopped
-# loading in install 1, places in install 4. Their code stays on the tablet until install 5 deletes it; nothing in the
-# server imports either.
+# loading in install 1, places in install 4, and install 5 deleted both, with the settings store and the approval
+# queue.
 SCHEDULING = {"loaded": False, "error": "removed"}
 
 
