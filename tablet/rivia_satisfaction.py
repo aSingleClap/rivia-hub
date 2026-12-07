@@ -31,9 +31,8 @@
 # Who can write: only the app's doors (thumbs, and your words as read by read_words) and the code's own day judge (quiet days, door "judge").
 # Never Gemini, never a tool, never Rivia. She can't give herself a thumbs up.
 #
-# Honest limit: a quiet good day is judged from the same matched times as her accuracy (6.6). Your "Counts half"
-# keeps that overlap small, but on quiet weeks satisfaction mostly repeats accuracy. Your thumbs are what make it a
-# second, separate opinion.
+# Dec 6/7 (refactor pieces 2 and 3b): quiet good days needed her day plans, which went with scheduling, so nothing
+# judges one any more and is_quiet_good() is retired (Dec 7). Quiet rows already stored still count, and fade out.
 import json
 import re
 
@@ -171,27 +170,6 @@ def said_anything(con, day_s):
     con.executescript(SCHEMA)
     return con.execute("select 1 from trust_feedback where day = ? and source in ('thumb','words') limit 1",
                        (day_s,)).fetchone() is not None
-
-
-def is_quiet_good(verdicts, plan_held, spoke):
-    """Jordan's quiet good day: he said nothing (spoke False), followed her plan (plan_held == 1.0, so nothing was
-    rearranged), and his times matched hers (at least one arrival judged, every judged arrival a hit, no rule
-    broken). Returns (bool, plain reason)."""
-    if spoke:
-        return False, "you said something that day, so your words count instead"
-    if plan_held is None:
-        return False, "no plan to follow that day"
-    if plan_held < 1.0:
-        return False, "you rearranged the plan, so it isn't counted either way"
-    arrivals = [v for v in verdicts if v["kind"] == "arrive" and v["result"] in ("hit", "miss")]
-    if not arrivals:
-        return False, "no arrival could be checked"
-    if any(v["result"] == "miss" for v in arrivals):
-        return False, "an arrival was off"
-    if any(v["kind"] == "rule" and v["result"] == "miss" for v in verdicts):
-        return False, "a rule was broken"
-    return True, "you followed the plan, said nothing, and your %d arrival%s matched" % (
-        len(arrivals), "" if len(arrivals) == 1 else "s")
 
 
 def _fade(age_s, half_life_days):

@@ -1,9 +1,10 @@
 # rivia_trust_app.py: the phone app's door for Step 6 (emotion spec, Step 6.9), as plain HTTP on the app door.
 # DRAFT, Nov 23, not installed.
 #
-#   GET  /app/trust            Layer 6's card: trust, your satisfaction, sure-by-area and flags, each unlock with its
-#                              lines and state, the off switch, the hard limits (read-only), recent judged days, the
-#                              action log, and every adjustable value grouped by piece (6.2 to 6.7).
+#   GET  /app/trust            Layer 6's card: your satisfaction, sure-by-area and flags, the off switch, the hard
+#                              limits (read-only), the action log, the skill tree, and every adjustable value grouped
+#                              by piece (6.3 to 6.5). Dec 7 (refactor piece 3b): the old trust number and unlocks are
+#                              retired; for app v86 the answer still carries them in a fixed retired shape (RETIRED_*).
 #   POST /app/trust            {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:6.4" | path}
 #   POST /app/trust/feedback   a thumbs up or down on one of her messages:
 #                              {"value": 1 | -1, "message_id": "...", "text": "<her message>", "day": "YYYY-MM-DD"?}
@@ -20,12 +21,12 @@
 #                              in the background. A Step 7 problem never changes this route's answer.
 #                              Memory M1 (Dec 3): when Layer 9 is on, his text and her reply_text are also kept in
 #                              today.db (rivia_memory) for one day, until the nightly dream. Optional "chat_id".
-#   POST /app/trust/unlock     {"unlock": "speak_up", "on": true | false, "note": "..."}  you, by hand, only
+#   POST /app/trust/unlock     retired Dec 7 (piece 3b): always 410 {"ok": false, "code": "retired"}
 #   POST /app/trust/kill       {"kill": true | false, "note": "..."}  the off switch
 #
 # Same pattern as /app/progress (Step 5.7) and the emotion button (Step 1.5): plain routes, never MCP tools, so they
 # are never in /app/mcp's tools/list (what the app hands Gemini). Only app code holding the app token reaches them;
-# rivia_auth's bearer gate covers everything under /app/. Rivia can't rate herself, unlock anything or touch the off
+# rivia_auth's bearer gate covers everything under /app/. Rivia can't rate herself, step up a skill or touch the off
 # switch: no tool reaches these, and every write checks for the "app_button" door.
 #
 # Rules: never register these with mcp.tool(), never add them to rivia_tools.ACTIONS, import no tool module.
@@ -58,6 +59,14 @@ REPLY_MAX = 2000
 MAX_BODY = 8192
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
+# Dec 7 (refactor piece 3b): the old one-number trust and its three schedule unlocks are retired. App v86
+# (TabletTrustClient.parseSnapshot) reads state.trust.value/start/days and the top-level "unlocks" map, all optional;
+# so GET keeps "trust" as the fixed start value it always showed, marked retired, and "unlocks" as {}. The app
+# dropping its 6.6/6.7 tiles is T003 (version 87); after that these keys can go.
+RETIRED_TRUST = {"value": 0.2, "start": 0.2, "days": 0, "predictions": 0, "worked": 0.0, "misses": 0.0,
+                 "retired": True}
+RETIRED_UNLOCK_WORDS = "the old trust number and its unlocks were retired on Dec 7; the skill tree replaced them"
+
 
 def _err(status, code, msg):
     return JSONResponse({"ok": False, "code": code, "error": msg}, status_code=status)
@@ -81,6 +90,9 @@ def view(con=None, now=None):
     con, own = _open(con)
     try:
         state = ts.last_state(con)
+        if state is not None:
+            state = {k: v for k, v in state.items() if k != "ladder"}   # older rows on disk may still carry these
+            state["trust"] = dict(RETIRED_TRUST)
         acts = trust.actions(con, 30)
         sigs = sat.rows(con, now - 30 * 86400)
         try:
@@ -91,21 +103,18 @@ def view(con=None, now=None):
     finally:
         if own:
             con.close()
-    on, on_problem = trust.switched_on()
-    eff = tsettings.effective()
     sv = tsettings.view()
     return {
         "ok": True, "layer": tsettings.LAYER, "shadow": True,
         "state": state,
         "note": None if state else "nothing yet: Step 6 reads your thumbs, words and corrections as they come in",
-        "unlocks": {uid: {"words": u["words"], "switched_on": uid in on,
-                          "state": ((state or {}).get("ladder") or {}).get(uid, {}).get("state", "earning"),
-                          "lines": tsettings.unlock_lines(eff["values"])[uid]} for uid, u in trust.UNLOCKS.items()},
+        "trust": dict(RETIRED_TRUST),   # retired Dec 7; kept for app v86
+        "unlocks": {},                   # retired Dec 7; kept (empty) for app v86
         "kill": trust.kill_state(),
         "hard_limits": trust.HARD_LIMITS,
         # The adjustable values, in /app/progress's shape (layers, notes, locked, history, changed, problems).
         **sv,
-        "problems": sv["problems"] + ([on_problem] if on_problem else []),
+        "problems": sv["problems"],
         "days": [],   # judged day plans went with scheduling (Dec 6); kept empty for app builds that read it
         "actions": acts,
         "thumbs": [s for s in sigs if s["source"] == "thumb"][-20:],
@@ -265,18 +274,8 @@ def handle_skill(body, con=None, now=None):
 
 
 def handle_unlock(body, con=None, now=None):
-    if not isinstance(body, dict) or set(body) - {"unlock", "on", "note"} or "unlock" not in body or "on" not in body:
-        return 400, {"ok": False, "code": "bad_request", "error": "send unlock, on, and optionally note"}
-    con, own = _open(con)
-    try:
-        on = trust.set_unlock(body["unlock"], body["on"], door=DOOR, note=body.get("note"), now=now, con=con)
-    except trust.TrustError as e:
-        return (403 if e.code == "hard_limit" else 400), {"ok": False, "code": e.code, "error": str(e)}
-    finally:
-        if own:
-            con.close()
-    return 200, {"ok": True, "switched_on": sorted(on),
-                 "note": "in shadow nothing reads an unlock yet, so this changes nothing she does today"}
+    """Retired Dec 7 (refactor piece 3b): the unlocks are gone, so nothing is switched and nothing is written."""
+    return 410, {"ok": False, "code": "retired", "error": RETIRED_UNLOCK_WORDS}
 
 
 def handle_kill(body, con=None, now=None):

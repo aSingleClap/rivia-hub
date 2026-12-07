@@ -3,8 +3,8 @@ Dec 6 (refactor piece 2): her day plans were her predictions; with scheduling go
   1. a tick works with no plans; the old judged-prediction tables are dropped
   2. satisfaction from your thumbs and words
   3. your corrections lower "her answers in chat", and a flag and caution line go on under 0.70
-  4. trust and the old unlock ladder stay at their start (no predictions); nothing is ready
-  5. the off switch: every unlock killed, satisfaction and areas start over; a state row on change or hourly
+  4. the old trust number and unlock ladder are retired (Dec 7, piece 3b): the state row carries neither
+  5. the off switch: satisfaction and areas start over; a state row on change or hourly
   6. the collector runs it after Step 5, can switch it off, keeps collecting when it breaks; body.db only
   7. refuses emotion.db; no fear words in anything it logs
     python test_trust_shadow.py
@@ -56,7 +56,7 @@ legacy = sqlite3.connect(":memory:")
 legacy.execute("create table trust_predictions(pred_id text primary key)")
 legacy.execute("create table trust_days(day text primary key)")
 r0 = ts.shadow_tick(legacy, t("2026-12-01", "12:00"))
-ok("judged" not in r0 and r0["trust"]["predictions"] == 0, "a tick works with nothing to judge")
+ok("judged" not in r0 and "satisfaction" in r0, "a tick works with nothing to judge")
 ok(legacy.execute("select count(*) from sqlite_master where name in ('trust_predictions', 'trust_days')")
    .fetchone()[0] == 0, "an older body.db's judged-prediction tables are dropped")
 ok(not hasattr(ts, "recent_days") and not hasattr(ts, "judge_and_store"), "the day-plan judging is gone")
@@ -81,16 +81,20 @@ ok([f["area"] for f in r["flags"]] == ["chat"] and r["flags"][0]["say"] == "doub
 ok(r["caution"] == ["verify before answering about her answers in chat"], "the caution line for her instructions")
 ok(any(a["kind"] == "flag_on" for a in trust.actions(con, 50)), "the flag going on is in the log, with why")
 
-print("4. trust and the old unlock ladder")
-ok(r["trust"]["value"] == 0.2 and r["trust"]["days"] == 0, "no predictions: trust stays at its start, 0.20")
-ok(all(u["state"] == "earning" for u in r["ladder"].values()), "nothing ready (the skill tree is what grows now)")
-ok(not any(a["kind"] == "would_bring_up" for a in trust.actions(con, 50)), "so she'd bring nothing up")
+print("4. the old trust number and unlock ladder are retired")
+ok("trust" not in r and "ladder" not in r, "the state row carries no trust number and no unlock ladder")
+ok(not any(a["kind"] in ("would_bring_up", "paused", "resumed") for a in trust.actions(con, 50)),
+   "nothing about unlocks is logged")
+old = dict(r, at=r["at"] - 1, trust={"value": 0.2}, ladder={"speak_up": {"state": "earning"}})
+con.execute("insert or replace into trust_state values(?,?)", (old["at"], json.dumps(old)))
+r = ts.shadow_tick(con, T1 + 90)
+ok("trust" not in r and ts.last_state(con).get("trust") is None, "an older row with trust in it is just superseded")
 
 print("5. the off switch")
 K = T1 + 2 * DAY
 trust.set_kill(True, door="app_button", now=K, con=con)
 r = ts.shadow_tick(con, K + 60)
-ok(r["killed"] and all(u["state"] == "killed" for u in r["ladder"].values()), "every unlock killed")
+ok(r["killed"], "the off switch reads on")
 ok(r["confidence"] == {} and r["satisfaction"]["value"] == 0.5, "areas and satisfaction start over")
 trust.set_kill(False, door="app_button", now=K + 120, con=con)
 ok(not ts.shadow_tick(con, K + 180)["killed"], "cleared")

@@ -2,8 +2,9 @@
   1. GET: the card's data, even with nothing judged yet (says why)
   2. thumbs: one per message (a new press replaces the old), a thumbs down names an area, refused input saves nothing
   2b. your words: tablet code reads them; your text isn't kept; an edit replaces; a correction's area from her reply
-  3. unlocks: you switch them; hard limits refused with 403; switching changes nothing she does in shadow
-  4. the off switch from the app
+  3. unlocks are retired (Dec 7, piece 3b): POST answers 410 "retired" and writes nothing; GET keeps the keys app
+     v86 reads (state.trust value/start/days as the fixed 0.20 start marked retired, and "unlocks": {})
+  4. the off switch from the app, and it's on no MCP door
   5. settings: set and reset by piece; locked names refused
   6. app token only (no token 401, admin token 403); every method lands here; the MCP mount still works
   7. never a tool: no tool module imports it, it registers nothing, rivia_server hands it over as routes
@@ -95,10 +96,10 @@ print("1. GET")
 st, r = http("/app/trust", APP)
 ok(st == 200 and r["ok"] and r["shadow"] and r["state"] is None and "thumbs" in r["note"] and r["days"] == [],
    "nothing yet: an empty card that says why (no judged plan days since Dec 6)")
-ok(set(r["unlocks"]) == set(trust.UNLOCKS) and all(u["state"] == "earning" for u in r["unlocks"].values()),
-   "each unlock listed, earning")
+ok(r["unlocks"] == {} and r["trust"]["retired"] and r["trust"]["value"] == 0.2,
+   "the old trust and unlocks: kept for app v86 in their retired shape")
 ok(set(r["hard_limits"]) == set(trust.HARD_LIMITS) and r["locked"], "hard limits shown read-only")
-ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["6.3", "6.4", "6.5", "6.6", "6.7"]
+ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["6.3", "6.4", "6.5"]
    and r["layers"][0]["layer"] == 6, "a small card of values per piece")
 ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"} and isinstance(r["locked"], list),
    "values in /app/progress's shape, so the app's small card reads them unchanged")
@@ -148,13 +149,31 @@ ok(http("/app/trust/words", APP, {"message_id": "u4", "text": "x" * 5000})[0] in
 ok(http("/app/trust/words")[0] == 401 and http("/app/trust/words", ADMIN, {"message_id": "u5", "text": "good plan"})[0]
    == 403, "app token only")
 
-print("3. unlocks")
-st, r = http("/app/trust/unlock", APP, {"unlock": "spend_money", "on": True})
-ok(st == 403 and r["code"] == "hard_limit", "a hard limit: 403, even from your app")
-st, r = http("/app/trust/unlock", APP, {"unlock": "speak_up", "on": True, "note": "trying it"})
-ok(st == 200 and r["switched_on"] == ["speak_up"] and "changes nothing" in r["note"],
-   "speak_up on, and it says so plainly: nothing reads it in shadow")
-ok(http("/app/trust", APP)[1]["unlocks"]["speak_up"]["switched_on"], "the card shows it on")
+print("3. unlocks are retired")
+unl = os.path.join(TMP, "rivia", "trust_unlocks.json")
+with open(unl, "w") as f:
+    f.write('{"version": 1, "on": {"speak_up": {"at": 1}}}')
+for body in ({"unlock": "speak_up", "on": True, "note": "trying it"}, {"unlock": "spend_money", "on": True}, {}):
+    st, r = http("/app/trust/unlock", APP, body)
+    ok(st == 410 and r["ok"] is False and r["code"] == "retired" and r["error"],
+       "POST /app/trust/unlock %s: 410, code retired" % json.dumps(body))
+ok(open(unl).read() == '{"version": 1, "on": {"speak_up": {"at": 1}}}', "trust_unlocks.json left on disk untouched")
+import rivia_trust_shadow as tshadow  # noqa: E402
+_c = normal.db_open()
+tshadow.shadow_tick(_c, time.time())
+_c.close()
+st, r = http("/app/trust", APP)
+# What app v86's TabletTrustClient.parseSnapshot reads (all optional there): state.trust.value/start/days,
+# state.satisfaction.value/evidence, state.confidence, state.flags, unlocks, kill.killed, hard_limits, days,
+# actions, note, problems, thumbs, skills.
+ok(st == 200 and r["state"] is not None, "after a tick the card has a state row")
+ok({"value", "start", "days"} <= set(r["state"]["trust"]) and r["state"]["trust"]["value"] == 0.2
+   and r["state"]["trust"]["start"] == 0.2 and r["state"]["trust"]["days"] == 0 and r["state"]["trust"]["retired"],
+   "state.trust: the fixed 0.20 start v86 always showed, marked retired")
+ok("ladder" not in r["state"] and r["unlocks"] == {}, "no ladder; unlocks {} (v86 draws no switches)")
+ok({"satisfaction", "confidence", "flags"} <= set(r["state"]) and isinstance(r["kill"]["killed"], bool)
+   and {"hard_limits", "days", "actions", "note", "problems", "thumbs", "skills", "unlocks", "trust"} <= set(r),
+   "every key v86 reads is still there")
 
 print("4. off switch")
 st, r = http("/app/trust/kill", APP, {"kill": True, "note": "testing"})
@@ -163,7 +182,12 @@ st, r = http("/app/trust/kill", APP, {"kill": False})
 ok(st == 200 and not r["kill"]["killed"], "and back")
 ok(http("/app/trust/kill", APP, {"kill": "yes"})[0] == 400, "kill must be true or false")
 acts = http("/app/trust", APP)[1]["actions"]
-ok({"killed", "unkilled", "unlock_on"} <= {a["kind"] for a in acts}, "each is in the action log on the card")
+ok({"killed", "unkilled"} <= {a["kind"] for a in acts}, "each is in the action log on the card")
+import glob as _glob  # noqa: E402
+_kill_users = sorted(os.path.basename(f) for f in _glob.glob(os.path.join(HERE, "rivia_*.py"))
+                     if "set_kill" in open(f).read())
+ok(_kill_users == ["rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.py"],
+   "the off switch is reached only from the app route and the tablet terminal, no MCP door: %r" % _kill_users)
 
 print("5. settings")
 st, r = http("/app/trust", APP, {"set": {"sat.quiet_weight": 0.3}, "note": "less"})

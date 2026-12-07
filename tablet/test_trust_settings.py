@@ -5,6 +5,7 @@
   4. values that wouldn't fit together are refused (flag clears higher than it starts, floor under the flag...)
   5. reset one setting, one piece, or all; every save and reset is logged with old and new
   6. a broken file falls back to the code's values with a plain note; Step 6 reads the values through one place
+  7. the old trust tune and unlock lines are retired (Dec 7, piece 3b): a saved edit to one is skipped, the rest apply
     python test_trust_settings.py
 """
 import json, os, sys, tempfile
@@ -37,7 +38,8 @@ print("1. the code is the source of truth")
 eff = ts.effective()
 ok(not eff["changed"] and eff["values"] == ts.defaults(), "no file: the code's values")
 ok(eff["values"]["sat.quiet_weight"] == 0.5, "a quiet day counts half (your 'Counts half')")
-ok(abs(eff["values"]["trust.start"] - 0.2) < 1e-9, "trust starts at 0.20")
+ok(not any(p.startswith(("trust.", "unlock.")) for p in ts.SETTINGS), "no trust tune or unlock lines any more")
+ok(list(ts.PIECES) == ["6.3", "6.4", "6.5"], "pieces 6.3 to 6.5 only (6.6 trust and 6.7 unlocks retired)")
 ok(all(s["piece"] in ts.PIECES and s["words"] and s["lo"] < s["hi"] for s in ts.SETTINGS.values()),
    "every value has words, a range and a piece")
 lst = ts.listing()
@@ -47,7 +49,8 @@ print("2. only your app's button, checked first")
 # Dec 6: 6.2's hit lines went with scheduling; these checks use 6.4's fade instead
 ok(raises(lambda: ts.save({"area.half_life_days": 15}, door="gemini"), "not_allowed"), "Gemini can't save")
 ok(raises(lambda: ts.save({"area.half_life_days": 999}, door="app_button"), "out_of_range"), "out of range refused")
-ok(raises(lambda: ts.save({"unlock.speak_up.days": 10.5}, door="app_button"), "bad_value"), "days are whole")
+ok(raises(lambda: ts.save({"unlock.speak_up.days": 21}, door="app_button"), "unknown"),
+   "a retired unlock line can't be saved")
 ok(raises(lambda: ts.save({"area.half_life_days": "15"}, door="app_button"), "bad_value"), "text isn't a number")
 ok(raises(lambda: ts.save({"area.half_life_days": 15, "nope": 1}, door="app_button"), "unknown"),
    "one bad name refuses the whole save")
@@ -65,12 +68,7 @@ ok(raises(lambda: ts.save({"unlock.spend_money.trust": 0.5}, door="app_button"),
 print("4. values that must fit together")
 ok(raises(lambda: ts.save({"flag.clear": 0.6}, door="app_button"), "bad_range"), "flag must clear higher")
 ok(raises(lambda: ts.save({"area.floor": 0.75}, door="app_button"), "bad_range"), "floor under the flag line")
-ok(raises(lambda: ts.save({"trust.hit.%s" % k: 0 for k in tr.KIND_WEIGHTS}, door="app_button"), "all_zero"),
-   "something has to count toward trust")
-ok(raises(lambda: ts.save({"trust.start": 0.5, "unlock.speak_up.trust": 0.45}, door="app_button"), "bad_range"),
-   "an unlock line above where trust starts")
-tt = ts.trust_tune(dict(ts.defaults(), **{"trust.start": 0.4}))
-ok(abs(tt["prior_good"] / (tt["prior_good"] + tt["prior_bad"]) - 0.4) < 1e-9, "trust start maps to the code's prior")
+ok(not hasattr(ts, "trust_tune") and not hasattr(ts, "unlock_lines"), "nothing reads a trust tune or unlock lines")
 
 print("5. reset and log")
 ts.save({"flag.below": 0.6}, door="app_button")
@@ -92,5 +90,18 @@ ok(e["values"] == ts.defaults() and e["problems"], "broken file: code's values, 
 with open(ts.path(), "w") as f:
     json.dump({"version": 1, "changes": {"flag.clear": 0.5}}, f)
 ok(ts.effective()["values"] == ts.defaults() and ts.effective()["problems"], "a saved value that doesn't fit: code's")
+
+print("7. saved edits to retired settings are skipped")
+with open(ts.path(), "w") as f:
+    json.dump({"version": 1, "changes": {"unlock.speak_up.trust": 0.65, "unlock.small_moves.days": 40,
+                                         "trust.start": 0.3, "trust.hit.arrive": 2.0, "flag.below": 0.6,
+                                         "sat.words_weight": 0.5}}, f)
+e = ts.effective()
+ok(e["changed"] and not e["problems"], "an old file with retired edits still loads, with no problem noted")
+ok(e["values"]["flag.below"] == 0.6 and e["values"]["sat.words_weight"] == 0.5, "the other edits still apply")
+ok(not any(k.startswith(("trust.", "unlock.")) for k in e["values"]), "the retired ones are skipped")
+r = ts.save({"area.penalty": 0.2}, door="app_button")
+ok([c["what"] for c in r["changes"]] == ["area.penalty"] and ts.effective()["values"]["flag.below"] == 0.6,
+   "a new save keeps the other edits")
 
 print("\n%d checks passed" % COUNT["n"])

@@ -2,7 +2,7 @@
   1. who can write: thumbs only from the app's button, quiet days only from the code's judge, never her
   2. values: thumbs +1/-1, quiet +0.5 (your "Counts half"); one quiet signal a day
   3. a later thumb for a day takes its quiet signal off (your words count instead): counted once
-  4. a quiet good day needs silence, the plan followed, and every judged arrival a hit; edits never count against her
+  4. is_quiet_good is retired (Dec 7, piece 3b: it needed day plans); stored quiet rows still count
   5. satisfaction starts at 0.5, moves with your signals, fades, and the quiet weight is adjustable
   6. a thumbs down names an area from her message's words; "workout" is the gym, not work
   7. your words: tablet code hears praise or a correction; unsure, a question or both means nothing; weight adjustable
@@ -63,17 +63,10 @@ srcs = [r["source"] for r in sat.rows(con) if r["day"] == "2026-12-01"]
 ok(srcs == ["thumb"], "your thumb replaced the quiet signal for that day: %r" % srcs)
 ok(sat.said_anything(con, "2026-12-01"), "and the day now reads as one you spoke up on")
 
-print("4. the quiet good day")
-hit = {"kind": "arrive", "result": "hit"}
-miss = {"kind": "arrive", "result": "miss"}
-rule_miss = {"kind": "rule", "result": "miss"}
-ok(sat.is_quiet_good([hit, hit], 1.0, False)[0], "silent, plan followed, arrivals matched: a good day")
-ok(not sat.is_quiet_good([hit], 1.0, True)[0], "you spoke: your words count instead")
-ok(not sat.is_quiet_good([hit], 0.8, False)[0], "you rearranged the plan: not counted either way (no penalty)")
-ok(not sat.is_quiet_good([hit, miss], 1.0, False)[0], "an arrival was off: not a quiet good day")
-ok(not sat.is_quiet_good([hit, rule_miss], 1.0, False)[0], "a broken rule: not a quiet good day")
-ok(not sat.is_quiet_good([{"kind": "arrive", "result": "skip"}], 1.0, False)[0], "nothing checkable: not counted")
-ok(not sat.is_quiet_good([hit], None, False)[0], "no plan that day: not counted")
+print("4. the quiet good day judge is retired")
+ok(not hasattr(sat, "is_quiet_good"), "is_quiet_good is gone (it needed day plans, which went with scheduling)")
+ok(sat.satisfaction([{"at": NOW, "source": "quiet", "value": 0.5}], NOW)["counts"]["quiet"] == 1,
+   "a quiet row already stored still counts")
 
 print("5. the number")
 ok(sat.satisfaction([], NOW)["value"] == 0.5, "no signals: 0.5, don't know yet")
