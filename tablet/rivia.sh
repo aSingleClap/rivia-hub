@@ -18,7 +18,7 @@
 #   rivia logs      last lines of the server and tunnel logs
 #   rivia body      her body signals: the last 5 readings (show), or take one now (once)
 #   rivia body dials  the shadow dials (stress, confidence, caution, the pull she'd feel): last 5 rows
-#   rivia body plan   Step 5 in shadow: how well her plans matched your days, last 7 scored days
+#   rivia body plan   Step 5 in shadow: how each of the last 7 chat days went (her misses vs everything)
 #   rivia trust       Step 6 in shadow: trust, your satisfaction, flags, unlocks, last judged days and actions
 #   rivia trust kill  Step 6 off switch: every unlock off, trust starts over (`rivia trust unkill` clears it)
 #   rivia reading   Step 7 in shadow: messages per situation, word list and Flash status, patterns, would-asks
