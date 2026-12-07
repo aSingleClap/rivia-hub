@@ -1,9 +1,8 @@
 # rivia_places.py: places, pins, arrivals and rides, in places.db. Ships with core.
 #
-# Tools (app door): app_places, app_pin_place, app_arrival, app_open. Their names and arguments
-# are unchanged by the core split, and so are the stored action ids (sched.places, sched.pin_place,
-# sched.arrival, sched.app_open). app_log_ride was removed Dec 6 (refactor piece 1): nothing called it,
-# and rides are logged through app_arrival.
+# No tools since Dec 6 (refactor piece 2, install 4: "Get rid of zones"). app_places, app_pin_place, app_arrival
+# and app_open are retired, and app_log_ride went in piece 1. The server no longer imports this module; the Drive
+# backup still opens places.db until install 5 deletes the places code and data.
 #
 # Places never imports scheduling (rivia_sched, rivia_planner, rivia_gcal). Scheduling reads
 # from places and plugs in here through HOOKS when it loads:
@@ -27,7 +26,6 @@ from fastmcp.tools import tool
 import rivia_settings as settings
 import rivia_store as store
 import rivia_time as rt
-import rivia_tools as tools
 from rivia_approvals import SettingsError
 from rivia_time import RiviaError
 from rivia_tools import fail, ok_reply
@@ -1504,27 +1502,6 @@ pin_place = tool(pin_place_tool)
 arrival = tool(arrival_tool)
 app_open = tool(app_open_tool)
 
-ACTIONS = {
-    "sched.places": {"fn": places, "lockable": (), "py_params": {}, "doors": ("app",), "kind": "places",
-                     "time_bearing": False, "description": PLACES_DESCRIPTION},
-    "sched.arrival": {"fn": arrival, "lockable": ("place", "title"),
-                      "py_params": {"place": "place", "title": "title", "coords": "coords",
-                                    "time": "time", "ride": "ride", "left_at": "left_at"},
-                      "doors": ("app",), "kind": "arrival", "time_bearing": True, "description": ARRIVAL_DESCRIPTION},
-    "sched.pin_place": {"fn": pin_place, "lockable": (),
-                        "py_params": {"coords": "coords", "place": "place", "name": "name", "radius_m": "radius_m"},
-                        "doors": ("app",), "kind": "change", "time_bearing": False, "description": PIN_PLACE_DESCRIPTION},
-    "sched.app_open": {"fn": app_open, "lockable": (), "py_params": {}, "doors": ("app",), "kind": "open",
-                       "time_bearing": True, "description": APP_OPEN_DESCRIPTION},
-}
-SEED = (
-    {"name": "app_places", "door": "app", "action": "sched.places",
-     "preset": {}, "description": PLACES_DESCRIPTION, "model": 0, "enabled": 1},
-    {"name": "app_arrival", "door": "app", "action": "sched.arrival",
-     "preset": {}, "description": ARRIVAL_DESCRIPTION, "model": 0, "enabled": 1},
-    {"name": "app_pin_place", "door": "app", "action": "sched.pin_place",
-     "preset": {}, "description": PIN_PLACE_DESCRIPTION, "model": 0, "enabled": 1},
-    {"name": "app_open", "door": "app", "action": "sched.app_open",
-     "preset": {}, "description": APP_OPEN_DESCRIPTION, "model": 0, "enabled": 1},
-)
-tools.register(ACTIONS, SEED)
+# Refactor piece 2, install 4 (Jordan, Dec 6: "Get rid of zones"): places registers no tools. app_places,
+# app_arrival, app_pin_place and app_open are retired (rivia_tools.RETIRED), and the server no longer imports this
+# module; only the Drive backup still opens places.db, until install 5 deletes the places code.

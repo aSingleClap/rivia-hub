@@ -3,14 +3,14 @@
 # Two doors behind the bearer gate (rivia_auth.py):
 #   /app/mcp    the Rivia app (app token: `rivia token`, or POST /app/login with Google):
 #               get_tablet_battery (rivia_battery), the read-only hub tools hub_status /
-#               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows: the
-#               places tools. Scheduling registers no tools since Dec 6 (refactor piece 1).
+#               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows (none today:
+#               scheduling went in refactor piece 1, places in piece 2, Dec 6 "Get rid of zones").
 #   /admin/mcp  the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows.
 #   /app/emotion  the app's emotion button (rivia_emotion_app): plain HTTP, app token, not a tool.
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
 # git tag oauth-bot-archive keeps it.
 #
-# Scheduling no longer loads (refactor piece 2, Dec 6); places, the sign-in check and the Drive backup run without it.
+# Neither scheduling nor places loads (refactor piece 2, Dec 6); the sign-in check and the Drive backup run without them.
 import asyncio
 import sys
 import traceback
@@ -32,22 +32,15 @@ admin_mcp = FastMCP(
                   "Standing settings applied here take effect at once. " + tools.FAIL_RULE),
 )
 
-# Refactor piece 2, install 1 (Jordan, Dec 6: "All of the scheduling stuff"): scheduling no longer loads. Its code
-# stays on the tablet until install 3 deletes it; nothing in the server imports it.
+# Refactor piece 2 (Jordan, Dec 6: "All of the scheduling stuff", then "Get rid of zones"): scheduling stopped
+# loading in install 1, places in install 4. Their code stays on the tablet until install 5 deletes it; nothing in the
+# server imports either.
 SCHEDULING = {"loaded": False, "error": "removed"}
 
 
-def _after_ride_backup(ride_out):
-    # light: inside the server, so the big files (app source, model) wait for the daily backup. Was scheduling's hook.
-    import rivia_gcal as gcal
-    return gcal.run_drive_backup(light=True)
-
-
 def load_parts():
-    """Places (it ships with core), with the after-ride Drive backup. Scheduling no longer loads (refactor piece 2).
+    """Nothing to load: scheduling went first, then places (refactor piece 2), so the app door has no row tools.
     Returns None (kept for callers that expected the scheduling module)."""
-    import rivia_places
-    rivia_places.set_hook("after_ride", _after_ride_backup)
     return None
 
 

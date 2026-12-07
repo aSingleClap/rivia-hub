@@ -81,14 +81,8 @@ try:
     rows = list(con.execute("select name, door, action, model, enabled from tools"))
 finally:
     con.close()
-PLACE_ROWS = {
-    ("app_places", "app", "sched.places", 0, 1),
-    ("app_arrival", "app", "sched.arrival", 0, 1),
-    ("app_pin_place", "app", "sched.pin_place", 0, 1),
-    ("app_open", "app", "sched.app_open", 0, 1),
-}
-# Refactor piece 1 (Dec 6): scheduling registers no tools, and app_log_ride is gone; only the four places tools
-ok(set(rows) == PLACE_ROWS, "seeded tools: app_places, app_arrival, app_pin_place, app_open on the app door only")
+# Refactor piece 2 (Dec 6): scheduling registers no tools (install 1), and neither does places (install 4)
+ok(rows == [], "no seeded tools: scheduling and places register none")
 # second open does not duplicate
 tools.open_db().close()
 con = tools.open_db()
@@ -96,12 +90,13 @@ try:
     n = con.execute("select count(*) from tools").fetchone()[0]
 finally:
     con.close()
-ok(n == 4, "seed is idempotent")
+ok(n == 0, "a second open adds nothing")
 # a retired tool's row (left in an older core.db) is deleted on the next open; other rows are kept
 con = tools.open_db()
 try:
     for name, action in (("ride_time", "sched.ride_time"), ("write_day", "sched.write_day"),
-                         ("app_log_ride", "sched.log_ride")):
+                         ("app_log_ride", "sched.log_ride"), ("app_places", "sched.places"),
+                         ("app_arrival", "sched.arrival")):
         con.execute("insert into tools(name, door, action, preset, description, model, enabled, updated) "
                     "values (?, 'app', ?, '{}', 'old', 1, 0, 'x')", (name, action))
     con.execute("insert into tools(name, door, action, preset, description, model, enabled, updated) "
@@ -120,8 +115,7 @@ ok(not (rows_now & set(tools.RETIRED)) and ("my_own_tool", "sched.places") in ro
    and ("plan_day", "calendar.plan") in rows_now,
    "retired rows are deleted; other rows, and a new tool reusing a retired name, are kept")
 ok(not hasattr(sched, "ACTIONS") and not hasattr(sched, "SEED"), "scheduling registers no tools")
-ok(set(tools.ACTIONS) == {"sched.places", "sched.arrival", "sched.pin_place", "sched.app_open"},
-   "the action catalog is the four places actions")
+ok(tools.ACTIONS == {}, "the action catalog is empty: places registers no actions either (install 4)")
 ok(all(a["doors"] == ("app",) for a in tools.ACTIONS.values()), "every action is on the app door only (no bot door)")
 
 
@@ -312,29 +306,14 @@ async def main():
     except urllib.error.HTTPError as e:
         bot_status = e.code
     ok(bot_status == 404, "the Grok bot door /mcp is gone (404)")
-    ok({"app_places", "app_arrival", "app_pin_place", "app_open"} <= set(at), "app door lists the four places tools")
-    ok(not (set(tools.RETIRED_NAMES) & set(at)), "no retired tool is on the app door (refactor piece 1)")
+    ok(not (set(tools.RETIRED_NAMES) & set(at)),
+       "no retired tool is on the app door: scheduling's (piece 1) and the four place tools (piece 2)")
     ok("plan_week" not in at, "plan_week has no tool")
     ok(not ({"ask_bot", "check_reply", "post_reply"} & set(at)), "no bot tools on the app door")
     ok(set(admin.READ_ONLY_APP_TOOLS) <= set(at), "hub_status, list_tools and list_calls are on the app door (read only)")
     ok(not (set(at) & (set(admin.ADMIN_TOOLS) - set(admin.READ_ONLY_APP_TOOLS))),
        "set_setting, restart_server and the approval tools stay off the app door")
-    ok(tools.FAIL_RULE.split(".")[0] in (at["app_places"].description or ""),
-       "a row tool's description includes the failed-tool rule")
-
-    t0 = time.perf_counter()
-    got = await call(A, APP, "app_places", {})
-    ms = int((time.perf_counter() - t0) * 1000)
-    ok(got.get("ok") is True and got.get("kind") == "places", "MCP app_places succeeds")
-    ok(ms < 1000, "MCP app_places returned in under a second (%d ms wall)" % ms)
-
-    con = sqlite3.connect(os.path.join(os.environ["RIVIA_DIR"], "core.db"))  # the call log is core's
-    calls = list(con.execute("select door, tool, action, ok, code, ms from calls order by rowid"))
-    con.close()
-    last_ok = [c for c in calls if c[1] == "app_places" and c[3] == 1]
-    ok(last_ok and last_ok[-1][:4] == ("app", "app_places", "sched.places", 1),
-       "successful call logged (door=app, tool=app_places, action=sched.places, ok=1)")
-    ok(last_ok and last_ok[-1][5] is not None and last_ok[-1][5] < 1000, "the call is logged with its ms")
+    # row tools (description rule, call log) are covered by test_core_split's test-only row tool
 
 
 asyncio.run(main())
