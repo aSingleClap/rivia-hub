@@ -62,7 +62,7 @@ def clear_notices():
 
 
 def clear_meta(*keys):
-    con = gcal._sched_db()  # Google bookkeeping lives in scheduler.db
+    con = gcal._state_db()  # Google bookkeeping lives in backup-state.db (scheduler.db until Dec 2026)
     try:
         for k in keys:
             con.execute("delete from meta where key=?", (k,))

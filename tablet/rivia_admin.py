@@ -73,7 +73,10 @@ def _scheduler_meta(key):
 
 
 def _backup_status():
-    return {"last_backup": _scheduler_meta("drive_uploaded_at") or _scheduler_meta("drive_uploaded_changes")}
+    # The backup's notes moved to backup-state.db (Dec 2026); scheduler.db is the fallback until it's gone.
+    import rivia_gcal
+    return {"last_backup": rivia_gcal.state_meta_readonly("drive_uploaded_at") or _scheduler_meta("drive_uploaded_at")
+            or _scheduler_meta("drive_uploaded_changes")}
 
 
 def _selftest_status():
