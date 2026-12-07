@@ -1,4 +1,4 @@
-"""Calendar write scopes and automatic Drive backup of scheduler.db.
+"""Google scopes and the Drive backup (every part of Rivia, its archives, the model, RESTORE.md and images).
 Throwaway RIVIA_DIR / tokens; never touches ~/rivia or ~/.rivia.
     python test_drive_backup.py
 """
@@ -57,7 +57,11 @@ _w(os.path.join(DOT, "admin_token"), "admin-token-value\n")
 _w(os.path.join(DOT, ".env.bak-old-1"), "RIVIA_JWT_KEY=older\n")
 RIVIA = os.environ["RIVIA_DIR"]
 _w(os.path.join(RIVIA, "app-token.txt"), "eyJdata.token\n")
-_w(os.path.join(RIVIA, "places.json"), "{}\n")
+_w(os.path.join(RIVIA, "places.json"), "{}\n")  # Zones' file, removed with it: never archived
+_w(os.path.join(RIVIA, "places.json.bak-old-1"), "{}\n")
+_w(os.path.join(RIVIA, "places.db.bak-old-1"), b"SQLite format 3\0places")
+_w(os.path.join(CODE, "rivia_sched.py.bak-old-1"), "old scheduling\n")
+_w(os.path.join(CODE, "rivia_planner_tests.py.bak-old-1"), "old planner tests\n")
 _w(os.path.join(RIVIA, "logs", "server.log"), "INFO: started\n")
 _w(os.path.join(RIVIA, "g2audio", "big.apk"), b"apk")
 _w(os.path.join(RIVIA, "core.db.bak-old-1"), b"SQLite format 3\0old")
@@ -79,13 +83,10 @@ _w(os.path.join(BIN, "rivia-recover"), "#!/bin/bash\necho recover\n")
 MODEL = os.environ["RIVIA_EMBED_MODEL"]
 _w(MODEL, b"GGUF" + b"\0" * 64)
 
+import sqlite3 as _sq
 import rivia_gcal as g
-import rivia_planner as rp
-import rivia_sched as sched
-import rivia_settings as _settings
 import rivia_store as _rstore
 import rivia_tools as _tools
-import rivia_approvals as _appr
 
 
 
@@ -94,16 +95,31 @@ def ok(cond, label):
     print("  ok ·", label)
 
 
-# The backup never creates a DB, so make the parts it should find. scheduler.db also carries the old
-# bookkeeping (drive_* and gcal_* in meta) plus scheduling's own keys, for the one-time move to backup-state.db.
-_c = _rstore.connect("scheduler", _settings.SETTINGS_SCHEMA)
+# The backup never creates a DB, so make the parts it should find. scheduler.db (retired with scheduling) also
+# carries the old bookkeeping (drive_* and gcal_* in meta) plus scheduling's own keys, for the one-time move to
+# backup-state.db. It, places.db and approvals.db stay on disk through the whole test: they must never go up.
+_c = _rstore.connect("scheduler", "")
 for _k, _v in (("drive_marked", "old-mark"), ("gcal_signin_check_day", "2026-11-30"),
                ("morning_rundown_date", "2026-11-30"), ("selftest", "ok"), ("ride_excluded.r1", "1"),
                ("driveXhash", "not ours")):
     _rstore.set_meta(_c, _k, _v)
 _c.close()
 _tools.open_db().close()
-_appr.db_open().close()
+for _n in ("places", "approvals"):
+    _c = _sq.connect(os.path.join(RIVIA, _n + ".db"))
+    _c.execute("create table t(x)")
+    _c.execute("insert into t values (1)")
+    _c.commit()
+    _c.close()
+
+
+def touch_db(name, value):
+    """Change a DB the way the app would: one new row."""
+    c = _sq.connect(os.path.join(RIVIA, name + ".db"))
+    c.execute("create table if not exists test_rows(x)")
+    c.execute("insert into test_rows values (?)", (value,))
+    c.commit()
+    c.close()
 _state = g._state_db()
 _skeys = {r[0] for r in _state.execute("select key from meta")}
 _state.close()
@@ -111,19 +127,10 @@ ok(g.state_meta_readonly("gcal_signin_check_day") == "2026-11-30" and g.state_me
    "first open of backup-state.db copies the drive_* and gcal_* notes from scheduler.db")
 ok(not {"morning_rundown_date", "selftest", "ride_excluded.r1", "driveXhash"} & _skeys,
    "scheduling's own keys stay behind: %s" % sorted(_skeys))
-_c = _rstore.connect("scheduler", _settings.SETTINGS_SCHEMA)
+_c = _rstore.connect("scheduler", "")
 _rstore.set_meta(_c, "drive_marked", "changed-later")
 _c.close()
 ok(g.state_meta_readonly("drive_marked") == "old-mark", "the copy runs once; later scheduler.db rows are ignored")
-
-
-def ride(rid, frm="farm", to="gym", start="2026-11-09T09:00:00-05:00", minutes=19):
-    s = rp.to_epoch(start)
-    return {
-        "ride_id": rid, "from": frm, "to": to,
-        "departed": s, "arrived": s + minutes * 60,
-        "distance_km": 8.1, "avg_kmh": 25.6, "polyline": "abc",
-    }
 
 
 class FakeGoogle:
@@ -188,7 +195,7 @@ class FakeGoogle:
         else:
             return 405, {"error": "method"}
         modified = self._modified()
-        name = g.DRIVE_BACKUP_NAME
+        name = "unnamed"
         try:  # the multipart body starts with the JSON metadata part (name, mimeType)
             meta = (body or b"").split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0]
             name = json.loads(meta.decode()).get("name") or name
@@ -370,10 +377,6 @@ ok(g.SCOPE_READ in (events.get("scopes") or [])
 ok(fake.event_hits >= 1, "the calendar read reached the mocked Google API")
 
 # backup with a read-only token is a clear needs-re-sign-in error, not a crash
-# (start-fresh first so a missing-scope error is not hidden by restore_first)
-fresh = sched.cmd_start_fresh()
-ok(fresh["ok"] and fresh["fresh"] is False and fresh["rides"] == 0,
-   "start-fresh unlocks an empty database for backup tests")
 crashed = False
 try:
     denied = g.run_drive_backup()
@@ -394,12 +397,19 @@ saved = json.load(open(os.environ["RIVIA_GOOGLE_TOKEN_PATH"]))
 ok(saved["refresh_token"] == "refresh-good" and g.SCOPE_DRIVE_FILE not in (saved.get("scope") or ""),
    "the live read-only token was left in place")
 
-# ── with all three scopes, backup creates one Drive file even with 0 rides ──
+# ── with all three scopes, the first backup sends every part ──
 save_token(g.SCOPE_ALL)
-# The single Drive file from before the core split (rivia-scheduler.db) is reused for scheduler.db.
-fake.files["legacy-file"] = {"id": "legacy-file", "name": g.DRIVE_BACKUP_NAME, "modifiedTime": "", "bytes": 0,
-                             "parents": ["jordans-rivia-folder"]}
+# The last Drive copies of the retired DBs: rivia-scheduler.db in Jordan's Rivia folder (never moved, renamed or
+# updated) and rivia-places.db / rivia-approvals.db in Live. The backup must leave all three exactly as they are.
+fake.files["legacy-file"] = {"id": "legacy-file", "name": "rivia-scheduler.db", "modifiedTime": "", "bytes": 0,
+                             "content": b"old", "parents": ["jordans-rivia-folder"]}
 g._meta_set("drive_file_id", "legacy-file")
+g._meta_set("drive_file_id.scheduler", "legacy-file")
+for _n in ("places", "approvals"):
+    fake.files["old-" + _n] = {"id": "old-" + _n, "name": "rivia-%s.db" % _n, "modifiedTime": "", "bytes": 0,
+                               "content": b"old", "parents": ["my-drive-root"]}
+    g._meta_set("drive_file_id." + _n, "old-" + _n)
+retired_before = {k: dict(fake.files[k]) for k in ("legacy-file", "old-places", "old-approvals")}
 # Before Dec 5: a History Ledger without the Rivia-managed mark, and rivia-logs.tar.gz at the top of My Drive.
 fake.files["old-ledger"] = {"id": "old-ledger", "name": "Rivia (History Ledger)", "mimeType": "application/vnd.google-apps.folder",
                             "modifiedTime": "", "bytes": 0, "content": b"", "parents": ["jordans-rivia-folder"]}
@@ -409,10 +419,8 @@ fake.files["old-logs"] = {"id": "old-logs", "name": "rivia-logs.tar.gz", "modifi
 g._meta_set("drive_file_id.logs", "old-logs")
 first = g.run_drive_backup()
 ok(first["ok"] is True and first["uploaded"] is True, "first backup uploads")
-ok(first.get("rides") == 0, "first backup after start-fresh has 0 rides")
 by_db = {f["db"]: f for f in first["files"]}
-ok(set(by_db) == {"places", "scheduler", "approvals", "core", "auth", "code", "secrets", "logs", "app",
-                  "embed-model", "restore"},
+ok(set(by_db) == {"core", "auth", "code", "secrets", "logs", "app", "embed-model", "restore"},
    "every part's DB, the code, secrets, logs and app archives, the model and RESTORE.md are backed up: %s"
    % sorted(by_db))
 live_id = first.get("live_folder_id")
@@ -427,14 +435,17 @@ ok(ledger_id == "old-ledger" and folders["old-ledger"]["name"] == "Rivia (Histor
    "the existing History Ledger is kept by id, renamed with the mark, and left where Jordan put it")
 ok(len(folders) == 2, "only one new folder is made")
 main = {fake.files[u["id"]]["name"] for u in fake.uploads if fake.files[u["id"]].get("parents") == [live_id]}
-ok(main == {"rivia-places.db", "rivia-approvals.db", "rivia-core.db", "rivia-auth.db", "rivia-code.tar.gz",
+ok(main == {"rivia-core.db", "rivia-auth.db", "rivia-code.tar.gz",
             "rivia-secrets.tar.gz", "rivia-logs.tar.gz", "rivia-app.tar.gz", "rivia-embed-model.gguf", "RESTORE.md"},
    "each goes to its own Drive file in the Live folder: %s" % sorted(main))
 ok(fake.files["old-logs"]["parents"] == [live_id] and "rivia-logs.tar.gz" in first.get("moved", []),
    "a file from before the Live folder is moved into it (same id), out of the top of My Drive")
-ok(fake.files["legacy-file"]["parents"] == ["jordans-rivia-folder"] and fake.files["legacy-file"]["name"] == "rivia-scheduler.db"
-   and not [p for p in fake.meta_patches if p["id"] == "legacy-file"],
-   "rivia-scheduler.db is never moved or renamed")
+ok(all(fake.files[k] == retired_before[k] for k in retired_before)
+   and not [p for p in fake.meta_patches if p["id"] in retired_before]
+   and not [u for u in fake.uploads if u["id"] in retired_before or u["name"] in
+            ("rivia-scheduler.db", "rivia-places.db", "rivia-approvals.db")],
+   "the retired DBs' Drive copies (rivia-scheduler.db, rivia-places.db, rivia-approvals.db) are not updated, moved "
+   "or renamed, though their local files are still there")
 ok(fake.files[by_db["restore"]["drive_file_id"]]["content"].startswith(b"# Restore Rivia"), "RESTORE.md goes up")
 ok([u for u in fake.uploads if u["name"] == "RESTORE.md"] and b"today.db" not in
    b"".join(l.encode() for l in g.restore_text().splitlines() if not l.startswith("- ~/rivia/today.db")),
@@ -443,20 +454,16 @@ ok(fake.files[by_db["embed-model"]["drive_file_id"]]["content"] == open(MODEL, "
    "the embedding model goes up whole")
 ok(not os.path.exists(os.path.join(RIVIA, "emotion.db")) and not os.path.exists(os.path.join(RIVIA, "body.db")),
    "a missing emotion.db or body.db is skipped, never created")
-ok(by_db["scheduler"]["drive_file_id"] == "legacy-file"
-   and [u["method"] for u in fake.uploads if u["name"] == "rivia-scheduler.db"] == ["PATCH"],
-   "scheduler.db updates the Drive file from before the split")
-ok(sorted(u["method"] for u in fake.uploads if u["name"] not in ("rivia-scheduler.db", "rivia-logs.tar.gz")
-          and u.get("parents") == [live_id]) == ["POST"] * 9,
-   "the other nine are created (POST) in the Live folder")
-ok(sorted(c["from"] for c in fake.copies) == ["legacy-file", "old-logs"]
-   and all(c["parents"] == [ledger_id] for c in fake.copies)
-   and [c for c in fake.copies if c["from"] == "legacy-file"][0]["name"].startswith("rivia-scheduler.db ("),
-   "the old rivia-scheduler.db and rivia-logs.tar.gz are copied into the History Ledger before they are updated")
+ok(sorted(u["method"] for u in fake.uploads if u["name"] != "rivia-logs.tar.gz"
+          and u.get("parents") == [live_id]) == ["POST"] * 7,
+   "the other seven are created (POST) in the Live folder")
+ok([c["from"] for c in fake.copies] == ["old-logs"] and all(c["parents"] == [ledger_id] for c in fake.copies),
+   "the old rivia-logs.tar.gz is copied into the History Ledger before it is updated; nothing retired is")
 in_ledger = sorted(u["name"] for u in fake.uploads if u.get("parents") == [ledger_id])
 ok(in_ledger == sorted(["code rivia_server.py.bak-old-1", "code-tests test_x.py.bak-old-1", "data core.db.bak-old-1",
                         "data trust_overrides.json.bak-old-1", "dotdir .env.bak-old-1", "shared rivia.bak-step1.tar.gz"]),
-   "every .bak* copy (and the old rivia.bak-* folder) goes into the History Ledger once: %s" % in_ledger)
+   "every .bak* copy (and the old rivia.bak-* folder) goes into the History Ledger once, except copies of the "
+   "retired DBs, places.json and the removed scheduling code: %s" % in_ledger)
 
 
 def tar_names(file_id):
@@ -474,8 +481,9 @@ ok({"app/app/src/Main.kt", "app/app/src/KeystoreCrypto.kt"} <= set(app_tar)
             or "/build/" in n or ".gradle" in n],
    "rivia-app.tar.gz has the app source, without its signing key, local.properties or build output: %s" % sorted(app_tar))
 ok({"MANIFEST.txt", "code/rivia_server.py", "code/tests/test_x.py", "code/docs/notes.md",
-    "config/cloudflared-config.yml", "config/places.json"} <= set(code_tar),
-   "rivia-code.tar.gz has the code folder, cloudflared config.yml and places.json")
+    "config/cloudflared-config.yml"} <= set(code_tar),
+   "rivia-code.tar.gz has the code folder and cloudflared config.yml")
+ok(not [n for n in code_tar if "places.json" in n], "places.json (Zones, removed) is never archived")
 ok({"state/progress_overrides.json", "state/progress_edits.jsonl", "state/trust_unlocks.json",
     "state/trust_edits.jsonl"} <= set(code_tar) and "state/places.json" not in code_tar,
    "rivia-code.tar.gz has the app's settings and edit logs (Step 5 progress_*, Step 6 trust_*) under state/")
@@ -494,37 +502,36 @@ ok(set(tar_names(by_db["logs"]["drive_file_id"])) == {"MANIFEST.txt", "logs/serv
    "rivia-logs.tar.gz has the logs")
 ok(not [n for t in (code_tar, sec_tar) for n in t if "g2audio" in n], "g2audio is never backed up")
 ok(not fake.deletes, "nothing in Drive is deleted")
-fid = by_db["places"]["drive_file_id"]
-ok(g._meta_get("drive_file_id.places") == fid and fid in fake.files, "the places file id is stored in scheduler meta")
+fid = by_db["core"]["drive_file_id"]
+ok(g.state_meta_readonly("drive_file_id.core") == fid and fid in fake.files, "the core file id is stored in backup-state.db")
 n_first = len(fake.uploads)
 
 # run again with no change: nothing uploads
 again = g.run_drive_backup()
 ok(again["ok"] is True and again["uploaded"] is False, "second backup does not upload")
-ok("no new rides" in (again.get("message") or again.get("reason") or "").lower(),
+ok("no changes" in (again.get("message") or again.get("reason") or "").lower(),
    "second backup says nothing new")
 ok(len(fake.uploads) == n_first, "no Drive request when nothing changed")
 
-# log one test ride: only places.db goes up, to the same file, with a newer modified time
-logged = rp.cmd_log_ride(ride("test-ride-1"))
-ok(logged["stored"] is True, "logged one test ride in the throwaway database")
-ok(sched.cmd_rides()["rides"] == 1, "ride count is 1 after the test ride")
+# one new row in core.db: only core.db goes up, to the same file, with a newer modified time
+touch_db("core", 1)
+touch_db("places", 2)  # a retired DB changing locally still sends nothing
 n_first = len(fake.uploads)
 updated = g.run_drive_backup()
-ok(updated["ok"] is True and updated["uploaded"] is True, "backup after a new ride uploads")
-ok([f["db"] for f in updated["files"]] == ["places"], "only places.db changed, so only it is uploaded")
+ok(updated["ok"] is True and updated["uploaded"] is True, "backup after a change uploads")
+ok([f["db"] for f in updated["files"]] == ["core"], "only core.db changed, so only it is uploaded")
 ok(updated["files"][0]["drive_file_id"] == fid and fake.uploads[-1]["method"] == "PATCH",
    "the update uses the same Drive file id (PATCH)")
-ok(updated["files"][0]["modifiedTime"] > by_db["places"]["modifiedTime"], "the same file id has a newer modified time")
+ok(updated["files"][0]["modifiedTime"] > by_db["core"]["modifiedTime"], "the same file id has a newer modified time")
 ok(fake.copies[-1]["from"] == fid and fake.copies[-1]["parents"] == [ledger_id]
-   and fake.copies[-1]["name"].startswith("rivia-places.db (")
+   and fake.copies[-1]["name"].startswith("rivia-core.db (")
    and [l["kind"] for l in updated["ledger"]] == ["previous version"],
-   "the previous rivia-places.db is copied into the History Ledger first, not overwritten")
+   "the previous rivia-core.db is copied into the History Ledger first, not overwritten")
 ok(not [u for u in fake.uploads[n_first:] if u.get("parents") == [ledger_id]], "a .bak copy already in the ledger is not sent again")
 ok(len(folders) == 2 and len([f for f in fake.files.values() if f.get("mimeType") == "application/vnd.google-apps.folder"]) == 2,
    "no more folders are made on later runs")
 
-# ── the light backup after a ride leaves the app source and the model for the daily run ──
+# ── the light backup leaves the app source and the model for the daily run ──
 _w(os.path.join(APP, "app", "src", "Main.kt"), "fun main() { println() }\n")
 _w(MODEL, b"GGUF" + b"\1" * 64)
 n_light = len(fake.uploads)
@@ -539,7 +546,6 @@ ok(all(fake.uploads[i]["method"] == "PATCH" for i in range(n_light, len(fake.upl
    "they update their existing files")
 
 # ── emotion.db, body.db and any other .db in ~/rivia: read-only copies, never changed ──
-import sqlite3 as _sq
 for _n in ("emotion", "body", "extra"):
     _c = _sq.connect(os.path.join(RIVIA, _n + ".db"))
     _c.execute("create table t(x)")
@@ -556,19 +562,12 @@ ok({f["name"] for f in more["files"]} == {"rivia-emotion.db", "rivia-body.db", "
 ok(b"rivia-extra.db" in open(os.path.join(RIVIA, "backup", "RESTORE.md"), "rb").read(), "RESTORE.md names the new DB")
 ok(open(os.path.join(RIVIA, "emotion.db"), "rb").read() == emo_before, "emotion.db is unchanged by the backup")
 
-# ── a new change in approvals.db uploads approvals.db only ──
-import rivia_approvals as _approvals
-con = _approvals.db_open()
-try:
-    con.execute(
-        "insert into changes(change_id, created, door, key, new, status) values (?,?,?,?,?,?)",
-        ("chg-1", "2026-11-15T10:00:00-05:00", "app", "workout_minutes", "90", "applied"),
-    )
-finally:
-    con.close()
+# ── a new row in body.db uploads body.db only ──
+touch_db("body", 1)
+touch_db("approvals", 1)
 forced = g.run_drive_backup()
-ok(forced["ok"] is True and [f["db"] for f in forced["files"]] == ["approvals"],
-   "a new changes row uploads approvals.db, nothing else")
+ok(forced["ok"] is True and [f["db"] for f in forced["files"]] == ["body"],
+   "a new body.db row uploads body.db, nothing else (not the changed approvals.db)")
 stable = g.run_drive_backup()
 ok(stable["ok"] is True and stable["uploaded"] is False, "after that, a quiet run is again a no-op")
 
@@ -586,7 +585,7 @@ _w(os.path.join(IMG, "not-a-day", "0" * 64 + ".jpg"), b"x")
 n_img, n_copies = len(fake.uploads), len(fake.copies)
 light_img = g.run_drive_backup(light=True)
 ok(light_img["ok"] is True and not light_img.get("images") and len(fake.uploads) == n_img,
-   "the light backup after a ride does not send images")
+   "the light backup does not send images")
 pic_run = g.run_drive_backup()
 img_folder = pic_run.get("images_folder_id")
 ok(pic_run["ok"] is True and sorted(i["name"] for i in pic_run.get("images") or []) == sorted(pics),
@@ -626,37 +625,25 @@ ok(core_only["ok"] is True and [f["db"] for f in core_only["files"]] == ["core"]
    "only=('core',) uploads core.db and nothing else")
 ok([u["name"] for u in fake.uploads[n_before:]] == ["rivia-core.db"], "only one Drive request, for rivia-core.db")
 
-# ── a fresh places.db (no start-fresh) is restore_first, not a crash ──
-os.remove(rp.db_file())
-ok(sched.cmd_rides()["fresh"] is True, "wiped places.db is fresh again")
-save_token(g.SCOPE_ALL)
-blocked = g.run_drive_backup()
-ok(blocked["ok"] is False and blocked["error"]["code"] == "restore_first",
-   "backup on a fresh places.db is restore_first")
-ok(blocked.get("uploaded") is False, "a refused fresh-db backup does not upload")
-
-# ── CLI: rivia sched backup ──
-sched.cmd_start_fresh()
+# ── CLI: rivia sched backup (the command the 05:30 Antigravity run uses) ──
+touch_db("core", 2)
 save_token(g.SCOPE_ALL)
 cli = sh_sched("backup")
 ok(cli.returncode == 0, "rivia sched backup exits 0: %s" % cli.stderr)
 cli_out = json.loads(cli.stdout)
-ok(cli_out["ok"] is True and cli_out["uploaded"] is True and "places" in [f["db"] for f in cli_out["files"]],
-   "rivia sched backup uploads the newly unlocked places.db")
+ok(cli_out["ok"] is True and cli_out["uploaded"] is True and "core" in [f["db"] for f in cli_out["files"]],
+   "rivia sched backup uploads the changed core.db: %s" % cli_out.get("files"))
 cli2 = sh_sched("backup")
 ok(cli2.returncode == 0, "rivia sched backup again exits 0")
 cli2_out = json.loads(cli2.stdout)
 ok(cli2_out["ok"] is True and cli2_out["uploaded"] is False
-   and "no new rides" in (cli2_out.get("message") or "").lower(),
+   and "no changes" in (cli2_out.get("message") or "").lower(),
    "rivia sched backup with no change reports nothing new")
 
-# ── Zones and scheduling removed: places.db, approvals.db and scheduler.db are gone ──
+# ── the retired DBs moved off the tablet (the install moves them to ~/rivia-retired) ──
 # Their last Drive copies stay exactly as they are (no update, no ledger copy, no delete), and the backup never
 # re-creates the files. Its own notes are in backup-state.db, which is never uploaded.
 gone = ("places", "approvals", "scheduler")
-gone_ids = {n: g._meta_get("drive_file_id." + n) or (g._meta_get("drive_file_id") if n == "scheduler" else None)
-            for n in gone}
-gone_before = {n: dict(fake.files[gone_ids[n]]) for n in gone if gone_ids[n] in fake.files}
 for n in gone:
     for suffix in ("", "-wal", "-shm"):
         if os.path.exists(os.path.join(RIVIA, n + ".db" + suffix)):
@@ -667,12 +654,11 @@ ok(after["ok"] is True and not {f["db"] for f in after["files"]} & set(gone),
    "with their DBs deleted, the backup sends neither places, approvals nor scheduler: %s"
    % [f["db"] for f in after["files"]])
 ok(not [n for n in gone if os.path.exists(os.path.join(RIVIA, n + ".db"))], "and never re-creates those DB files")
-ok(len(gone_before) == 3 and all(fake.files[gone_ids[n]] == gone_before[n] for n in gone)
-   and not [c for c in fake.copies[n_cp:] if c["from"] in gone_ids.values()]
-   and not [u for u in fake.uploads[n_up:] if u["id"] in gone_ids.values()] and not fake.deletes,
-   "their last Drive copies (rivia-scheduler.db too) are left exactly as they were")
-ok("backup-state" not in [f["db"] for f in after["files"]] and "rides" not in after,
-   "backup-state.db is never uploaded, and no places check runs without places.db")
+ok(all(fake.files[k] == retired_before[k] for k in retired_before)
+   and not [c for c in fake.copies if c["from"] in retired_before]
+   and not [u for u in fake.uploads if u["id"] in retired_before] and not fake.deletes,
+   "over the whole test their last Drive copies (rivia-scheduler.db too) are left exactly as they were")
+ok("backup-state" not in [f["db"] for f in after["files"]], "backup-state.db is never uploaded")
 ok(g.state_meta_readonly("drive_file_id.core"), "the backup's notes are still there, in backup-state.db")
 
 # rivia.sh routes the command
@@ -680,7 +666,7 @@ sh = open(os.path.join(HERE, "rivia.sh")).read()
 ok("backup) sched_gcal" in sh, "rivia.sh has rivia sched backup")
 
 # Did not touch the box home database
-ok(os.path.abspath(rp.db_file()).startswith(os.path.abspath(TMP)),
+ok(os.path.abspath(g._store().rivia_dir()).startswith(os.path.abspath(TMP)),
    "the test database lives under the throwaway folder, not ~/rivia")
 ok(os.path.abspath(g.token_path()).startswith(os.path.abspath(TMP)),
    "the test token lives under the throwaway folder, not ~/.rivia")

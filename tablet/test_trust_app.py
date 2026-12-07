@@ -197,8 +197,7 @@ def imports(path):
     return out, tr_
 
 
-TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_places", "rivia_sched", "rivia_settings",
-                "rivia_approvals", "rivia_planner", "rivia_gcal", "rivia_google", "rivia_store"}
+TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_gcal", "rivia_google", "rivia_store"}
 STEP6 = {"rivia_trust", "rivia_trust_app", "rivia_trust_settings", "rivia_trust_shadow",
          "rivia_satisfaction", "rivia_area_confidence"}
 present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(HERE, m + ".py"))]

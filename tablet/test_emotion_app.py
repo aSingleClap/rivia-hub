@@ -49,8 +49,7 @@ def ok(cond, label):
 # ── 1. in the code ──
 print("1. in the code")
 EMOTION_MODULES = {"rivia_emotion", "rivia_emotion_app"}  # the injection line has its own check in test_inject.py
-TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_places", "rivia_sched", "rivia_settings",
-                "rivia_approvals", "rivia_planner", "rivia_gcal", "rivia_google", "rivia_store"}
+TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_gcal", "rivia_google", "rivia_store"}
 
 
 def imports(path):

@@ -62,11 +62,8 @@ ok("setTimeout(() => setStatus('running'), 500)" not in src,
 ok("onclick=\"setStatus('running')\"" not in src and "function setStatus(" not in src,
    "the fake Start and Stop buttons are gone")
 
-for name in ("Status", "Settings", "Pending", "Logs", "Restart"):
+for name in ("Status", "Logs", "Tools", "Restart"):
     ok(name in src, "the hub includes a %s card or control" % name)
-
-ok("asked by" in src or "item.asked" in src, "Pending shows who asked")
-ok("place." in src or "lat,lng" in src or "pin-grid" in src, "Settings can edit pins")
 ok("/admin/mcp" in src and "adminMcpUrl" in src, "the hub talks to /admin/mcp")
 ok("Connect with an admin token to see Status" in src
    or "Connect with an admin token" in src,
@@ -86,10 +83,11 @@ ok("Mcp-Session-Id" in src and "mcp-session-id" in src and "Mcp-Protocol-Version
 ok("Health is 200. Admin status loaded." in src
    and "Health is 200, but admin status failed" in src,
    "the health banner is updated after admin status succeeds or fails, not left on Loading")
-ok("mcpCall('hub_status'" in src and "mcpCall('get_settings'" in src
-   and "mcpCall('list_changes'" in src and "mcpCall('list_calls'" in src
-   and "mcpCall('restart_server'" in src,
-   "Status, Settings, Pending, Logs, and Restart share the same MCP helper")
+ok("mcpCall('hub_status'" in src and "mcpCall('list_calls'" in src and "mcpCall('restart_server'" in src,
+   "Status, Logs, and Restart share the same MCP helper")
+ok(not any(t in src for t in ("get_settings", "set_setting", "list_changes", "approve_change", "reject_change",
+                              "undo_change", "list_actions", "view-settings", "view-pending")),
+   "the Settings and Pending cards and the action catalog are gone (refactor piece 2, install 5)")
 
 print("\nHUB PASS" if failed == 0 else "\nHUB FAIL (%d)" % failed)
 sys.exit(1 if failed else 0)

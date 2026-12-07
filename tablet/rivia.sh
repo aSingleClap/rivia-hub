@@ -11,33 +11,14 @@
 #   rivia stop      stop all three
 #   rivia status    is it running, does it answer locally and at mcp.rivia.observer
 #   rivia test      run both test files (do this after editing rivia_auth.py)
-#   rivia sched selftest   run the planner checks (must pass after any planner change)
 #   rivia sched google-login  sign in to Google (Calendar read + write, and Drive file backup)
 #   rivia sched events <day>  print primary-calendar events (today, tomorrow, weekday, or YYYY-MM-DD)
-#   rivia sched signin-check  check Google sign-in now (same check as the auto_write_time timer)
-#   rivia sched morning-tick  run the morning tick now: sign-in, auto-write, propose tomorrow, backup
-#   rivia sched evening-refresh  re-plan tomorrow at/after 21:00 ET; supersede a stale proposal
-#   rivia sched settings [day]  print schedule settings (and the 17/15 seed if it has run)
-#   rivia sched start-fresh    unlock a new, empty scheduler.db (init-db); a second run is a no-op
-#   rivia sched rides          ride count in scheduler.db
-#   rivia sched restore <file>  merge rides from a Drive copy (scheduler.db or scheduler.json); never drops any
-#   rivia sched backup         upload scheduler.db to Drive (same file each time); --force to push anyway
-#   rivia sched pin <place> <lat> <lng>  store a place pin (Termux); refuses pins whose zones would overlap
-#   rivia sched places         every place: name, pin, zone size, core or custom, removed
-#   rivia sched seed-places    store the core places' names (and pins) in the settings store; safe to re-run
-#   rivia sched add-place "<name>" <lat> <lng> [meters]  add one of your own places (e.g. Giant)
-#   rivia sched rename-place <place> "<name>"   change a place's spoken name
-#   rivia sched remove-place <place>   remove one of your own places (core places can't be removed)
-#   rivia sched zone <place> <meters|bigger|smaller>   set a place's zone size (50-400 m)
-#   rivia sched exclude-ride <ride_id> "<reason>"   stop learning from a bad ride (never deletes it)
-#   rivia sched include-ride <ride_id>   undo exclude-ride
-#   rivia sched call <tool> [json]  call an app-door tool locally (no phone)
-#   rivia sched approve <id>  approve a pending standing change
-#   rivia sched reject <id>   reject a pending standing change
+#   rivia sched signin-check  check Google sign-in now (the same check the server runs at 05:30)
+#   rivia sched backup         back up Rivia's data and code to Drive (Antigravity runs it at 05:30); --force to push anyway
 #   rivia logs      last lines of the server and tunnel logs
 #   rivia body      her body signals: the last 5 readings (show), or take one now (once)
 #   rivia body dials  the shadow dials (stress, confidence, caution, the pull she'd feel): last 5 rows
-#   rivia body plan   Step 5 in shadow: how well her plans matched your days, last 7 scored days
+#   rivia body plan   Step 5 in shadow: how each of the last 7 chat days went (her misses vs everything)
 #   rivia trust       Step 6 in shadow: trust, your satisfaction, flags, unlocks, last judged days and actions
 #   rivia trust kill  Step 6 off switch: every unlock off, trust starts over (`rivia trust unkill` clears it)
 #   rivia reading   Step 7 in shadow: messages per situation, word list and Flash status, patterns, would-asks
@@ -204,19 +185,20 @@ status() {
     echo "public: $(get "$PUBLIC")"
 }
 
-# Planner / sched helpers. Resolve code next to this script (repo tablet/ on a
-# dev box, or ~/storage/shared/rivia when the script is deployed there).
+# `rivia sched`: Google sign-in, calendar reads and the Drive backup (rivia_gcal.py). The scheduling commands went
+# with scheduling (refactor piece 2, Dec 6). Resolve code next to this script (repo tablet/ on a dev box, or
+# ~/storage/shared/rivia when the script is deployed there).
 sched_code_and_python() {
     # Sets $code and $py, then cds to the code dir. Prefer the folder this
     # script lives in (run it with bash; shared storage is noexec).
     local here
     here="$(cd "$(dirname "$0")" && pwd)"
-    if [ -f "$here/rivia_planner.py" ]; then
+    if [ -f "$here/rivia_gcal.py" ]; then
         code="$here"
-    elif [ -f "$CODE/rivia_planner.py" ]; then
+    elif [ -f "$CODE/rivia_gcal.py" ]; then
         code="$CODE"
     else
-        die "can't see rivia_planner.py next to $0 or in $CODE"
+        die "can't see rivia_gcal.py next to $0 or in $CODE"
     fi
     if [ -x "$VENV/bin/python" ]; then
         # shellcheck disable=SC1091
@@ -232,11 +214,6 @@ sched_code_and_python() {
     cd "$code" || die "can't cd to $code"
 }
 
-sched_selftest() {
-    sched_code_and_python
-    "$py" rivia_planner.py selftest
-}
-
 sched_gcal() {
     sched_code_and_python
     if [ -z "${RIVIA_GOOGLE_CLIENT_ID:-}" ] || [ -z "${RIVIA_GOOGLE_CLIENT_SECRET:-}" ]; then
@@ -247,7 +224,6 @@ sched_gcal() {
 
 sched() {
     case "${1:-}" in
-        selftest) sched_selftest ;;
         google-login) sched_gcal "$@" ;;
         events)
             [ -n "${2:-}" ] || die 'usage: rivia sched events <day>'
@@ -255,58 +231,7 @@ sched() {
             ;;
         signin-check) sched_gcal "$@" ;;
         backup) sched_gcal "$@" ;;
-        settings|settings-log)
-            sched_code_and_python
-            "$py" rivia_sched.py "$@"
-            ;;
-        rides)
-            sched_code_and_python
-            "$py" rivia_sched.py rides
-            ;;
-        restore)
-            [ -n "${2:-}" ] || die 'usage: rivia sched restore <file>'
-            sched_code_and_python
-            "$py" rivia_sched.py restore "$2"
-            ;;
-        start-fresh)
-            sched_code_and_python
-            "$py" rivia_sched.py start-fresh
-            ;;
-        pin)
-            [ -n "${2:-}" ] && [ -n "${3:-}" ] && [ -n "${4:-}" ] || die 'usage: rivia sched pin <place> <lat> <lng>'
-            sched_code_and_python
-            "$py" rivia_sched.py pin "$2" "$3" "$4"
-            ;;
-        places|seed-places|add-place|rename-place|remove-place|zone|exclude-ride|include-ride)
-            sched_code_and_python
-            "$py" rivia_sched.py "$@"
-            ;;
-        call)
-            [ -n "${2:-}" ] || die 'usage: rivia sched call <tool> [json]'
-            sched_code_and_python
-            args="${3:-}"
-            [ -n "$args" ] || args='{}'
-            "$py" rivia_sched.py call "$2" "$args"
-            ;;
-        approve)
-            [ -n "${2:-}" ] || die 'usage: rivia sched approve <change_id>'
-            sched_code_and_python
-            "$py" rivia_sched.py approve "$2"
-            ;;
-        reject)
-            [ -n "${2:-}" ] || die 'usage: rivia sched reject <change_id>'
-            sched_code_and_python
-            "$py" rivia_sched.py reject "$2"
-            ;;
-        morning-tick)
-            sched_code_and_python
-            "$py" rivia_sched.py morning-tick
-            ;;
-        evening-refresh)
-            sched_code_and_python
-            "$py" rivia_sched.py evening-refresh
-            ;;
-        *) die 'usage: rivia sched selftest | google-login | events <day> | signin-check | backup | settings [day] | settings-log | rides | restore <file> | start-fresh | pin <place> <lat> <lng> | places | seed-places | add-place | rename-place | remove-place | zone | exclude-ride | include-ride | call <tool> [json] | approve <id> | reject <id> | morning-tick | evening-refresh' ;;
+        *) die 'usage: rivia sched google-login | events <day> | signin-check | backup [--force]' ;;
     esac
 }
 
@@ -346,7 +271,7 @@ case "${1:-}" in
              here="$(cd "$(dirname "$0")" && pwd)"
              if [ -f "$here/test_rivia_auth.py" ]; then testdir="$here"; else testdir="$CODE"; fi
              cd "$testdir" || exit 1
-             for t in test_rivia_auth.py test_public_e2e.py test_sched.py test_gcal.py test_signin_check.py test_settings.py test_restore.py test_drive_backup.py test_admin_door.py test_approval.py test_hub.py test_hub_mcp.py test_write_day.py test_app_login.py test_core_split.py test_emotion.py test_changelog.py test_acceptance.py test_inject.py test_emotion_app.py test_layers.py test_decay.py test_dial.py test_fade_log.py test_drift_limits.py tests/test_label_layers.py tests/test_no_fear.py test_step2_acceptance.py test_drift.py test_drift_weekly.py test_fixed_logging.py test_body_signals.py test_body_collect.py test_normal.py test_stress.py test_confidence.py test_body_cap.py test_caution.py test_health.py test_body_shadow.py test_trend.py test_trend_mood.py test_goal_limits.py test_usage.py test_progress.py test_progress_settings.py test_satisfaction.py test_area_confidence.py test_trust.py test_trust_settings.py test_trust_app.py test_trust_shadow.py test_reading.py test_reading_flash.py test_reading_settings.py test_reading_app.py test_style.py test_style_settings.py test_style_app.py test_appraisal.py test_appraisal_live.py test_expression.py test_appraisal_settings.py test_appraisal_app.py test_toggles.py test_output_text.py test_line_wait.py test_memory.py test_dream.py test_skills.py test_live.py test_embed.py; do
+             for t in test_rivia_auth.py test_public_e2e.py test_gcal.py test_signin_check.py test_drive_backup.py test_admin_door.py test_hub.py test_hub_mcp.py test_app_login.py test_core_split.py test_emotion.py test_changelog.py test_acceptance.py test_inject.py test_emotion_app.py test_layers.py test_decay.py test_dial.py test_fade_log.py test_drift_limits.py tests/test_label_layers.py tests/test_no_fear.py test_step2_acceptance.py test_drift.py test_drift_weekly.py test_fixed_logging.py test_body_signals.py test_body_collect.py test_normal.py test_stress.py test_confidence.py test_body_cap.py test_caution.py test_health.py test_body_shadow.py test_trend.py test_trend_mood.py test_goal_limits.py test_usage.py test_progress.py test_progress_settings.py test_satisfaction.py test_area_confidence.py test_trust.py test_trust_settings.py test_trust_app.py test_trust_shadow.py test_reading.py test_reading_flash.py test_reading_settings.py test_reading_app.py test_style.py test_style_settings.py test_style_app.py test_appraisal.py test_appraisal_live.py test_expression.py test_appraisal_settings.py test_appraisal_app.py test_toggles.py test_output_text.py test_line_wait.py test_memory.py test_dream.py test_skills.py test_live.py test_embed.py; do
                  if python "$t" > "$LOGS/test.log" 2>&1; then echo "$t: PASS"
                  else echo "$t: FAILED"; tail -n 15 "$LOGS/test.log"; exit 1; fi
              done ;;
@@ -376,5 +301,5 @@ case "${1:-}" in
     style)   load_venv; cd "$CODE" && python rivia_style.py "${@:2}" ;;
     appraisal) load_venv; cd "$CODE" && python rivia_appraisal.py "${@:2}" ;;
     install-cli) install_cli ;;
-    *)       sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" ;;   # the header comment
 esac
