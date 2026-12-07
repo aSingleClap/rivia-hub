@@ -282,14 +282,17 @@ async def main():
 
     acts = await call(D, ADMIN2, "list_actions", {})
     names = {a["action"] for a in acts.get("actions") or []}
-    ok(acts.get("ok") is True and "sched.places" in names and "hub_status" not in names
-       and not any(n in names for n in ("sched.ride_time", "sched.plan_day", "sched.write_day", "sched.log_ride")),
-       "list_actions returns the catalog (places actions; scheduling's are gone since piece 1), not the admin tools")
+    ok(acts.get("ok") is True and "hub_status" not in names
+       and not any(n in names for n in ("sched.ride_time", "sched.plan_day", "sched.write_day", "sched.log_ride",
+                                         "sched.places", "sched.arrival", "sched.pin_place", "sched.app_open")),
+       "list_actions answers without scheduling's actions (piece 1) or the place actions (piece 2), "
+       "and never lists the admin tools")
 
     rows = await call(D, ADMIN2, "list_tools", {})
     tool_names = {t["name"] for t in rows.get("tools") or []}
-    ok(rows.get("ok") is True and "app_places" in tool_names and "ride_time" not in tool_names,
-       "list_tools returns the tool table")
+    ok(rows.get("ok") is True and not ({"ride_time", "app_places", "app_arrival", "app_pin_place", "app_open"}
+                                        & tool_names),
+       "list_tools returns the tool table, without the retired tools")
     ok(not (tool_names & set(admin.ADMIN_TOOLS)),
        "admin tools are not tool-table rows")
 

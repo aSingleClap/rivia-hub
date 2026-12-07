@@ -46,7 +46,10 @@ OLD_DESCRIPTIONS = {}
 RETIRED = (("ride_time", "sched.ride_time"), ("plan_day", "sched.plan_day"),
            ("get_schedule_settings", "sched.get_settings"), ("change_schedule_setting", "sched.change_setting"),
            ("undo_schedule_change", "sched.undo_change"), ("write_day", "sched.write_day"),
-           ("app_log_ride", "sched.log_ride"))
+           ("app_log_ride", "sched.log_ride"),
+           # piece 2, install 4 (Jordan, Dec 6: "Get rid of zones"): the place tools
+           ("app_places", "sched.places"), ("app_arrival", "sched.arrival"), ("app_pin_place", "sched.pin_place"),
+           ("app_open", "sched.app_open"))
 RETIRED_NAMES = tuple(n for n, _ in RETIRED)
 
 
@@ -69,7 +72,7 @@ def ok_reply(kind, data, *, ref=None, message=None, alerts=None, fallback_text=N
 
 
 def register(actions, seed_rows=(), old_descriptions=None):
-    """Add a part's actions and seed rows (called by rivia_places / rivia_sched when they load)."""
+    """Add a part's actions and seed rows when it loads. None does since refactor piece 2 (Dec 6)."""
     ACTIONS.update(actions)
     for row in seed_rows:
         SEED[row["name"]] = row

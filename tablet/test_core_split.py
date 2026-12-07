@@ -141,39 +141,31 @@ for mod in ("rivia_tools.py", "rivia_auth.py", "rivia_applogin.py", "rivia_googl
     ok(not (imports(mod, True) & SCHEDULING), "core %s does not import scheduling when it loads" % mod)
 ok(not os.path.exists(os.path.join(HERE, "rivia_bots.py")), "rivia_bots.py is gone")
 
-# ── 3. scheduling fails to load: core and places keep serving ──
+# ── 3. the server needs neither scheduling nor places (refactor piece 2, installs 1 and 4) ──
 NO_SCHED = """
 import asyncio, json, sys
 sys.modules["rivia_sched"] = None      # make `import rivia_sched` fail
-import rivia_places, rivia_server as rs
+sys.modules["rivia_places"] = None     # and `import rivia_places` (Dec 6: "Get rid of zones")
+import rivia_server as rs
 from fastmcp import Client
-rivia_places.cmd_start_fresh()
 rs.build_doors()
 async def main():
     async with Client(rs.app_mcp) as c:
         names = sorted(t.name for t in await c.list_tools())
         res = {}
-        for tool, args in (("app_places", {}), ("app_arrival", {"place": "farm"}),
-                           ("app_open", {}), ("hub_status", {}), ("get_tablet_battery", {})):
+        for tool, args in (("hub_status", {}),):
             r = await c.call_tool(tool, args, raise_on_error=False)
             res[tool] = r.structured_content or {}
     print(json.dumps({"names": names, "res": res, "loaded": rs.SCHEDULING}))
 asyncio.run(main())
 """
 r = run_py(NO_SCHED, os.path.join(TMP, "nosched"))
-ok(r.returncode == 0, "the doors build without scheduling")
+ok(r.returncode == 0, "the doors build without scheduling or places")
 ns = json.loads(r.stdout.strip().splitlines()[-1])
 ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling did not load")
-ok(set(ns["names"]) == {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "app_places",
-                        "app_arrival", "app_pin_place", "app_open", "health_status"},
-   "without scheduling the app door still has battery, the hub tools and the four places tools: %s" % ns["names"])
+ok(set(ns["names"]) == {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"},
+   "the app door has battery, the hub tools and health_status, and no place tools: %s" % ns["names"])
 res = ns["res"]
-ok(res["app_places"].get("ok") is True and len(res["app_places"]["data"]["places"]) == 5, "app_places works")
-arr = res["app_arrival"]
-ok(arr.get("ok") is True and arr["data"].get("planned") is False and arr["fallback_text"] == "Arrived at the farm."
-   and arr["alerts"] is None and arr["message"]["delivery"]["say"] is True,
-   "app_arrival is recorded and answered plainly, alarms left alone")
-ok(res["app_open"].get("ok") is True and res["app_open"]["message"]["delivery"]["say"] is False, "app_open stays quiet")
 ok(res["hub_status"].get("ok") is True and res["hub_status"].get("scheduling") == "removed",
    "hub_status works and says scheduling is removed (refactor piece 2)")
 
@@ -206,6 +198,19 @@ from fastmcp import Client
 
 sched.reset_selftest()
 tools.reset_install()
+# No part registers row tools since refactor piece 2 (places imported above registers none either), so this
+# test-only row keeps the row-tool path covered: the description's fixed lines, the call and the call log.
+from fastmcp.tools import tool as _tool
+
+
+def _echo_fn(word: str = "hi") -> dict:
+    return tools.ok_reply(kind="echo", data={"word": word})
+
+
+tools.register({"test.echo": {"fn": _tool(_echo_fn), "lockable": (), "py_params": {"word": "word"}, "doors": ("app",),
+                              "kind": "echo", "time_bearing": False, "description": "Test only."}},
+               ({"name": "test_echo", "door": "app", "action": "test.echo", "preset": {},
+                 "description": "Test only: says the word back.", "model": 0, "enabled": 1},))
 with socket.socket() as s_:
     s_.bind(("127.0.0.1", 0))
     PORT = s_.getsockname()[1]
@@ -218,27 +223,33 @@ for _ in range(200):
 ok(server.started and PORT != 8787, "a test server is up on port %d (not the live 8787)" % PORT)
 APP_TOKEN = ra.mint_door_token("app")["token"]
 ADMIN_TOKEN = ra.mint_door_token("admin")["token"]
-# Refactor piece 1 (Dec 6): scheduling registers no tools, and app_log_ride is gone
+# Refactor piece 2 (Dec 6): neither scheduling nor places registers tools; test_echo is this file's own row tool
 EXPECTED = {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status",  # 4.8
-            "app_places", "app_arrival", "app_pin_place", "app_open"}
+            "test_echo"}
 
 
 async def over_http():
     async with Client("http://127.0.0.1:%d/app/mcp" % PORT, auth=APP_TOKEN) as c:
         names = {t.name for t in await c.list_tools()}
-        pl = (await c.call_tool("app_places", {}, raise_on_error=False)).structured_content or {}
+        tl = {t.name: t for t in await c.list_tools()}
+        pl = (await c.call_tool("test_echo", {"word": "rivia"}, raise_on_error=False)).structured_content or {}
         lt = (await c.call_tool("list_tools", {}, raise_on_error=False)).structured_content or {}
         hs = (await c.call_tool("hub_status", {}, raise_on_error=False)).structured_content or {}
     async with Client("http://127.0.0.1:%d/admin/mcp" % PORT, auth=ADMIN_TOKEN) as c:
         admin_names = {t.name for t in await c.list_tools()}
-    return names, pl, lt, hs, admin_names
+    return names, tl, pl, lt, hs, admin_names
 
 
-names, pl, lt, hs, admin_names = asyncio.run(over_http())
+names, tl, pl, lt, hs, admin_names = asyncio.run(over_http())
 ok(names == EXPECTED, "tools/list on /app/mcp returns exactly the expected tools: %s" % sorted(names))
-ok(pl.get("ok") is True and pl.get("kind") == "places" and {p_["id"] for p_ in pl["data"]["places"]}
-   == {"home", "farm", "gym", "pf", "hmc"}, "app_places round-trips over HTTP")
-ok(lt.get("ok") is True and "app_arrival" in {t["name"] for t in lt["tools"]}, "list_tools (read only) round-trips")
+ok(tools.FAIL_RULE.split(".")[0] in (tl["test_echo"].description or ""),
+   "a row tool's description includes the failed-tool rule")
+ok(pl.get("ok") is True and pl.get("kind") == "echo" and pl["data"] == {"word": "rivia"},
+   "a row tool round-trips over HTTP")
+lt_names = {t["name"] for t in lt["tools"]}
+ok(lt.get("ok") is True and "test_echo" in lt_names
+   and not ({"app_places", "app_arrival", "app_pin_place", "app_open"} & lt_names),
+   "list_tools (read only) round-trips, without the retired place tools")
 ok(hs.get("ok") is True and hs.get("scheduling") == "removed" and "selftest_ok" not in hs,
    "hub_status round-trips and says scheduling is removed (its planner selftest with it)")
 ok({"set_setting", "restart_server", "approve_change"} <= admin_names and "set_setting" not in names,
@@ -268,7 +279,8 @@ ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "pe
 ok(_get("/app/emotion/line", ADMIN_TOKEN)[0] == 403 and _get("/app/emotion/line")[0] == 401,
    "and only to the app token (admin 403, none 401)")
 calls = tools.list_call_rows(limit=50)
-ok({c_["tool"] for c_ in calls} >= {"app_places"} and all(c_["door"] == "app" for c_ in calls),
-   "the calls land in core.db's call log")
+echo = [c_ for c_ in calls if c_["tool"] == "test_echo"]
+ok(echo and echo[0]["action"] == "test.echo" and echo[0]["ok"] is True and echo[0]["ms"] is not None
+   and all(c_["door"] == "app" for c_ in calls), "the calls land in core.db's call log, with their ms")
 server.should_exit = True
 print("\nCORE SPLIT PASS")

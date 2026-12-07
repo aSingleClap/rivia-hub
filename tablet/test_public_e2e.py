@@ -48,8 +48,9 @@ async def main():
     ok(status_of(BASE + "/health", data=None, method="GET") == 200, "/health is open")
     async with Client(URL, auth=token) as client:
         names = {t.name for t in await client.list_tools()}
-        ok({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "app_places", "app_arrival"} <= names,
-           f"tools/list through the gate: {sorted(names)}")
+        ok({"get_tablet_battery", "hub_status", "list_tools", "list_calls"} <= names
+           and not ({"app_places", "app_arrival", "app_pin_place", "app_open"} & names),
+           f"tools/list through the gate, without the retired place tools: {sorted(names)}")
         ok(not ({"ask_bot", "check_reply", "post_reply", "set_setting", "restart_server"} & names),
            "no bot tools and no admin-only tools on the app door")
         res = await client.call_tool("get_tablet_battery", {}, raise_on_error=False)
