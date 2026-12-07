@@ -59,10 +59,6 @@ REPORT_ONLY = True
 #   tool_calls   MCP tool calls, all tries together
 #   cost_usd     money, all tries together; None means no money cap
 DEFAULT_LIMITS = {
-    # one go at building or checking a day plan, in shadow (the plan-accuracy goal, Jordan Nov 23)
-    "plan_run": {"time_s": 120, "tokens": 50_000, "model_calls": 12, "tool_calls": 30, "cost_usd": None},
-    # scoring one day's plan against what really happened; runs once the day is over
-    "day_score": {"time_s": 300, "tokens": 20_000, "model_calls": 6, "tool_calls": 40, "cost_usd": None},
     # a question that takes a few turns
     "question": {"time_s": 900, "tokens": 40_000, "model_calls": 10, "tool_calls": 20, "cost_usd": None},
     # looking into why something is broken (report only: she says what she found, she doesn't fix it)

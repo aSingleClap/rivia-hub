@@ -62,7 +62,7 @@ print("4. flags")
 c = ac.confidence([miss("d1", "arrive:farm"), miss("d2", "arrive:farm")], [], NOW)  # 0.70
 c3 = ac.confidence([miss("d%d" % i, "arrive:farm") for i in range(3)], [], NOW)    # 0.55
 f = ac.flags(c3)
-ok(len(f) == 1 and f[0]["say"] == "double-check getting to the farm on time",
+ok(len(f) == 1 and f[0]["say"] == "double-check her answers in chat",   # Dec 6: every area is chat now
    "under 0.70: flagged in plain words: %r" % f[0]["say"])
 ok(ac.flags(c) == [], "exactly 0.70 isn't under the line")
 mid = {"arrive:farm": {"value": 0.75, "strikes": 1, "words": "the farm"}}

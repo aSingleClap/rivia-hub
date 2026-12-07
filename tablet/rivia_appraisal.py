@@ -70,8 +70,6 @@ EVENTS = {
     "tool_worked":   {"kind": "code", "dir": (0.5, 0.0, 1.0), "size": 0.2, "words": "her tools worked"},
     "thumbs_up":     {"kind": "code", "dir": (1.0, 0.25, 0.5), "size": 2 / 3, "words": "you gave a thumbs up"},
     "thumbs_down":   {"kind": "code", "dir": (-1.0, 0.5, 0.0), "size": 1 / 3, "words": "you gave a thumbs down"},
-    "plan_held":     {"kind": "code", "dir": (1.0, 0.0, 1.0), "size": 0.5, "words": "her plan held"},
-    "plan_missed":   {"kind": "code", "dir": (-1.0, 0.5, 0.0), "size": 0.5, "words": "her plan missed (her part)"},
     "unanswered":    {"kind": "code", "dir": (-1.0, -0.5, 0.0), "size": 1 / 6,
                       "words": "her question went unanswered"},
     # Flash-picked from his typed message
@@ -534,7 +532,6 @@ def tick(con, now=None, tune=None, live=None, rivia_dir=None):
         if last is None:              # first run: start from now, never replay history
             _set_meta(con, "tick_at", now)
             _set_meta(con, "feedback_id", _max(con, "select max(id) from trust_feedback"))
-            _set_meta(con, "judged_at", _max(con, "select max(judged_at) from trust_predictions"))
             return out
         last = float(last)
         import rivia_time as rt
@@ -561,27 +558,12 @@ def tick(con, now=None, tune=None, live=None, rivia_dir=None):
                     _log(con, "not_counted", now, {"name": name, "why": "counted once: Flash heard it too"}, mid)
                     continue
                 evs.append({"name": name, "strength": 2, "ref": "fb:%d" % fid, "message_id": mid})
-        j_last = float(_meta(con, "judged_at", 0) or 0)
-        held = missed = 0
-        for pid, result, owner, judged in _rows(con, "select pred_id, result, owner, judged_at from trust_predictions "
-                                                     "where judged_at > ? order by judged_at", (j_last,)):
-            j_last = max(j_last, judged)
-            if result == "hit":
-                held += 1
-            elif result == "miss" and owner == "rivia":
-                missed += 1
-            elif result == "miss":
-                _log(con, "not_counted", now, {"name": "plan_missed", "why": "the miss was %s's, not hers" % owner})
-        if held:
-            evs.append({"name": "plan_held", "strength": min(3, held), "ref": "plans:%d:h" % int(now)})
-        if missed:
-            evs.append({"name": "plan_missed", "strength": min(3, missed), "ref": "plans:%d:m" % int(now)})
+        # Dec 6 (refactor piece 2): her day plans held / missed went with scheduling
         for mid in _unanswered(con, now, t):
             evs.append({"name": "unanswered", "strength": 1, "ref": "ask:%s" % mid, "message_id": mid})
         kept = [ev for ev in evs if _record(con, now, ev["name"], ev["strength"], ev["ref"], ev.get("message_id"))]
         _set_meta(con, "tick_at", now)
         _set_meta(con, "feedback_id", fb_last)
-        _set_meta(con, "judged_at", j_last)
         out["events"] = [{"name": e["name"], "strength": e["strength"]} for e in kept]
         if kept:
             out["push"] = apply(con, kept, now, t, live=live, cause="tick")

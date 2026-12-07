@@ -1,9 +1,9 @@
 """Emotion spec Step 5.6: Step 5 in one piece, in shadow. Fake clock, throwaway RIVIA_DIR, never touches ~/rivia.
   1. outages: found from Step 4's readings (no reading for 5+ minutes, or the tunnel check failing); unknown when
      the readings don't cover the day
-  2. counted once: a pin miss while the server was down is left out of the day's score and gap
-  3. 5.1 -> 5.2: arrival time fills the rides slot; her estimate and the plus are logged, not weighted
-  4. a day is scored once, about half a day after it ends; parked scheduling stores a hole, never a 0
+  2-4. Dec 6 (refactor piece 2): the trend reads chat days only (the day-plan scoring went with scheduling); a
+     chat day's gap is its weighted misses over all its signals; fewer than 5 chat days is no trend; the old
+     plan_days table is dropped
   5. 5.3 -> 5.4: names lined up; flat and low reads content, flat and high reads focused, growing reads worried
   6. the collector runs it right after 4.9's dials, can switch it off, and keeps collecting when it breaks
   7. it never writes her emotion: no emotion.db, only body.db; refuses emotion.db; no fear words
@@ -31,10 +31,10 @@ import rivia_normal as normal  # noqa: E402
 import rivia_body_collect as bc  # noqa: E402
 import rivia_emotion as emo  # noqa: E402
 import rivia_progress as pr  # noqa: E402
-import rivia_plan_score as ps  # noqa: E402
 import rivia_goal_limits as gl  # noqa: E402
+import rivia_skills as sk  # noqa: E402
 
-TZ = ps.TZ
+TZ = pr.TZ
 MIN, HOUR, DAY = 60, 3600, 86400
 COUNT = {"n": 0}
 BAD = {"fear", "distressed", "sadness", "anger"}
@@ -55,62 +55,15 @@ def iso(s):
     return datetime.fromtimestamp(s, TZ).isoformat()
 
 
-# ---------- a tiny scheduler folder (the tablet's tables, as 5.1's test copies them) ----------
-SCHEMAS = {
-    "approvals": """create table changes(change_id text primary key, created text not null, door text, kind text,
-        scope text, day text, key text, old text, new text, preview text, status text, decided text, reason text,
-        request_id text);""",
-    "places": """create table rides(ride_id text primary key, day text, from_place text, to_place text,
-        departed text, arrived text, left_local text, arrived_local text, minutes real, used integer, note text,
-        distance_km real, avg_kmh real, polyline text, logged text);""",
-    "core": """create table calls(ts text not null, door text not null, tool text not null, action text not null,
-        ok integer not null, code text, ms integer not null);""",
-    "scheduler": """create table settings(key text primary key, value text not null, updated text not null,
-        change_id text);
-        create table overrides(day text not null, key text not null, value text not null, created text not null,
-        change_id text, primary key (day, key));""",
-}
-SCHED = os.path.join(TMP, "sched")
-os.makedirs(SCHED)
-for name, schema in SCHEMAS.items():
-    c = sqlite3.connect(os.path.join(SCHED, name + ".db"))
-    c.executescript(schema)
-    c.commit()
-    c.close()
-
-
-def db(name, sql, args=()):
-    c = sqlite3.connect(os.path.join(SCHED, name + ".db"))
-    c.execute(sql, args)
-    c.commit()
-    c.close()
-
-
-def when(s):
-    return {"epoch": s, "local": "", "iso": iso(s)}
-
-
-def farm_day(day):
-    """home -> farm 11:10-11:55 -> home. Two expected arrivals: farm and home."""
-    b = lambda title, place, kind, s, e: {"title": title, "place": place, "kind": kind, "start": when(s),
-                                          "end": when(e)}
-    blocks = [b("Home flex", "home", "detail", t(day, "10:00"), t(day, "11:05")),
-              b("Ride: home to the farm", None, "ride", t(day, "11:05"), t(day, "11:10")),
-              b("Farm", "farm", "stop", t(day, "11:10"), t(day, "11:55")),
-              b("Ride: farm to home", None, "ride", t(day, "11:55"), t(day, "12:00")),
-              b("Home", "home", "stop", t(day, "12:00"), t(day, "13:00"))]
-    pv = {"kind": "write_day", "day": day, "status": "planned", "blocks": blocks, "problems": []}
-    db("approvals", "insert into changes(change_id, created, door, kind, scope, day, key, preview, status, decided) "
-       "values(?,?,?,?,?,?,?,?,?,?)", ("chg_" + day, iso(t(day, "05:30")), "system", "write_day", "day", day,
-                                       "write_day", json.dumps(pv), "applied", iso(t(day, "05:31"))))
-
-
-def ride(rid, frm, to, dep, arr):
-    day = iso(dep)[:10]
-    db("places", "insert into rides(ride_id, day, from_place, to_place, departed, arrived, minutes, used) "
-       "values(?,?,?,?,?,?,?,?)", (rid, day, frm, to, iso(dep), iso(arr), round((arr - dep) / 6) / 10, 1))
-    db("core", "insert into calls(ts, door, tool, action, ok, code, ms) values(?,?,?,?,?,?,?)",
-       (iso(arr), "app", "app_arrival", "sched.arrival", 1, None, 10))
+def chat_days(con, gaps, before):
+    """One chat day per gap, the days just before `before`: weighted hits (1 - gap) and misses (gap)."""
+    sk.prepare(con)
+    for i, g in enumerate(gaps):
+        at = before - (len(gaps) - i) * DAY
+        if g < 1:
+            sk._add(con, at, "conversation", "test", "h%d" % at, "hit", round(1 - g, 4))
+        if g > 0:
+            sk._add(con, at, "conversation", "test", "m%d" % at, "miss", round(g, 4))
 
 
 def reads(con, lo, hi, skip=(), tunnel_down=()):
@@ -128,7 +81,7 @@ con = bc.db_open()  # body.db with 4.2's reads table
 
 print("1. outages from Step 4's readings")
 A, B = "2026-12-01", "2026-12-02"
-lo, hi = t(A, "00:00") - pr.COVER_PAD_S, t(B, "00:00") + pr.COVER_PAD_S
+lo, hi = t(A, "00:00") - 3 * HOUR, t(B, "00:00") + 3 * HOUR
 reads(con, lo - HOUR, hi + HOUR, skip=[(t(A, "11:00"), t(A, "11:40"))], tunnel_down=[(t(A, "16:00"), t(A, "16:03"))])
 w = pr.outage_windows(con, lo, hi, now=hi + DAY)
 ok(any(s <= t(A, "11:00") and e >= t(A, "11:39") for s, e in w), "40 minutes with no reading is an outage")
@@ -140,44 +93,29 @@ ok(pr.outage_windows(empty, lo, hi, now=hi) is None, "no readings table at all: 
 short = pr.outage_windows(con, lo, hi + 2 * DAY, now=hi + 2 * DAY)
 ok(short is not None and any(e == hi + 2 * DAY for s, e in short), "no reading since the last one: down since then")
 
-print("2. counted once: a miss while the server was down is left out")
-farm_day(A)
-ride("a1", "home", "pf", t(A, "11:04"), t(A, "11:20"))   # went to pf, not the farm: a pin miss at farm time
-ride("a2", "pf", "home", t(A, "11:56"), t(A, "12:12"))   # home arrival logged: a hit
-row = pr.score_and_store(con, A, now=t(B, "13:00"), folder=SCHED)
-pins = row["scores"]["detail"]["pin_hit_rate"]
-ok(row["outage_info"] == "left out" and pins["outage"] == 1 and pins["misses"] == 0,
-   "the farm miss fell inside the outage and was left out")
-ok(row["scores"]["pin_hit_rate"] == 1.0, "pins read 1.0 from the home arrival alone")
-plain = ps.score_day(A, SCHED)
-ok(plain["pin_hit_rate"] == 0.5, "without the outage the same day reads 0.5 (one hit, one miss)")
-ok(row["gap"] < pr.gapmod.daily_gap(plain)["gap"], "so the day's gap is smaller: the outage isn't her plan's fault")
-ok(row["outage_minutes"] and row["outage_minutes"] > 40, "the outage minutes are on the day's row")
-
-print("3. 5.1 -> 5.2 names")
-gd = row["gap_detail"]
-ok("arrival_miss_min" in gd["used"], "arrival time is one of the four weighted scores")
-ok(set(gd["logged"]) == {"ride_est_miss_min", "ride_est_wins"}, "her estimate score and the plus are logged")
-ok("ride_est_miss_min" not in gd["misses"] and "ride_est_wins" not in gd["misses"], "and not weighted")
-ok(set(pr.gapmod.SCORES) <= set(ps.SCORES), "every weighted 5.2 score is one 5.1 makes")
-
-print("4. scored once, at the right time; parked days stay holes")
-con.execute("delete from plan_days")
+print("2-4. the trend reads chat days")
 C = "2026-12-03"
-ok(pr.due_days(con, t(C, "11:59"))[-1] == A, "at 11:59 yesterday isn't due yet (the ride home may still come in)")
-ok(pr.due_days(con, t(C, "12:00"))[-1] == B, "at noon it is")
-ok(B not in pr.due_days(con, t(B, "23:00")), "today is never scored")
-res = pr.shadow_tick(con, t(C, "12:30"), folder=SCHED)
-ok(res["scored"] == ["2026-11-30", A, B], "three finished days scored, oldest first: %r" % res["scored"])
-again = pr.shadow_tick(con, t(C, "12:31"), folder=SCHED)
-ok(again["scored"] == [], "and never scored twice")
-ok(dict(pr.gaps(con, t(C, "12:31")))[B] is None, "a day with no plan (scheduling parked) is a hole, not 0")
-ok(res["trend"]["direction"] == "not_enough_data" and res["mood"]["share"] == [0.0, 0.0, 0.0],
-   "too few scored days: no trend, no pull")
-nofolder = sqlite3.connect(":memory:")
-r0 = pr.shadow_tick(nofolder, t(C, "12:30"), folder=os.path.join(TMP, "nothing-here"))
-ok(r0["trend"]["direction"] == "not_enough_data" and not os.path.exists(os.path.join(TMP, "nothing-here")),
-   "no scheduler files at all: holes, nothing created")
+cd = sqlite3.connect(":memory:")
+chat_days(cd, [0.1, 0.2, 0.0, 0.5], t(C, "08:00"))
+ok(pr.goal_gaps(cd, t(C, "12:30")) == ([], "conversation"), "4 chat days: not enough yet (5 needed)")
+chat_days(cd, [0.25], t(C, "00:00") - 4 * DAY)   # a fifth, earlier chat day
+series, goal = pr.goal_gaps(cd, t(C, "12:30"))
+ok(goal == "conversation" and len(series) == 5, "5 chat days: the trend has its days (%d)" % len(series))
+ok([g for _, g in series] == [0.25, 0.1, 0.2, 0.0, 0.5], "each day's gap is its misses over all its signals")
+recent = pr.recent_days(cd, 3)
+ok([r["gap"] for r in recent] == [0.5, 0.0, 0.2] and recent[0]["misses"] == 0.5, "recent_days: newest chat days first")
+res = pr.shadow_tick(cd, t(C, "12:30"))
+ok(res["goal"] == "conversation" and "scored" not in res, "a tick reads chat days; nothing is scored from plans")
+ok(cd.execute("select count(*) from sqlite_master where name = 'plan_days'").fetchone()[0] == 0,
+   "the old plan_days table is gone")
+legacy = sqlite3.connect(":memory:")
+legacy.execute("create table plan_days(day text primary key, gap real)")
+pr.shadow_tick(legacy, t(C, "12:30"))
+ok(legacy.execute("select count(*) from sqlite_master where name = 'plan_days'").fetchone()[0] == 0,
+   "an older body.db's plan_days table is dropped on the next tick")
+r0 = pr.shadow_tick(sqlite3.connect(":memory:"), t(C, "12:30"))
+ok(r0["trend"]["direction"] == "not_enough_data" and r0["mood"]["share"] == [0.0, 0.0, 0.0],
+   "no chat yet: no trend, no pull, no crash")
 
 print("5. 5.3 -> 5.4")
 ok(pr.reading_for_mood({"direction": "flat", "strength": 0.0, "level": 0.1}, 5)["standing"] == "good", "flat low: good")
@@ -188,14 +126,11 @@ ok(pr.reading_for_mood({"direction": "growing", "strength": 0.5, "level": 0.4}, 
 
 def run_week(gaps, body=(0.0, 0.0, 0.0), hours=6):
     m = sqlite3.connect(":memory:")
-    m.executescript(pr.SCHEMA)
-    days = ["2026-12-%02d" % d for d in range(1, len(gaps) + 1)]
-    for d, g in zip(days, gaps):
-        m.execute("insert into plan_days values(?,?,?,?,?,?,?,?)", (d, 0, "{}", g, "{}", "none", "[]", 0))
     now = t("2026-12-%02d" % (len(gaps) + 1), "13:00")
+    chat_days(m, gaps, t("2026-12-%02d" % (len(gaps) + 1), "00:00"))
     out = None
     for i in range(hours * 4):  # 15-minute ticks
-        out = pr.shadow_tick(m, now + i * 15 * MIN, body_share=body, folder=SCHED)
+        out = pr.shadow_tick(m, now + i * 15 * MIN, body_share=body)
     return out
 
 
@@ -279,12 +214,12 @@ ok(not any(w in code for w in ("rivia_google", "rivia_gcal", "rivia_auth", "rivi
 ok("scared" not in src.lower() and "fear" not in src.lower().replace("no fear", ""), "no fear words")
 
 print("8. goals (5.5)")
-g = pr.start_goal(c2, "g1", "plan_run", instruction="plan tomorrow", stop_when={"kind": "check_passes",
+g = pr.start_goal(c2, "g1", "question", instruction="plan tomorrow", stop_when={"kind": "check_passes",
                   "check": "rules_ok"}, now=now)
 ok(g["caps"]["cost_usd"] is None, "no money cap by default (Jordan hasn't decided)")
 ok(pr.load_goal(c2, "g1")["fingerprint"] == g["fingerprint"], "the goal record is kept in body.db")
 os.environ["RIVIA_GOAL_COST_USD"] = "0.50"
-g2 = pr.start_goal(c2, "g2", "plan_run", instruction="plan tomorrow", stop_when={"kind": "check_passes",
+g2 = pr.start_goal(c2, "g2", "question", instruction="plan tomorrow", stop_when={"kind": "check_passes",
                    "check": "rules_ok"}, now=now)
 ok(g2["caps"]["cost_usd"] == 0.5, "the setting adds a money cap")
 for bad in ("lots", "-1", "nan", "0"):
@@ -298,7 +233,7 @@ lr = pr.log_goal(c2, g, {"action": "stop", "why": "time_cap", "outcome": {"why":
 ok(lr["read_back"] == "plan tomorrow" and c2.execute("select count(*) from goal_log").fetchone()[0] == 1,
    "a goal log row is kept, with Jordan's words read back")
 try:
-    gl.new_goal("g3", "plan_run", instruction="move my day", stop_when={"kind": "check_passes", "check": "x"},
+    gl.new_goal("g3", "question", instruction="move my day", stop_when={"kind": "check_passes", "check": "x"},
                 now=now, read_only=False)
     ok(False, "a writing goal should be refused")
 except gl.GoalError as ge:

@@ -93,12 +93,12 @@ def thumbs():
 
 print("1. GET")
 st, r = http("/app/trust", APP)
-ok(st == 200 and r["ok"] and r["shadow"] and r["state"] is None and "parked" in r["note"],
-   "nothing judged yet: an empty card that says why")
+ok(st == 200 and r["ok"] and r["shadow"] and r["state"] is None and "thumbs" in r["note"] and r["days"] == [],
+   "nothing yet: an empty card that says why (no judged plan days since Dec 6)")
 ok(set(r["unlocks"]) == set(trust.UNLOCKS) and all(u["state"] == "earning" for u in r["unlocks"].values()),
    "each unlock listed, earning")
 ok(set(r["hard_limits"]) == set(trust.HARD_LIMITS) and r["locked"], "hard limits shown read-only")
-ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["6.2", "6.3", "6.4", "6.5", "6.6", "6.7"]
+ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["6.3", "6.4", "6.5", "6.6", "6.7"]
    and r["layers"][0]["layer"] == 6, "a small card of values per piece")
 ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"} and isinstance(r["locked"], list),
    "values in /app/progress's shape, so the app's small card reads them unchanged")
@@ -106,7 +106,7 @@ ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"} and
 print("2. thumbs")
 st, r = http("/app/trust/feedback", APP, {"value": -1, "message_id": "m1",
                                           "text": "The ride from the farm to home is 5 minutes"})
-ok(st == 200 and r["saved"]["area"] == "ride:farm|home", "a thumbs down names the area from her words")
+ok(st == 200 and r["saved"]["area"] == "chat", "a thumbs down is about her answers in chat (Dec 6)")
 st, r = http("/app/trust/feedback", APP, {"value": 1, "message_id": "m1", "text": "same message"})
 ok(st == 200 and len(thumbs()) == 1 and thumbs()[0]["value"] == 1.0, "changed your mind: replaced, not added")
 st, r = http("/app/trust/feedback", APP, {"value": 3, "message_id": "m1"})
@@ -131,8 +131,8 @@ st, r = http("/app/trust/words", APP, {"message_id": "u1", "text": "Thanks, what
 ok(st == 200 and not r["counted"] and words() == [], "nothing heard: nothing saved")
 st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "That's wrong, I left on time",
                                        "reply_text": "The ride from the farm to home is 5 minutes"})
-ok(st == 200 and r["counted"] and r["saved"]["value"] == -1.0 and r["saved"]["area"] == "ride:farm|home",
-   "a correction, with the area taken from her reply")
+ok(st == 200 and r["counted"] and r["saved"]["value"] == -1.0 and r["saved"]["area"] == "chat",
+   "a correction, about her answers in chat (Dec 6: no day-plan areas)")
 _c = normal.db_open()
 _kept = _c.execute("select text from trust_feedback where source = 'words'").fetchall()
 _c.close()
@@ -199,7 +199,7 @@ def imports(path):
 
 TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_places", "rivia_sched", "rivia_settings",
                 "rivia_approvals", "rivia_planner", "rivia_gcal", "rivia_google", "rivia_store"}
-STEP6 = {"rivia_trust", "rivia_trust_app", "rivia_trust_settings", "rivia_trust_shadow", "rivia_predict",
+STEP6 = {"rivia_trust", "rivia_trust_app", "rivia_trust_settings", "rivia_trust_shadow",
          "rivia_satisfaction", "rivia_area_confidence"}
 present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(HERE, m + ".py"))]
 leaks = [m for m in present if imports(os.path.join(HERE, m + ".py"))[0] & STEP6]

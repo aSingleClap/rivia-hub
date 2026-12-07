@@ -74,7 +74,7 @@ ok(abs(ap.EVENTS["cursed_at_her"]["size"] - 1 / 3) < 1e-9 and abs(ap.EVENTS["thu
    "cursing at her and a thumbs down are a third of the biggest")
 ok(set(ap.MESSAGE_EVENTS) == {"thanked", "corrected", "frustrated", "cursed_at_her", "personal", "good_news",
                               "bad_news"}
-   and set(ap.CODE_EVENTS) == {"tool_failed", "tool_worked", "thumbs_up", "thumbs_down", "plan_held", "plan_missed",
+   and set(ap.CODE_EVENTS) == {"tool_failed", "tool_worked", "thumbs_up", "thumbs_down",
                                "unanswered"}, "the longer list, as Jordan picked")
 ok("disgust" not in json.dumps(ap.EVENTS) and "fear" not in json.dumps(ap.EVENTS), "no disgust, no fear in the menu")
 ok(fl.SCHEMA["properties"]["events"]["items"]["properties"]["event"]["enum"] == list(ap.MESSAGE_EVENTS)
@@ -177,20 +177,12 @@ for okk, code, tool in calls:
 k.commit()
 sat.add(c, "thumb", 1.0, door="app_button", day=rd._day(NOW), now=NOW + 40)
 sat.add(c, "words", 1.0, door="app_words", day=rd._day(NOW), now=NOW + 40, message_id="n9")
-c.execute("insert into trust_predictions values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          ("p1", "2027-01-15", "arrive", "arrive:gym", None, None, None, "{}", "hit", None, "", "{}", 1, NOW + 50))
-c.execute("insert into trust_predictions values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          ("p2", "2027-01-15", "arrive", "arrive:hmc", None, None, None, "{}", "miss", "jordan", "", "{}", 1, NOW + 50))
-c.execute("insert into trust_predictions values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          ("p3", "2027-01-15", "arrive", "arrive:farm", None, None, None, "{}", "miss", "rivia", "", "{}", 1, NOW + 50))
 res = ap.tick(c, NOW + 60, T, live=LIVE, rivia_dir=core)
 names = {e_["name"]: e_["strength"] for e_ in res["events"]}
 ok(names.get("tool_worked") == 2 and names.get("tool_failed") == 1,
    "her tool calls: 2 worked, 1 failed (a refused bad input, the app's own routes and her health lookup don't count)")
 ok(names.get("thumbs_up") == 3 and names.get("thanked") == 2, "your thumbs up and your praise")
-ok(names.get("plan_held") == 1 and names.get("plan_missed") == 1, "plan held; only her own miss counts")
-ok(any(r_["why"].startswith("the miss was jordan") for r_ in ap.log_rows(c, 0, ("not_counted",))),
-   "your miss is logged, not counted against her")
+ok("plan_held" not in names and "plan_missed" not in names, "no plan events: they went with scheduling (Dec 6)")
 ok(res["push"] and not any(abs(x) > T["limit"] + 1e-9 for x in res["push"]["push"]),
    "everything from one tick is one push, held to the limit")
 ok(ap.tick(c, NOW + 120, T, live=LIVE, rivia_dir=core)["events"] == [], "the next tick doesn't count them again")

@@ -24,6 +24,10 @@ sys.path[:0] = [HERE, BASE]
 import ast  # noqa: E402
 import rivia_caution as rc  # noqa: E402
 import rivia_goal_limits as gl  # noqa: E402
+# Dec 6 (refactor piece 2): the plan_run and day_score kinds went with scheduling. These checks exercise the limit
+# machinery, so they run on test-only kinds with the same numbers.
+gl.DEFAULT_LIMITS["test_run"] = {"time_s": 120, "tokens": 50_000, "model_calls": 12, "tool_calls": 30, "cost_usd": None}
+gl.DEFAULT_LIMITS["test_score"] = {"time_s": 300, "tokens": 20_000, "model_calls": 6, "tool_calls": 40, "cost_usd": None}
 
 
 def _never_labels():
@@ -68,13 +72,13 @@ GAP = {"kind": "gap_at_most", "target": 5.0}
 def plan(**kw):
     args = dict(instruction=ASK, stop_when=RULES, now=T0)
     args.update(kw)
-    return gl.new_goal("plan-1", "plan_run", **args)
+    return gl.new_goal("plan-1", "test_run", **args)
 
 
 # 1
-raises(lambda: gl.new_goal("g", "plan_run", instruction=ASK, stop_when=None, now=T0), "no_stop_condition",
+raises(lambda: gl.new_goal("g", "test_run", instruction=ASK, stop_when=None, now=T0), "no_stop_condition",
        "1. a goal with no stop condition is refused")
-raises(lambda: gl.new_goal("g", "plan_run", instruction=ASK, stop_when={"kind": "when_it_feels_done"}, now=T0),
+raises(lambda: gl.new_goal("g", "test_run", instruction=ASK, stop_when={"kind": "when_it_feels_done"}, now=T0),
        "no_stop_condition", "1. a made-up stop condition is refused")
 raises(lambda: plan(read_only=False), "report_only", "1. Step 5 is report only: a goal that writes is refused")
 raises(lambda: gl.new_goal("g", "fix_server", instruction=ASK, stop_when=RULES, now=T0), "bad_value",
@@ -84,7 +88,7 @@ g = plan()
 ok(g["task"]["instruction"] == ASK and g["task"]["read_only"] is True, "1. the goal carries Jordan's words, read-only")
 
 # 2
-ok(g["caps"] == gl.DEFAULT_LIMITS["plan_run"], "2. no limits given: the defaults for the kind")
+ok(g["caps"] == gl.DEFAULT_LIMITS["test_run"], "2. no limits given: the defaults for the kind")
 ok(all(v["cost_usd"] is None for v in gl.DEFAULT_LIMITS.values()), "2. no money cap by default (like the baseline runs)")
 ok(all(all(v[k] for k in ("time_s", "tokens", "model_calls", "tool_calls")) for v in gl.DEFAULT_LIMITS.values()),
    "2. every kind has a time, token, model-call and tool-call cap")
@@ -277,7 +281,7 @@ gl.BUDGET_MODE = "measure"
 # averages from a few days of log lines
 rows = []
 for i, (tok, calls) in enumerate(((30_000, 6), (70_000, 14), (20_000, 4))):
-    x = gl.new_goal("p%d" % i, "plan_run", instruction=ASK, stop_when=RULES, now=T0 + i * 1000)
+    x = gl.new_goal("p%d" % i, "test_run", instruction=ASK, stop_when=RULES, now=T0 + i * 1000)
     x = gl.record_usage(x, now=T0 + i * 1000 + 1, tokens=tok // 2, model_calls=calls // 2)
     rows.append(gl.log_row(x, gl.check(x, CALM, now=T0 + i * 1000 + 2), now=T0 + i * 1000 + 2))
     x = gl.record_usage(x, now=T0 + i * 1000 + 70, tokens=tok - tok // 2, model_calls=calls - calls // 2)
@@ -286,7 +290,7 @@ q = gl.new_goal("q1", "question", instruction="why is the gym pin off", stop_whe
 q = gl.record_usage(q, now=T0 + 5, tokens=12_000, model_calls=3)
 rows.append(gl.log_row(q, gl.check(q, CALM, now=T0 + 6, gap=0), now=T0 + 6))
 avg = gl.average_use(rows)
-p_ = avg["plan_run"]
+p_ = avg["test_run"]
 ok(p_["goals"] == 3 and p_["average"]["tokens"] == 40_000 and p_["most"]["tokens"] == 70_000,
    "13. average_use: each goal counted once, at its last line (3 plans, average 40,000 tokens, most 70,000)")
 ok(p_["would_have_stopped"] == 1 and p_["default_limit"]["tokens"] == 50_000,

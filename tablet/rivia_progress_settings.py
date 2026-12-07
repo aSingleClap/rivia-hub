@@ -34,7 +34,6 @@ import os
 import time
 
 import rivia_caution as caution
-import rivia_gap as gapmod
 import rivia_goal_limits as goals
 import rivia_trend_mood as tmood
 
@@ -47,8 +46,7 @@ VERSION = 2
 LAYER = 5
 
 PIECES = {   # piece id -> (title, one line on what its values do)
-    "5.2": ("Daily gap", "Which scores count toward a day's gap number, how much each weighs, and how misses are measured."),
-    "5.4": ("Mood pull", "How far the plan trend can move her mood, how fast, and when she's on track."),
+    "5.4": ("Mood pull", "How far her progress trend can move her mood, how fast, and when she's on track."),
     "5.5": ("Goal limits", "For each kind of goal: how long, how many tokens and calls, an optional money cap, and "
             "how many tries. While measuring, only time, tries and a money cap stop her; the rest are logged."),
     "models": ("Model limits", "Google's limits for each model, typed in from your AI Studio rate-limit page. "
@@ -56,25 +54,14 @@ PIECES = {   # piece id -> (title, one line on what its values do)
     "goals": ("Her goals", "Which kinds of goal she may start. She only reads and reports on every one."),
 }
 
-SCORE_WORDS = {
-    "rule_breaks": "Rule breaks: plans that broke one of your rules",
-    "plan_held": "Plan held: how much of the day went as planned",
-    "arrival_miss_min": "Arrival time: minutes off from the planned arrival",
-    "pin_hit_rate": "Pins: arrivals that fired at the right place",
-    "ride_est_miss_min": "Her ride estimate: minutes off from the real ride",
-}
-WEIGHTABLE = tuple(SCORE_WORDS)
-# Her mood words for 5.4's four directions (TREND_CAPS keys).
 MOODS = {"hopeful": "shrinking", "worried": "growing", "content": "flat_good", "focused": "flat_bad"}
 MOOD_WORDS = {
-    "hopeful": "Hopeful, when her plan misses are shrinking",
-    "worried": "Worried, when her plan misses are growing",
-    "content": "Content, when plans are steady and on track",
-    "focused": "Focused, when plans are steady but off",
+    "hopeful": "Hopeful, when her misses in chat are shrinking",
+    "worried": "Worried, when her misses in chat are growing",
+    "content": "Content, when chats are steady and going well",
+    "focused": "Focused, when chats are steady but missing",
 }
 GOAL_WORDS = {
-    "plan_run": "Building or checking a day plan",
-    "day_score": "Scoring a finished day",
     "question": "A question that takes a few turns",
     "debug": "Looking into why something is broken (report only)",
 }
@@ -102,23 +89,6 @@ def _add(path, piece, words, typ, default, lo=None, hi=None, unit="", step=None)
     SETTINGS[path] = {"piece": piece, "words": words, "type": typ, "default": default, "lo": lo, "hi": hi,
                       "unit": unit, "step": step}
 
-
-for _n in WEIGHTABLE:
-    _add("scores.%s.on" % _n, "5.2", SCORE_WORDS[_n] + " (counts)", "switch",
-         lambda n=_n: gapmod.WEIGHTS.get(n, 0.0) > 0)
-    _add("scores.%s.weight" % _n, "5.2", SCORE_WORDS[_n] + " (weight)", "int",
-         lambda n=_n: int(round(gapmod.WEIGHTS.get(n, 0.0) * 100)), 0, 100, "%", 1)
-_add("metrics.arrival_grace_min", "5.2", "Minutes off that still count as on time", "num",
-     lambda: gapmod.RIDE_GRACE_MIN, 0.0, 30.0, "min", 0.5)
-_add("metrics.arrival_full_min", "5.2", "Minutes off that count as a full miss", "num",
-     lambda: gapmod.RIDE_FULL_MIN, 1.0, 120.0, "min", 1)
-_add("metrics.rule_breaks_full", "5.2", "Rule breaks in a day that count as a full miss", "int",
-     lambda: gapmod.RULE_BREAKS_FULL, 1, 10, "breaks", 1)
-# Jordan (Nov 23): "keep the rule". The floor can go up, never under 0.5, and it can't be switched off.
-_add("metrics.rule_floor", "5.2", "Any broken rule puts the day at least this far off (0 to 1)", "num",
-     lambda: gapmod.RULE_BREAK_FLOOR, 0.5, 1.0, "", 0.05)
-_add("metrics.min_scores", "5.2", "Scores a day needs before it gets a gap number", "int",
-     lambda: gapmod.MIN_SCORES, 1, len(WEIGHTABLE), "scores", 1)
 
 for _m, _k in MOODS.items():
     # Ceiling: the 0.25 counted-once cap, so no one mood can pull past what body and trend together may.
@@ -215,9 +185,6 @@ def _check_one(p, v):
             if part in LOCKED:
                 raise SettingsError("locked", "%s is a safety limit and can't be changed from the app: %s"
                                     % (part, LOCKED[part]))
-        if str(p) == "scores.ride_est_wins.weight" or str(p).startswith("scores.ride_est_wins"):
-            raise SettingsError("not_weightable", "ride_est_wins is a bonus count, not a miss, so it stays logged "
-                                "only and can't carry weight")
         if str(p).startswith("models.") and len(str(p).split(".")) > 1 and str(p).split(".")[1] not in MODEL_WORDS:
             raise SettingsError("unknown", "there's no model called %s here; Rivia's models are %s"
                                 % (str(p).split(".")[1], ", ".join(MODEL_WORDS)))
@@ -252,20 +219,6 @@ def clean(changes):
 
 def check_whole(eff):
     """Checks that need every value at once. Raises SettingsError with a plain reason. Returns eff."""
-    on = [n for n in WEIGHTABLE if eff["scores.%s.on" % n]]
-    for n in on:
-        if eff["scores.%s.weight" % n] < 1:
-            raise SettingsError("bad_weight", "%s is on but has no weight; give it at least 1%% or switch it off"
-                                % SCORE_WORDS[n].split(":")[0])
-    total = sum(eff["scores.%s.weight" % n] for n in on)
-    if total != 100:
-        raise SettingsError("weights_total", "the weights of the scores that are on add up to %d%%, not 100%%" % total)
-    if len(on) < eff["metrics.min_scores"]:
-        raise SettingsError("too_few_on", "only %d score%s on, but a day needs %d to get a gap number; switch more on "
-                            "or lower that" % (len(on), "" if len(on) == 1 else "s", eff["metrics.min_scores"]))
-    if not eff["metrics.arrival_grace_min"] < eff["metrics.arrival_full_min"]:
-        raise SettingsError("bad_range", "on-time minutes (%s) must be less than full-miss minutes (%s)"
-                            % (_show(eff["metrics.arrival_grace_min"]), _show(eff["metrics.arrival_full_min"])))
     if not any(eff["goals.%s.on" % g] for g in goals.DEFAULT_LIMITS):
         raise SettingsError("all_goals_off", "at least one kind of goal has to stay on")
     return eff
@@ -286,11 +239,18 @@ def _read_file():
     return raw["changes"], None
 
 
+# Dec 6 (refactor piece 2): settings that went with scheduling. A saved change to one is skipped, never a reason to
+# drop the rest of Jordan's changes.
+RETIRED = ("scores.", "metrics.", "limits.plan_run.", "limits.day_score.", "goals.plan_run.", "goals.day_score.")
+
+
 def overrides():
-    """Jordan's saved changes {path: value} (cleaned), or {} with a problem when the file is broken."""
+    """Jordan's saved changes {path: value} (cleaned), or {} with a problem when the file is broken. Saved changes to
+    retired settings are skipped."""
     ch, problem = _read_file()
     if problem:
         return {}, problem
+    ch = {k: v for k, v in (ch or {}).items() if not str(k).startswith(RETIRED)}
     try:
         return clean(ch), None
     except SettingsError as e:
@@ -439,15 +399,6 @@ def history(limit=20):
 
 def _vals(values):
     return values if values is not None else effective()["values"]
-
-
-def gap_settings(values=None):
-    """What rivia_gap.daily_gap() takes: weights as shares of 1 for the scores that are on, and 5.2's numbers."""
-    v = _vals(values)
-    return {"weights": {n: v["scores.%s.weight" % n] / 100.0 for n in WEIGHTABLE if v["scores.%s.on" % n]},
-            "grace_min": v["metrics.arrival_grace_min"], "full_min": v["metrics.arrival_full_min"],
-            "rule_breaks_full": v["metrics.rule_breaks_full"], "rule_floor": v["metrics.rule_floor"],
-            "min_scores": v["metrics.min_scores"]}
 
 
 def mood_tune(values=None):

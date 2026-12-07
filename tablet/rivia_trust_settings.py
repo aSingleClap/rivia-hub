@@ -18,7 +18,6 @@ import os
 import time
 
 import rivia_area_confidence as aconf
-import rivia_predict as predict
 import rivia_satisfaction as sat
 import rivia_trust as trust
 
@@ -31,7 +30,6 @@ WRITE_DOORS = ("app_button",)
 NOTE_MAX = 200
 
 PIECES = {
-    "6.2": ("Hit or miss", "How close her plan has to be to count as right."),
     "6.3": ("Your satisfaction", "How much your words and a quiet good day count, and how fast old marks fade."),
     "6.4": ("Sure by area", "How much one bad day in an area costs her, how fast it fades, and the lowest it goes."),
     "6.5": ("Double-check flags", "When an area gets a double-check flag, and when it clears."),
@@ -47,10 +45,6 @@ def _add(path, piece, words, typ, default, lo, hi, unit="", step=None):
                       "unit": unit, "step": step}
 
 
-_add("hit.arrive_min", "6.2", "Arrival counts as right within", "num", lambda: predict.ARRIVE_HIT_MIN, 1.0, 60.0,
-     "min", 0.5)
-_add("hit.ride_min", "6.2", "Ride estimate counts as right within", "num", lambda: predict.RIDE_HIT_MIN, 1.0, 30.0,
-     "min", 0.5)
 # Jordan, Nov 23: "Counts half". Capped at 1 (a quiet day can't count more than your thumbs up).
 _add("sat.quiet_weight", "6.3", "A quiet day you followed and matched counts as", "num",
      lambda: sat.QUIET_WEIGHT, 0.0, 1.0, "of a thumbs up", 0.05)
@@ -305,11 +299,6 @@ def _vals(values):
     return values if values is not None else effective()["values"]
 
 
-def hit_lines(values=None):
-    v = _vals(values)
-    return {"arrive_hit_min": v["hit.arrive_min"], "ride_hit_min": v["hit.ride_min"]}
-
-
 def sat_tune(values=None):
     v = _vals(values)
     return {"quiet_weight": v["sat.quiet_weight"], "words_weight": v["sat.words_weight"],
@@ -352,8 +341,6 @@ def listing():
 
 
 NOTES = {
-    "6.2": ["Gym and work arrivals are skipped until their arrival logs are reliable.",
-            "A late arrival caused by her ride estimate is counted once, on the ride."],
     "6.3": ["Your thumbs, your words and quiet days count. Edits never count against her.",
             "Tablet code reads your words for praise or a correction, never Rivia. Unsure means it doesn't count.",
             "A thumb or your words on a day take that day's quiet signal off, so a day never counts twice."],
