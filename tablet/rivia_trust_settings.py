@@ -10,8 +10,12 @@
 #   - Only your app's button door writes. Never Gemini, never a tool, never Rivia (spec: she can't game her scores,
 #     so she can't touch how they're worked out either).
 #
-# Fixed, never on a card, refused if sent (LOCKED): the hard limits, who can switch an unlock on, the off switch,
-# that she can't write trust, that misses only count when they're hers, report only, and no fear.
+# Fixed, never on a card, refused if sent (LOCKED): the hard limits, the off switch, that she can't write her own
+# scores, that misses only count when they're hers, report only, and no fear.
+#
+# Dec 7 (refactor piece 3b): the 6.6 trust tune (trust.hit.*, trust.miss.*, trust.start, trust.half_life_days) and
+# the 6.7 unlock lines (unlock.<id>.trust/satisfaction/days) are retired with the old trust number and its unlocks.
+# A saved change to one is skipped, never a reason to drop the rest of Jordan's changes (RETIRED below).
 import json
 import math
 import os
@@ -33,8 +37,6 @@ PIECES = {
     "6.3": ("Your satisfaction", "How much your words and a quiet good day count, and how fast old marks fade."),
     "6.4": ("Sure by area", "How much one bad day in an area costs her, how fast it fades, and the lowest it goes."),
     "6.5": ("Double-check flags", "When an area gets a double-check flag, and when it clears."),
-    "6.6": ("Trust", "How much each kind of prediction counts, where trust starts, and how fast old days fade."),
-    "6.7": ("Unlock lines", "For each unlock: the trust, satisfaction and days she needs before she can bring it up."),
 }
 
 SETTINGS = {}
@@ -58,27 +60,11 @@ _add("area.half_life_days", "6.4", "That cost fades by half after", "num", lambd
 _add("area.floor", "6.4", "Lowest an area can read", "num", lambda: aconf.FLOOR, 0.10, 0.90, "", 0.05)
 _add("flag.below", "6.5", "Double-check flag under", "num", lambda: aconf.FLAG_BELOW, 0.20, 0.95, "", 0.01)
 _add("flag.clear", "6.5", "Flag clears over", "num", lambda: aconf.FLAG_CLEAR, 0.25, 1.0, "", 0.01)
-for _k, _w in (("rule", "A plan keeping your rules"), ("arrive", "A right arrival time"),
-               ("ride", "A right ride estimate"), ("pin", "A pin that held")):
-    _add("trust.hit.%s" % _k, "6.6", "%s earns" % _w, "num", lambda k=_k: trust.KIND_WEIGHTS[k], 0.0, 5.0, "", 0.05)
-for _k, _w in (("rule", "A plan breaking a rule"), ("arrive", "An arrival she got wrong"),
-               ("ride", "A ride estimate she got wrong"), ("pin", "A pin she got wrong")):
-    _add("trust.miss.%s" % _k, "6.6", "%s costs" % _w, "num", lambda k=_k: trust.MISS_WEIGHTS[k], 0.0, 5.0, "", 0.05)
-_add("trust.start", "6.6", "Trust starts at", "num",
-     lambda: round(trust.PRIOR_GOOD / (trust.PRIOR_GOOD + trust.PRIOR_BAD), 2), 0.05, 0.50, "", 0.05)
-_add("trust.half_life_days", "6.6", "Old days count half after", "num", lambda: trust.HALF_LIFE_DAYS, 7.0, 180.0,
-     "days", 1)
-for _u, _spec in trust.UNLOCKS.items():
-    _add("unlock.%s.trust" % _u, "6.7", "%s: trust needed" % _spec["words"], "num",
-         lambda u=_u: trust.UNLOCKS[u]["trust"], 0.30, 0.99, "", 0.01)
-    _add("unlock.%s.satisfaction" % _u, "6.7", "%s: your satisfaction needed" % _spec["words"], "num",
-         lambda u=_u: trust.UNLOCKS[u]["satisfaction"], 0.50, 0.99, "", 0.01)
-    _add("unlock.%s.days" % _u, "6.7", "%s: scored days needed" % _spec["words"], "int",
-         lambda u=_u: trust.UNLOCKS[u]["days"], 7, 365, "days", 1)
+# Dec 7 (refactor piece 3b): settings that went with the old trust number and its unlocks.
+RETIRED = ("trust.", "unlock.")
 
 LOCKED = {
     "hard_limits": "Spending money, messaging as you, deleting data, editing herself and root are never unlockable.",
-    "who_unlocks": "Only you switch an unlock on. She can only bring it up.",
     "kill_switch": "The off switch stays out of her reach.",
     "she_writes_trust": "She never writes her own trust, satisfaction or confidence.",
     "only_her_misses": "Only misses that were hers count against her.",
@@ -144,12 +130,6 @@ def check_whole(eff):
     if not eff["area.floor"] < eff["flag.below"]:
         raise SettingsError("bad_range", "the lowest an area can read (%s) has to be under the flag line (%s), or "
                             "no area could ever be flagged" % (_show(eff["area.floor"]), _show(eff["flag.below"])))
-    if not any(eff["trust.hit.%s" % k] > 0 for k in trust.KIND_WEIGHTS):
-        raise SettingsError("all_zero", "at least one kind of prediction has to count toward trust")
-    for u in trust.UNLOCKS:
-        if eff["unlock.%s.trust" % u] <= eff["trust.start"]:
-            raise SettingsError("bad_range", "an unlock's trust line has to be above where trust starts (%s)"
-                                % _show(eff["trust.start"]))
     return eff
 
 
@@ -167,9 +147,11 @@ def _read_file():
 
 
 def overrides():
+    """Jordan's saved changes (cleaned), or {} with a problem. Saved changes to retired settings are skipped."""
     ch, problem = _read_file()
     if problem:
         return {}, problem
+    ch = {k: v for k, v in ch.items() if not str(k).startswith(RETIRED)}
     try:
         return clean(ch), None
     except SettingsError as e:
@@ -311,22 +293,6 @@ def area_tune(values=None):
             "flag_below": v["flag.below"], "flag_clear": v["flag.clear"]}
 
 
-def trust_tune(values=None):
-    v = _vals(values)
-    s = v["trust.start"]
-    # Keep the code's total prior (5) and move where it starts: start = good / (good + bad).
-    total = trust.PRIOR_GOOD + trust.PRIOR_BAD
-    return {"weights": {k: v["trust.hit.%s" % k] for k in trust.KIND_WEIGHTS},
-            "miss_weights": {k: v["trust.miss.%s" % k] for k in trust.MISS_WEIGHTS},
-            "prior_good": s * total, "prior_bad": (1 - s) * total, "half_life_days": v["trust.half_life_days"]}
-
-
-def unlock_lines(values=None):
-    v = _vals(values)
-    return {u: {"trust": v["unlock.%s.trust" % u], "satisfaction": v["unlock.%s.satisfaction" % u],
-                "days": v["unlock.%s.days" % u]} for u in trust.UNLOCKS}
-
-
 def listing():
     eff = effective()
     code = defaults()
@@ -346,10 +312,6 @@ NOTES = {
             "A thumb or your words on a day take that day's quiet signal off, so a day never counts twice."],
     "6.4": ["Only misses that were hers count. Outages are chance; your late leaving is yours."],
     "6.5": ["Shadow only: a flag is logged and never reaches her replies yet."],
-    "6.6": ["A miss always costs at least as much as a hit earns, by default.",
-            "She never writes her own trust."],
-    "6.7": ["Only you switch an unlock on. Spending money, messaging as you, deleting data, editing herself and "
-            "root are never on the list."],
 }
 
 

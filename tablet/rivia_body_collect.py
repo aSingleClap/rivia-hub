@@ -180,8 +180,7 @@ def collect_once(con=None, now=None, read=None):
             if trust_on:
                 try:
                     res6 = trust_shadow.shadow_tick(con, now_epoch)
-                    out["trust"] = {"trust": res6["trust"]["value"],
-                                    "satisfaction": res6["satisfaction"]["value"], "killed": res6["killed"]}
+                    out["trust"] = {"satisfaction": res6["satisfaction"]["value"], "killed": res6["killed"]}
                 except Exception as e:  # noqa: BLE001
                     out["trust_error"] = type(e).__name__
             # Step 3: code-detected events, after Step 6 (its order from when Step 6 judged plans). Body.db

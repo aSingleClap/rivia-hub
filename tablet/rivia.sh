@@ -19,8 +19,8 @@
 #   rivia body      her body signals: the last 5 readings (show), or take one now (once)
 #   rivia body dials  the shadow dials (stress, confidence, caution, the pull she'd feel): last 5 rows
 #   rivia body plan   Step 5 in shadow: how each of the last 7 chat days went (her misses vs everything)
-#   rivia trust       Step 6 in shadow: trust, your satisfaction, flags, unlocks, last judged days and actions
-#   rivia trust kill  Step 6 off switch: every unlock off, trust starts over (`rivia trust unkill` clears it)
+#   rivia trust       Step 6 in shadow: your satisfaction, sure-by-area, flags, the off switch and recent actions
+#   rivia trust kill  Step 6 off switch: every skill back to asking first, counting starts over (`rivia trust unkill`)
 #   rivia reading   Step 7 in shadow: messages per situation, word list and Flash status, patterns, would-asks
 #   rivia style     Step 8 in shadow: her would-be style, the steady-then-calmer plan, what she learned
 #   rivia appraisal Step 3 in shadow: events, her would-be mood beside her real one, caution flags

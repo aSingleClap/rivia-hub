@@ -5,8 +5,8 @@
 # nowhere else." "Decay: The confidence penalty fades over time, so one miss doesn't make her timid for weeks."
 # Tuning list: "Confidence penalty decay: about 1 week".
 #
-# 6.4 confidence(): one number per area, 1.0 = her normal, never above it. Each day she missed in an area (6.2 says
-#     the miss was hers and counted, or you gave a thumbs down there, 6.3) takes one penalty off that area. The
+# 6.4 confidence(): one number per area, 1.0 = her normal, never above it. Each day you corrected her in an area (a
+#     thumbs down or "that's wrong", 6.3) takes one penalty off that area. The
 #     penalty fades by half every 7 days. It can't go under the floor, so she never freezes up in an area.
 # 6.5 flags(): an area under 0.70 gets a "double-check" flag, in plain words ("double-check the ride between the farm
 #     and home"). It clears once the area is back over 0.80, so it doesn't flicker. Same lines as Step 4.5's dial.
@@ -23,7 +23,8 @@
 # Emotion only adds caution: nothing here can make her surer than normal or skip a check. Pure functions.
 #
 # Dec 6 (refactor piece 2): the day-plan areas (arrivals, rides, pins, rules) went with scheduling; areas now come
-# only from his corrections (6.3), which are about her answers in chat.
+# only from his corrections (6.3), which are about her answers in chat. Dec 7 (refactor piece 3b): the day-plan
+# verdicts input is gone too (it was always empty); confidence comes from corrections only, worked out the same way.
 
 PENALTY = 0.15            # one day's miss in an area
 HALF_LIFE_DAYS = 7.0      # spec tuning list: about 1 week
@@ -39,18 +40,10 @@ def area_words(area):
     return "her answers in chat"
 
 
-def strikes(verdicts, corrections, since=None):
-    """{(day, area): at} for each day and area with her own counted miss or a correction from Jordan.
-    verdicts: stored 6.2 rows with day, area, result, owner, counted, judged_at. corrections: 6.3 down signals.
-    At is when it was learned (judged or sent). One per area per day."""
+def strikes(corrections, since=None):
+    """{(day, area): at} for each day and area with a correction from Jordan (6.3 down signals). At is when it was
+    sent. One per area per day."""
     out = {}
-    for v in verdicts:
-        if v["result"] == "miss" and v["owner"] == "rivia" and v["counted"]:
-            at = v.get("judged_at") or 0
-            if since is not None and at < since:
-                continue
-            k = (v["day"], v["area"])
-            out[k] = min(out.get(k, at), at)
     for c in corrections:
         if since is not None and c["at"] < since:
             continue
@@ -59,12 +52,12 @@ def strikes(verdicts, corrections, since=None):
     return out
 
 
-def confidence(verdicts, corrections, now, tune=None, since=None):
+def confidence(corrections, now, tune=None, since=None):
     """{area: {"value", "strikes", "words"}} for every area that has a strike still fading. Areas with no strike are
     at 1.0 and not listed."""
     t = dict(TUNE, **(tune or {}))
     per = {}
-    for (day, area), at in strikes(verdicts, corrections, since).items():
+    for (day, area), at in strikes(corrections, since).items():
         age = max(0.0, now - at)
         per.setdefault(area, []).append(t["penalty"] * 0.5 ** (age / (t["half_life_days"] * 86400.0)))
     out = {}

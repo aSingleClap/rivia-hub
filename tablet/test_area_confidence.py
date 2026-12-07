@@ -1,11 +1,12 @@
 """Emotion spec Step 6.4 + 6.5: how sure she is in each area, and double-check flags. Pure.
-  1. only her own counted misses and your thumbs down lower an area; yours, chance and same-mistake misses don't
-  2. counted once: one strike per area per day, however many misses and thumbs down
+Dec 7 (refactor piece 3b): the day-plan verdicts input is gone; areas come from your corrections only.
+  1. your corrections (thumbs down, "that's wrong") lower an area; confidence() takes no verdicts any more
+  2. counted once: one strike per area per day, however many corrections
   3. it fades by half in a week, never goes under the floor, never above 1.0, and only that area moves
   4. flags: on under 0.70, off over 0.80, in plain words; logged only
     python test_area_confidence.py
 """
-import os, sys
+import inspect, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -22,51 +23,48 @@ def ok(cond, label):
     print("  ok ·", label)
 
 
-def miss(day, area, owner="rivia", counted=True, at=NOW):
-    return {"day": day, "area": area, "result": "miss", "owner": owner, "counted": counted, "judged_at": at}
+def down(day, area, at=NOW, source="thumb"):
+    return {"day": day, "area": area, "at": at, "value": -1.0, "source": source}
 
 
-def down(day, area, at=NOW):
-    return {"day": day, "area": area, "at": at, "value": -1.0, "source": "thumb"}
-
-
-print("1. whose misses count")
-c = ac.confidence([miss("d1", "ride:farm|home", "jordan"), miss("d1", "arrive:farm", "chance"),
-                   miss("d1", "arrive:home", counted=False), {"day": "d1", "area": "pin:farm", "result": "hit",
-                                                               "owner": None, "counted": True, "judged_at": NOW}],
-                  [], NOW)
-ok(c == {}, "your misses, chance, same-mistake and hits leave every area at 1.0")
-c = ac.confidence([miss("d1", "ride:farm|home")], [], NOW)
-ok(abs(c["ride:farm|home"]["value"] - 0.85) < 0.001, "one of her misses: that area to 0.85")
-c = ac.confidence([], [down("d1", "arrive:gym")], NOW)
-ok(abs(c["arrive:gym"]["value"] - 0.85) < 0.001, "your thumbs down counts the same as a miss")
+print("1. corrections only")
+ok(list(inspect.signature(ac.confidence).parameters)[:2] == ["corrections", "now"],
+   "confidence(corrections, now, ...): no verdicts input")
+ok(list(inspect.signature(ac.strikes).parameters) == ["corrections", "since"], "strikes(corrections, since)")
+ok(ac.confidence([], NOW) == {}, "no corrections: every area at 1.0")
+c = ac.confidence([down("d1", "chat")], NOW)
+ok(abs(c["chat"]["value"] - 0.85) < 0.001, "one thumbs down: that area to 0.85")
+c = ac.confidence([down("d1", "chat", source="words")], NOW)
+ok(abs(c["chat"]["value"] - 0.85) < 0.001, "your \"that's wrong\" counts the same")
 
 print("2. counted once")
-c = ac.confidence([miss("d1", "arrive:farm"), miss("d1", "arrive:farm")], [down("d1", "arrive:farm")], NOW)
-ok(c["arrive:farm"]["strikes"] == 1 and abs(c["arrive:farm"]["value"] - 0.85) < 0.001,
-   "two misses and a thumbs down on the same area and day: one strike")
-c = ac.confidence([miss("d1", "arrive:farm"), miss("d2", "arrive:farm")], [], NOW)
-ok(c["arrive:farm"]["strikes"] == 2, "two different days: two strikes")
+c = ac.confidence([down("d1", "chat"), down("d1", "chat", source="words"), down("d1", "chat")], NOW)
+ok(c["chat"]["strikes"] == 1 and abs(c["chat"]["value"] - 0.85) < 0.001,
+   "three corrections on the same area and day: one strike")
+c = ac.confidence([down("d1", "chat"), down("d2", "chat")], NOW)
+ok(c["chat"]["strikes"] == 2, "two different days: two strikes")
 
 print("3. fades, floor, only that area")
-c = ac.confidence([miss("d1", "arrive:farm", at=NOW - 7 * DAY)], [], NOW)
-ok(abs(c["arrive:farm"]["value"] - 0.925) < 0.001, "a week later the cost is half (0.925)")
-ok(ac.confidence([miss("d1", "arrive:farm", at=NOW - 60 * DAY)], [], NOW) == {}, "two months later it's gone")
-many = [miss("d%d" % i, "arrive:farm") for i in range(20)]
-ok(ac.confidence(many, [], NOW)["arrive:farm"]["value"] == ac.FLOOR, "twenty bad days: stops at the floor 0.30")
-ok(set(ac.confidence(many, [], NOW)) == {"arrive:farm"}, "no other area moves")
-ok(ac.confidence([miss("d1", "arrive:farm", at=NOW - DAY)], [], NOW, since=NOW - 3600) == {},
+c = ac.confidence([down("d1", "chat", at=NOW - 7 * DAY)], NOW)
+ok(abs(c["chat"]["value"] - 0.925) < 0.001, "a week later the cost is half (0.925)")
+ok(ac.confidence([down("d1", "chat", at=NOW - 60 * DAY)], NOW) == {}, "two months later it's gone")
+many = [down("d%d" % i, "chat") for i in range(20)]
+ok(ac.confidence(many, NOW)["chat"]["value"] == ac.FLOOR, "twenty bad days: stops at the floor 0.30")
+ok(set(ac.confidence(many, NOW)) == {"chat"}, "no other area moves")
+ok(ac.confidence([down("d1", "chat", at=NOW - DAY)], NOW, since=NOW - 3600) == {},
    "the off switch's fresh start ignores what came before")
+ok(abs(ac.confidence([down("d1", "chat")], NOW, tune={"penalty": 0.2})["chat"]["value"] - 0.8) < 0.001,
+   "the penalty is adjustable")
 
 print("4. flags")
-c = ac.confidence([miss("d1", "arrive:farm"), miss("d2", "arrive:farm")], [], NOW)  # 0.70
-c3 = ac.confidence([miss("d%d" % i, "arrive:farm") for i in range(3)], [], NOW)    # 0.55
+c = ac.confidence([down("d1", "chat"), down("d2", "chat")], NOW)  # 0.70
+c3 = ac.confidence([down("d%d" % i, "chat") for i in range(3)], NOW)    # 0.55
 f = ac.flags(c3)
 ok(len(f) == 1 and f[0]["say"] == "double-check her answers in chat",   # Dec 6: every area is chat now
    "under 0.70: flagged in plain words: %r" % f[0]["say"])
 ok(ac.flags(c) == [], "exactly 0.70 isn't under the line")
-mid = {"arrive:farm": {"value": 0.75, "strikes": 1, "words": "the farm"}}
-ok(ac.flags(mid) == [] and len(ac.flags(mid, prev=["arrive:farm"])) == 1,
+mid = {"chat": {"value": 0.75, "strikes": 1, "words": "her answers in chat"}}
+ok(ac.flags(mid) == [] and len(ac.flags(mid, prev=["chat"])) == 1,
    "0.75: not flagged fresh, but a flag already on stays until over 0.80 (no flicker)")
 ok(ac.caution_lines(f)[0].startswith("verify before answering about"), "caution line built for later, logged only")
 ok(ac.flags(c3, tune={"flag_below": 0.5, "flag_clear": 0.6}) == [], "the lines are adjustable")
