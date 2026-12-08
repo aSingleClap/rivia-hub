@@ -11,7 +11,7 @@
 #   rivia stop      stop all three
 #   rivia status    is it running, does it answer locally and at mcp.rivia.observer
 #   rivia test      run both test files (do this after editing rivia_auth.py)
-#   rivia sched google-login  sign in to Google (Calendar read + write, and Drive file backup)
+#   rivia sched google-login  sign in to Google (Calendar read-only, and Drive file backup)
 #   rivia sched events <day>  print primary-calendar events (today, tomorrow, weekday, or YYYY-MM-DD)
 #   rivia sched signin-check  check Google sign-in now (the same check the server runs at 05:30)
 #   rivia sched backup         back up Rivia's data and code to Drive (Antigravity runs it at 05:30); --force to push anyway

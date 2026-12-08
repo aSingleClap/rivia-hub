@@ -111,7 +111,11 @@ _p("l5.live", 5, "5.6", "5.6 Live: her progress trend moves her mood", "switch",
 _p("l5.7", 5, "5.7", "5.7 Adjust values", needs=[("l5", H)])
 
 # Layer 6: trust
-_p("l6.score", 6, "6.2", "Scoring her days", "switch", needs=[("l5", S)], default=True, env="RIVIA_TRUST_SHADOW")
+# Dec 7 (refactor piece 3e, D3): the switch for Layer 6's minute tick, kept under its old id so saved switch state still
+# applies. It was step 6.2 ("Scoring her days"), which went with scheduling, and it waited softly on Layer 5 only for
+# 6.2's plan_days; the tick reads nothing from Layer 5 now. Jordan: what's scored now is how much she hallucinates and
+# how well she follows her prompts and rules.
+_p("l6.score", 6, "6.3", "Scoring hallucinations and rule-following", "switch", default=True, env="RIVIA_TRUST_SHADOW")
 _p("l6.words", 6, "6.3", "Your words copy", "switch", default=True)
 _p("p6.3.thumbs", 6, "6.3", "Thumbs on her replies", "phone", where="phone")
 _p("l6.4", 6, "6.4", "6.4 Area confidence", needs=[("l6.score", H)])

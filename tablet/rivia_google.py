@@ -23,9 +23,11 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("America/New_York")
 
 SCOPE_READ = "https://www.googleapis.com/auth/calendar.events.readonly"
-SCOPE_CALENDAR_APP = "https://www.googleapis.com/auth/calendar.app.created"
 SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
-SCOPES_WRITE = (SCOPE_READ, SCOPE_CALENDAR_APP, SCOPE_DRIVE_FILE)
+# What the saved sign-in must have: calendar READ and Drive file backup. Dec 7 (piece 3e, D4): Rivia never writes the
+# calendar, so calendar.app.created is no longer asked for or required. (The name is kept from before; an older token
+# that still has the extra scope is fine.)
+SCOPES_WRITE = (SCOPE_READ, SCOPE_DRIVE_FILE)
 SCOPE_ALL = " ".join(SCOPES_WRITE)
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -35,8 +37,8 @@ TOKEN_SKEW_S = 60
 
 FIX_LOGIN = "Google sign-in expired or was revoked. Run: rivia sched google-login"
 FIX_RELOGIN = (
-    "Google sign-in is missing Drive and calendar write scopes. "
-    "Run: rivia sched google-login --write"
+    "Google sign-in is missing the Drive backup scope. "
+    "Run: rivia sched google-login"
 )
 
 
@@ -216,7 +218,7 @@ def scopes_payload(tokens=None):
 
 
 def login_scope():
-    """Scopes requested by rivia sched google-login (and google-login --write)."""
+    """Scopes requested by rivia sched google-login: calendar read and Drive file backup."""
     return SCOPE_ALL
 
 

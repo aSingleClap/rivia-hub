@@ -3,42 +3,34 @@
 # Spec, Step 6: "First signal to implement: user corrections ("no, that's wrong")". Trust "is computed by code from
 # Jordan's confirmations and corrections; she never writes it."
 #
-# Jordan (Nov 23): "I will decide what she unlocks and unlock it by hand. If scores on accuracy and my satisfaction
-# support earned trust then she can bring it up". Then how satisfaction is measured:
-# "I will verbally confirm with her that a plan is good, i will let her know if she did something wrong, we can add
-# a thumbs up and thumbs down to messages too. if I follow the schedule and my times match up with hers its safe to
-# assume her plan was good so if I dont say anything then it can count as a good day too. Edits dont always
-# necessarily mean she is wrong". And for a quiet day: "Counts half".
+# Jordan (Nov 23): "I will verbally confirm with her that a plan is good, i will let her know if she did something
+# wrong, we can add a thumbs up and thumbs down to messages too." Dec 7 (refactor piece 3e, D1 and D5): scheduling is
+# gone, so there are no plans and no quiet good days any more. Any positive reinforcement from Jordan is a thumbs up
+# and any negative reinforcement (a correction or a complaint about her) is a thumbs down.
 #
-# So there are three kinds of signal, each kept as one row in body.db's trust_feedback table:
+# So there are two kinds of signal, each kept as one row in body.db's trust_feedback table:
 #   thumb   a thumbs up (+1) or down (-1) on one of her messages, from the app's button (door app_button)
-#   words   you telling her "good plan" (+1) or "you did something wrong" (-1). Your chats go phone -> Google and
+#   words   you telling her "thanks, that's perfect" (+1) or "that's wrong" (-1). Your chats go phone -> Google and
 #           never pass the tablet, so the app sends a copy of each message you type in a Rivia chat to
-#           /app/trust/words (door app_words). read_words() below, plain code with a fixed word list, decides
+#           /app/trust/words (door app_words). read_words() below, plain code with a fixed phrase list, decides
 #           praise, correction, or neither. Rivia never decides it: she'd be grading her own work. Your message's
 #           text is not kept; only what was heard ("that's wrong") goes in the note.
-#   quiet   a day you said nothing, followed her plan, and your times matched hers: +0.5 (your "Counts half").
-#           If a thumb or words for that day come in later, the quiet row is taken off: your words count instead.
-#   edits   logged by the scheduler as always; never counted here (your "Edits dont always ... mean she is wrong")
+# Old "quiet" rows (a day you said nothing, +0.5, written by a judge that went with scheduling) can still be on disk.
+# Nothing writes them any more; satisfaction() still reads them so they fade out with everything else.
 #
-# A down signal (thumbs down, or "that's wrong") is also a correction: 6.4 lowers her confidence in that area.
-# Which area: for a thumbs down, the app sends her message's text and the code picks the area from the words in it
-# (farm, gym, work, home, ride, rule...). No clear area means "chat" (her answers in chat).
+# A down signal (thumbs down, or "that's wrong") is also a correction: 6.4 lowers her confidence in her answers in
+# chat (every correction is about "chat" since Dec 6).
 #
 # Satisfaction number: (good + 1) / (good + bad + 2), with older signals fading (half after 30 days). It starts at
 # 0.5, "don't know yet", and needs real signals to move. "Evidence" is how much signal is behind it.
 #
-# Who can write: only the app's doors (thumbs, and your words as read by read_words) and the code's own day judge (quiet days, door "judge").
+# Who can write: only the app's doors (thumbs, and your words as read by read_words).
 # Never Gemini, never a tool, never Rivia. She can't give herself a thumbs up.
-#
-# Dec 6/7 (refactor pieces 2 and 3b): quiet good days needed her day plans, which went with scheduling, so nothing
-# judges one any more and is_quiet_good() is retired (Dec 7). Quiet rows already stored still count, and fade out.
 import json
 import re
 
-SOURCES = {"thumb": ("app_button",), "words": ("app_words",), "quiet": ("judge",)}
-VALUES = {"thumb": (1.0, -1.0), "words": (1.0, -1.0), "quiet": (0.5,)}
-QUIET_WEIGHT = 0.5            # Jordan, Nov 23: "Counts half". Adjustable in the app (6.9).
+SOURCES = {"thumb": ("app_button",), "words": ("app_words",)}
+VALUES = {"thumb": (1.0, -1.0), "words": (1.0, -1.0)}
 WORDS_WEIGHT = 1.0            # your words count as much as a thumb. 0 turns words off. Adjustable in the app.
 WORDS_MAX = 4000              # longest message read for praise or correction
 HALF_LIFE_DAYS = 30.0         # an old signal counts half after this long
@@ -50,10 +42,8 @@ SCHEMA = """
 create table if not exists trust_feedback(
     id integer primary key autoincrement, at integer not null, day text not null, source text not null,
     value real not null, area text not null, door text not null, message_id text, text text, note text);
-create unique index if not exists trust_feedback_quiet on trust_feedback(day, source) where source = 'quiet';
 """
 
-# Words in her message -> area (6.4). First match wins, checked in this order. Whole words, lower case.
 class FeedbackError(ValueError):
     def __init__(self, code, msg):
         super().__init__(msg)
@@ -66,22 +56,47 @@ def area_from_text(text):
     return "chat"
 
 
-# Your words (6.3). Plain phrases, whole words, lower case, curly quotes made straight. A message that has both a
-# praise and a correction, or asks a question about them ("is that right?"), counts as neither: when unsure, nothing.
-# Corrections are checked first, so "not a good plan" is a correction, not praise.
+# Your words (6.3). Plain phrases, whole words, lower case, curly quotes made straight. Any positive reinforcement is
+# a thumbs up (praise, thanks, approval) and any negative reinforcement aimed at her answer is a thumbs down
+# (correction, complaint, "I told you"). Dec 7 (D5): the scheduling words (plan, ride, pin, route, shift) are gone.
+# A message that has both a praise and a correction, or asks a question about them ("is that right?"), counts as
+# neither: when unsure, nothing. Corrections are checked first, so "that's not right" is a correction, never praise.
+# Frustration that isn't about her ("this damn bus") has no phrase here on purpose: it isn't a verdict on her.
 WRONG_PHRASES = (
-    r"that'?s (?:just )?wrong", r"that is wrong", r"you'?re wrong", r"you are wrong", r"wrong (?:time|place|day|ride|"
-    r"pin|route|order|shift|plan)", r"you (?:did|got|have) (?:something|it|that|this|that one) wrong",
-    r"you did something wrong", r"(?:that'?s|that is|it'?s|this is) not right", r"(?:that|this|it) isn'?t right",
-    r"that'?s incorrect", r"you messed (?:it |that |this )?up", r"you forgot", r"(?:that|this|it) doesn'?t work",
-    r"not (?:a )?good plan", r"bad plan", r"(?:that|this) is off", r"that'?s off", r"you'?re off",
-    r"(?:that|this|it) (?:won'?t|will not) work",
+    # wrong, incorrect, not right
+    r"(?:that|this|it)(?:'s| is| was) (?:just |totally |completely |all )?(?:wrong|incorrect|false|not (?:right|correct|true))",
+    r"(?:that|this|it) isn'?t (?:right|correct|true)", r"you'?re (?:so |totally |completely )?wrong", r"you are wrong",
+    r"wrong (?:answer|again|one)", r"incorrect", r"you (?:did|got|have) (?:something|it|that|this|that one) wrong",
+    r"you did something wrong", r"you got (?:it|that|this) (?:all )?wrong",
+    # made up, hallucinated, not what I said
+    r"you (?:made|are making|'?re making) (?:that|it|this|stuff|things) up", r"making (?:that|it|this|stuff|things) up",
+    r"made[- ]up", r"hallucinat(?:ed|ing|ion|ions)", r"that never happened", r"i never (?:said|told you|asked)",
+    r"that'?s not what i (?:said|asked|meant|wanted)", r"not what i (?:said|asked|meant|wanted)",
+    # ignored, forgot, missed her instructions
+    r"you (?:forgot|ignored|missed|misunderstood|didn'?t (?:listen|follow|read))", r"you (?:still|again) (?:forgot|ignored|missed)",
+    r"i (?:already|just) told you", r"i said (?:not|don'?t|no|never)", r"stop (?:ignoring|forgetting|making)",
+    r"you messed (?:it |that |this )?up", r"you screwed (?:it |that |this )?up", r"you broke (?:it|that|this)",
+    # doesn't work, off, not good enough
+    r"(?:that|this|it) doesn'?t work", r"(?:that|this|it) (?:won'?t|will not) work", r"(?:that|this) is off",
+    r"that'?s off", r"you'?re off", r"(?:that|this|it)(?:'s| is| was)? not (?:good enough|good|great|helpful|useful)", r"unhelpful",
+    r"(?:that|this)(?:'s| is| was) (?:bad|terrible|awful|useless|nonsense|garbage|a mess|a lie|not helpful)",
+    r"you'?re (?:useless|terrible|awful|no help|not helping|not listening)", r"try again",
+    r"that'?s not it", r"no,? that'?s not",
 )
 GOOD_PHRASES = (
-    r"(?:good|great|perfect|nice|solid) plan", r"plan looks good", r"(?:that|this) works", r"(?:that|this|it) "
-    r"looks good", r"looks good", r"(?:that'?s|that is|it'?s) perfect", r"perfect", r"good job", r"nice job",
-    r"great job", r"well done", r"nailed it", r"spot on", r"(?:that'?s|that is) right", r"you'?re right",
-    r"you are right", r"exactly right",
+    # thanks
+    r"thank you", r"thanks?", r"thx", r"much appreciated", r"(?:i )?appreciate (?:it|that|this|you)",
+    # good, great, perfect
+    r"(?:good|great|nice|awesome|excellent|fantastic|amazing|wonderful|solid|brilliant|perfect) "
+    r"(?:job|work|answer|call|catch|one|point|idea|response|reply|stuff|girl|bot)",
+    r"great", r"well done", r"nailed it", r"spot on", r"nice one", r"perfect", r"awesome", r"excellent", r"fantastic",
+    r"brilliant", r"wonderful", r"you rock", r"you'?re (?:the best|awesome|amazing|great|a lifesaver|a star)",
+    # right, correct, works, helps
+    r"(?:that'?s|that is|that was|it'?s|it was|this is|this was) (?:exactly |absolutely |totally |very |really )?(?:right|correct|great|good|helpful|what i "
+    r"(?:needed|wanted|meant))", r"exactly (?:right|correct|what i)", r"you'?re (?:right|correct)", r"you are (?:right|correct)",
+    r"(?:that|this|it) (?:works|worked|helps|helped|makes sense)", r"that'?s helpful", r"very helpful",
+    r"(?:that|this|it) looks (?:good|great|perfect|right)", r"looks good", r"sounds good", r"love (?:it|that|this)",
+    r"much better", r"that'?s better", r"better now", r"good to know",
 )
 
 
@@ -101,7 +116,7 @@ def read_words(text):
     hit = bad or good
     if not hit:
         return None, "no praise or correction heard"
-    if good and re.search(r"\b(?:not|isn'?t|wasn'?t|never|hardly)\s+(?:\w+\s+)?$", t_good[:t_good.index(good)]):
+    if good and re.search(r"\b(?:not|isn'?t|wasn'?t|never|hardly|no),?\s+(?:\w+\s+)?$", t_good[:t_good.index(good)]):
         return None, "\"not %s\" is too vague to count either way" % good
     # A question about it isn't feedback: "is that right?", "does this work?", "looks good?"
     i = t.index(hit)
@@ -138,18 +153,12 @@ def add(con, source, value, *, door, day, now, area=None, message_id=None, text=
     if area is None:
         area = area_from_text(text) if float(value) < 0 else "chat"
     if not isinstance(area, str) or not re.fullmatch(r"[a-z]+(:[a-z|]+)?", area) or len(area) > 40:
-        raise FeedbackError("bad_value", "area must look like arrive:farm, ride:farm|home or chat")
-    try:
-        cur = con.execute("insert into trust_feedback(at, day, source, value, area, door, message_id, text, note) "
-                          "values(?,?,?,?,?,?,?,?,?)", (int(now), day, source, float(value), area, door, message_id,
-                                                         text, note))
-    except Exception as e:  # noqa: BLE001  (the unique index: one quiet row a day)
-        if "unique" in str(e).lower():
-            raise FeedbackError("already", "that day already has its quiet-day signal")
-        raise
-    if source in ("thumb", "words"):
-        # Your words count instead of a quiet day (you weren't quiet after all). Counted once.
-        con.execute("delete from trust_feedback where day = ? and source = 'quiet'", (day,))
+        raise FeedbackError("bad_value", "area must be lower case letters, like chat")
+    cur = con.execute("insert into trust_feedback(at, day, source, value, area, door, message_id, text, note) "
+                      "values(?,?,?,?,?,?,?,?,?)", (int(now), day, source, float(value), area, door, message_id,
+                                                     text, note))
+    # An old quiet row for the same day (written before Dec 7) goes when your thumb or words arrive: counted once.
+    con.execute("delete from trust_feedback where day = ? and source = 'quiet'", (day,))
     con.execute("delete from trust_feedback where at < ?", (int(now) - KEEP_DAYS * 86400,))
     return {"id": cur.lastrowid, "at": int(now), "day": day, "source": source, "value": float(value), "area": area}
 
@@ -169,10 +178,9 @@ def _fade(age_s, half_life_days):
     return 0.5 ** (max(0.0, age_s) / (half_life_days * 86400.0))
 
 
-def satisfaction(signals, now, *, quiet_weight=QUIET_WEIGHT, words_weight=WORDS_WEIGHT,
-                 half_life_days=HALF_LIFE_DAYS, since=None):
+def satisfaction(signals, now, *, words_weight=WORDS_WEIGHT, half_life_days=HALF_LIFE_DAYS, since=None):
     """{"value": 0..1, "good", "bad", "evidence", "counts"} from signal rows. Starts at 0.5 with no evidence.
-    quiet rows are scaled by quiet_weight / 0.5, so the app's quiet weight applies to rows already stored.
+    Old quiet rows already stored still count at their stored value (+0.5) and fade out with the rest.
     since: ignore signals before this time (after the kill switch, 6.8)."""
     good = bad = 0.0
     counts = {"thumb_up": 0, "thumb_down": 0, "words_good": 0, "words_wrong": 0, "quiet": 0}
@@ -182,7 +190,6 @@ def satisfaction(signals, now, *, quiet_weight=QUIET_WEIGHT, words_weight=WORDS_
         f = _fade(now - s["at"], half_life_days)
         v = s["value"]
         if s["source"] == "quiet":
-            v = quiet_weight
             counts["quiet"] += 1
         elif s["source"] == "thumb":
             counts["thumb_up" if v > 0 else "thumb_down"] += 1

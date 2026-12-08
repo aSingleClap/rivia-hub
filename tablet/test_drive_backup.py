@@ -366,8 +366,8 @@ def sh_sched(*args):
     )
 
 
-# ── scopes: google-login requests all three; a read-only token still reads ──
-ok(g.login_scope() == g.SCOPE_ALL, "google-login requests all three scopes")
+# ── scopes: google-login requests calendar read and drive.file; a read-only token still reads ──
+ok(g.login_scope() == g.SCOPE_ALL, "google-login requests calendar read and drive.file")
 ok(set(g.SCOPE_ALL.split()) == set(g.SCOPES_WRITE), "SCOPE_ALL is the write set")
 save_token(g.SCOPE_READ)
 events = g.cmd_events("2026-11-16")
@@ -387,8 +387,9 @@ except Exception as e:  # noqa: BLE001
 ok(crashed is False, "backup with a read-only token does not crash")
 ok(denied and denied["ok"] is False and denied["error"]["code"] == "needs_relogin",
    "backup without Drive scope returns needs_relogin")
-ok("google-login --write" in denied["error"]["msg"],
-   "the needs-re-sign-in error tells you to run google-login --write")
+ok("google-login" in denied["error"]["msg"] and "--write" not in denied["error"]["msg"]
+   and "calendar" not in denied["error"]["msg"].lower(),
+   "the needs-re-sign-in error tells you to run google-login and asks only for the Drive scope")
 ok(denied.get("uploaded") is False and not fake.uploads,
    "a missing-scope backup does not upload")
 # reads still work after the refused backup; the read-only token was not overwritten

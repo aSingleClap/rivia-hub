@@ -174,3 +174,15 @@ Several starting points from the piece 3a brief have already been completed and 
    Remove the temporary app-v86 shims in `rivia_trust_app.py` (`RETIRED_TRUST`, `"unlocks": {}`, `"days": []`, `UNLOCK_PATH` / `handle_unlock`) and `rivia_trust.UNLOCK_FILE`.
 4. **Piece 3g (Web/Docs + Stale comments sweep — D6 + Server Class B):**
    Apply Jordan's call on `public/index.html` ("Selftest") and `public/privacy.html` (D6), and freshen stale comments/mock fixtures in `rivia_area_confidence.py`, `rivia_body_collect.py`, `rivia_gcal.py`, `rivia_google.py`, `rivia_progress*.py`, `rivia_satisfaction.py`, `rivia_server.py`, `rivia_tools.py`, `rivia_trend*.py`, `test_toggles.py`, and `test_skills.py`.
+
+---
+
+## Resolved Since This Inventory (Dec 7, piece 3e)
+
+- **Class A and B (PR #73, merge `ddf5089`):** dead code removed (`said_anything`, the two `folder=None` params, `"judged"`, `load_parts()`, `"selftest_failed"`); stale server comments and synthetic test fixtures freshened; `test_style_app.py` race fixed.
+- **D1:** `sat.quiet_weight` retired (saved edits are skipped via `RETIRED`); nothing can write a `quiet` row; `satisfaction()` still reads stored ones so they fade out.
+- **D2:** `LOCKED["only_her_misses"]` became `only_your_corrections`; the 6.3 and 6.4 labels and notes describe only your thumbs, your words and your corrections.
+- **D3:** `l6.score` keeps its id, moves to step `6.3`, is labelled "Scoring hallucinations and rule-following", and no longer waits softly on Layer 5.
+- **D4:** `calendar.app.created` is no longer requested or required; the calendar is read-only and the sign-in needs only `calendar.events.readonly` and `drive.file`. An older token that still has the extra scope is fine.
+- **D5:** `WRONG_PHRASES` and `GOOD_PHRASES` rebuilt around general thanks and approval versus correction and complaint about her answers; the scheduling words are gone.
+- **Still open:** D6 (`public/index.html` "Selftest" row, `public/privacy.html`) and piece 3f (the app-v86 shims, after app v88 is on the phone).

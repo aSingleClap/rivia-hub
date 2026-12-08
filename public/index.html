@@ -818,7 +818,7 @@
       const rows = [];
       if (st.time) rows.push(['Time', st.time + (st.tz ? ' ' + st.tz : '')]);
       if ('selftest_ok' in st) rows.push(['Selftest', st.selftest_ok ? 'ok' : 'failed']);
-      if ('signed_in' in st) rows.push(['Google', st.signed_in ? (st.scopes_complete ? 'signed in, write scopes complete' : (st.needs_relogin ? 'signed in, needs re-login for write/Drive' : 'signed in')) : 'not signed in']);
+      if ('signed_in' in st) rows.push(['Google', st.signed_in ? (st.scopes_complete ? 'signed in, scopes complete' : (st.needs_relogin ? 'signed in, needs re-login for Drive backup' : 'signed in')) : 'not signed in']);
       if ('clock_ok' in st) rows.push(['Clock', st.clock_ok ? 'ok' : ('gap ' + st.clock_gap_s + 's')]);
       if (st.last_backup) rows.push(['Last backup', st.last_backup]);
       else rows.push(['Last backup', 'none recorded']);
