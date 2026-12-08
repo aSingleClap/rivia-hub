@@ -1,6 +1,6 @@
-"""Emotion spec Step 7.11: the app's Layer 7 door (/app/reading), over real HTTP through the bearer gate.
+"""Emotion spec Step 7.11: the app's Layer 7 door (/phone/v1/reading), over real HTTP through the bearer gate.
   1. GET: the card's data, even with nothing read yet (says why); the left-out pieces are named
-  2. your words copy (Step 6's /app/trust/words) feeds Step 7 in the background: numbers only, text dropped;
+  2. your words copy (Step 6's /phone/v1/trust/words) feeds Step 7 in the background: numbers only, text dropped;
      Step 6's answer is unchanged; sent_at and reply_at accepted; no key means no Flash call
   3. patterns: you confirm or reject from the app; bad input refused
   4. settings: set and reset; locked names refused
@@ -105,18 +105,18 @@ def wait_for(fn, s=5.0):
 
 
 print("1. GET")
-st, r = http("/app/reading", APP)
+st, r = http("/phone/v1/reading", APP)
 ok(st == 200 and r["ok"] and r["shadow"] and "none have arrived" in r["note"], "nothing read yet: says why")
 ok([s["id"] for s in r["situations"]] == ["before_shift", "after_shift", "day_off", "other"], "four situations")
 ok(any("isn't on the tablet" in p for p in r["problems"]), "no NRC word list: said plainly")
 ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["7.1", "7.2", "7.3", "7.4", "7.7", "7.8"]
    and r["layers"][0]["layer"] == 7, "a small card of values per piece")
-ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"}, "values in /app/progress's shape")
+ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"}, "values in /phone/v1/progress's shape")
 ok(len(r["left_out"]) == 3 and r["wording_rules"], "left-out pieces and wording rules shown")
 
 print("2. your words copy feeds Step 7")
 now_ms = int(time.time() * 1000)
-st, r = http("/app/trust/words", APP, {"message_id": "w1", "text": "Good plan, thanks", "sent_at": now_ms,
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "w1", "text": "Good plan, thanks", "sent_at": now_ms,
                                        "reply_at": now_ms - 90000})
 ok(st == 200 and r["counted"] and r["saved"]["value"] == 1.0, "Step 6's answer is unchanged (praise heard)")
 ok(wait_for(lambda: len(stored()) == 1), "Step 7 read it in the background")
@@ -140,9 +140,9 @@ c.close()
 ok(m["words"] == 3 and m["gap_min"] == 1.5 and m["situation"] == "day_off", "numbers kept: 3 words, 1.5 min")
 ok("Good plan" not in dump and "thanks" not in dump, "your text isn't stored")
 ok(m["flash_status"] == "no_key", "no Gemini key on the tablet: no Flash call, said why")
-st, r = http("/app/trust/words", APP, {"message_id": "w2", "text": "ok", "sent_at": "soon"})
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "w2", "text": "ok", "sent_at": "soon"})
 ok(st == 200 and wait_for(lambda: len(stored()) == 2), "a bad sent_at is ignored, the tablet's clock is used")
-ok(http("/app/trust/words", APP, {"message_id": "w3", "text": "ok", "mood": "bad"})[0] == 400,
+ok(http("/phone/v1/trust/words", APP, {"message_id": "w3", "text": "ok", "mood": "bad"})[0] == 400,
    "the app can't send a mood or verdict")
 
 print("3. patterns")
@@ -153,31 +153,31 @@ c.execute("insert into reading_patterns(situation, measure, direction, state, wo
                                                     "After HMC shifts you're writing shorter messages.", -5, 12, 0, 0))
 pid = c.execute("select id from reading_patterns").fetchone()[0]
 c.close()
-st, r = http("/app/reading/pattern", APP, {"id": pid, "confirm": True, "note": "yep"})
+st, r = http("/phone/v1/reading/pattern", APP, {"id": pid, "confirm": True, "note": "yep"})
 ok(st == 200 and r["pattern"]["state"] == "confirmed" and "changes nothing" in r["note"], "you confirm a guess")
-ok(http("/app/reading", APP)[1]["patterns"][0]["state"] == "confirmed", "the card shows it confirmed")
-st, r = http("/app/reading/pattern", APP, {"id": pid, "confirm": False})
+ok(http("/phone/v1/reading", APP)[1]["patterns"][0]["state"] == "confirmed", "the card shows it confirmed")
+st, r = http("/phone/v1/reading/pattern", APP, {"id": pid, "confirm": False})
 ok(st == 200 and r["pattern"]["state"] == "rejected", "and can change your mind")
-ok(http("/app/reading/pattern", APP, {"id": 999, "confirm": True})[0] == 404, "unknown pattern: 404")
-ok(http("/app/reading/pattern", APP, {"id": pid, "confirm": "yes"})[0] == 400, "confirm must be true or false")
-ok(http("/app/reading/pattern", APP, {"id": pid, "confirm": True, "door": "rivia"})[0] == 400,
+ok(http("/phone/v1/reading/pattern", APP, {"id": 999, "confirm": True})[0] == 404, "unknown pattern: 404")
+ok(http("/phone/v1/reading/pattern", APP, {"id": pid, "confirm": "yes"})[0] == 400, "confirm must be true or false")
+ok(http("/phone/v1/reading/pattern", APP, {"id": pid, "confirm": True, "door": "rivia"})[0] == 400,
    "you can't send a door")
-ok(http("/app/reading/pattern", APP, method="GET")[0] == 405, "GET on a write door: 405")
+ok(http("/phone/v1/reading/pattern", APP, method="GET")[0] == 405, "GET on a write door: 405")
 
 print("4. settings")
-st, r = http("/app/reading", APP, {"set": {"ask.per_day": 1}, "note": "fewer"})
+st, r = http("/phone/v1/reading", APP, {"set": {"ask.per_day": 1}, "note": "fewer"})
 ok(st == 200 and r["edited"][0]["new"] == 1 and r["changed"], "a value saved")
-st, r = http("/app/reading", APP, {"set": {"no_fear": 1}})
+st, r = http("/phone/v1/reading", APP, {"set": {"no_fear": 1}})
 ok(st == 400 and r["code"] == "locked", "a locked name refused")
-st, r = http("/app/reading", APP, {"reset": "all"})
+st, r = http("/phone/v1/reading", APP, {"reset": "all"})
 ok(st == 200 and not os.path.exists(rset.path()), "reset all")
-ok(http("/app/reading", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
+ok(http("/phone/v1/reading", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
 
 print("5. the gate")
-for p in ("/app/reading", "/app/reading/pattern"):
+for p in ("/phone/v1/reading", "/phone/v1/reading/pattern"):
     ok(http(p)[0] == 401 and http(p, ADMIN)[0] == 403, "%s: no token 401, admin token 403" % p)
-ok(http("/app/reading", APP, method="DELETE")[0] == 405, "DELETE: 405")
-ok(http("/app/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/app/mcp still reaches the MCP mount")
+ok(http("/phone/v1/reading", APP, method="DELETE")[0] == 405, "DELETE: 405")
+ok(http("/rivia/v1/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/rivia/v1/mcp still reaches the MCP mount")
 
 print("6. never a tool")
 

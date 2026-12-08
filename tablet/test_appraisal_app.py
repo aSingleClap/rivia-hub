@@ -1,4 +1,4 @@
-"""Emotion spec Step 3.9: the app's Layer 3 door (/app/appraisal) and her reply copy (/app/appraisal/reply), over real
+"""Emotion spec Step 3.9: the app's Layer 3 door (/phone/v1/appraisal) and her reply copy (/phone/v1/appraisal/reply), over real
 HTTP through the bearer gate.
   1. GET: the card's data, even with nothing yet (says why); rewording numbers; what it waits on
   2. her reply copy: answered at once, kept, the shadow rewording runs in the background; bad copies refused
@@ -111,18 +111,18 @@ LONG = ("I checked the gym list again and the closer one is open later on weeken
         "for you after the barn.")
 
 print("1. GET")
-st_, r = http("/app/appraisal", APP)
+st_, r = http("/phone/v1/appraisal", APP)
 ok(st_ == 200 and r["ok"] and r["shadow"] is False and r["layer"] == 3 and r["note"].startswith("no events yet"),
    "nothing yet: says why (and says Step 3 is live)")
 ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["3.1", "3.2", "3.2s", "3.3", "3.6", "3.7"],
    "a small card of values per piece")
 ok(r["rewording"]["shadow"] and r["rewording"]["note"].startswith("no replies yet"), "the rewording part, empty")
 ok(set(r) >= {"layers", "notes", "locked", "history", "waits_on", "events", "would_be", "real_mood", "caution"},
-   "values in /app/style's shape, plus the mood, events, caution and what it waits on")
+   "values in /phone/v1/style's shape, plus the mood, events, caution and what it waits on")
 
 print("2. her reply copy")
 now_ms = int(time.time() * 1000)
-st_, r = http("/app/appraisal/reply", APP, {"message_id": "h1", "text": LONG, "at": now_ms, "tool_only": False})
+st_, r = http("/phone/v1/appraisal/reply", APP, {"message_id": "h1", "text": LONG, "at": now_ms, "tool_only": False})
 ok(st_ == 200 and r["ok"] and r["kept"] and r["outcome"] == "waiting", "answered at once, kept")
 
 
@@ -136,17 +136,17 @@ def outcome(mid):
 
 
 ok(wait_for(lambda: outcome("h1") == "no_key"), "the shadow rewording ran in the background (no key here: said so)")
-st_, r = http("/app/appraisal/reply", APP, {"message_id": "h2", "text": "Leave by 6:15 for the gym.", "at": now_ms,
+st_, r = http("/phone/v1/appraisal/reply", APP, {"message_id": "h2", "text": "Leave by 6:15 for the gym.", "at": now_ms,
                                              "tool_only": False})
 ok(st_ == 200 and r["outcome"] == "skipped_short", "a short one is kept and left alone")
-ok(http("/app/appraisal/reply", APP, {"message_id": "h3", "text": LONG, "extra": 1})[0] == 400, "extra fields: 400")
-ok(http("/app/appraisal/reply", APP, {"message_id": "h3", "text": ""})[0] == 400, "no text: 400")
-ok(http("/app/appraisal/reply", APP, raw=b"x" * 17000, method="POST")[0] == 413, "too big: 413")
-ok(http("/app/appraisal/reply", APP)[0] == 405, "GET on the copy route: 405")
+ok(http("/phone/v1/appraisal/reply", APP, {"message_id": "h3", "text": LONG, "extra": 1})[0] == 400, "extra fields: 400")
+ok(http("/phone/v1/appraisal/reply", APP, {"message_id": "h3", "text": ""})[0] == 400, "no text: 400")
+ok(http("/phone/v1/appraisal/reply", APP, raw=b"x" * 17000, method="POST")[0] == 413, "too big: 413")
+ok(http("/phone/v1/appraisal/reply", APP)[0] == 405, "GET on the copy route: 405")
 
 print("3. your words copy still feeds Steps 7 and 8, and Step 3")
-ok(http("/app/trust", APP)[0] == 200, "the app has opened Layer 6 (sets up its tables)")
-st_, r = http("/app/trust/words", APP, {"message_id": "w1", "text": "thanks, that worked secretword",
+ok(http("/phone/v1/trust", APP)[0] == 200, "the app has opened Layer 6 (sets up its tables)")
+st_, r = http("/phone/v1/trust/words", APP, {"message_id": "w1", "text": "thanks, that worked secretword",
                                         "sent_at": now_ms, "reply_at": now_ms - 90000})
 ok(st_ == 200 and r["ok"], "Step 6 answers as before")
 
@@ -168,22 +168,22 @@ c.close()
 ok("secretword" not in dump, "your text isn't stored")
 
 print("4. settings")
-st_, r = http("/app/appraisal", APP, {"set": {"limit.per_message": 0.2}, "note": "gentler"})
+st_, r = http("/phone/v1/appraisal", APP, {"set": {"limit.per_message": 0.2}, "note": "gentler"})
 ok(st_ == 200 and r["edited"][0]["new"] == 0.2 and r["changed"], "you change the limit from the app")
-st_, r = http("/app/appraisal", APP, {"set": {"no_fear": 0}})
+st_, r = http("/phone/v1/appraisal", APP, {"set": {"no_fear": 0}})
 ok(st_ == 400 and r["code"] == "locked", "no fear is locked")
-st_, r = http("/app/appraisal", APP, {"set": {"fact_check": 0}})
+st_, r = http("/phone/v1/appraisal", APP, {"set": {"fact_check": 0}})
 ok(st_ == 400 and r["code"] == "locked", "the fact check is locked on")
-st_, r = http("/app/appraisal", APP, {"reset": "all"})
+st_, r = http("/phone/v1/appraisal", APP, {"reset": "all"})
 ok(st_ == 200 and not os.path.exists(aset.path()), "reset all")
-ok(http("/app/appraisal", APP, {"set": {"limit.per_message": 0.2}, "door": "rivia"})[0] == 400,
+ok(http("/phone/v1/appraisal", APP, {"set": {"limit.per_message": 0.2}, "door": "rivia"})[0] == 400,
    "you can't send a door")
 
 print("5. the gate")
-ok(http("/app/appraisal")[0] == 401 and http("/app/appraisal", ADMIN)[0] == 403, "no token 401, admin token 403")
-ok(http("/app/appraisal/reply", None, {"message_id": "x", "text": LONG})[0] == 401, "the copy route needs the token")
-ok(http("/app/appraisal", APP, method="DELETE")[0] == 405, "DELETE: 405")
-ok(http("/app/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/app/mcp still reaches the MCP mount")
+ok(http("/phone/v1/appraisal")[0] == 401 and http("/phone/v1/appraisal", ADMIN)[0] == 403, "no token 401, admin token 403")
+ok(http("/phone/v1/appraisal/reply", None, {"message_id": "x", "text": LONG})[0] == 401, "the copy route needs the token")
+ok(http("/phone/v1/appraisal", APP, method="DELETE")[0] == 405, "DELETE: 405")
+ok(http("/rivia/v1/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/rivia/v1/mcp still reaches the MCP mount")
 
 print("6. never a tool")
 

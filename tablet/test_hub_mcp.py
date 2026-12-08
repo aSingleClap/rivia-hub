@@ -129,7 +129,7 @@ for _ in range(100):
     time.sleep(0.05)
 ok(server.started, "local admin server started")
 BASE = "http://127.0.0.1:%d" % PORT
-MCP = BASE + "/admin/mcp"
+MCP = BASE + "/hub/v1/mcp"
 session_id = None
 
 
@@ -164,7 +164,7 @@ st, h, _b = request("OPTIONS", MCP, headers={
 })
 allow = hdr(h, "Access-Control-Allow-Headers").lower()
 ok(st == 200 and hdr(h, "Access-Control-Allow-Origin") == HUB_ORIGIN,
-   "OPTIONS /admin/mcp allows https://hub.rivia.observer")
+   "OPTIONS /hub/v1/mcp allows https://hub.rivia.observer")
 ok("authorization" in allow and "content-type" in allow
    and "mcp-session-id" in allow and "mcp-protocol-version" in allow,
    "preflight allows Authorization, Content-Type, Mcp-Session-Id, mcp-protocol-version")
@@ -204,7 +204,7 @@ st, h, data = mcp_post({
     },
 })
 ok(st in (200, 202) or (data and not data.get("error")),
-   "initialize on /admin/mcp does not fail the handshake")
+   "initialize on /hub/v1/mcp does not fail the handshake")
 ok(hdr(h, "Access-Control-Allow-Origin") == HUB_ORIGIN,
    "initialize CORS allows the hub origin")
 expose = hdr(h, "Access-Control-Expose-Headers").lower()

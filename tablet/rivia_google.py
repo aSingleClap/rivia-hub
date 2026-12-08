@@ -1,5 +1,5 @@
 # rivia_google.py: Google sign-in credentials and tokens, shared by core and the calendar/Drive
-# code. Core uses it for the app's Google sign-in (POST /app/login); rivia_gcal.py uses it for Calendar reads and
+# code. Core uses it for the app's Google sign-in (POST /phone/v1/login); rivia_gcal.py uses it for Calendar reads and
 # Drive backups. Plain urllib, no Google library. Never print or log token values.
 #
 # Client id/secret come from the environment (rivia.sh loads ~/.rivia/.env). The refresh token
@@ -155,7 +155,7 @@ def clock_status():
 
 
 def web_client_creds():
-    """(client_id, client_secret, client_tag) for the app's Google sign-in (POST /app/login).
+    """(client_id, client_secret, client_tag) for the app's Google sign-in (POST /phone/v1/login).
     The Android app's serverClientId must be a Web application client. google-login uses a
     random 127.0.0.1 port, which only a Desktop client allows, so a separate Web client can be
     set as RIVIA_GOOGLE_WEB_CLIENT_ID / _SECRET; tokens it issues are saved with client "web" so

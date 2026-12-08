@@ -281,7 +281,7 @@ def backfill_chat(con, reply_at, chat_id):
 
 
 def log_words(body, now=None, con=None):
-    """The words copy (POST /app/trust/words), logged to today.db when Layer 9 is on: his message, and her reply
+    """The words copy (POST /phone/v1/trust/words), logged to today.db when Layer 9 is on: his message, and her reply
     before it when sent. Never raises; returns the number of rows written (0 when off or on any problem)."""
     now = time.time() if now is None else now
     if not isinstance(body, dict) or not logging_on():
@@ -325,7 +325,7 @@ def images_dir():
 
 
 def save_image(data, message_id, chat_id=None, at_ms=None, now=None):
-    """Dec 6: a photo he sent (POST /app/memory/image), kept as ~/rivia/images/<day>/<sha256>.jpg with an 'image' row
+    """Dec 6: a photo he sent (POST /phone/v1/memory/image), kept as ~/rivia/images/<day>/<sha256>.jpg with an 'image' row
     in the day log, when Layer 9 is on. The same photo again is kept once. Returns (http status, reply); never
     raises. The reply never carries the photo."""
     now = time.time() if now is None else now
@@ -390,7 +390,7 @@ def log_line(after_id, mood, style, now=None, con=None):
 
 
 def log_reply(body, now=None, con=None):
-    """Her finished reply (the app's reply copy, POST /app/appraisal/reply), logged to today.db when Layer 9 is on.
+    """Her finished reply (the app's reply copy, POST /phone/v1/appraisal/reply), logged to today.db when Layer 9 is on.
     Never raises; returns 1 when a row was written, else 0."""
     now = time.time() if now is None else now
     if not isinstance(body, dict) or not logging_on():

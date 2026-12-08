@@ -218,7 +218,7 @@ core_opens = [p for p in audit["sqlite"] if p.endswith("core.db") or "core.db?" 
 ok(core_opens and all("mode=ro" in p for p in core_opens), "core.db is only ever opened read-only")
 ok(not audit["proc"], "no process was started or signalled (no restart of the server or cloudflared)")
 ok(set(seen_urls) <= ALLOWED_URLS, "it only asked the local health, the public health and cloudflared's metrics")
-ok(not [u for u in seen_urls if "google" in u or "/app/login" in u or "/app/" in u or "/admin/" in u],
+ok(not [u for u in seen_urls if "google" in u or "/phone/v1/login" in u or "/app/" in u or "/admin/" in u],
    "it never called Google, the app login route, or either door")
 ok(fingerprint() == BEFORE, "the Google token, admin token, .env and auth.db are byte for byte unchanged")
 

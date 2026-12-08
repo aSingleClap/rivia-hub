@@ -298,7 +298,7 @@
       <div class="form-group">
         <label for="serverUrl">Server URL</label>
         <input type="text" id="serverUrl" value="https://mcp.rivia.observer" placeholder="https://mcp.rivia.observer" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false">
-        <div class="hint">The Cloudflare tunnel origin. The hub calls /admin/mcp and polls /health on this host.</div>
+        <div class="hint">The Cloudflare tunnel origin. The hub calls /hub/v1/mcp and polls /health on this host.</div>
       </div>
       <div class="form-group">
         <label for="serverName">Server name</label>
@@ -465,7 +465,7 @@
     }
 
     function adminMcpUrl() {
-      return originOf(config.url) + '/admin/mcp';
+      return originOf(config.url) + '/hub/v1/mcp';
     }
 
     function setIndicator(kind, word) {
@@ -494,8 +494,8 @@
       if (rememberBox) rememberBox.checked = rememberEnabled();
       document.getElementById('infoText').textContent = hasToken()
         ? (rememberEnabled()
-          ? 'Admin token is remembered on this device. Status and Logs will load from /admin/mcp.'
-          : 'Admin token is in this tab only. Status and Logs will load from /admin/mcp.')
+          ? 'Admin token is remembered on this device. Status and Logs will load from /hub/v1/mcp.'
+          : 'Admin token is in this tab only. Status and Logs will load from /hub/v1/mcp.')
         : 'Connect with an admin token to see Status and Logs.';
       document.getElementById('restartBtn').disabled = !hasToken();
       if (!hasToken()) document.getElementById('statusPreview').innerHTML = '';
@@ -531,7 +531,7 @@
       const rows = [
         ['Name', document.getElementById('serverName').value],
         ['URL', document.getElementById('serverUrl').value],
-        ['Admin MCP', originOf(document.getElementById('serverUrl').value) + '/admin/mcp'],
+        ['Admin MCP', originOf(document.getElementById('serverUrl').value) + '/hub/v1/mcp'],
         ['Token', (document.getElementById('token').value || config.token) ? (document.getElementById('rememberToken') && document.getElementById('rememberToken').checked ? 'Provided (remembered on this device)' : 'Provided (kept in this tab unless you Forget)') : 'None — cards will stay empty'],
         ['Description', document.getElementById('serverDesc').value || '—']
       ];
@@ -614,17 +614,17 @@
           setConnStatus('Health is 200. ' + (hasToken() ? 'Loading admin status…' : 'Enter an admin token to open the cards.'), 'ok');
           setIndicator('ok', hasToken() ? 'Reachable' : 'No token');
           infoEl.textContent = hasToken()
-            ? 'Server is reachable. Loading status from /admin/mcp.'
+            ? 'Server is reachable. Loading status from /hub/v1/mcp.'
             : 'Server is reachable. Connect with an admin token to see Status and Logs.';
           if (hasToken()) {
             try {
               await refreshHome();
               setConnStatus('Health is 200. Admin status loaded.', 'ok');
-              infoEl.textContent = 'Server is reachable. Status and Logs are loaded from /admin/mcp.';
+              infoEl.textContent = 'Server is reachable. Status and Logs are loaded from /hub/v1/mcp.';
             } catch (adminErr) {
               const why = adminErr && adminErr.message ? adminErr.message : String(adminErr);
               setConnStatus('Health is 200, but admin status failed: ' + why, 'error');
-              infoEl.textContent = 'Could not load admin status from /admin/mcp. ' + why;
+              infoEl.textContent = 'Could not load admin status from /hub/v1/mcp. ' + why;
             }
           }
         } else {
@@ -697,7 +697,7 @@
         return { res: res, raw: raw, data: data };
       } catch (e) {
         if (e && e.name === 'AbortError') {
-          const err = new Error('Timed out waiting for /admin/mcp after ' + (ms / 1000) + 's. Confirm RIVIA_CORS_ORIGINS includes this page origin exactly (https://hub.rivia.observer) and that the tablet server is up.');
+          const err = new Error('Timed out waiting for /hub/v1/mcp after ' + (ms / 1000) + 's. Confirm RIVIA_CORS_ORIGINS includes this page origin exactly (https://hub.rivia.observer) and that the tablet server is up.');
           err.code = 'timeout';
           throw err;
         }
@@ -749,7 +749,7 @@
 
     function unwrapTool(data) {
       if (!data) {
-        const err = new Error('Empty reply from /admin/mcp.');
+        const err = new Error('Empty reply from /hub/v1/mcp.');
         err.code = 'empty';
         throw err;
       }

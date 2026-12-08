@@ -7,7 +7,7 @@
 # read it, which is a reason she'd ask rather than assume.
 #
 # How it runs:
-#   - After /app/trust/words has answered the phone, in the background. The phone never waits on Gemini.
+#   - After /phone/v1/trust/words has answered the phone, in the background. The phone never waits on Gemini.
 #   - His text is held in memory for this one call and then dropped. It is sent to Google (the same Google project
 #     his Rivia chats already go to) with store=false. Only the three scores and the yes/no come back into body.db.
 #   - Through Step 5.5's tracking: each call is logged in model_calls, so it shows on Layer 5's graphs and counts

@@ -322,7 +322,7 @@ NOTES = {
 
 
 def view():
-    """The adjustable values in the same shape as GET /app/progress, so the app's small card (AdjustableValuesCard)
+    """The adjustable values in the same shape as GET /phone/v1/progress, so the app's small card (AdjustableValuesCard)
     draws Layer 6's cards with no new parsing."""
     eff = effective()
     return {"layers": [listing()], "changed": eff["changed"], "problems": eff["problems"], "notes": NOTES,

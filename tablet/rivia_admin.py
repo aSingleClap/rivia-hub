@@ -1,4 +1,4 @@
-# rivia_admin.py (core): fixed tools on the /admin MCP door. Not rows, not renameable.
+# rivia_admin.py (core): fixed tools on the Hub's MCP door (/hub/v1/mcp). Not rows, not renameable.
 # hub_status, list_tools and list_calls are read-only and are also put on the app door
 # (install_read_only_on); restart_server stays admin-only.
 # Refactor piece 2, install 5 (Jordan, Dec 6: "All of the scheduling stuff"): the settings store and the approval

@@ -1,4 +1,4 @@
-# rivia_applogin.py: POST /app/login. Google sign-in in the Rivia app gives the tablet its
+# rivia_applogin.py: POST /phone/v1/login. Google sign-in in the Rivia app gives the tablet its
 # Google token and gives the app its app token, in one step.
 #
 # The app signs in with Google (offline access, serverClientId = the Web client) and posts
@@ -26,7 +26,7 @@ from starlette.responses import JSONResponse
 
 import rivia_google as google
 
-LOGIN_PATH = "/app/login"
+LOGIN_PATH = "/phone/v1/login"
 RATE_MAX, RATE_WINDOW_S = 5, 60           # about 5 sign-ins a minute, for the whole server
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 CODE_MAX_LEN = 2048
@@ -180,7 +180,7 @@ def _reply(obj, status=200):
 
 
 async def handle(request: Request, mint):
-    """Starlette handler for POST /app/login (no bearer, no CORS, rate-limited)."""
+    """Starlette handler for POST /phone/v1/login (no bearer, no CORS, rate-limited)."""
     if not rate_ok():
         _log("refused (rate_limited)")
         return _reply({"ok": False, "error": "rate_limited"}, 429)

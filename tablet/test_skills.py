@@ -10,7 +10,7 @@ and HOME; made-up data only; never touches ~/rivia.
      but not scored; sections 1-8 run with every skill scored (sk.SCORED = None) to test the machinery
   5. drop-back one mode under its drop line; the off switch sends every skill back to mode 1; both logged
   6. a failed tool during an outage isn't her miss
-  7. Layer 6's card and route: the skill tree is in GET /app/trust; POST /app/trust/skill steps a skill
+  7. Layer 6's card and route: the skill tree is in GET /phone/v1/trust; POST /phone/v1/trust/skill steps a skill
   8. never a tool: no tool module imports it
     python test_skills.py
 """
@@ -252,13 +252,13 @@ progress.outage_windows = real_ow
 # 7. Layer 6's card and route
 import rivia_trust_app as tapp  # noqa: E402
 v = tapp.view(con=con, now=NOW + 600)
-ok(v["skills"]["state"]["skills"] and v["skills"]["modes"] == sk.MODES, "GET /app/trust carries the skill tree")
+ok(v["skills"]["state"]["skills"] and v["skills"]["modes"] == sk.MODES, "GET /phone/v1/trust carries the skill tree")
 st_, r = tapp.handle_skill({"skill": "tool:ride_time", "mode": 3}, con=con, now=NOW + 700)
 ok(st_ == 403 and r["code"] == "not_earned", "the route refuses a step that isn't earned")
 st_, r = tapp.handle_skill({"skill": "tool:ride_time", "mode": 1, "note": "back down"}, con=con, now=NOW + 700)
 ok(st_ == 200 and r["mode"] == 1, "the route steps a skill down")
 ok(tapp.handle_skill({"skill": "x"}, con=con)[0] == 400, "a bad body is refused")
-ok("/app/trust/skill" in [rt_.path for rt_ in tapp.routes()], "the route is mounted")
+ok("/phone/v1/trust/skill" in [rt_.path for rt_ in tapp.routes()], "the route is mounted")
 
 # 7b. Layer 5 reads chat days while there are no day plans to grade
 import rivia_trend as trendmod  # noqa: E402

@@ -1,18 +1,18 @@
 # rivia_reading_app.py: the phone app's door for Step 7 (emotion spec, Step 7.11), as plain HTTP on the app door.
 # DRAFT, Nov 24, not installed.
 #
-#   GET  /app/reading            Layer 7's card: each situation with its message count and normal, how you read
+#   GET  /phone/v1/reading            Layer 7's card: each situation with its message count and normal, how you read
 #                                right now against your normal, pattern guesses (proposed, confirmed, rejected), the
 #                                questions she would have asked (shadow: she didn't), times she'd quietly adjust, how
 #                                often what you said matched her read, whether the word list and Flash read are on,
 #                                the wording rules, and every adjustable value grouped by piece (7.1 to 7.8).
-#   POST /app/reading            {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:7.4" | path}
-#   POST /app/reading/pattern    {"id": 3, "confirm": true | false, "note": "..."}  you confirm or reject a guess
+#   POST /phone/v1/reading            {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:7.4" | path}
+#   POST /phone/v1/reading/pattern    {"id": 3, "confirm": true | false, "note": "..."}  you confirm or reject a guess
 #
-# Messages come in through Step 6's /app/trust/words (the app's copy of each message you type). That route hands
+# Messages come in through Step 6's /phone/v1/trust/words (the app's copy of each message you type). That route hands
 # them to rivia_reading.take() after Step 6 has read them, and then runs the Flash read in the background.
 #
-# Same pattern as /app/trust and /app/progress: plain routes, never MCP tools, never in /app/mcp's tools/list. Only
+# Same pattern as /phone/v1/trust and /phone/v1/progress: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only
 # app code holding the app token reaches them; every write checks for the "app_button" door. Rivia can't touch any
 # of it. test_reading_app.py checks that.
 import json
@@ -25,8 +25,8 @@ from starlette.routing import Route
 import rivia_reading as reading
 import rivia_reading_settings as rsettings
 
-PATH = "/app/reading"
-PATTERN_PATH = "/app/reading/pattern"
+PATH = "/phone/v1/reading"
+PATTERN_PATH = "/phone/v1/reading/pattern"
 DOOR = "app_button"
 MAX_BODY = 8192
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -117,6 +117,6 @@ async def pattern(request: Request):
 
 
 def routes():
-    """What rivia_server hands build_app beside /app/trust. Every method lands here (405 for the rest) so none falls
-    through to the /app MCP mount."""
+    """What rivia_server hands build_app beside /phone/v1/trust. Every method lands here (405 for the rest) so none falls
+    through to the MCP mounts."""
     return [Route(PATH, card, methods=ALL_METHODS), Route(PATTERN_PATH, pattern, methods=ALL_METHODS)]

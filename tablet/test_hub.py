@@ -64,7 +64,7 @@ ok("onclick=\"setStatus('running')\"" not in src and "function setStatus(" not i
 
 for name in ("Status", "Logs", "Tools", "Restart"):
     ok(name in src, "the hub includes a %s card or control" % name)
-ok("/admin/mcp" in src and "adminMcpUrl" in src, "the hub talks to /admin/mcp")
+ok("/hub/v1/mcp" in src and "adminMcpUrl" in src, "the hub talks to /hub/v1/mcp")
 ok("Connect with an admin token to see Status" in src
    or "Connect with an admin token" in src,
    "with no token the cards stay empty")
@@ -72,7 +72,7 @@ ok(".replace(/&/g, '&amp;')" in src and ".replace(/</g, '&lt;')" in src,
    "escapeHtml actually escapes markup")
 ok("hasToken()" in src and "no_token" in src, "admin calls are skipped when no token is set")
 
-ok("MCP_TIMEOUT_MS" in src and "AbortController" in src and "Timed out waiting for /admin/mcp" in src,
+ok("MCP_TIMEOUT_MS" in src and "AbortController" in src and "Timed out waiting for /hub/v1/mcp" in src,
    "admin MCP calls have a timeout and a clear error")
 ok("parseMcpBody" in src and "text/event-stream" in src and "data:" in src,
    "the hub parses JSON and SSE MCP bodies")

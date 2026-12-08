@@ -1,13 +1,13 @@
 # rivia_toggles_app.py: the phone app's door for the layer and piece switches, as plain HTTP on the app door.
 #
-#   GET  /app/toggles   every piece of Layers 1 to 9 in screen order: id, layer, step, title, where, switchable,
+#   GET  /phone/v1/toggles   every piece of Layers 1 to 9 in screen order: id, layer, step, title, where, switchable,
 #                       value (Jordan's setting), state (what actually runs), needs, needed_by, why,
 #                       would_also_turn_off. States are worked out on every read (rivia_toggles).
-#   POST /app/toggles   {"id": "l7", "on": false, "note": "optional"}
+#   POST /phone/v1/toggles   {"id": "l7", "on": false, "note": "optional"}
 #                       200 with the same body as GET after the change; 400 bad_request / unknown_id /
 #                       not_switchable / phone_piece; 409 parent_off / env_off.
 #
-# Same pattern as /app/style, /app/reading and /app/trust: a plain route, never an MCP tool, never in /app/mcp's
+# Same pattern as /phone/v1/style, /phone/v1/reading and /phone/v1/trust: a plain route, never an MCP tool, never in /rivia/v1/mcp's
 # tools/list. Only app code holding the app token reaches it (the bearer gate in rivia_auth); every write uses the
 # "app_button" door. Rivia can't touch any of it.
 import json
@@ -18,7 +18,7 @@ from starlette.routing import Route
 
 import rivia_toggles as toggles
 
-PATH = "/app/toggles"
+PATH = "/phone/v1/toggles"
 DOOR = "app_button"
 MAX_BODY = 4096
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -62,5 +62,5 @@ async def endpoint(request: Request):
 
 def routes():
     """What rivia_server hands build_app beside the other cards. Every method lands here (405 for the rest) so none
-    falls through to the /app MCP mount."""
+    falls through to the MCP mounts."""
     return [Route(PATH, endpoint, methods=ALL_METHODS)]

@@ -6,8 +6,8 @@
 # Step 3 push landed about 7 seconds after the reply had gone out and Gemini never heard it.
 #
 # How it works:
-#   - The app sends its copy of each typed message to /app/trust/words with a message_id, then asks for the line with
-#     GET /app/emotion/line?after=<that message_id>.
+#   - The app sends its copy of each typed message to /phone/v1/trust/words with a message_id, then asks for the line with
+#     GET /phone/v1/emotion/line?after=<that message_id>.
 #   - When Step 7's read of that message (the Flash read, and Step 3's push inside it) has finished, the words route's
 #     background job calls mark_done(message_id). The line route waits for that mark, at most WAIT_S, then builds
 #     the line as it stands. A slow or failed Flash read never holds her reply up longer than WAIT_S.

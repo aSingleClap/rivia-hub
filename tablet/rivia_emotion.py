@@ -77,7 +77,7 @@
 # both go through it. Later Step 1 items hook in there and nowhere else: clamping (1.2) holds each
 # axis to -1..+1, and the change log (1.7) writes its row inside the same transaction. Gemini never
 # writes this state: _apply() refuses any door but code, admin and app_button, and no MCP tool on any
-# door may call it. 1.5's manual control is the phone app's button, a plain HTTP route (/app/emotion in
+# door may call it. 1.5's manual control is the phone app's button, a plain HTTP route (/phone/v1/emotion in
 # rivia_emotion_app.py) that sits behind the app token but outside the MCP tool list, so Gemini never
 # sees it. Nothing here imports places, scheduling or core.
 # label() (1.4) turns a V, A, D point into a word and an intensity; it only reads.
@@ -422,7 +422,7 @@ def decayed(rows, now_s):
 def read(con=None, *, layer=LAYER):
     """One layer's state now, decay applied (2.2): {"v", "a", "d", "updated"}, where updated is when that
     layer last changed. The emotion layer unless layer= names another. Reads only; never writes.
-    2.3: read() with no layer is what the label, the injection line (1.6) and GET /app/emotion name;
+    2.3: read() with no layer is what the label, the injection line (1.6) and GET /phone/v1/emotion name;
     they pass the baseline as label(rest=) so her normal reads neutral. Never label mood or baseline alone."""
     _layer(layer)
     return read_all(con)[layer]

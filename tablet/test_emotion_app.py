@@ -1,12 +1,12 @@
-"""The app's emotion button (Step 1.5): /app/emotion is a plain HTTP route behind the app token, never an
+"""The app's emotion button (Step 1.5): /phone/v1/emotion is a plain HTTP route behind the app token, never an
 MCP tool, so Gemini's tool list can't contain it. Checks:
   1. in the code: no module that registers MCP tools imports the emotion modules, the button module
      registers no tool, and only it writes as door "app_button"
   2. over real HTTP through rivia_auth's bearer gate: app token reads, sets and nudges (logged as
      app_button, cause manual), clamps, refuses bad input without touching the state; admin token 403,
-     no token 401; /app/mcp still reaches the MCP mount; build_app refuses a route outside the doors
-  3. on the tablet (needs fastmcp): the live /app/mcp tools/list, the list the app hands Gemini, has no
-     emotion tool, and the real server answers /app/emotion
+     no token 401; /rivia/v1/mcp still reaches the MCP mount; build_app refuses a route outside the doors
+  3. on the tablet (needs fastmcp): the live /rivia/v1/mcp tools/list, the list the app hands Gemini, has no
+     emotion tool, and the real server answers /phone/v1/emotion
 Needs the rivia-hub tablet files with rivia_server_auth.patch applied. Throwaway dirs and secrets.
     python test_emotion_app.py
 """
@@ -80,7 +80,7 @@ users = [f for f in os.listdir(HERE) if f.endswith(".py") and not f.startswith("
 # and never imports rivia_emotion, so it can't write her emotion. The guard is about emotion writers.
 ok(users == ["rivia_emotion_app.py"], "only rivia_emotion_app.py writes emotion as app_button (%s)" % users)
 server_src = open(os.path.join(HERE, "rivia_server.py")).read()
-ok("extra_routes=emotion_routes()" in server_src and "app_mcp.tool" not in server_src,
+ok("emotion_routes()" in server_src and "extra_routes=phone + legacy_aliases(phone)" in server_src and "app_mcp.tool" not in server_src,
    "rivia_server hands the button to build_app as a route, not to app_mcp")
 
 # ── 2. over real HTTP ──
@@ -134,22 +134,22 @@ ok(server.started, "test server started")
 APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]
 
-st, r = http(BASE, "/app/emotion", APP)
+st, r = http(BASE, "/phone/v1/emotion", APP)
 ok(st == 200 and r["state"]["label"] == "neutral" and (r["state"]["v"], r["state"]["a"], r["state"]["d"]) == (0, 0, 0),
    "GET with the app token: neutral at 0, 0, 0")
-ok(http(BASE, "/app/emotion")[0] == 401, "no token: 401")
-ok(http(BASE, "/app/emotion", ADMIN)[0] == 403, "admin token: 403 (wrong door)")
-ok(http(BASE, "/app/emotion", "x.y.z", {"nudge": {"dv": 0.5}})[0] == 401, "bad token can't write: 401")
+ok(http(BASE, "/phone/v1/emotion")[0] == 401, "no token: 401")
+ok(http(BASE, "/phone/v1/emotion", ADMIN)[0] == 403, "admin token: 403 (wrong door)")
+ok(http(BASE, "/phone/v1/emotion", "x.y.z", {"nudge": {"dv": 0.5}})[0] == 401, "bad token can't write: 401")
 ok(emo.read()["v"] == 0, "refused calls left the state alone")
 
 anger = emo.REFERENCE_POINTS["anger"]
-st, r = http(BASE, "/app/emotion", APP, {"set": dict(zip("vad", anger)), "note": " button test "})
+st, r = http(BASE, "/phone/v1/emotion", APP, {"set": dict(zip("vad", anger)), "note": " button test "})
 ok(st == 200 and r["new"]["label"] == "anger" and r["clamped"] == [], "set to anger's coordinates reads anger")
 log = emo.history(1)[0]
 ok(log["door"] == "app_button" and log["cause"] == "manual" and log["note"] == "button test",
    "logged as door app_button, cause manual, note in its own field (trimmed)")
 
-st, r = http(BASE, "/app/emotion", APP, {"nudge": {"dv": -1, "dd": 0.1}})
+st, r = http(BASE, "/phone/v1/emotion", APP, {"nudge": {"dv": -1, "dd": 0.1}})
 ok(st == 200 and r["new"]["v"] == -1 and r["clamped"] == ["v"], "a nudge past -1 stops at -1 and says so")
 ok(emo.history(1)[0]["cause"] == "manual", "no note: cause is just manual")
 
@@ -170,16 +170,16 @@ bad = [
 ]
 codes = {}
 for name, body, raw in bad:
-    st, r = http(BASE, "/app/emotion", APP, body, method="POST", raw=raw)
+    st, r = http(BASE, "/phone/v1/emotion", APP, body, method="POST", raw=raw)
     codes[name] = st
 ok(all(st == 400 for st in codes.values()), "bad input is 400 (%s)" % ", ".join("%s %s" % kv for kv in codes.items()))
-ok(http(BASE, "/app/emotion", APP, raw=b"x" * 3000, method="POST")[0] == 413, "oversized body: 413")
+ok(http(BASE, "/phone/v1/emotion", APP, raw=b"x" * 3000, method="POST")[0] == 413, "oversized body: 413")
 ok(emo.read() == before and len(emo.history(1000)) == n_log, "every refusal left the state and the log alone")
-ok(all(http(BASE, "/app/emotion", APP, method=m, raw=b"")[0] == 405 for m in ("DELETE", "PUT", "PATCH")),
+ok(all(http(BASE, "/phone/v1/emotion", APP, method=m, raw=b"")[0] == 405 for m in ("DELETE", "PUT", "PATCH")),
    "DELETE, PUT, PATCH: 405, none falls through to the MCP mount")
 
-ok(http(BASE, "/app/mcp", APP, raw=b"{}", method="POST") == (200, "mcp mount"), "/app/mcp still reaches the MCP mount")
-for path in ("/emotion", "/app/login", "/health/emotion"):
+ok(http(BASE, "/rivia/v1/mcp", APP, raw=b"{}", method="POST") == (200, "mcp mount"), "/rivia/v1/mcp still reaches the MCP mount")
+for path in ("/emotion", "/phone/v1/login", "/health/emotion"):
     try:
         ra.build_app(extra_routes=[Route(path, eapp.emotion)])
         refused = False
@@ -187,8 +187,8 @@ for path in ("/emotion", "/app/login", "/health/emotion"):
         refused = True
     ok(refused, "build_app refuses an extra route at %s" % path)
 
-# ── 2b. GET /app/emotion/line: the injection line for the app (Layer 1 live, Nov 26) ──
-print("2b. GET /app/emotion/line")
+# ── 2b. GET /phone/v1/emotion/line: the injection line for the app (Layer 1 live, Nov 26) ──
+print("2b. GET /phone/v1/emotion/line")
 import rivia_inject as inj  # noqa: E402
 import rivia_toggles as tg  # noqa: E402
 
@@ -204,14 +204,14 @@ def inject_rows():
         c.close()
 
 
-ok(http(BASE, "/app/emotion/line")[0] == 401, "line, no token: 401")
-ok(http(BASE, "/app/emotion/line", "x.y.z")[0] == 401, "line, bad token: 401")
-ok(http(BASE, "/app/emotion/line", ADMIN)[0] == 403, "line, admin token: 403 (wrong door)")
-ok(all(http(BASE, "/app/emotion/line", APP, method=m, raw=b"{}")[0] == 405 for m in ("POST", "PUT", "DELETE")),
+ok(http(BASE, "/phone/v1/emotion/line")[0] == 401, "line, no token: 401")
+ok(http(BASE, "/phone/v1/emotion/line", "x.y.z")[0] == 401, "line, bad token: 401")
+ok(http(BASE, "/phone/v1/emotion/line", ADMIN)[0] == 403, "line, admin token: 403 (wrong door)")
+ok(all(http(BASE, "/phone/v1/emotion/line", APP, method=m, raw=b"{}")[0] == 405 for m in ("POST", "PUT", "DELETE")),
    "line is read-only: POST, PUT, DELETE 405, none falls through to the MCP mount")
 emo.write(0, 0, 0, cause="line test", door="code")
 n0 = inject_rows()
-st, r = http(BASE, "/app/emotion/line", APP)
+st, r = http(BASE, "/phone/v1/emotion/line", APP)
 ok(st == 200 and r == {"ok": True, "line": "", "shadow": False, "style": "", "caution": "", "permissions": ""}, "neutral: %s" % json.dumps(r))
 ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"} and isinstance(r["ok"], bool) and isinstance(r["line"], str)
    and isinstance(r["shadow"], bool) and isinstance(r["style"], str), "shape: ok (bool), line (str), shadow (bool), style (str, Layer 8 since Dec 4), nothing else")
@@ -220,26 +220,26 @@ emo.write(*(0.5 * x for x in emo.REFERENCE_POINTS["annoyance"]), cause="line tes
 L_ = emo.read_all()
 lab = emo.label(L_["emotion"]["v"], L_["emotion"]["a"], L_["emotion"]["d"],
                 rest=(L_["baseline"]["v"], L_["baseline"]["a"], L_["baseline"]["d"]))
-st, r = http(BASE, "/app/emotion/line", APP)
+st, r = http(BASE, "/phone/v1/emotion/line", APP)
 want = "mood: %s, intensity %d of 4" % (lab["name"], inj.INTENSITY[lab["intensity"]])
 ok(st == 200 and r["line"] == want and r["shadow"] is False and lab["name"] != "neutral",
    "a non-neutral mood: %r" % r["line"])
-ok(http(BASE, "/app/emotion", APP)[1]["state"]["label"] == lab["name"], "the line names what the app's dial shows")
+ok(http(BASE, "/phone/v1/emotion", APP)[1]["state"]["label"] == lab["name"], "the line names what the app's dial shows")
 ok(inject_rows() == n0 + 2 and inj.recent(1)[0]["line"] == want and inj.recent(1)[0]["shadow"] is False,
    "and logged that line, marked live")
 tg.set_switch("l1", False, door="app_button", note="test")
 try:
-    st, r = http(BASE, "/app/emotion/line", APP)
+    st, r = http(BASE, "/phone/v1/emotion/line", APP)
     ok(st == 200 and r["line"] == "" and r["shadow"] is False, "Layer 1 off: the line is empty")
     ok(inject_rows() == n0 + 3 and inj.recent(1)[0]["line"] == "", "and the row logs the empty line that went out")
 finally:
     tg.set_switch("l1", True, door="app_button", note="test")
-ok(http(BASE, "/app/emotion/line", APP)[1]["line"] == want, "Layer 1 back on: the line again")
+ok(http(BASE, "/phone/v1/emotion/line", APP)[1]["line"] == want, "Layer 1 back on: the line again")
 emo.write(0, 0, 0, cause="line test", door="code")
 server.should_exit = True
 
 # ── 3. the live tool list (tablet) ──
-print("3. Gemini's tool list (live /app/mcp)")
+print("3. Gemini's tool list (live /rivia/v1/mcp)")
 try:
     from fastmcp import Client
 except ImportError:
@@ -259,18 +259,18 @@ if Client is not None:
         async with Client(url, auth=token) as c:
             return {t.name: (t.description or "") for t in await c.list_tools()}
 
-    app_tools = asyncio.run(listed(BASE + "/app/mcp", APP))
-    admin_tools = asyncio.run(listed(BASE + "/admin/mcp", ADMIN))
+    app_tools = asyncio.run(listed(BASE + "/rivia/v1/mcp", APP))
+    admin_tools = asyncio.run(listed(BASE + "/hub/v1/mcp", ADMIN))
     words = ("emotion", "valence", "arousal", "dominance", "vad", "mood")
     hits = [n for n, d in app_tools.items() if any(w in (n + " " + d).lower() for w in words)]
     ok(len(app_tools) > 0, "app door lists its tools (%d)" % len(app_tools))
     ok(not hits, "no app-door tool is an emotion control%s" % (": " + ", ".join(hits) if hits else ""))
     ok(not [n for n in admin_tools if "emotion" in n], "no emotion tool on the admin door either")
-    st, r = http(BASE, "/app/emotion", APP)
-    ok(st == 200 and r.get("ok"), "the real server answers GET /app/emotion with the app token")
-    st, r = http(BASE, "/app/emotion/line", APP)
-    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"}, "and GET /app/emotion/line")
-    ok(http(BASE, "/app/emotion/line", ADMIN)[0] == 403 and http(BASE, "/app/emotion/line")[0] == 401,
+    st, r = http(BASE, "/phone/v1/emotion", APP)
+    ok(st == 200 and r.get("ok"), "the real server answers GET /phone/v1/emotion with the app token")
+    st, r = http(BASE, "/phone/v1/emotion/line", APP)
+    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"}, "and GET /phone/v1/emotion/line")
+    ok(http(BASE, "/phone/v1/emotion/line", ADMIN)[0] == 403 and http(BASE, "/phone/v1/emotion/line")[0] == 401,
        "the real server's line route: admin 403, no token 401")
     ok(not [n for n in list(app_tools) + list(admin_tools) if "line" in n or "inject" in n],
        "no line or inject tool on either door")

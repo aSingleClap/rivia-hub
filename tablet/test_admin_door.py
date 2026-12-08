@@ -172,28 +172,41 @@ def tools_call_body(name, args):
 
 
 # wrong_door both ways, and bot vs admin
-status, _h, body = raw_post("/admin/mcp", APP, tools_list_body())
+status, _h, body = raw_post("/hub/v1/mcp", APP, tools_list_body())
 ok(status == 403 and b"wrong_door" in body, "using the app token on the admin door is 403 wrong_door")
-status, _h, body = raw_post("/app/mcp", ADMIN2, tools_list_body())
+status, _h, body = raw_post("/rivia/v1/mcp", ADMIN2, tools_list_body())
 ok(status == 403 and b"wrong_door" in body, "using the admin token on the app door is 403 wrong_door")
 status, _h, body = raw_post("/mcp", ADMIN2, tools_list_body())
 ok(status == 404, "the bot door /mcp is gone (404)")
-status, _h, body = raw_post("/admin/mcp", BOT, tools_list_body())
+status, _h, body = raw_post("/hub/v1/mcp", BOT, tools_list_body())
 ok(status == 403 and b"wrong_door" in body, "an old bot token is 403 wrong_door on the admin door")
-status, _h, body = raw_post("/app/mcp", BOT, tools_list_body())
+status, _h, body = raw_post("/rivia/v1/mcp", BOT, tools_list_body())
 ok(status == 403 and b"wrong_door" in body, "an old bot token is 403 wrong_door on the app door")
 
+# Refactor piece 4, PR A: the old /admin/mcp answers the same tools until PR B, with the same token rule, and is logged
+status, _h, body = raw_post("/admin/mcp", ADMIN2, tools_list_body())
+ok(status == 200 and {t["name"] for t in json.loads(body)["result"]["tools"]} == set(admin.ADMIN_TOOLS),
+   "until PR B the old /admin/mcp lists the same four tools as /hub/v1/mcp")
+status, _h, body = raw_post("/admin/mcp", APP, tools_list_body())
+ok(status == 403 and b"wrong_door" in body, "the app token on the old /admin/mcp is 403 wrong_door")
+status, _h, body = raw_post("/app/mcp", ADMIN2, tools_list_body())
+ok(status == 403 and b"wrong_door" in body, "the admin token on the old /app/mcp is 403 wrong_door")
+import rivia_auth as _ra_log
+_old = open(_ra_log.legacy_log_path()).read().splitlines()
+ok([l.split(" ", 2)[2] for l in _old[-3:]] == ["POST /admin/mcp 200", "POST /admin/mcp 403", "POST /app/mcp 403"],
+   "each of those old-path calls left a line in the old-door log: %s" % _old[-3:])
+
 # The revoked first admin token is rejected on /admin (file + jti)
-status, _h, _body = raw_post("/admin/mcp", ADMIN, tools_list_body())
+status, _h, _body = raw_post("/hub/v1/mcp", ADMIN, tools_list_body())
 ok(status == 401, "a revoked admin token is 401 on the admin door")
 
 # A new admin token leaves the phone working
-status, _h, body = raw_post("/app/mcp", APP, tools_list_body())
+status, _h, body = raw_post("/rivia/v1/mcp", APP, tools_list_body())
 ok(status == 200, "a new admin token leaves the app token working")
 
-# Admin tools are on /admin/mcp only
-status, _h, body = raw_post("/admin/mcp", ADMIN2, tools_list_body())
-ok(status == 200, "admin token opens /admin/mcp")
+# Admin tools are on /hub/v1/mcp only
+status, _h, body = raw_post("/hub/v1/mcp", ADMIN2, tools_list_body())
+ok(status == 200, "admin token opens /hub/v1/mcp")
 listed = json.loads(body)
 admin_names = {t["name"] for t in listed["result"]["tools"]}
 ok(admin_names == set(admin.ADMIN_TOOLS) == {"hub_status", "list_tools", "list_calls", "restart_server"},
@@ -201,13 +214,13 @@ ok(admin_names == set(admin.ADMIN_TOOLS) == {"hub_status", "list_tools", "list_c
    "catalog tools)")
 
 # CORS: hub origin is allowed, another origin is not
-status, headers, _body = raw_post("/admin/mcp", ADMIN2, tools_list_body(),
+status, headers, _body = raw_post("/hub/v1/mcp", ADMIN2, tools_list_body(),
                                   origin="https://hub.rivia.observer")
 # public_app was built when RIVIA_CORS_ORIGINS was already set
 acao = headers.get("Access-Control-Allow-Origin") or headers.get("access-control-allow-origin")
 ok(acao == "https://hub.rivia.observer",
    "CORS allows the hub origin on the admin door")
-status, headers, _body = raw_post("/admin/mcp", ADMIN2, tools_list_body(),
+status, headers, _body = raw_post("/hub/v1/mcp", ADMIN2, tools_list_body(),
                                   origin="https://evil.example")
 acao = headers.get("Access-Control-Allow-Origin") or headers.get("access-control-allow-origin")
 ok(acao != "https://evil.example", "CORS does not allow a foreign origin")
@@ -228,7 +241,7 @@ def raw_options(path, origin, req_headers):
         return e.code, dict(e.headers), e.read()
 
 opt_status, opt_h, _opt_b = raw_options(
-    "/admin/mcp", "https://hub.rivia.observer",
+    "/hub/v1/mcp", "https://hub.rivia.observer",
     "authorization,content-type,accept,mcp-session-id,mcp-protocol-version",
 )
 def _h(headers, name):
@@ -244,7 +257,7 @@ ok("authorization" in allow_h and "content-type" in allow_h
    "preflight allows Authorization, Content-Type, Mcp-Session-Id, mcp-protocol-version")
 
 # A real POST must expose Mcp-Session-Id so the browser can read it
-_st, post_h, _pb = raw_post("/admin/mcp", ADMIN2, tools_list_body(),
+_st, post_h, _pb = raw_post("/hub/v1/mcp", ADMIN2, tools_list_body(),
                             origin="https://hub.rivia.observer")
 expose = _h(post_h, "Access-Control-Expose-Headers").lower()
 ok(_st == 200 and "mcp-session-id" in expose,
@@ -265,7 +278,7 @@ async def call(url, token, tool, args):
 
 
 async def main():
-    A, D = BASE + "/app/mcp", BASE + "/admin/mcp"
+    A, D = BASE + "/rivia/v1/mcp", BASE + "/hub/v1/mcp"
     at, dt = await listed(A, APP), await listed(D, ADMIN2)
     for name in admin.ADMIN_TOOLS:
         if name in admin.READ_ONLY_APP_TOOLS:
@@ -311,7 +324,7 @@ rev = subprocess.run(
 ok(rev.returncode == 0, "revoke-all succeeds")
 ok(not os.path.exists(ra.admin_token_path()), "rivia revoke removes the stored admin token file")
 ok(ra.load_admin_token() is None, "no admin token is stored after revoke")
-status, _h, _body = raw_post("/admin/mcp", ADMIN2, tools_list_body())
+status, _h, _body = raw_post("/hub/v1/mcp", ADMIN2, tools_list_body())
 ok(status == 401, "the revoked admin token is 401 on the admin door")
 ok(not _looks_like_token(rev.stdout) and not _looks_like_token(rev.stderr),
    "revoke-all does not print a token")

@@ -1,21 +1,21 @@
 # rivia_memory_app.py: the phone app's door for the memory suite (Memory spec M2, Jordan Dec 3: "Yes").
 #
-#   GET /app/memory   the Memory Suite screen's data: whether the Day Log is logging, the newest dream report (M3),
+#   GET /phone/v1/memory   the Memory Suite screen's data: whether the Day Log is logging, the newest dream report (M3),
 #                     and counts only (today's log,
 #                     long-term memories, open questions, archived nights). Never any message text.
 #
-#   GET  /app/memory/context?after=<id>   M5 recall: what she remembers for this reply (a short profile, memories
+#   GET  /phone/v1/memory/context?after=<id>   M5 recall: what she remembers for this reply (a short profile, memories
 #                     and today's lines related to his message, and at most one queued question), as one text block
 #                     the phone adds to her instructions. Waits for the Flash read like the mood line. "" when off.
-#   GET  /app/memory/items      M6: every active memory, open questions, the last 7 dream reports
-#   POST /app/memory/item       M6: {"id", "action": "forget" | "delete" | "edit", "text"?}  Jordan only
-#   POST /app/memory/question   M6: {"id", "action": "drop"}  Jordan only
-#   POST /app/memory/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
+#   GET  /phone/v1/memory/items      M6: every active memory, open questions, the last 7 dream reports
+#   POST /phone/v1/memory/item       M6: {"id", "action": "forget" | "delete" | "edit", "text"?}  Jordan only
+#   POST /phone/v1/memory/question   M6: {"id", "action": "drop"}  Jordan only
+#   POST /phone/v1/memory/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
 #                     at most 4 MB), kept in ~/rivia/images/<day>/ with a line in the day log. Never returns the photo.
 #
-# Same pattern as /app/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or call
-# them. The day log itself is filled by the words copy (/app/trust/words) and the reply copy (/app/appraisal/reply);
-# The Day Log's switch (id l9) is set through /app/toggles like every other switch.
+# Same pattern as /phone/v1/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or call
+# them. The day log itself is filled by the words copy (/phone/v1/trust/words) and the reply copy (/phone/v1/appraisal/reply);
+# The Day Log's switch (id l9) is set through /phone/v1/toggles like every other switch.
 import json
 import time
 
@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-PATH = "/app/memory"
+PATH = "/phone/v1/memory"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 # The six parts in the spec's order, each with the switch it runs under (None: no switch of its own). All are built.
@@ -358,7 +358,7 @@ def _post(fn):
 
 
 async def image(request: Request):
-    """Dec 6: POST /app/memory/image (rivia_memory.save_image). Reads at most 4 MB and a byte more."""
+    """Dec 6: POST /phone/v1/memory/image (rivia_memory.save_image). Reads at most 4 MB and a byte more."""
     import rivia_memory as memory
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
@@ -381,7 +381,7 @@ async def image(request: Request):
 
 def routes():
     """What rivia_server hands build_app. Every method lands here (405 for the rest) so none falls through to the
-    /app MCP mount."""
+    MCP mounts."""
     return [Route(PATH, card, methods=ALL_METHODS),
             Route(PATH + "/context", context, methods=ALL_METHODS),
             Route(PATH + "/items", items, methods=ALL_METHODS),

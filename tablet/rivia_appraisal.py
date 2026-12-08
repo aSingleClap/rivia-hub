@@ -46,7 +46,7 @@ import rivia_reading as reading
 SHADOW = False  # False (Nov 26): pushes move her real mood via rivia_emotion.nudge(door="code"). True: would-be copy
                 #   and logs only. No tool, door or switch changes this at runtime; back to shadow is a code edit.
 CAUTION_SHADOW = False  # 3.5 live (Jordan, Dec 4: "Yes go ahead with all of it"): for_answer() goes beside her mood
-                        # line (GET /app/emotion/line, "caution"). True again is the one-line way back to shadow.
+                        # line (GET /phone/v1/emotion/line, "caution"). True again is the one-line way back to shadow.
 
 # ---------- starting numbers (all adjustable in the Layer 3 card, rivia_appraisal_settings) ----------
 LIMIT = 0.30            # 3.3 most any one message (or tick) can move each mood number on the fast layer
