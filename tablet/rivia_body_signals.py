@@ -73,7 +73,7 @@ BODY_CODES = frozenset({
 CONNECTION_CODES = frozenset({"calendar_http", "drive_http"})
 
 # server.log lines that count as one error. uvicorn writes its own errors as "ERROR:" and access lines as
-# '... "POST /app/mcp HTTP/1.1" 500 Internal Server Error'; Rivia's own code prints "rivia: <what> failed".
+# '... "POST /rivia/v1/mcp HTTP/1.1" 500 Internal Server Error'; Rivia's own code prints "rivia: <what> failed".
 ERROR_LINE = re.compile(r'^ERROR:|^Traceback \(most recent call last\)|" 5\d\d |^rivia: .*\b(failed|crashed)\b')
 # server.log lines that are a failed outbound connection (Google, Drive, GitHub/changelog for drift).
 CONNECTION_LINE = re.compile(r'(URLError|TimeoutError|ConnectionError|GcalError|timed out|drive_http|calendar_http)')

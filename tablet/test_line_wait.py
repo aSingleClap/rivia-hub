@@ -144,7 +144,7 @@ _c = normal.db_open()
 _c.executescript(sat.SCHEMA)   # the tablet has this table already; a fresh test folder doesn't
 _c.close()
 emo.write(0, 0, 0, cause="start neutral", door="code")
-ok(http("/app/emotion/line")[1].get("line") == "", "she starts neutral: no line")
+ok(http("/phone/v1/emotion/line")[1].get("line") == "", "she starts neutral: no line")
 
 
 def get_line_in_thread(path, out):
@@ -154,10 +154,10 @@ def get_line_in_thread(path, out):
 
 # The app asks for the line first and the words copy lands 0.2 s later (the race seen on Nov 27).
 out = {}
-th = threading.Thread(target=get_line_in_thread, args=("/app/emotion/line?after=m-1", out))
+th = threading.Thread(target=get_line_in_thread, args=("/phone/v1/emotion/line?after=m-1", out))
 th.start()
 time.sleep(0.2)
-st_w, _ = http("/app/trust/words", {"message_id": "m-1", "text": "reply shorter"})
+st_w, _ = http("/phone/v1/trust/words", {"message_id": "m-1", "text": "reply shorter"})
 th.join(10)
 st, r = out["reply"]
 ok(st_w == 200 and STAND["seen"] == ["m-1"], "the words copy arrived and its Flash read ran")
@@ -168,23 +168,23 @@ ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "read",
    "shape: the usual four (style since Dec 4) plus read and waited_ms")
 
 t0 = time.monotonic()
-st, r = http("/app/emotion/line")
+st, r = http("/phone/v1/emotion/line")
 ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions"} and time.monotonic() - t0 < 0.5,
    "no ?after=: exactly as before, no wait")
 
 emo.write(0, 0, 0, cause="back to neutral", door="code")
 t0 = time.monotonic()
-st, r = http("/app/emotion/line?after=m-lost")
+st, r = http("/phone/v1/emotion/line?after=m-lost")
 took = time.monotonic() - t0
 ok(st == 200 and r["read"] == "timeout" and r["line"] == "" and lw.WAIT_S - 0.1 <= took < lw.WAIT_S + 0.7,
    "a message the tablet never got: waits %.1f s, then the line as it stands (%.2f s)" % (lw.WAIT_S, took))
 
 STAND.update(fail=True, sleep=0.1)
 out = {}
-th = threading.Thread(target=get_line_in_thread, args=("/app/emotion/line?after=m-2", out))
+th = threading.Thread(target=get_line_in_thread, args=("/phone/v1/emotion/line?after=m-2", out))
 th.start()
 time.sleep(0.1)
-http("/app/trust/words", {"message_id": "m-2", "text": "ok"})
+http("/phone/v1/trust/words", {"message_id": "m-2", "text": "ok"})
 th.join(10)
 ok(out["reply"][1]["read"] == "done" and out["took"] < 1.5,
    "a Flash read that fails: the line still goes out at once (%.2f s)" % out["took"])
@@ -201,10 +201,10 @@ def _broken_take(*a, **k):
 _style.take = _broken_take
 STAND.update(fail=False, sleep=0.1)
 out = {}
-th = threading.Thread(target=get_line_in_thread, args=("/app/emotion/line?after=m-2b", out))
+th = threading.Thread(target=get_line_in_thread, args=("/phone/v1/emotion/line?after=m-2b", out))
 th.start()
 time.sleep(0.1)
-http("/app/trust/words", {"message_id": "m-2b", "text": "ok"})
+http("/phone/v1/trust/words", {"message_id": "m-2b", "text": "ok"})
 th.join(10)
 ok(out["reply"][0] == 200 and out["reply"][1]["read"] == "done" and out["took"] < 1.5,
    "Step 8 failing: the line still goes out at once, without waiting (%.2f s)" % out["took"])
@@ -213,12 +213,12 @@ _style.take = _take
 _runs = toggles.runs
 toggles.runs = lambda piece: False if piece.startswith("l7") else _runs(piece)
 STAND.update(fail=False, sleep=0.1, seen=[])
-st_w, _ = http("/app/trust/words", {"message_id": "m-3", "text": "thanks"})
+st_w, _ = http("/phone/v1/trust/words", {"message_id": "m-3", "text": "thanks"})
 time.sleep(0.3)
 ok(st_w == 200 and STAND["seen"] == [] and lw.is_done("m-3"),
    "Layer 7 off: nothing reads the copy, and it's marked done so no line waits on it")
 toggles.runs = _runs
-st_w, _ = http("/app/trust/words", {"message_id": "m-4"})
+st_w, _ = http("/phone/v1/trust/words", {"message_id": "m-4"})
 time.sleep(0.2)
 ok(st_w == 400 and lw.is_done("m-4"), "a refused words copy is marked done too")
 

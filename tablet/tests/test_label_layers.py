@@ -2,7 +2,7 @@
 counts as neutral (Jordan, Nov 21).
 
 Runs on the 2.2 decay draft (rivia_emotion.py here is 2.2's, plus 2.3's label change), with a faked clock.
-  1. label, injection line and GET /app/emotion name the emotion layer, not mood or baseline
+  1. label, injection line and GET /phone/v1/emotion name the emotion layer, not mood or baseline
   2. a spike shows, then the lingering mood, then neutral
   3. one emotion fading only steps down
   4. a fade onto a different mood passes through the words in between
@@ -86,7 +86,7 @@ setup(sc("anger", 0.5), sc("joy", 0.8), sc("calm", 0.6))
 cur, view = inj.current(), get_view()
 ok(inj.LABEL_LAYER == "emotion" and cur["layer"] == "emotion" and cur["name"] == "anger",
    "emotion=anger, mood=joy, baseline=calm: the line says %r" % cur["line"])
-ok((view["label"], view["intensity"]) == (cur["name"], cur["intensity"]), "GET /app/emotion shows the same word and intensity")
+ok((view["label"], view["intensity"]) == (cur["name"], cur["intensity"]), "GET /phone/v1/emotion shows the same word and intensity")
 ok(abs(inj.recent(1)[0]["v"] - sc("anger", 0.5)[0]) < 1e-9, "the shadow log stores the emotion layer's numbers")
 
 print("2. a spike shows, then the lingering mood, then neutral (baseline 0, 0, 0)")

@@ -1,4 +1,4 @@
-"""POST /app/login: the app's Google sign-in -> the tablet's Google token + the app token.
+"""POST /phone/v1/login: the app's Google sign-in -> the tablet's Google token + the app token.
 Fake Google token endpoint and throwaway secrets; never touches ~/rivia or ~/.rivia.
     python test_app_login.py
 """
@@ -168,7 +168,7 @@ LOG = io.StringIO()
 
 def login(code, app=None, **kw):
     with contextlib.redirect_stderr(LOG):
-        return call(app or APP, "POST", "/app/login", js={"server_auth_code": code}, **kw)
+        return call(app or APP, "POST", "/phone/v1/login", js={"server_auth_code": code}, **kw)
 
 
 def code(kind):
@@ -186,16 +186,26 @@ def backups():
     return sorted(glob.glob(TOKEN_FILE + ".bak-*"))
 
 
-# ── the gate: only exactly /app/login is open ──
-for path in ("/app/mcp", "/app/loginx", "/app/login/x", "/admin/login"):
+# ── the gate: only exactly /phone/v1/login is open ──
+for path in ("/rivia/v1/mcp", "/app/loginx", "/phone/v1/login/x", "/admin/login"):
     ok(call(APP, "POST", path).status == 401, "POST %s still needs a bearer" % path)
 for method in ("GET", "PUT", "DELETE", "OPTIONS"):
-    ok(call(APP, method, "/app/login").status == 401, "%s /app/login needs a bearer (only POST is open)" % method)
+    ok(call(APP, method, "/phone/v1/login").status == 401, "%s /phone/v1/login needs a bearer (only POST is open)" % method)
 for raw, label in ((b"not json", "a body that is not JSON"), (json.dumps({"server_auth_code": 5}).encode(), "a code that is not text"),
                    (json.dumps({"server_auth_code": "short"}).encode(), "a too-short code"), (b"[]", "a JSON list")):
-    r = call(APP, "POST", "/app/login", raw=raw)
+    r = call(APP, "POST", "/phone/v1/login", raw=raw)
     ok(r.status == 400 and r.json() == {"ok": False, "error": "bad_request"}, "%s is a 400" % label)
 ok(not SEEN, "bad requests never reach Google")
+
+# ── refactor piece 4, PR A: the old POST /app/login still answers until PR B (and is logged); nothing else is open ──
+OLD_LOG = ra.legacy_log_path()
+r = call(APP, "POST", "/app/login", raw=b"not json")
+ok(r.status == 400 and r.json() == {"ok": False, "error": "bad_request"}, "the old POST /app/login is the same route, same 400")
+ok(call(APP, "GET", "/app/login").status == 401, "GET /app/login still needs a bearer")
+ok(call(APP, "POST", "/admin/login").status == 401 and call(APP, "POST", "/hub/v1/login").status == 401,
+   "no other door has a login")
+_lines = open(OLD_LOG).read().splitlines()
+ok(any(l.endswith(" old-door POST /app/login 400") for l in _lines), "and the old login call is in the old-door log: %s" % _lines[:2])
 
 # ── not configured: no login email, no Google call ──
 os.environ.pop("RIVIA_LOGIN_EMAIL")
@@ -231,9 +241,9 @@ ok(len(backups()) == 1 and open(backups()[0], "rb").read() == OLD
 claims = ra.decode(body["app_token"], "access")
 ok(claims and claims["client_id"] == ra.APP_CLIENT, "app_token is a real app-door token")
 ok(ra.decode(old_app, "access") is None, "the old app token is revoked, as rivia token does")
-ok(call(APP, "POST", "/app/mcp", headers={"authorization": "Bearer " + body["app_token"]}).status == 200,
-   "the new app token opens /app/mcp")
-ok(call(APP, "POST", "/admin/mcp", headers={"authorization": "Bearer " + body["app_token"]}).status == 403,
+ok(call(APP, "POST", "/rivia/v1/mcp", headers={"authorization": "Bearer " + body["app_token"]}).status == 200,
+   "the new app token opens /rivia/v1/mcp")
+ok(call(APP, "POST", "/hub/v1/mcp", headers={"authorization": "Bearer " + body["app_token"]}).status == 403,
    "and only the app door")
 SECRETS_SEEN.append(body["app_token"])
 refreshed = gcal.refresh_access(gcal.load_tokens())
@@ -276,22 +286,22 @@ ok(err is not None and err.code == "calendar_login_expired", "a Web token with t
 
 # ── rate limit: about 5 a minute ──
 al.reset_rate_limit()
-codes_seen = [call(APP, "POST", "/app/login", raw=b"{}", reset=False).status for _ in range(6)]
+codes_seen = [call(APP, "POST", "/phone/v1/login", raw=b"{}", reset=False).status for _ in range(6)]
 ok(codes_seen == [400] * 5 + [429], "the 6th try in a minute is refused (429): %s" % codes_seen)
 al.reset_rate_limit()
 
-# ── no CORS on /app/login (CORS stays on for the rest) ──
+# ── no CORS on /phone/v1/login (CORS stays on for the rest) ──
 pre = {"origin": HUB, "access-control-request-method": "POST"}
-r = call(APP, "OPTIONS", "/app/login", headers=pre)
-ok("access-control-allow-origin" not in r.headers and r.status == 401, "no CORS preflight for /app/login")
+r = call(APP, "OPTIONS", "/phone/v1/login", headers=pre)
+ok("access-control-allow-origin" not in r.headers and r.status == 401, "no CORS preflight for /phone/v1/login")
 r = login(code("bad"), headers={"origin": HUB})
 ok("access-control-allow-origin" not in r.headers, "no CORS headers on a sign-in reply")
-r = call(APP, "OPTIONS", "/app/mcp", headers=pre)
+r = call(APP, "OPTIONS", "/rivia/v1/mcp", headers=pre)
 ok(r.headers.get("access-control-allow-origin") == HUB, "CORS still works for the hub's own paths")
 os.environ.pop("RIVIA_CORS_ORIGINS")
 plain = ra.build_app(app_mcp=door_stub, admin_mcp=door_stub)
 r = login(code("bad"), app=plain)
-ok(r.status == 403, "with CORS off, /app/login works the same")
+ok(r.status == 403, "with CORS off, /phone/v1/login works the same")
 
 # ── the log: reasons only, never a code, a token or an email ──
 text = LOG.getvalue()

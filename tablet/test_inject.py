@@ -1,7 +1,7 @@
 """The injection line (Step 1.6, live since Nov 26): build_line() turns a state into "mood: <label>, intensity N
 of 4" matching label(), with no raw numbers and no style; neutral gives the empty line; for_gemini() returns the
 line live, "" with Layer 1 switched off or in shadow, logs one row per call, and never raises; only the app route
-(rivia_emotion_app, GET /app/emotion/line) imports it.
+(rivia_emotion_app, GET /phone/v1/emotion/line) imports it.
 Throwaway RIVIA_DIR; never touches ~/rivia.
     python test_inject.py
 """

@@ -1,18 +1,18 @@
 # rivia_appraisal_app.py: the phone app's door for Step 3 (emotion spec, Step 3.9, Layer 3 "Reactions"), as plain HTTP
 # on the app door. DRAFT, Nov 24, not installed.
 #
-#   GET  /app/appraisal        Layer 3's card: her would-be mood (shadow) beside her real one, the last pushes and the
+#   GET  /phone/v1/appraisal        Layer 3's card: her would-be mood (shadow) beside her real one, the last pushes and the
 #                              events behind them, how often each event came up, what was skipped and why, the latest
 #                              caution flags, the shadow rewording (outcomes, pass rate, the wait it would add, the last
 #                              few plain vs reworded for spot-checks), and every adjustable value by piece.
-#   POST /app/appraisal        {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:3.2" | path}
-#   POST /app/appraisal/reply  {"message_id", "text", "at" (ms), "tool_only"}: the app's copy of one finished typed
+#   POST /phone/v1/appraisal        {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:3.2" | path}
+#   POST /phone/v1/appraisal/reply  {"message_id", "text", "at" (ms), "tool_only"}: the app's copy of one finished typed
 #                              reply of hers, sent AFTER you've seen it. Answers at once; the shadow rewording runs in
 #                              the background. Kept on the tablet (Jordan: "Keep it all").
 #                              Memory M2 (Dec 3): optional "chat_id"; when Layer 9 is on, the reply also goes to the
 #                              day log (rivia_memory, today.db) until the nightly dream.
 #
-# Same pattern as /app/style: plain routes, never MCP tools, never in /app/mcp's tools/list. Only app code holding the
+# Same pattern as /phone/v1/style: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only app code holding the
 # app token reaches them; every settings write checks for the "app_button" door. Rivia can't touch any of it.
 import json
 import sys
@@ -27,8 +27,8 @@ import rivia_appraisal as appraisal
 import rivia_appraisal_settings as asettings
 import rivia_expression as expression
 
-PATH = "/app/appraisal"
-REPLY_PATH = "/app/appraisal/reply"
+PATH = "/phone/v1/appraisal"
+REPLY_PATH = "/phone/v1/appraisal/reply"
 DOOR = "app_button"
 MAX_BODY = 8192
 REPLY_MAX_BODY = 16384
@@ -147,6 +147,6 @@ async def reply_copy(request: Request):
 
 
 def routes():
-    """What rivia_server hands build_app beside /app/style. Every method lands here (405 for the rest) so none falls
-    through to the /app MCP mount."""
+    """What rivia_server hands build_app beside /phone/v1/style. Every method lands here (405 for the rest) so none falls
+    through to the MCP mounts."""
     return [Route(PATH, card, methods=ALL_METHODS), Route(REPLY_PATH, reply_copy, methods=ALL_METHODS)]

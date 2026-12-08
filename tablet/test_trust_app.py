@@ -1,9 +1,9 @@
-"""Emotion spec Step 6.9: the app's Layer 6 door (/app/trust), over real HTTP through the bearer gate.
+"""Emotion spec Step 6.9: the app's Layer 6 door (/phone/v1/trust), over real HTTP through the bearer gate.
   1. GET: the card's data, even with nothing judged yet (says why)
   2. thumbs: one per message (a new press replaces the old), a thumbs down names an area, refused input saves nothing
   2b. your words: tablet code reads them; your text isn't kept; an edit replaces; a correction's area from her reply
-  3. the app-v86 shims are gone (Dec 7, piece 3f, app v88 on the phone): POST /app/trust/unlock is no route any more;
-     GET /app/trust has no "trust", "unlocks" or "days", and old state rows' trust and ladder are not passed on
+  3. the app-v86 shims are gone (Dec 7, piece 3f, app v88 on the phone): POST /phone/v1/trust/unlock is no route any more;
+     GET /phone/v1/trust has no "trust", "unlocks" or "days", and old state rows' trust and ladder are not passed on
   4. the off switch from the app, and it's on no MCP door
   5. settings: set and reset by piece; locked names refused
   6. app token only (no token 401, admin token 403); every method lands here; the MCP mount still works
@@ -93,7 +93,7 @@ def thumbs():
 
 
 print("1. GET")
-st, r = http("/app/trust", APP)
+st, r = http("/phone/v1/trust", APP)
 ok(st == 200 and r["ok"] and r["shadow"] and r["state"] is None and "thumbs" in r["note"],
    "nothing yet: an empty card that says why")
 ok(not ({"trust", "unlocks", "days"} & set(r)), "the app-v86 shims (trust, unlocks, days) are gone (piece 3f)")
@@ -101,20 +101,20 @@ ok(set(r["hard_limits"]) == set(trust.HARD_LIMITS) and r["locked"], "hard limits
 ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["6.3", "6.4", "6.5"]
    and r["layers"][0]["layer"] == 6, "a small card of values per piece")
 ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"} and isinstance(r["locked"], list),
-   "values in /app/progress's shape, so the app's small card reads them unchanged")
+   "values in /phone/v1/progress's shape, so the app's small card reads them unchanged")
 
 print("2. thumbs")
-st, r = http("/app/trust/feedback", APP, {"value": -1, "message_id": "m1",
+st, r = http("/phone/v1/trust/feedback", APP, {"value": -1, "message_id": "m1",
                                           "text": "The ride from the farm to home is 5 minutes"})
 ok(st == 200 and r["saved"]["area"] == "chat", "a thumbs down is about her answers in chat (Dec 6)")
-st, r = http("/app/trust/feedback", APP, {"value": 1, "message_id": "m1", "text": "same message"})
+st, r = http("/phone/v1/trust/feedback", APP, {"value": 1, "message_id": "m1", "text": "same message"})
 ok(st == 200 and len(thumbs()) == 1 and thumbs()[0]["value"] == 1.0, "changed your mind: replaced, not added")
-st, r = http("/app/trust/feedback", APP, {"value": 3, "message_id": "m1"})
+st, r = http("/phone/v1/trust/feedback", APP, {"value": 3, "message_id": "m1"})
 ok(st == 400 and r["code"] == "bad_value" and thumbs()[0]["value"] == 1.0, "a bad press saves nothing, keeps yours")
-ok(http("/app/trust/feedback", APP, {"value": 1})[0] == 400, "a thumb needs the message id")
-ok(http("/app/trust/feedback", APP, {"value": 1, "message_id": "m2", "door": "judge"})[0] == 400,
+ok(http("/phone/v1/trust/feedback", APP, {"value": 1})[0] == 400, "a thumb needs the message id")
+ok(http("/phone/v1/trust/feedback", APP, {"value": 1, "message_id": "m2", "door": "judge"})[0] == 400,
    "you can't send a door (or a quiet day) from the app")
-ok(http("/app/trust/feedback", APP, method="GET")[0] == 405, "GET on a write door: 405")
+ok(http("/phone/v1/trust/feedback", APP, method="GET")[0] == 405, "GET on a write door: 405")
 
 print("2b. your words")
 
@@ -127,19 +127,19 @@ def words():
         c.close()
 
 
-st, r = http("/app/trust/words", APP, {"message_id": "u1", "text": "What's for dinner"})
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u1", "text": "What's for dinner"})
 ok(st == 200 and not r["counted"] and words() == [], "nothing heard: nothing saved")
-st, r = http("/app/trust/words", APP, {"message_id": "u1a", "text": "The weather is great, try again later"})
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u1a", "text": "The weather is great, try again later"})
 ok(st == 200 and not r["counted"] and words() == [], "D5 fix: bare praise words and 'try again later' aren't about her")
-st, r = http("/app/trust/words", APP, {"message_id": "u1b", "text": "This doesn't work"})
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u1b", "text": "This doesn't work"})
 ok(st == 200 and not r["counted"] and words() == [], "D5 fix: 'this doesn't work' with no reply of hers before it: not counted")
-st, r = http("/app/trust/words", APP, {"message_id": "u1c", "text": "This doesn't work", "reply_text": "Try the blue door",
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u1c", "text": "This doesn't work", "reply_text": "Try the blue door",
                                        "sent_at": 1_700_000_100_000, "reply_at": 1_700_000_040_000})
 ok(st == 200 and r["counted"] and r["saved"]["value"] == -1.0, "...but right after her reply it is")
-st, r = http("/app/trust/words", APP, {"message_id": "u1c", "text": "This doesn't work", "reply_text": "Try the blue door",
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u1c", "text": "This doesn't work", "reply_text": "Try the blue door",
                                        "sent_at": 1_700_000_000_000 + 7_200_000, "reply_at": 1_700_000_000_000})
 ok(st == 200 and not r["counted"] and words() == [], "...not two hours after it (and the same message id's old mark comes off)")
-st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "That's wrong, I left on time",
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u2", "text": "That's wrong, I left on time",
                                        "reply_text": "The ride from the farm to home is 5 minutes"})
 ok(st == 200 and r["counted"] and r["saved"]["value"] == -1.0 and r["saved"]["area"] == "chat",
    "a correction, about her answers in chat (Dec 6: no day-plan areas)")
@@ -147,15 +147,15 @@ _c = normal.db_open()
 _kept = _c.execute("select text from trust_feedback where source = 'words'").fetchall()
 _c.close()
 ok(_kept == [(None,)] and words()[0]["note"] == "heard: that's wrong", "your message isn't kept, only what was heard")
-st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "Thanks actually"})
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u2", "text": "Thanks actually"})
 ok(st == 200 and len(words()) == 1 and words()[0]["value"] == 1.0, "you edited it: the new reading replaces the old")
-st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "never mind"})
+st, r = http("/phone/v1/trust/words", APP, {"message_id": "u2", "text": "never mind"})
 ok(st == 200 and words() == [], "an edit that took it out takes the old signal off")
-ok(http("/app/trust/words", APP, {"message_id": "u3", "text": "thanks", "value": 1})[0] == 400,
+ok(http("/phone/v1/trust/words", APP, {"message_id": "u3", "text": "thanks", "value": 1})[0] == 400,
    "the app can't send a verdict, only your text: the tablet decides")
-ok(http("/app/trust/words", APP, {"text": "thanks"})[0] == 400, "needs the message id")
-ok(http("/app/trust/words", APP, {"message_id": "u4", "text": "x" * 5000})[0] in (400, 413), "too long refused")
-ok(http("/app/trust/words")[0] == 401 and http("/app/trust/words", ADMIN, {"message_id": "u5", "text": "thanks"})[0]
+ok(http("/phone/v1/trust/words", APP, {"text": "thanks"})[0] == 400, "needs the message id")
+ok(http("/phone/v1/trust/words", APP, {"message_id": "u4", "text": "x" * 5000})[0] in (400, 413), "too long refused")
+ok(http("/phone/v1/trust/words")[0] == 401 and http("/phone/v1/trust/words", ADMIN, {"message_id": "u5", "text": "thanks"})[0]
    == 403, "app token only")
 
 print("3. the app-v86 shims are gone")
@@ -164,15 +164,15 @@ with open(unl, "w") as f:
     f.write('{"version": 1, "on": {"speak_up": {"at": 1}}}')
 ok(not hasattr(tapp, "handle_unlock") and not hasattr(tapp, "UNLOCK_PATH")
    and not hasattr(tapp, "RETIRED_TRUST"), "handle_unlock, UNLOCK_PATH and RETIRED_TRUST are gone")
-ok(all(getattr(r_, "path", None) != "/app/trust/unlock" for r_ in tapp.routes()), "no /app/trust/unlock route")
-st, r = http("/app/trust/unlock", APP, {"unlock": "speak_up", "on": True})
-ok(st == 404, "POST /app/trust/unlock is not a route any more (404): %s %r" % (st, r))
+ok(all(getattr(r_, "path", None) != "/phone/v1/trust/unlock" for r_ in tapp.routes()), "no /phone/v1/trust/unlock route")
+st, r = http("/phone/v1/trust/unlock", APP, {"unlock": "speak_up", "on": True})
+ok(st == 404, "POST /phone/v1/trust/unlock is not a route any more (404): %s %r" % (st, r))
 ok(open(unl).read() == '{"version": 1, "on": {"speak_up": {"at": 1}}}', "trust_unlocks.json left on disk untouched")
 import rivia_trust_shadow as tshadow  # noqa: E402
 _c = normal.db_open()
 tshadow.shadow_tick(_c, time.time())
 _c.close()
-st, r = http("/app/trust", APP)
+st, r = http("/phone/v1/trust", APP)
 # What app v88's TabletTrustClient.parseSnapshot reads (all optional there): state.confidence, state.flags,
 # kill.killed, hard_limits, actions, note, problems, thumbs, skills.
 ok(st == 200 and r["state"] is not None, "after a tick the card has a state row")
@@ -181,7 +181,7 @@ _c = normal.db_open()
 _c.execute("insert or replace into trust_state values(?,?)", (old_row["at"], json.dumps(old_row)))
 _c.execute("delete from trust_state where at > ?", (old_row["at"],))
 _c.close()
-st, r = http("/app/trust", APP)
+st, r = http("/phone/v1/trust", APP)
 ok("trust" not in r["state"] and "ladder" not in r["state"],
    "an older state row that still holds trust and ladder: neither is passed on")
 ok(not ({"trust", "unlocks", "days"} & set(r)), "and the top level has no trust, unlocks or days")
@@ -190,12 +190,12 @@ ok({"scores", "confidence", "flags"} <= set(r["state"]) and isinstance(r["kill"]
    "every key v88 reads is still there")
 
 print("4. off switch")
-st, r = http("/app/trust/kill", APP, {"kill": True, "note": "testing"})
+st, r = http("/phone/v1/trust/kill", APP, {"kill": True, "note": "testing"})
 ok(st == 200 and r["kill"]["killed"], "switched off from the app")
-st, r = http("/app/trust/kill", APP, {"kill": False})
+st, r = http("/phone/v1/trust/kill", APP, {"kill": False})
 ok(st == 200 and not r["kill"]["killed"], "and back")
-ok(http("/app/trust/kill", APP, {"kill": "yes"})[0] == 400, "kill must be true or false")
-acts = http("/app/trust", APP)[1]["actions"]
+ok(http("/phone/v1/trust/kill", APP, {"kill": "yes"})[0] == 400, "kill must be true or false")
+acts = http("/phone/v1/trust", APP)[1]["actions"]
 ok({"killed", "unkilled"} <= {a["kind"] for a in acts}, "each is in the action log on the card")
 import glob as _glob  # noqa: E402
 _kill_users = sorted(os.path.basename(f) for f in _glob.glob(os.path.join(HERE, "rivia_*.py"))
@@ -204,21 +204,21 @@ ok(_kill_users == ["rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.p
    "the off switch is reached only from the app route and the tablet terminal, no MCP door: %r" % _kill_users)
 
 print("5. settings")
-st, r = http("/app/trust", APP, {"set": {"sat.half_life_days": 20}, "note": "less"})
+st, r = http("/phone/v1/trust", APP, {"set": {"sat.half_life_days": 20}, "note": "less"})
 ok(st == 200 and r["edited"][0]["new"] == 20 and r["changed"] and r["history"][0]["note"] == "less",
    "a value saved; the reply carries the new values and the log")
-st, r = http("/app/trust", APP, {"set": {"report_only": 1}})
+st, r = http("/phone/v1/trust", APP, {"set": {"report_only": 1}})
 ok(st == 400 and r["code"] == "locked", "a locked name refused")
-st, r = http("/app/trust", APP, {"reset": "piece:6.3"})
+st, r = http("/phone/v1/trust", APP, {"reset": "piece:6.3"})
 ok(st == 200 and not os.path.exists(tset.path()), "reset by piece")
-ok(http("/app/trust", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
-ok(http("/app/trust", APP, {"set": {}, "reset": "all"})[0] == 400, "both at once: 400")
+ok(http("/phone/v1/trust", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
+ok(http("/phone/v1/trust", APP, {"set": {}, "reset": "all"})[0] == 400, "both at once: 400")
 
 print("6. the gate")
-for p in ("/app/trust", "/app/trust/feedback", "/app/trust/words", "/app/trust/skill", "/app/trust/kill"):
+for p in ("/phone/v1/trust", "/phone/v1/trust/feedback", "/phone/v1/trust/words", "/phone/v1/trust/skill", "/phone/v1/trust/kill"):
     ok(http(p)[0] == 401 and http(p, ADMIN)[0] == 403, "%s: no token 401, admin token 403" % p)
-ok(http("/app/trust", APP, method="DELETE")[0] == 405, "DELETE: 405")
-ok(http("/app/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/app/mcp still reaches the MCP mount")
+ok(http("/phone/v1/trust", APP, method="DELETE")[0] == 405, "DELETE: 405")
+ok(http("/rivia/v1/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/rivia/v1/mcp still reaches the MCP mount")
 
 
 print("7. never a tool")

@@ -171,7 +171,7 @@ ok(not [f_ for f_ in ("scheduler.db", "places.db", "approvals.db")
         if os.path.exists(os.path.join(TMP, "doors", f_))],
    "building and calling the doors creates none of the deleted DBs")
 
-# ── 5. a test instance on another port: tools/list on /app/mcp, and app tools round-trip ──
+# ── 5. a test instance on another port: tools/list on /rivia/v1/mcp, and app tools round-trip ──
 import uvicorn
 import rivia_auth as ra
 import rivia_server as rs
@@ -209,19 +209,27 @@ EXPECTED = {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "hea
 
 
 async def over_http():
-    async with Client("http://127.0.0.1:%d/app/mcp" % PORT, auth=APP_TOKEN) as c:
+    async with Client("http://127.0.0.1:%d/rivia/v1/mcp" % PORT, auth=APP_TOKEN) as c:
         names = {t.name for t in await c.list_tools()}
         tl = {t.name: t for t in await c.list_tools()}
         pl = (await c.call_tool("test_echo", {"word": "rivia"}, raise_on_error=False)).structured_content or {}
         lt = (await c.call_tool("list_tools", {}, raise_on_error=False)).structured_content or {}
         hs = (await c.call_tool("hub_status", {}, raise_on_error=False)).structured_content or {}
-    async with Client("http://127.0.0.1:%d/admin/mcp" % PORT, auth=ADMIN_TOKEN) as c:
+    async with Client("http://127.0.0.1:%d/hub/v1/mcp" % PORT, auth=ADMIN_TOKEN) as c:
         admin_names = {t.name for t in await c.list_tools()}
-    return names, tl, pl, lt, hs, admin_names
+    # PR A (piece 4): the old names answer the same tools until PR B
+    async with Client("http://127.0.0.1:%d/app/mcp" % PORT, auth=APP_TOKEN) as c:
+        old_names = {t.name for t in await c.list_tools()}
+        old_pl = (await c.call_tool("test_echo", {"word": "old"}, raise_on_error=False)).structured_content or {}
+    async with Client("http://127.0.0.1:%d/admin/mcp" % PORT, auth=ADMIN_TOKEN) as c:
+        old_admin = {t.name for t in await c.list_tools()}
+    return names, tl, pl, lt, hs, admin_names, old_names, old_pl, old_admin
 
 
-names, tl, pl, lt, hs, admin_names = asyncio.run(over_http())
-ok(names == EXPECTED, "tools/list on /app/mcp returns exactly the expected tools: %s" % sorted(names))
+names, tl, pl, lt, hs, admin_names, old_names, old_pl, old_admin = asyncio.run(over_http())
+ok(old_names == names and old_admin == admin_names and old_pl.get("data") == {"word": "old"},
+   "until PR B the old /app/mcp and /admin/mcp list the same tools as /rivia/v1/mcp and /hub/v1/mcp, and call them")
+ok(names == EXPECTED, "tools/list on /rivia/v1/mcp returns exactly the expected tools: %s" % sorted(names))
 ok(tools.FAIL_RULE.split(".")[0] in (tl["test_echo"].description or ""),
    "a row tool's description includes the failed-tool rule")
 ok(pl.get("ok") is True and pl.get("kind") == "echo" and pl["data"] == {"word": "rivia"},
@@ -232,11 +240,11 @@ ok(lt.get("ok") is True and "test_echo" in lt_names
    "list_tools (read only) round-trips, without the retired place tools")
 ok(hs.get("ok") is True and hs.get("scheduling") == "removed" and "selftest_ok" not in hs,
    "hub_status round-trips and says scheduling is removed (its planner selftest with it)")
-ok("restart_server" in admin_names and "restart_server" not in names, "restart_server stays on /admin/mcp only")
+ok("restart_server" in admin_names and "restart_server" not in names, "restart_server stays on /hub/v1/mcp only")
 ADMIN_EXPECTED = {"hub_status", "list_calls", "list_tools", "restart_server"}
-ok(admin_names == ADMIN_EXPECTED, "tools/list on /admin/mcp returns exactly the expected tools: %s" % sorted(admin_names))
+ok(admin_names == ADMIN_EXPECTED, "tools/list on /hub/v1/mcp returns exactly the expected tools: %s" % sorted(admin_names))
 ok(not [n for n in names | admin_names if "emotion" in n or "line" in n or "inject" in n],
-   "Layer 1 live (Nov 26) added no tool on either door: the line is the route GET /app/emotion/line")
+   "Layer 1 live (Nov 26) added no tool on either door: the line is the route GET /phone/v1/emotion/line")
 
 
 def _get(path, token=None):
@@ -251,11 +259,66 @@ def _get(path, token=None):
         return e.code, None
 
 
-st_, body_ = _get("/app/emotion/line", APP_TOKEN)
+st_, body_ = _get("/phone/v1/emotion/line", APP_TOKEN)
 ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions"} and body_["shadow"] is False,
-   "the real server serves GET /app/emotion/line on the app door: %s" % json.dumps(body_))
-ok(_get("/app/emotion/line", ADMIN_TOKEN)[0] == 403 and _get("/app/emotion/line")[0] == 401,
+   "the real server serves GET /phone/v1/emotion/line on the app door: %s" % json.dumps(body_))
+ok(_get("/phone/v1/emotion/line", ADMIN_TOKEN)[0] == 403 and _get("/phone/v1/emotion/line")[0] == 401,
    "and only to the app token (admin 403, none 401)")
+# Refactor piece 4, PR A: the phone routes at the new and the old names, and the old-door log
+def _post(path, token=None, body=b"{}"):
+    import urllib.error, urllib.request
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (PORT, path), data=body, method="POST")
+    req.add_header("content-type", "application/json")
+    if token:
+        req.add_header("authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r_:
+            return r_.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+import re as _re
+OLD_LOG = os.path.join(TMP, "rivia", "logs", "old-doors.log")
+
+
+def _old_log():
+    try:
+        return open(OLD_LOG).read().splitlines()
+    except OSError:
+        return []
+
+
+before = len(_old_log())
+for new in ("/phone/v1/emotion", "/phone/v1/trust", "/phone/v1/progress", "/phone/v1/reading", "/phone/v1/style",
+            "/phone/v1/appraisal", "/phone/v1/toggles", "/phone/v1/memory"):
+    ok(_get(new, APP_TOKEN)[0] == 200 and _get(new, ADMIN_TOKEN)[0] == 403 and _get(new)[0] == 401,
+       "GET %s: app token 200, admin token 403, none 401" % new)
+ok(len(_old_log()) == before, "calls on the new phone names add nothing to the old-door log")
+for new in ("/phone/v1/emotion", "/phone/v1/trust", "/phone/v1/progress", "/phone/v1/reading", "/phone/v1/style",
+            "/phone/v1/appraisal", "/phone/v1/toggles", "/phone/v1/memory", "/phone/v1/emotion/line"):
+    old = "/app/" + new[len("/phone/v1/"):]
+    a, b = _get(new, APP_TOKEN), _get(old, APP_TOKEN)
+    ok(a[0] == b[0] == 200 and (new.endswith(("/line", "/toggles", "/memory")) or a[1].keys() == b[1].keys()),
+       "until PR B %s answers the same as %s" % (old, new))
+ok(_get("/app/trust", ADMIN_TOKEN)[0] == 403 and _get("/app/trust")[0] == 401, "and the old names keep the token rule")
+ok(_get("/hub/v1/mcp", APP_TOKEN)[0] == 403 and _get("/rivia/v1/mcp", ADMIN_TOKEN)[0] == 403
+   and _get("/phone/v1/trust", ADMIN_TOKEN)[0] == 403 and _post("/hub/v1/mcp", APP_TOKEN) == 403
+   and _post("/rivia/v1/mcp", ADMIN_TOKEN) == 403 and _post("/phone/v1/trust/words", ADMIN_TOKEN) == 403
+   and _post("/admin/mcp", APP_TOKEN) == 403 and _post("/app/mcp", ADMIN_TOKEN) == 403,
+   "the app token is refused on /hub/ and /admin/, the admin token on /rivia/, /phone/ and /app/ (403)")
+ok(_post("/phone/v1/unlock", APP_TOKEN) == 404 and _post("/phone/v1/mcp", APP_TOKEN) == 404
+   and _post("/rivia/v1/unlock", APP_TOKEN) == 404 and _post("/mcp", APP_TOKEN) == 404, "nothing else answers: 404")
+ok(_post("/phone/v1/login", None, b"{}") != 404 and _post("/phone/v1/login", None, b"{}") != 401,
+   "POST /phone/v1/login is open (no bearer) and is a real route (its sign-in is tested in test_app_login.py)")
+ok(_post("/app/login", None, b"{}") != 404 and _post("/app/login", None, b"{}") != 401, "the old POST /app/login is open until PR B")
+lines = _old_log()[before:]
+shape = _re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d old-door [A-Z]+ /(app|admin)/\S* (\d{3}|-)$")
+ok(lines and all(shape.match(l_) for l_ in lines), "every call on an old name left one line in the old-door log: %d lines" % len(lines))
+ok(any(" GET /app/trust 200" in l_ for l_ in lines) and any(" POST /app/mcp 403" in l_ for l_ in lines)
+   and any(" POST /app/login " in l_ for l_ in lines) and any(" GET /app/emotion/line 200" in l_ for l_ in lines),
+   "with the method, the path and the answer: %s" % lines[:3])
+ok(not [l_ for l_ in _old_log() if "/phone/" in l_ or "/rivia/" in l_ or "/hub/" in l_], "the new names never appear in it")
 calls = tools.list_call_rows(limit=50)
 echo = [c_ for c_ in calls if c_["tool"] == "test_echo"]
 ok(echo and echo[0]["action"] == "test.echo" and echo[0]["ok"] is True and echo[0]["ms"] is not None

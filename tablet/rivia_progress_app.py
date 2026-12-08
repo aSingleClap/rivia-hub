@@ -1,23 +1,23 @@
 # rivia_progress_app.py: the phone app's door for adjusting Step 5's values (goals, scores, weights, mood pull),
 # (emotion spec, Step 5.7), as plain HTTP on the app door. DRAFT, Nov 23, not installed.
 #
-#   GET  /app/progress   every adjustable value grouped by layer and step, with words, hard range, code value and
+#   GET  /phone/v1/progress   every adjustable value grouped by layer and step, with words, hard range, code value and
 #                        value in use; the locked list; the last edits
-#   POST /app/progress   {"set": {path: value, ...}, "note": "..."}
+#   POST /phone/v1/progress   {"set": {path: value, ...}, "note": "..."}
 #                        or {"reset": "all" | "piece:5.4" | "piece:5.5" | "piece:models" |
 #                        "piece:goals" | path}. Goal limits (time, tokens, calls, money, tries) and each model's
 #                        RPM/TPM/RPD are settings here like any other; 5.5 reads them and keeps no copy.
-#   POST /app/progress/usage  {"calls": [{"id", "at", "model", "in", "out", "kind"}, ...]}  the phone app reports its
+#   POST /phone/v1/progress/usage  {"calls": [{"id", "at", "model", "in", "out", "kind"}, ...]}  the phone app reports its
 #                        own Gemini calls (token counts only, never words) so Layer 5 counts them too (Nov 25,
 #                        Jordan: "I want the flash usage tracked"). Same id twice counts once. Writes phone_calls only.
-#   GET  /app/progress/usage?days=14   what section 5.5's graphs and gauges draw. 5.5's usage_view()
+#   GET  /phone/v1/progress/usage?days=14   what section 5.5's graphs and gauges draw. 5.5's usage_view()
 #                        (tokens per goal per day, requests and peaks per model per day), plus each model's
 #                        RPM/TPM/RPD right now against Jordan's numbers (5.5's rivia_model_limits.usage()), when
 #                        RPD resets, and the limits in use for the limit lines. Never writes anything.
 #
-# Same pattern as the emotion button (/app/emotion, Step 1.5): a plain route, never an MCP tool, so it is never in
-# /app/mcp's tools/list (what the app hands Gemini). Only app code that knows the path and holds the app token can
-# reach it; rivia_auth's bearer gate covers it because it sits under /app/ (admin token 403, no token 401).
+# Same pattern as the emotion button (/phone/v1/emotion, Step 1.5): a plain route, never an MCP tool, so it is never in
+# /rivia/v1/mcp's tools/list (what the app hands Gemini). Only app code that knows the path and holds the app token can
+# reach it; rivia_auth's bearer gate covers it because it sits under /phone/ (admin token 403, no token 401).
 # Rivia can't edit her own goals or weights: no tool reaches this, and rivia_progress_settings only writes for the
 # "app_button" door.
 #
@@ -31,8 +31,8 @@ from starlette.routing import Route
 
 import rivia_progress_settings as ps
 
-PATH = "/app/progress"
-USAGE_PATH = "/app/progress/usage"
+PATH = "/phone/v1/progress"
+USAGE_PATH = "/phone/v1/progress/usage"
 USAGE_DAYS = 14
 DOOR = "app_button"
 MAX_BODY = 8192  # a full set of changes is under 2 KB
@@ -67,7 +67,7 @@ def handle(body):
 
 
 def usage_reply(now=None, days=USAGE_DAYS, con=None):
-    """What GET /app/progress/usage returns. Reads body.db (5.5's goal_log and model_calls) and the settings; writes
+    """What GET /phone/v1/progress/usage returns. Reads body.db (5.5's goal_log and model_calls) and the settings; writes
     nothing. The gauges count only calls the tablet made (see seen_note)."""
     import time
 
@@ -179,6 +179,6 @@ async def progress(request: Request):
 
 def routes():
     """The route rivia_server hands build_app beside the emotion button. Every method lands here (405 for the rest)
-    so none falls through to the /app MCP mount."""
+    so none falls through to the MCP mounts."""
     return [Route(PATH, progress, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]),
             Route(USAGE_PATH, usage, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])]

@@ -3,11 +3,11 @@
 # Turns the current V, A, D point into words, never raw numbers:
 #   "mood: annoyance, intensity 2 of 4"
 # The label and the intensity come from rivia_emotion.label() (1.4); this file only phrases them. The word is
-# label()'s name, the same one GET /app/emotion shows on the dial. How she should sound (style) is Step 8's
+# label()'s name, the same one GET /phone/v1/emotion shows on the dial. How she should sound (style) is Step 8's
 # job, so the line carries no style.
 #
 # LIVE (Jordan, Nov 26: "Send #4 to rivia-server", Layer 1 live). SHADOW is False, so for_gemini() returns the
-# line, and the app fetches it from GET /app/emotion/line (rivia_emotion_app) before each Gemini turn. Setting
+# line, and the app fetches it from GET /phone/v1/emotion/line (rivia_emotion_app) before each Gemini turn. Setting
 # SHADOW back to True is the one-line way back to shadow: the line is then still built and logged, but "" goes
 # out. No tool or door can change SHADOW at runtime. Layer 1's switch (l1 in rivia_toggles) also silences it:
 # with l1 off, for_gemini() returns "".
@@ -31,7 +31,7 @@ SHADOW = False  # False: for_gemini() returns the line (live). True: build and l
 # the line reads the EMOTION layer with decay applied, i.e. whatever rivia_emotion.read() returns. Emotion
 # decays toward mood and mood toward baseline (2.2), so a fresh spike shows first, the lingering mood shows
 # once the spike fades, and the baseline shows once the mood fades too. Mood and baseline are never read
-# here directly: reading mood would hide spikes, reading baseline would hide both. GET /app/emotion
+# here directly: reading mood would hide spikes, reading baseline would hide both. GET /phone/v1/emotion
 # (rivia_emotion_app._view) reads the same thing, so the app's dial and this line always agree.
 # Jordan (Nov 21): her normal counts as neutral. The baseline is passed to label() as rest, so within
 # NEUTRAL_BELOW of her baseline the line is empty even when the baseline isn't 0, 0, 0.

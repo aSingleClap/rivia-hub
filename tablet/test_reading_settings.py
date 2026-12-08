@@ -87,6 +87,6 @@ with open(rs.path(), "w") as f:
 ok("doesn't pass" in rs.effective()["problems"][0], "a saved value out of range is ignored, said plainly")
 os.remove(rs.path())
 v = rs.view()
-ok(v["layers"][0]["layer"] == 7 and v["notes"] and v["locked"], "the card's data in /app/progress's shape")
+ok(v["layers"][0]["layer"] == 7 and v["notes"] and v["locked"], "the card's data in /phone/v1/progress's shape")
 
 print("\n%d checks passed" % COUNT["n"])
