@@ -88,7 +88,7 @@ def parse_mcp_body(content_type, raw):
 # SSE parser (no server)
 sse = (
     "event: message\n"
-    "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"ok\":true,\"selftest_ok\":true}}}\n\n"
+    "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"ok\":true,\"battery_ok\":true}}}\n\n"
 )
 parsed = parse_mcp_body("text/event-stream", sse)
 ok(parsed and parsed["result"]["structuredContent"]["ok"] is True,

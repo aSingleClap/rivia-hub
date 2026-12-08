@@ -111,7 +111,7 @@ core.executescript("create table calls(id integer primary key, ts text, door tex
                    "ok integer, code text, ms integer);")
 nowiso = datetime.now(TZ).replace(microsecond=0).isoformat()
 core.executemany("insert into calls(ts, door, tool, action, ok, code, ms) values(?,?,?,?,?,?,?)",
-                 [(nowiso, "app", "hub_status", "x", 1, None, 40), (nowiso, "app", "app_places", "x", 0, "internal", 90)])
+                 [(nowiso, "app", "hub_status", "x", 1, None, 40), (nowiso, "app", "list_calls", "x", 0, "internal", 90)])
 core.commit()
 core.close()
 

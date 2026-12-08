@@ -4,7 +4,7 @@
 #   GET  /app/progress   every adjustable value grouped by layer and step, with words, hard range, code value and
 #                        value in use; the locked list; the last edits
 #   POST /app/progress   {"set": {path: value, ...}, "note": "..."}
-#                        or {"reset": "all" | "piece:5.2" | "piece:5.4" | "piece:5.5" | "piece:models" |
+#                        or {"reset": "all" | "piece:5.4" | "piece:5.5" | "piece:models" |
 #                        "piece:goals" | path}. Goal limits (time, tokens, calls, money, tries) and each model's
 #                        RPM/TPM/RPD are settings here like any other; 5.5 reads them and keeps no copy.
 #   POST /app/progress/usage  {"calls": [{"id", "at", "model", "in", "out", "kind"}, ...]}  the phone app reports its

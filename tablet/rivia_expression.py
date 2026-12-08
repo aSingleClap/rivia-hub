@@ -64,7 +64,7 @@ MONTHS = ("january february march april june july august september october novem
 DAYS = ("monday tuesday wednesday thursday friday saturday sunday mondays tuesdays wednesdays thursdays fridays "
         "saturdays sundays today tomorrow tonight yesterday weekend weekends weekday weekdays morning afternoon "
         "evening night noon midnight").split()
-# His places, in lower case (the ones Steps 5 and 6 score him on, plus everyday ones). Names in capitals are caught too.
+# His places, in lower case (the places he mentions most, plus everyday ones). Names in capitals are caught too.
 PLACES = ("farm barn stable horses horse gym work hmc hershey home house apartment vet store office school "
           "hospital doctor dentist bank").split()
 ACTIONS = ("book booked cancel cancelled canceled move moved delete deleted add added send sent schedule scheduled "

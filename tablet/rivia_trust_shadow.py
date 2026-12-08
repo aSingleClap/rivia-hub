@@ -1,4 +1,4 @@
-# rivia_trust_shadow.py: Step 6 in one piece, in shadow (emotion spec, Step 6.1 to 6.8 tied together). DRAFT.
+# rivia_trust_shadow.py: Step 6 in one piece, in shadow (emotion spec, Step 6: what is left of 6.3 to 6.5 and 6.8, tied together). DRAFT.
 #
 # The collector calls shadow_tick() every reading, right after Step 5's tick. Each tick (Dec 6: the day-plan
 # predictions of 6.1 and 6.2 went with scheduling, so they and 6.3's quiet good day no longer happen; Dec 7, refactor
@@ -61,11 +61,11 @@ def last_state(con):
 def _same(a, b):
     if a is None or b is None:
         return False
-    keep = lambda r: {k: v for k, v in r.items() if k not in ("at", "judged", "settings")}  # noqa: E731
+    keep = lambda r: {k: v for k, v in r.items() if k not in ("at", "settings")}  # noqa: E731
     return keep(a) == keep(b)
 
 
-def shadow_tick(con, now, folder=None):
+def shadow_tick(con, now):
     """One Step 6 reading at `now` (epoch seconds) in the collector's body.db connection. Returns the state row.
     Changes nothing about her."""
     _guard(con)

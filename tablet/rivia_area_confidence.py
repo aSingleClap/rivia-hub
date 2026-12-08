@@ -8,14 +8,13 @@
 # 6.4 confidence(): one number per area, 1.0 = her normal, never above it. Each day you corrected her in an area (a
 #     thumbs down or "that's wrong", 6.3) takes one penalty off that area. The
 #     penalty fades by half every 7 days. It can't go under the floor, so she never freezes up in an area.
-# 6.5 flags(): an area under 0.70 gets a "double-check" flag, in plain words ("double-check the ride between the farm
-#     and home"). It clears once the area is back over 0.80, so it doesn't flicker. Same lines as Step 4.5's dial.
+# 6.5 flags(): an area under 0.70 gets a "double-check" flag, in plain words ("double-check <the area>"). It clears once the area is back over 0.80, so it doesn't flicker. Same lines as Step 4.5's dial.
 #     Shadow only: the flag is logged, and nothing reaches her replies. Using it is for when expression is on.
 #
 # Counted once (Jordan, Nov 22: "The problems shouldnt hit her twice"):
-#   - One penalty per area per day, however many misses or thumbs down that day (a late arrival AND a thumbs down
+#   - One penalty per area per day, however many corrections or thumbs down that day (a correction AND a thumbs down
 #     about it are one mistake).
-#   - Only misses 6.2 says are hers count. Outages and bad ride data are chance; your late leaving is yours.
+#   - Only your own corrections count (a thumbs down or "that's wrong" in chat). Outages are chance, not hers.
 #   - This is separate from Step 4's body confidence (things breaking right now). An outage is chance here, so it
 #     never lowers both.
 #   - It adds no mood. Step 5 already moves her mood from the same days.

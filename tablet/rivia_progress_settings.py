@@ -8,13 +8,13 @@
 #
 # So:
 #   - The code stays the source of truth. Every setting's default is read straight out of the Step 5 code
-#     (rivia_gap, rivia_trend_mood, rivia_progress, rivia_goal_limits) every time. Nothing is copied into a file.
+#     (rivia_trend_mood, rivia_progress, rivia_goal_limits) every time. Nothing is copied into a file.
 #   - Jordan's edits are saved as "changes on top" in one small file on the server, progress_overrides.json in the
 #     Rivia folder, as {setting path: value}. Take a change off and the code's value is back.
-#   - Every setting belongs to a layer and a piece (the step it adjusts): "5.2" daily gap, "5.4" mood pull,
-#     "5.5" goal limits, "goals" her goals. listing() gives all of them with range, code value and value in use, so
+#   - Every setting belongs to a layer and a piece (the step it adjusts): "5.4" mood pull,
+#     "5.5" goal limits, "goals" her goals (5.2's daily gap has no adjustable settings since Dec 6). listing() gives all of them with range, code value and value in use, so
 #     the app can draw one small card per piece now and a screen of only adjustable values later.
-#   - Every change is checked before it is saved: weights of the scores that are on add up to 100, every number
+#   - Every change is checked before it is saved: every number
 #     stays inside its hard range, nothing unknown or locked gets in. A bad edit is refused with a plain reason and
 #     nothing is saved. Every saved change is logged: who, what (old and new), when, and Jordan's note.
 #
@@ -349,9 +349,9 @@ def save(changes, *, door, note=None, now=None):
 
 
 def reset(target, *, door, note=None, now=None):
-    """Take Jordan's changes off so the code's values are back: "all", a piece ("piece:5.2", "piece:5.4",
+    """Take Jordan's changes off so the code's values are back: "all", a piece ("piece:5.4",
     "piece:5.5", "piece:goals") or one setting path. Checked like a save: if taking one change off leaves the rest
-    unable to fit (for example weights that only add to 100 together), it is refused with the reason."""
+    unable to fit (one setting that only holds together with another), it is refused with the reason."""
     _who(door)
     note = _note(note)
     now = time.time() if now is None else now

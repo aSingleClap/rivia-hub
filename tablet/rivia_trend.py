@@ -1,16 +1,16 @@
-# rivia_trend.py: is the gap between her plans and Jordan's real day shrinking, growing or flat? (emotion spec,
-# Step 5.3, Progress Trend).
+# rivia_trend.py: is her daily gap (misses as a share of the day's weighted signals) shrinking, growing or flat?
+# (emotion spec, Step 5.3, Progress Trend).
 #
 # DRAFT (Nov 23, not installed). Nothing imports it yet. It stores nothing, reads no database, calls nothing, and
 # never touches emotion.db: it is one pure function, trend(), that 5.6's merge will feed from wherever 5.2's daily
 # gaps end up stored. It only reports a direction; 5.4 turns that into a mood nudge and 5.5 owns the limits.
 #
-# Input: 5.2's daily gap, one number per day, 0 (the plan matched the day) to 1 (way off), or None for a day with
+# Input: 5.2's daily gap, one number per day, 0 (no misses that day) to 1 (all misses), or None for a day with
 # too little data to score.
 #
 # How a read works, worked out fresh on every call:
 #   1. Pick the days. Only days in the last LOOKBACK_DAYS (14) calendar days count, so a trend can't be built from
-#      weeks-old data (scheduling is parked as of Nov 23, so this matters). Empty days (None, or missing) are
+#      weeks-old data (days with no chat are skipped). Empty days (None, or missing) are
 #      skipped, never counted as 0. Of what is left, the newest SPAN_DAYS (7) are used. Fewer than MIN_DAYS (4)
 #      means "not_enough_data".
 #   2. Smooth (spec: smooth before taking the slope). Each day is replaced by the median (middle value) of itself
@@ -28,7 +28,7 @@
 #        - inside the flat band (+-FLAT_BAND, 0.03 a week, i.e. 3 points on a 0-100 scale): "flat"
 #        - clarity = how many times bigger the slope is than the wobble alone would produce by chance (the slope's
 #          standard error, wobble / sqrt(spread of the days)). Below MIN_CLARITY (2): "flat", it is just noise.
-#        - otherwise "shrinking" (her plans getting better) or "growing" (getting worse).
+#        - otherwise "shrinking" (fewer misses, getting better) or "growing" (getting worse).
 #   6. Strength, 0 to 1: steepness (|slope_per_week| / STRONG_PER_WEEK, 0.15 a week, capped at 1) times
 #      sureness (clarity / CLEAR_CLARITY, 4, capped at 1). Flat and not_enough_data are 0.
 #
@@ -128,7 +128,7 @@ def trend(days, *, today):
     """days: (day, gap) pairs or {"day", "gap"} dicts, any order; gap 0..1 or None. today: the New York date of
     the read (5.6 passes it, so this stays a pure function). A day after today is refused; a repeated day too.
     Returns a dict (see the README):
-      direction       "shrinking" (her plans getting better), "growing" (worse), "flat" or "not_enough_data"
+      direction       "shrinking" (fewer misses, getting better), "growing" (worse), "flat" or "not_enough_data"
       strength        0..1, how steep and how sure; 0 for flat and not_enough_data
       slope_per_week  gap change per week from the smoothed days (minus = shrinking), or None
       level           the average of the smoothed days: where the gap sits now, for 5.4's "steady good/bad"

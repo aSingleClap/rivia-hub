@@ -132,7 +132,7 @@ check("nothing new, nothing counted", lines3 == [])
 write(slog, "short\n")  # log replaced (rotated or cleared): shorter than the cursor
 lines4, _, _ = b.log_delta(cur2, logs)
 check("a replaced log is read from the top", lines4 == ["short"])
-check("planner selftest crash counts", b.ERROR_LINE.search("rivia: planner selftest crashed (KeyError)."))
+check("collector crash counts", b.ERROR_LINE.search("rivia: collector tick crashed (KeyError)."))
 check("'crashed' outside a rivia: line doesn't", not b.ERROR_LINE.search("user said the app crashed"))
 
 # ---- calls table ----

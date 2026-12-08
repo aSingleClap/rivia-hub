@@ -56,12 +56,10 @@ ok(raises(lambda: sat.add(con, "quiet", 0.5, door="judge", day="2026-12-01", now
    "one quiet signal a day")
 
 print("3. counted once")
-ok(not sat.said_anything(con, "2026-12-01"), "nothing said yet that day")
 sat.add(con, "thumb", -1, door="app_button", day="2026-12-01", now=NOW + 3600, message_id="m1",
         text="Leave the farm at 11:55 to be home by noon")
 srcs = [r["source"] for r in sat.rows(con) if r["day"] == "2026-12-01"]
 ok(srcs == ["thumb"], "your thumb replaced the quiet signal for that day: %r" % srcs)
-ok(sat.said_anything(con, "2026-12-01"), "and the day now reads as one you spoke up on")
 
 print("4. the quiet good day judge is retired")
 ok(not hasattr(sat, "is_quiet_good"), "is_quiet_good is gone (it needed day plans, which went with scheduling)")

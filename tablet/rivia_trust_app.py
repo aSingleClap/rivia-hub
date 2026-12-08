@@ -45,7 +45,7 @@ import rivia_satisfaction as sat
 import rivia_trust as trust
 import rivia_trust_settings as tsettings
 
-TZ = ZoneInfo("America/New_York")   # Jordan's day (was rivia_plan_score.TZ until Dec 6)
+TZ = ZoneInfo("America/New_York")   # Jordan's day
 
 PATH = "/app/trust"
 FEEDBACK_PATH = "/app/trust/feedback"

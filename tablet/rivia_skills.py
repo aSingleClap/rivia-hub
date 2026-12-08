@@ -37,7 +37,7 @@ import time
 from zoneinfo import ZoneInfo
 from datetime import datetime
 
-TZ = ZoneInfo("America/New_York")   # Jordan's day (was rivia_plan_score.TZ until Dec 6)
+TZ = ZoneInfo("America/New_York")   # Jordan's day
 
 
 CORE = {
@@ -67,8 +67,8 @@ TICK_EVERY_S = 10 * 60
 KEEP_DAYS = 90
 STYLE_WINDOW_S = 15 * 60
 # Hard limits (never past mode 1): spending money, sending messages as Jordan, deleting data. Editing her own code,
-# settings, state or self-model is never a tool at all. Dec 4 preview: "setting" matched Jordan's own schedule
-# settings tool, which isn't editing herself, so the list names only the hard actions.
+# settings, state or self-model is never a tool at all. Dec 4 preview: "setting" matched a tool for Jordan's own
+# settings, which isn't editing herself, so the list names only the hard actions.
 HARD_WORDS = ("delete", "remove", "send", "pay", "purchase", "buy", "spend")
 DOOR = "app_button"
 NOTE_MAX = 200

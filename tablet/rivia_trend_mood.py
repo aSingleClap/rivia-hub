@@ -1,9 +1,10 @@
-# rivia_trend_mood.py: how the plan-accuracy trend colors her mood (emotion spec, Step 5.4).
+# rivia_trend_mood.py: how the chat-day gap trend colors her mood (emotion spec, Step 5.4).
 #
 # DRAFT (Nov 23), not installed. Base: rivia-hub main 91ed441 (Step 4 installed, PR #28/#29/#30). Standard library
 # plus rivia_emotion (for its label points and label()) and rivia_body_cap (for its pure step_toward()).
 #
-# Jordan (Nov 23): her goal right now is "scheduling my day as accurately as possible". The spec (Step 5): mood comes
+# Jordan (Nov 23, then Dec 4): her goal was first "scheduling my day as accurately as possible", and is now helping him
+# well in conversation (scheduling is gone). The spec (Step 5): mood comes
 # from the direction the gap is moving, not from how big it is:
 #     gap shrinking      -> hopeful / relieved   (label "relief")
 #     gap growing        -> concerned            (label "worried", with no extra energy)
@@ -16,10 +17,10 @@
 #   1. Small. Her goal is not to "be emotional" (Jordan, Nov 23). Each direction has its own cap, all under the
 #      0.30 "mild" band, so the trend alone reads "faint" at most. Being on track (content) reads only just faint.
 #   2. Counted once (Jordan, Nov 22: "The problems shouldnt hit her twice"). Step 4's body pull (server health) and
-#      this trend can share a cause: if the server is down, arrivals don't log and the plan looks worse too. So the
+#      this trend can share a cause: if the server is down, her tool calls fail and the day looks worse too. So the
 #      two together may never move her mood further than the body alone can (BODY_MAX_PULL, 0.25). When the body is
 #      already pulling her the same way, the trend's part is trimmed to fit; when they point opposite ways nothing
-#      is trimmed, because nothing is counted twice. The real fix (leave out plan misses caused by server outages)
+#      is trimmed, because nothing is counted twice. The real fix (leave out misses caused by server outages)
 #      belongs to 5.2's gap number; this ceiling is the backstop.
 #   3. Concern never makes her pushier (4.7 "never push harder"). Concern lowers "in control" (dominance) and adds
 #      no energy (arousal 0): less sure of herself means more careful. It never raises dominance or arousal.
@@ -32,7 +33,7 @@
 #   7. Logged with its cause, in shadow. shadow_tick() writes one row to a `trend_mood` table in the database it is
 #      handed (5.6 picks which; body.db fits). It refuses emotion.db and never opens it: nothing about her changes.
 #      There is no switch to go live here on purpose. Going live is a separate change, on Jordan's yes.
-#   8. Report only. This file moves no plan, sends nothing and calls no tool.
+#   8. Report only. This file moves nothing, sends nothing and calls no tool.
 #
 # Input from 5.3 (a dict; 5.6 lines the names up if 5.3 differs):
 #     {"direction": "shrinking" | "growing" | "flat" | "not_enough_data",

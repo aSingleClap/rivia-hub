@@ -122,7 +122,12 @@ now_ms = int(time.time() * 1000)
 st_, r = http("/app/trust/words", APP, {"message_id": "w1", "text": "UGH THIS DAMN BUS, I'm so stressed secretword",
                                         "sent_at": now_ms, "reply_at": now_ms - 90000})
 ok(st_ == 200 and r["ok"] and "counted" in r, "Step 6 answers as before (nothing to count in this one)")
-ok(wait_for(lambda: len(stored()[0]) == 1), "Step 8 worked it out in the background")
+def style_done():
+    rows, lines = stored()
+    return len(rows) == 1 and len(lines) >= 1   # the message row lands before its style line (autocommit)
+
+
+ok(wait_for(style_done), "Step 8 worked it out in the background")
 rows, lines = stored()
 dump = str(rows) + str(lines)
 ok(rows[0][4] == 1 and rows[0][5] == 4, "counts kept: 1 swear, 4 caps words")

@@ -16,10 +16,10 @@
 # stacked. Nothing here raises: a bad tick is printed to server.log as one line and the next tick runs as usual.
 #
 # It is not a Gemini tool and it is on no door (4.8). It changes no mood (4.4 to 4.6 read body.db on their own).
-# Step 5.6: after 4.9's dials, rivia_progress logs the plan-accuracy trend to body.db in shadow (RIVIA_PLAN_SHADOW=0
-# turns it off). It reads the scheduler's files read-only and never writes them.
-# Step 6: after Step 5, rivia_trust_shadow judges her plans and works out trust in shadow (RIVIA_TRUST_SHADOW=0
-# switches it off).
+# Step 5.6: after 4.9's dials, rivia_progress logs the chat-day trend to body.db in shadow (RIVIA_PLAN_SHADOW=0
+# turns it off). It reads only body.db.
+# Step 6: after Step 5, rivia_trust_shadow works out satisfaction, area confidence and her skills in shadow
+# (RIVIA_TRUST_SHADOW=0 switches it off).
 import asyncio
 import json
 import os
@@ -32,7 +32,7 @@ try:  # Step 4.9 shadow mode: if it fails to load, the collector still collects
     import rivia_body_shadow as shadow
 except Exception:  # noqa: BLE001
     shadow = None
-try:  # Step 5.6 plan-accuracy trend in shadow mode: same rule, the collector never depends on it
+try:  # Step 5.6 chat-day trend in shadow mode: same rule, the collector never depends on it
     import rivia_progress as progress
 except Exception:  # noqa: BLE001
     progress = None
@@ -40,7 +40,7 @@ try:  # Step 6 trust and accuracy in shadow mode: same rule, the collector never
     import rivia_trust_shadow as trust_shadow
 except Exception:  # noqa: BLE001
     trust_shadow = None
-# Step 3: after Step 6, rivia_appraisal turns her tool calls, your thumbs, the plan checks and her unanswered questions
+# Step 3: after Step 6, rivia_appraisal turns her tool calls, your thumbs and her unanswered questions
 # into events and (live since Nov 26) nudges her real mood (RIVIA_APPRAISAL_SHADOW=0 switches it off; so does the
 # l3 switch). It reads core.db read-only, writes body.db, and moves her mood only through the emotion module's nudge.
 try:  # Step 3 code-detected events: same rule, the collector never depends on it
@@ -163,7 +163,7 @@ def collect_once(con=None, now=None, read=None):
                     out["shadow"] = shadow.shadow_tick(con, now_epoch)
                 except Exception as e:  # noqa: BLE001
                     out["shadow_error"] = type(e).__name__
-            # Step 5.6: the plan trend, right after the dials so it sees this tick's body pull (counted once).
+            # Step 5.6: the chat-day trend, right after the dials so it sees this tick's body pull (counted once).
             # Logged to body.db only, like the dials; a failure is noted and changes nothing else. With Layer 4 off
             # the body share is zero, which Step 5 already handles.
             if plan_on:
@@ -183,7 +183,7 @@ def collect_once(con=None, now=None, read=None):
                     out["trust"] = {"satisfaction": res6["satisfaction"]["value"], "killed": res6["killed"]}
                 except Exception as e:  # noqa: BLE001
                     out["trust_error"] = type(e).__name__
-            # Step 3: code-detected events, after Step 6 (its order from when Step 6 judged plans). Body.db
+            # Step 3: code-detected events, after Step 6 (its order is kept from before the day-plan judging went). Body.db
             # only; tick() never raises, and a failure changes nothing else. Runs with Layer 4 off too (the split).
             if appraisal_on:
                 try:

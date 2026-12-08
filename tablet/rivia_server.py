@@ -39,17 +39,10 @@ admin_mcp = FastMCP(
 SCHEDULING = {"loaded": False, "error": "removed"}
 
 
-def load_parts():
-    """Nothing to load: scheduling went first, then places (refactor piece 2), so the app door has no row tools.
-    Returns None (kept for callers that expected the scheduling module)."""
-    return None
-
-
 def build_doors():
-    """Register every tool on the two FastMCP apps. Returns None (scheduling no longer loads)."""
+    """Register every tool on the two FastMCP apps. Returns None."""
     import rivia_admin
     import rivia_battery
-    sched = load_parts()
     rivia_battery.install_on(app_mcp)
     rivia_admin.install_read_only_on(app_mcp)
     tools.install_on(app_mcp, door="app")
@@ -59,13 +52,12 @@ def build_doors():
     import rivia_health_tool
     rivia_health_tool.install_on(app_mcp, log_fixed=tools.log_fixed)
     rivia_admin.install_on(admin_mcp)
-    return sched
 
 
 def public_app():
     """Both doors behind the bearer gate. This is what the tunnel points at."""
     import rivia_auth
-    sched = build_doors()
+    build_doors()
     # Mounted under /app and /admin, so served at /app/mcp and /admin/mcp. Stateless + plain JSON:
     # one POST per call (no session, no event stream), which keeps the clients tiny.
     app_inner = app_mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
@@ -224,8 +216,8 @@ def progress_routes():
 
 
 def trust_routes():
-    """The app's layer 6 card (/app/trust, emotion spec Step 6.9): trust, your satisfaction, thumbs on her messages,
-    the unlocks you switch by hand, and the off switch. Plain routes behind the app token, never MCP tools, so Gemini
+    """The app's layer 6 card (/app/trust, emotion spec Step 6.9): your satisfaction, thumbs on her messages,
+    your words and corrections, her skills, and the off switch. Plain routes behind the app token, never MCP tools, so Gemini
     can't see or call them. If they fail to load, the server keeps serving without them."""
     try:
         import rivia_trust_app

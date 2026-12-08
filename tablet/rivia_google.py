@@ -1,6 +1,6 @@
-# rivia_google.py: Google sign-in credentials and tokens, shared by core and scheduling.
-# Core uses it for the app's Google sign-in (POST /app/login); scheduling (rivia_gcal.py) uses
-# it for Calendar and Drive. Plain urllib, no Google library. Never print or log token values.
+# rivia_google.py: Google sign-in credentials and tokens, shared by core and the calendar/Drive
+# code. Core uses it for the app's Google sign-in (POST /app/login); rivia_gcal.py uses it for Calendar reads and
+# Drive backups. Plain urllib, no Google library. Never print or log token values.
 #
 # Client id/secret come from the environment (rivia.sh loads ~/.rivia/.env). The refresh token
 # is saved to ~/.rivia/google_token.json, mode 600.
