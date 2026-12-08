@@ -89,5 +89,22 @@ ok(not any(t in src for t in ("get_settings", "set_setting", "list_changes", "ap
                               "undo_change", "list_actions", "view-settings", "view-pending")),
    "the Settings and Pending cards and the action catalog are gone (refactor piece 2, install 5)")
 
+# Dec 7 (refactor 3e, D6): the server stopped sending selftest_ok when scheduling went (Dec 6); the page no longer reads it
+ok("selftest" not in src.lower(), "no Selftest row, subtitle or selftest_ok check on the Status card")
+ok("'signed_in' in st" in src and "'clock_ok' in st" in src and "st.last_backup" in src and "st.battery" in src,
+   "the Status rows read only fields hub_status still sends: time, Google, clock, last backup, battery")
+ok("st.ok === false ? 'error' : 'ok'" in src, "the status light follows hub_status's ok")
+PRIVACY = os.path.join(os.path.dirname(HERE), "public", "privacy.html")
+if os.path.isfile(PRIVACY):
+    priv = open(PRIVACY, encoding="utf-8").read()
+    ok("calendar.events.readonly" in priv and "calendar.readonly" not in priv.replace("calendar.events.readonly", ""),
+       "privacy page names the calendar scope the code requests (calendar.events.readonly)")
+    ok("plan your schedule" not in priv and "shift" in priv and "context" in priv,
+       "privacy page says the calendar is read for shift and day context, not to plan a schedule")
+    ok("drive.file" in priv and "backup" in priv and "created itself" in priv,
+       "privacy page names drive.file and says it covers the backup files Rivia creates")
+    ok(set(re.findall(r"<code>([a-z.]+)</code>", priv)) == {"calendar.events.readonly", "drive.file"},
+       "the only scopes the privacy page names are the two the code requests")
+
 print("\nHUB PASS" if failed == 0 else "\nHUB FAIL (%d)" % failed)
 sys.exit(1 if failed else 0)
