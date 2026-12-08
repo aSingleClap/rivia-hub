@@ -2,8 +2,8 @@
   1. GET: the card's data, even with nothing judged yet (says why)
   2. thumbs: one per message (a new press replaces the old), a thumbs down names an area, refused input saves nothing
   2b. your words: tablet code reads them; your text isn't kept; an edit replaces; a correction's area from her reply
-  3. unlocks are retired (Dec 7, piece 3b): POST answers 410 "retired" and writes nothing; GET keeps the keys app
-     v86 reads (state.trust value/start/days as the fixed 0.20 start marked retired, and "unlocks": {})
+  3. the app-v86 shims are gone (Dec 7, piece 3f, app v88 on the phone): POST /app/trust/unlock is no route any more;
+     GET /app/trust has no "trust", "unlocks" or "days", and old state rows' trust and ladder are not passed on
   4. the off switch from the app, and it's on no MCP door
   5. settings: set and reset by piece; locked names refused
   6. app token only (no token 401, admin token 403); every method lands here; the MCP mount still works
@@ -94,10 +94,9 @@ def thumbs():
 
 print("1. GET")
 st, r = http("/app/trust", APP)
-ok(st == 200 and r["ok"] and r["shadow"] and r["state"] is None and "thumbs" in r["note"] and r["days"] == [],
-   "nothing yet: an empty card that says why (no judged plan days since Dec 6)")
-ok(r["unlocks"] == {} and r["trust"]["retired"] and r["trust"]["value"] == 0.2,
-   "the old trust and unlocks: kept for app v86 in their retired shape")
+ok(st == 200 and r["ok"] and r["shadow"] and r["state"] is None and "thumbs" in r["note"],
+   "nothing yet: an empty card that says why")
+ok(not ({"trust", "unlocks", "days"} & set(r)), "the app-v86 shims (trust, unlocks, days) are gone (piece 3f)")
 ok(set(r["hard_limits"]) == set(trust.HARD_LIMITS) and r["locked"], "hard limits shown read-only")
 ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["6.3", "6.4", "6.5"]
    and r["layers"][0]["layer"] == 6, "a small card of values per piece")
@@ -159,31 +158,36 @@ ok(http("/app/trust/words", APP, {"message_id": "u4", "text": "x" * 5000})[0] in
 ok(http("/app/trust/words")[0] == 401 and http("/app/trust/words", ADMIN, {"message_id": "u5", "text": "thanks"})[0]
    == 403, "app token only")
 
-print("3. unlocks are retired")
+print("3. the app-v86 shims are gone")
 unl = os.path.join(TMP, "rivia", "trust_unlocks.json")
 with open(unl, "w") as f:
     f.write('{"version": 1, "on": {"speak_up": {"at": 1}}}')
-for body in ({"unlock": "speak_up", "on": True, "note": "trying it"}, {"unlock": "spend_money", "on": True}, {}):
-    st, r = http("/app/trust/unlock", APP, body)
-    ok(st == 410 and r["ok"] is False and r["code"] == "retired" and r["error"],
-       "POST /app/trust/unlock %s: 410, code retired" % json.dumps(body))
+ok(not hasattr(tapp, "handle_unlock") and not hasattr(tapp, "UNLOCK_PATH")
+   and not hasattr(tapp, "RETIRED_TRUST"), "handle_unlock, UNLOCK_PATH and RETIRED_TRUST are gone")
+ok(all(getattr(r_, "path", None) != "/app/trust/unlock" for r_ in tapp.routes()), "no /app/trust/unlock route")
+st, r = http("/app/trust/unlock", APP, {"unlock": "speak_up", "on": True})
+ok(st == 404, "POST /app/trust/unlock is not a route any more (404): %s %r" % (st, r))
 ok(open(unl).read() == '{"version": 1, "on": {"speak_up": {"at": 1}}}', "trust_unlocks.json left on disk untouched")
 import rivia_trust_shadow as tshadow  # noqa: E402
 _c = normal.db_open()
 tshadow.shadow_tick(_c, time.time())
 _c.close()
 st, r = http("/app/trust", APP)
-# What app v86's TabletTrustClient.parseSnapshot reads (all optional there): state.trust.value/start/days,
-# state.satisfaction.value/evidence, state.confidence, state.flags, unlocks, kill.killed, hard_limits, days,
-# actions, note, problems, thumbs, skills.
+# What app v88's TabletTrustClient.parseSnapshot reads (all optional there): state.confidence, state.flags,
+# kill.killed, hard_limits, actions, note, problems, thumbs, skills.
 ok(st == 200 and r["state"] is not None, "after a tick the card has a state row")
-ok({"value", "start", "days"} <= set(r["state"]["trust"]) and r["state"]["trust"]["value"] == 0.2
-   and r["state"]["trust"]["start"] == 0.2 and r["state"]["trust"]["days"] == 0 and r["state"]["trust"]["retired"],
-   "state.trust: the fixed 0.20 start v86 always showed, marked retired")
-ok("ladder" not in r["state"] and r["unlocks"] == {}, "no ladder; unlocks {} (v86 draws no switches)")
-ok({"scores", "confidence", "flags"} <= set(r["state"]) and "satisfaction" not in r["state"] and isinstance(r["kill"]["killed"], bool)
-   and {"hard_limits", "days", "actions", "note", "problems", "thumbs", "skills", "unlocks", "trust"} <= set(r),
-   "every key v86 reads is still there")
+old_row = dict(r["state"], at=r["state"]["at"] - 1, trust={"value": 0.2}, ladder={"speak_up": {"state": "earning"}})
+_c = normal.db_open()
+_c.execute("insert or replace into trust_state values(?,?)", (old_row["at"], json.dumps(old_row)))
+_c.execute("delete from trust_state where at > ?", (old_row["at"],))
+_c.close()
+st, r = http("/app/trust", APP)
+ok("trust" not in r["state"] and "ladder" not in r["state"],
+   "an older state row that still holds trust and ladder: neither is passed on")
+ok(not ({"trust", "unlocks", "days"} & set(r)), "and the top level has no trust, unlocks or days")
+ok({"scores", "confidence", "flags"} <= set(r["state"]) and isinstance(r["kill"]["killed"], bool)
+   and {"hard_limits", "actions", "note", "problems", "thumbs", "skills"} <= set(r),
+   "every key v88 reads is still there")
 
 print("4. off switch")
 st, r = http("/app/trust/kill", APP, {"kill": True, "note": "testing"})
@@ -211,7 +215,7 @@ ok(http("/app/trust", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 
 ok(http("/app/trust", APP, {"set": {}, "reset": "all"})[0] == 400, "both at once: 400")
 
 print("6. the gate")
-for p in ("/app/trust", "/app/trust/feedback", "/app/trust/words", "/app/trust/unlock", "/app/trust/kill"):
+for p in ("/app/trust", "/app/trust/feedback", "/app/trust/words", "/app/trust/skill", "/app/trust/kill"):
     ok(http(p)[0] == 401 and http(p, ADMIN)[0] == 403, "%s: no token 401, admin token 403" % p)
 ok(http("/app/trust", APP, method="DELETE")[0] == 405, "DELETE: 405")
 ok(http("/app/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/app/mcp still reaches the MCP mount")
