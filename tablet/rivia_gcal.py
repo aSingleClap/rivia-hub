@@ -1,6 +1,6 @@
 # rivia_gcal.py: Google sign-in and Calendar reads. Plain urllib, no Google library.
 #
-#   python rivia_gcal.py google-login [--write]
+#   python rivia_gcal.py google-login
 #   python rivia_gcal.py events <day>
 #   python rivia_gcal.py signin-check
 #   python rivia_gcal.py backup
@@ -38,7 +38,6 @@ from zoneinfo import ZoneInfo
 from rivia_google import (  # noqa: F401  Google credentials and tokens (core); re-exported here
     TZ,
     SCOPE_READ,
-    SCOPE_CALENDAR_APP,
     SCOPE_DRIVE_FILE,
     SCOPES_WRITE,
     SCOPE_ALL,
@@ -379,7 +378,7 @@ NOTICE_DAY_KEY = "gcal_login_notice_day"
 CHECK_DAY_KEY = "gcal_signin_check_day"
 NOTIFY_TITLE = "Rivia"
 NOTIFY_CONTENT = "Google sign-in expired. Run rivia sched google-login"
-NOTIFY_SCOPE_CONTENT = "Google sign-in needs new scopes. Run rivia sched google-login --write"
+NOTIFY_SCOPE_CONTENT = "Google sign-in needs the Drive backup scope. Run rivia sched google-login"
 SCOPE_NOTICE_DAY_KEY = "gcal_scope_notice_day"
 NOTIFY_TIMEOUT_S = 8
 DEFAULT_CHECK_HOUR = 5
@@ -466,7 +465,7 @@ def maybe_notify_signin_expired(err, now=None):
 
 
 def maybe_notify_missing_scopes(now=None):
-    """Once per New York day, remind the owner to re-sign in for write/Drive scopes.
+    """Once per New York day, remind the owner to re-sign in for the Drive backup scope.
 
     Does not treat the existing calendar read token as expired: reads keep
     working. Never raises.
@@ -629,7 +628,7 @@ def run_signin_check(now=None, *, mark_ran=True):
             out["needs_relogin"] = True
             out["message"] = (
                 "Google sign-in is valid for calendar reads, but is missing "
-                "Drive and calendar write scopes. Run: rivia sched google-login --write"
+                "the Drive backup scope. Run: rivia sched google-login"
             )
             rec = maybe_notify_missing_scopes(now=now)
             out["notified"] = bool(rec.get("notified"))
@@ -1549,9 +1548,8 @@ def cmd_events(day_arg, now=None):
 
 
 def cmd_google_login(argv):
-    # --write is accepted and is the documented path; both forms request
-    # calendar.events.readonly + calendar.app.created + drive.file in one go.
-    # An existing read-only token is left alone until this login completes.
+    # Requests calendar.events.readonly + drive.file in one go (calendar is read-only since Dec 7). A leftover
+    # --write flag is accepted and ignored. An existing read-only token is left alone until this login completes.
     return google_login(scope=login_scope())
 
 
@@ -1568,7 +1566,7 @@ def cmd_signin_check(now=None):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help"):
-        print(__doc__ or "rivia_gcal.py google-login [--write] | events <day> | signin-check | backup")
+        print(__doc__ or "rivia_gcal.py google-login | events <day> | signin-check | backup")
         return 2
     cmd = argv[0]
     try:

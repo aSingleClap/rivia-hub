@@ -174,13 +174,14 @@ ok(got["ok"] is True and got["written"] is False,
 ok(got["needs_relogin"] is True and got.get("scopes_complete") is False,
    "read-only token is flagged as needing re-sign-in")
 ok("valid" in (got.get("message") or "").lower()
-   and "google-login --write" in (got.get("message") or ""),
-   "message says reads are valid and to re-run google-login --write")
-ok(got["notified"] is True, "05:30 flags missing write/Drive scopes once")
+   and "google-login" in (got.get("message") or "") and "--write" not in (got.get("message") or "")
+   and "Drive backup scope" in (got.get("message") or ""),
+   "message says reads are valid and to re-run google-login for the Drive backup scope")
+ok(got["notified"] is True, "05:30 flags a missing Drive scope once")
 n = notices()
 ok(len(n) == 1, "one scope-gap notification on the first check")
 ok("--content" in n[0] and n[0][n[0].index("--content") + 1] == gcal.NOTIFY_SCOPE_CONTENT,
-   "notification tells you to run rivia sched google-login --write")
+   "notification tells you to run rivia sched google-login")
 ok(gcal.last_signin_check_day() == "2026-11-15", "successful 05:30 run is recorded")
 ok(gcal.signin_check_due(NOW) is False, "catch-up does not re-run after a successful check")
 # same day: flag remains, no second notification
@@ -201,7 +202,7 @@ ok(got.get("scopes_complete") is True and got.get("needs_relogin") is False,
 ok(got["day"] == "2026-11-15" and (got.get("message") or "") == "Google sign-in is valid.",
    "complete scopes report a short valid-sign-in message")
 ok(set(got.get("scopes") or []) == set(gcal.SCOPES_WRITE),
-   "signin-check lists all three granted scopes")
+   "signin-check lists the granted scopes")
 ok(notices() == [], "no notification when the read is fine and scopes are complete")
 ok(gcal.last_signin_check_day() == "2026-11-15", "successful complete-scope run is recorded")
 

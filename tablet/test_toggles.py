@@ -292,8 +292,10 @@ s_, r = http("/app/toggles", APP, {"id": "l4.collect", "on": False})
 ok(piece(r, "l4.dials")["state"] == "off_by_parent" and piece(r, "l4.8")["state"] == "waiting"
    and piece(r, "l4.8")["why"].startswith("Waiting:"), "l4.collect off forces the dials off; the 4.8 tool waits (soft)")
 s_, r = http("/app/toggles", APP, {"id": "l5", "on": False})
-ok(piece(r, "l6.score")["state"] == "waiting" and tg.runs("l6.score"),
-   "l5 off leaves Layer 6 scoring on but waiting (soft): it still runs")
+ok(piece(r, "l6.score")["state"] != "waiting" and tg.runs("l6.score"),
+   "l5 off leaves Layer 6 scoring on and not waiting: it reads nothing from Layer 5 (D3, Dec 7)")
+ok(piece(r, "l6.score")["step"] == "6.3" and piece(r, "l6.score")["title"] == "Scoring hallucinations and rule-following",
+   "l6.score keeps its id, now under 6.3 with a label that says what is scored")
 clear()
 
 print("5. each switch stops its work")

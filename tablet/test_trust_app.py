@@ -128,7 +128,7 @@ def words():
         c.close()
 
 
-st, r = http("/app/trust/words", APP, {"message_id": "u1", "text": "Thanks, what's for dinner"})
+st, r = http("/app/trust/words", APP, {"message_id": "u1", "text": "What's for dinner"})
 ok(st == 200 and not r["counted"] and words() == [], "nothing heard: nothing saved")
 st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "That's wrong, I left on time",
                                        "reply_text": "The ride from the farm to home is 5 minutes"})
@@ -138,15 +138,15 @@ _c = normal.db_open()
 _kept = _c.execute("select text from trust_feedback where source = 'words'").fetchall()
 _c.close()
 ok(_kept == [(None,)] and words()[0]["note"] == "heard: that's wrong", "your message isn't kept, only what was heard")
-st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "Good plan actually"})
+st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "Thanks actually"})
 ok(st == 200 and len(words()) == 1 and words()[0]["value"] == 1.0, "you edited it: the new reading replaces the old")
 st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "never mind"})
 ok(st == 200 and words() == [], "an edit that took it out takes the old signal off")
-ok(http("/app/trust/words", APP, {"message_id": "u3", "text": "good plan", "value": 1})[0] == 400,
+ok(http("/app/trust/words", APP, {"message_id": "u3", "text": "thanks", "value": 1})[0] == 400,
    "the app can't send a verdict, only your text: the tablet decides")
-ok(http("/app/trust/words", APP, {"text": "good plan"})[0] == 400, "needs the message id")
+ok(http("/app/trust/words", APP, {"text": "thanks"})[0] == 400, "needs the message id")
 ok(http("/app/trust/words", APP, {"message_id": "u4", "text": "x" * 5000})[0] in (400, 413), "too long refused")
-ok(http("/app/trust/words")[0] == 401 and http("/app/trust/words", ADMIN, {"message_id": "u5", "text": "good plan"})[0]
+ok(http("/app/trust/words")[0] == 401 and http("/app/trust/words", ADMIN, {"message_id": "u5", "text": "thanks"})[0]
    == 403, "app token only")
 
 print("3. unlocks are retired")
@@ -190,7 +190,7 @@ ok(_kill_users == ["rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.p
    "the off switch is reached only from the app route and the tablet terminal, no MCP door: %r" % _kill_users)
 
 print("5. settings")
-st, r = http("/app/trust", APP, {"set": {"sat.quiet_weight": 0.3}, "note": "less"})
+st, r = http("/app/trust", APP, {"set": {"sat.words_weight": 0.3}, "note": "less"})
 ok(st == 200 and r["edited"][0]["new"] == 0.3 and r["changed"] and r["history"][0]["note"] == "less",
    "a value saved; the reply carries the new values and the log")
 st, r = http("/app/trust", APP, {"set": {"report_only": 1}})

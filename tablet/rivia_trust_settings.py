@@ -11,11 +11,13 @@
 #     so she can't touch how they're worked out either).
 #
 # Fixed, never on a card, refused if sent (LOCKED): the hard limits, the off switch, that she can't write her own
-# scores, that misses only count when they're hers, report only, and no fear.
+# scores, that only your thumbs down and corrections count against her, report only, and no fear.
 #
 # Dec 7 (refactor piece 3b): the 6.6 trust tune (trust.hit.*, trust.miss.*, trust.start, trust.half_life_days) and
 # the 6.7 unlock lines (unlock.<id>.trust/satisfaction/days) are retired with the old trust number and its unlocks.
 # A saved change to one is skipped, never a reason to drop the rest of Jordan's changes (RETIRED below).
+# Dec 7 (refactor piece 3e, D1 and D2): sat.quiet_weight is retired too (there are no quiet good days any more), and
+# the 6.3 and 6.4 card text says only what is scored now: your thumbs and words, and your corrections.
 import json
 import math
 import os
@@ -34,8 +36,8 @@ WRITE_DOORS = ("app_button",)
 NOTE_MAX = 200
 
 PIECES = {
-    "6.3": ("Your satisfaction", "How much your words and a quiet good day count, and how fast old marks fade."),
-    "6.4": ("Sure by area", "How much one bad day in an area costs her, how fast it fades, and the lowest it goes."),
+    "6.3": ("Your satisfaction", "How much your words count next to a thumb, and how fast old marks fade."),
+    "6.4": ("Sure by area", "How much a day of your corrections costs her, how fast it fades, and the lowest it goes."),
     "6.5": ("Double-check flags", "When an area gets a double-check flag, and when it clears."),
 }
 
@@ -47,27 +49,25 @@ def _add(path, piece, words, typ, default, lo, hi, unit="", step=None):
                       "unit": unit, "step": step}
 
 
-# Jordan, Nov 23: "Counts half". Capped at 1 (a quiet day can't count more than your thumbs up).
-_add("sat.quiet_weight", "6.3", "A quiet day you followed and matched counts as", "num",
-     lambda: sat.QUIET_WEIGHT, 0.0, 1.0, "of a thumbs up", 0.05)
-_add("sat.words_weight", "6.3", "Your words (\"good plan\", \"that's wrong\") count as", "num",
+_add("sat.words_weight", "6.3", "Your words (\"thanks\", \"that's wrong\") count as", "num",
      lambda: sat.WORDS_WEIGHT, 0.0, 1.0, "of a thumbs up (0 turns them off)", 0.05)
-_add("sat.half_life_days", "6.3", "Your old thumbs and quiet days count half after", "num",
+_add("sat.half_life_days", "6.3", "Your old thumbs and words count half after", "num",
      lambda: sat.HALF_LIFE_DAYS, 3.0, 180.0, "days", 1)
-_add("area.penalty", "6.4", "One bad day in an area costs", "num", lambda: aconf.PENALTY, 0.01, 0.50, "", 0.01)
+_add("area.penalty", "6.4", "A day of your corrections in an area costs", "num", lambda: aconf.PENALTY, 0.01, 0.50, "", 0.01)
 _add("area.half_life_days", "6.4", "That cost fades by half after", "num", lambda: aconf.HALF_LIFE_DAYS, 1.0, 30.0,
      "days", 0.5)
 _add("area.floor", "6.4", "Lowest an area can read", "num", lambda: aconf.FLOOR, 0.10, 0.90, "", 0.05)
 _add("flag.below", "6.5", "Double-check flag under", "num", lambda: aconf.FLAG_BELOW, 0.20, 0.95, "", 0.01)
 _add("flag.clear", "6.5", "Flag clears over", "num", lambda: aconf.FLAG_CLEAR, 0.25, 1.0, "", 0.01)
 # Dec 7 (refactor piece 3b): settings that went with the old trust number and its unlocks.
-RETIRED = ("trust.", "unlock.")
+# Dec 7 (piece 3e, D1): sat.quiet_weight went with the quiet good day.
+RETIRED = ("trust.", "unlock.", "sat.quiet_weight")
 
 LOCKED = {
     "hard_limits": "Spending money, messaging as you, deleting data, editing herself and root are never unlockable.",
     "kill_switch": "The off switch stays out of her reach.",
     "she_writes_trust": "She never writes her own trust, satisfaction or confidence.",
-    "only_her_misses": "Only misses that were hers count against her.",
+    "only_your_corrections": "Only your thumbs down and your corrections in chat count against her.",
     "report_only": "She only reads and reports.",
     "no_fear": "She never shows fear.",
 }
@@ -283,8 +283,7 @@ def _vals(values):
 
 def sat_tune(values=None):
     v = _vals(values)
-    return {"quiet_weight": v["sat.quiet_weight"], "words_weight": v["sat.words_weight"],
-            "half_life_days": v["sat.half_life_days"]}
+    return {"words_weight": v["sat.words_weight"], "half_life_days": v["sat.half_life_days"]}
 
 
 def area_tune(values=None):
@@ -307,10 +306,11 @@ def listing():
 
 
 NOTES = {
-    "6.3": ["Your thumbs, your words and quiet days count. Edits never count against her.",
+    "6.3": ["Your thumbs and your words count: praise or thanks is a thumbs up, a correction or complaint is a thumbs down.",
             "Tablet code reads your words for praise or a correction, never Rivia. Unsure means it doesn't count.",
-            "A thumb or your words on a day take that day's quiet signal off, so a day never counts twice."],
-    "6.4": ["Only misses that were hers count. Outages are chance; your late leaving is yours."],
+            "Older marks fade: each counts half after the number of days above."],
+    "6.4": ["Only your thumbs down and your corrections in chat lower her confidence. A day counts once per area, and "
+            "the cost fades."],
     "6.5": ["Shadow only: a flag is logged and never reaches her replies yet."],
 }
 
