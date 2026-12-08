@@ -16,13 +16,14 @@
 #           praise, correction, or neither. Rivia never decides it: she'd be grading her own work. Your message's
 #           text is not kept; only what was heard ("that's wrong") goes in the note.
 # Old "quiet" rows (a day you said nothing, +0.5, written by a judge that went with scheduling) can still be on disk.
-# Nothing writes them any more; satisfaction() still reads them so they fade out with everything else.
+# Nothing writes them or reads them for a score any more; they just age out (KEEP_DAYS).
 #
 # A down signal (thumbs down, or "that's wrong") is also a correction: 6.4 lowers her confidence in her answers in
 # chat (every correction is about "chat" since Dec 6).
 #
-# Satisfaction number: (good + 1) / (good + bad + 2), with older signals fading (half after 30 days). It starts at
-# 0.5, "don't know yet", and needs real signals to move. "Evidence" is how much signal is behind it.
+# Dec 7 (D3 follow-up): Layer 6 no longer works out a satisfaction number from praise and thumbs. It scores two things
+# only, how much she makes things up and how well she follows her prompts and rules (rivia_skills). Thumbs and
+# praise are still recorded here and still feed the other layers that read your words.
 #
 # Who can write: only the app's doors (thumbs, and your words as read by read_words).
 # Never Gemini, never a tool, never Rivia. She can't give herself a thumbs up.
@@ -31,9 +32,8 @@ import re
 
 SOURCES = {"thumb": ("app_button",), "words": ("app_words",)}
 VALUES = {"thumb": (1.0, -1.0), "words": (1.0, -1.0)}
-WORDS_WEIGHT = 1.0            # your words count as much as a thumb. 0 turns words off. Adjustable in the app.
 WORDS_MAX = 4000              # longest message read for praise or correction
-HALF_LIFE_DAYS = 30.0         # an old signal counts half after this long
+HALF_LIFE_DAYS = 30.0         # an old hit or miss counts half after this long (Layer 6's fade, adjustable in the app)
 KEEP_DAYS = 120
 TEXT_MAX = 500
 NOTE_MAX = 200
@@ -62,55 +62,101 @@ def area_from_text(text):
 # A message that has both a praise and a correction, or asks a question about them ("is that right?"), counts as
 # neither: when unsure, nothing. Corrections are checked first, so "that's not right" is a correction, never praise.
 # Frustration that isn't about her ("this damn bus") has no phrase here on purpose: it isn't a verdict on her.
-WRONG_PHRASES = (
+# Dec 7 (D5 fix, Jordan 10:08 PM): a phrase counts only when it is aimed at her or at her last answer. Bare praise words
+# ("great", "perfect", "awesome", "excellent", "fantastic", ...), "try again", "made-up" and "making it up" are gone:
+# "the weather is great", "try again later" or "a made-up holiday" aren't about her. A phrase counts when it says so
+# itself (it has "you", "I", "your", an answer, reply or "Rivia" in it: "you made that up", "I already told you",
+# "great answer", "thanks") or when the message comes right after her reply (the app sends reply_text; "that's perfect",
+# "this doesn't work", "that's wrong" need that, or her name in the message). Otherwise nothing is counted.
+# Dec 7 (D3 follow-up): corrections come in three kinds, because Layer 6 now scores only two things: how much she makes
+# things up (ACCURACY) and how well she follows her prompts and rules (RULES). Any other complaint (OTHER) still
+# counts as a thumbs down for everything else that reads your words, but isn't scored by Layer 6.
+WRONG_ACCURACY = (
     # wrong, incorrect, not right
     r"(?:that|this|it)(?:'s| is| was) (?:just |totally |completely |all )?(?:wrong|incorrect|false|not (?:right|correct|true))",
     r"(?:that|this|it) isn'?t (?:right|correct|true)", r"you'?re (?:so |totally |completely )?wrong", r"you are wrong",
     r"wrong (?:answer|again|one)", r"incorrect", r"you (?:did|got|have) (?:something|it|that|this|that one) wrong",
     r"you did something wrong", r"you got (?:it|that|this) (?:all )?wrong",
-    # made up, hallucinated, not what I said
-    r"you (?:made|are making|'?re making) (?:that|it|this|stuff|things) up", r"making (?:that|it|this|stuff|things) up",
-    r"made[- ]up", r"hallucinat(?:ed|ing|ion|ions)", r"that never happened", r"i never (?:said|told you|asked)",
-    r"that'?s not what i (?:said|asked|meant|wanted)", r"not what i (?:said|asked|meant|wanted)",
-    # ignored, forgot, missed her instructions
-    r"you (?:forgot|ignored|missed|misunderstood|didn'?t (?:listen|follow|read))", r"you (?:still|again) (?:forgot|ignored|missed)",
-    r"i (?:already|just) told you", r"i said (?:not|don'?t|no|never)", r"stop (?:ignoring|forgetting|making)",
+    # made up, hallucinated, never happened
+    r"you (?:made|are making|'?re making) (?:that|it|this|stuff|things) up", r"you(?:'?re| are) making (?:that|it|this|stuff|things) up",
+    r"you(?:'?re| are| have| 've) hallucinat(?:ed|ing)", r"hallucinat(?:ed|ing) (?:that|it|this)", r"that never happened",
+    r"i never (?:said|told you|asked)",
+    r"that'?s not what i (?:said|meant)", r"not what i (?:said|meant)", r"stop making (?:that|it|this|stuff|things) up",
+)
+WRONG_RULES = (
+    # ignored, forgot, missed her instructions, prompts or rules
+    r"you (?:forgot|ignored|missed|misunderstood|didn'?t (?:listen|follow|read))",
+    r"you (?:still|again) (?:forgot|ignored|missed)", r"i (?:already|just) told you", r"i said (?:not|don'?t|no|never)",
+    r"stop (?:ignoring|forgetting)", r"you'?re not listening", r"that'?s not what i (?:asked|wanted)",
+    r"not what i (?:asked|wanted)",
+)
+WRONG_OTHER = (
     r"you messed (?:it |that |this )?up", r"you screwed (?:it |that |this )?up", r"you broke (?:it|that|this)",
     # doesn't work, off, not good enough
     r"(?:that|this|it) doesn'?t work", r"(?:that|this|it) (?:won'?t|will not) work", r"(?:that|this) is off",
-    r"that'?s off", r"you'?re off", r"(?:that|this|it)(?:'s| is| was)? not (?:good enough|good|great|helpful|useful)", r"unhelpful",
-    r"(?:that|this)(?:'s| is| was) (?:bad|terrible|awful|useless|nonsense|garbage|a mess|a lie|not helpful)",
-    r"you'?re (?:useless|terrible|awful|no help|not helping|not listening)", r"try again",
-    r"that'?s not it", r"no,? that'?s not",
+    r"that'?s off", r"you'?re off", r"(?:that|this|it)(?:'s| is| was)? not (?:good enough|good|great|helpful|useful)",
+    r"unhelpful", r"(?:that|this)(?:'s| is| was) (?:bad|terrible|awful|useless|nonsense|garbage|a mess|a lie|not helpful)",
+    r"you'?re (?:useless|terrible|awful|no help|not helping)", r"that'?s not it", r"no,? that'?s not",
+    r"(?:rivia,? try again|try again,? rivia)",
 )
+WRONG_PHRASES = WRONG_ACCURACY + WRONG_RULES + WRONG_OTHER
 GOOD_PHRASES = (
     # thanks
     r"thank you", r"thanks?", r"thx", r"much appreciated", r"(?:i )?appreciate (?:it|that|this|you)",
     # good, great, perfect
     r"(?:good|great|nice|awesome|excellent|fantastic|amazing|wonderful|solid|brilliant|perfect) "
     r"(?:job|work|answer|call|catch|one|point|idea|response|reply|stuff|girl|bot)",
-    r"great", r"well done", r"nailed it", r"spot on", r"nice one", r"perfect", r"awesome", r"excellent", r"fantastic",
-    r"brilliant", r"wonderful", r"you rock", r"you'?re (?:the best|awesome|amazing|great|a lifesaver|a star)",
+    r"well done", r"nailed it", r"spot on", r"nice one", r"you rock", r"you'?re (?:the best|awesome|amazing|great|a lifesaver|a star)",
     # right, correct, works, helps
-    r"(?:that'?s|that is|that was|it'?s|it was|this is|this was) (?:exactly |absolutely |totally |very |really )?(?:right|correct|great|good|helpful|what i "
-    r"(?:needed|wanted|meant))", r"exactly (?:right|correct|what i)", r"you'?re (?:right|correct)", r"you are (?:right|correct)",
+    r"(?:that'?s|that is|that was|it'?s|it was|this is|this was) (?:exactly |absolutely |totally |very |really )?(?:right|correct|"
+    r"great|good|perfect|awesome|excellent|helpful|what i (?:needed|wanted|meant))", r"exactly (?:right|correct|what i)", r"you'?re (?:right|correct)", r"you are (?:right|correct)",
     r"(?:that|this|it) (?:works|worked|helps|helped|makes sense)", r"that'?s helpful", r"very helpful",
     r"(?:that|this|it) looks (?:good|great|perfect|right)", r"looks good", r"sounds good", r"love (?:it|that|this)",
     r"much better", r"that'?s better", r"better now", r"good to know",
 )
 
 
-def read_words(text):
+# A heard phrase that names her, her answer or the speaker is aimed at her on its own.
+_SELF_AIMED = re.compile(r"\b(?:you|your|i|me|my|rivia|thanks?|thx|appreciate\w*|answer|reply|response|bot|girl|again|stop)\b")
+AFTER_REPLY_MINUTES = 30   # "right after her reply": the message was sent within this long of her reply
+
+
+def right_after_reply(reply_text=None, sent_at=None, reply_at=None):
+    """True when there is a reply of hers this message answers: she said something, and (when both times are known) it
+    was at most AFTER_REPLY_MINUTES before. Without her reply text there is no reply to point at."""
+    if not isinstance(reply_text, str) or not reply_text.strip():
+        return False
+    try:
+        if sent_at is not None and reply_at is not None:   # the app sends both in milliseconds
+            gap = (float(sent_at) - float(reply_at)) / 1000.0
+            if gap < 0 or gap > AFTER_REPLY_MINUTES * 60:
+                return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def read_words(text, after_reply=False):
     """Your message -> (+1.0 praise, -1.0 correction, or None) and what was heard, in plain words.
-    This is code, not Rivia: she never decides whether you praised her."""
+    A phrase counts only when it is aimed at her: it says so itself, or `after_reply` is true (the message came right
+    after her reply, see right_after_reply), or her name is in the message. This is code, not Rivia: she never decides
+    whether you praised her."""
     if not isinstance(text, str) or not text.strip():
         return None, "empty"
     t = re.sub(r"[‘’ʼ]", "'", text[:WORDS_MAX].lower())
-    bad = next((m.group(0) for m in (re.search(r"\b%s\b" % p, t) for p in WRONG_PHRASES) if m), None)
+    aimed = bool(after_reply) or bool(re.search(r"\brivia\b", t))
+
+    def first(phrases, s):
+        for p in phrases:
+            m = re.search(r"\b%s\b" % p, s)
+            if m and (aimed or _SELF_AIMED.search(m.group(0))):
+                return m.group(0)
+        return None
+    bad = first(WRONG_PHRASES, t)
     t_good = t
     if bad:
         t_good = t.replace(bad, " ")
-    good = next((m.group(0) for m in (re.search(r"\b%s\b" % p, t_good) for p in GOOD_PHRASES) if m), None)
+    good = first(GOOD_PHRASES, t_good)
     if bad and good:
         return None, "heard both \"%s\" and \"%s\", so neither counts" % (good, bad)
     hit = bad or good
@@ -174,41 +220,28 @@ def rows(con, since=None):
     return [dict(zip(keys, r)) for r in con.execute(q + " order by at, id", args)]
 
 
-def _fade(age_s, half_life_days):
-    return 0.5 ** (max(0.0, age_s) / (half_life_days * 86400.0))
+def correction_kind(heard):
+    """What a heard correction was about: "accuracy" (wrong, made up), "rules" (forgot, ignored, "I already told
+    you") or "other". None when it isn't one of the correction phrases. `heard` is the phrase read_words found."""
+    t = re.sub(r"[‘’ʼ]", "'", str(heard or "").lower()).strip()
+    for kind, phrases in (("accuracy", WRONG_ACCURACY), ("rules", WRONG_RULES), ("other", WRONG_OTHER)):
+        if any(re.fullmatch(p, t) for p in phrases):
+            return kind
+    return None
 
 
-def satisfaction(signals, now, *, words_weight=WORDS_WEIGHT, half_life_days=HALF_LIFE_DAYS, since=None):
-    """{"value": 0..1, "good", "bad", "evidence", "counts"} from signal rows. Starts at 0.5 with no evidence.
-    Old quiet rows already stored still count at their stored value (+0.5) and fade out with the rest.
-    since: ignore signals before this time (after the kill switch, 6.8)."""
-    good = bad = 0.0
-    counts = {"thumb_up": 0, "thumb_down": 0, "words_good": 0, "words_wrong": 0, "quiet": 0}
+def scored_corrections(signals, since=None):
+    """The down signals Layer 6 scores (Dec 7, D3 follow-up): your words correcting a wrong or made-up answer, or an
+    ignored or forgotten rule, each with its kind. 6.4 lowers her confidence from these. A thumbs-down button gives no
+    reason, and other complaints aren't about either, so neither is scored here (other layers still read them)."""
+    out = []
     for s in signals:
-        if since is not None and s["at"] < since:
+        if s["source"] != "words" or s["value"] >= 0 or (since is not None and s["at"] < since):
             continue
-        f = _fade(now - s["at"], half_life_days)
-        v = s["value"]
-        if s["source"] == "quiet":
-            counts["quiet"] += 1
-        elif s["source"] == "thumb":
-            counts["thumb_up" if v > 0 else "thumb_down"] += 1
-        else:
-            counts["words_good" if v > 0 else "words_wrong"] += 1
-            v = v * words_weight
-        if v > 0:
-            good += v * f
-        else:
-            bad += -v * f
-    value = (good + 1.0) / (good + bad + 2.0)
-    return {"value": round(value, 3), "good": round(good, 3), "bad": round(bad, 3),
-            "evidence": round(good + bad, 3), "counts": counts}
-
-
-def corrections(signals, since=None):
-    """The down signals (thumbs down, "that's wrong"): 6.4 lowers her confidence in their area."""
-    return [s for s in signals if s["value"] < 0 and s["source"] in ("thumb", "words")
-            and (since is None or s["at"] >= since)]
+        kind = correction_kind(str(s.get("note") or "").replace("heard:", "", 1))
+        if kind in ("accuracy", "rules"):
+            out.append(dict(s, kind=kind))
+    return out
 
 
 if __name__ == "__main__":

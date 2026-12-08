@@ -13,7 +13,7 @@
 #
 # What stays:
 # 6.8 the off switch and the action log. The off switch (the app's button, `rivia trust kill` on the tablet, or
-#     RIVIA_TRUST_KILL=1) puts every tool skill back to mode 1 (asks first) at once, and satisfaction and sure-by-area
+#     RIVIA_TRUST_KILL=1) puts every tool skill back to mode 1 (asks first) at once, and sure-by-area
 #     only count what happened after it was last switched on. Earlier logs are kept, never deleted. It's not a
 #     Gemini tool and is on no door she can reach. Every switch and flag goes in the trust_actions log with its reason.
 #
@@ -88,7 +88,7 @@ def _write_json(name, data):
 
 
 def kill_state():
-    """{"killed": bool, "since": epoch satisfaction and confidence count from (the last time it was switched off, or None), "by": ...,
+    """{"killed": bool, "since": epoch the scores and confidence count from (the last time it was switched off, or None), "by": ...,
     "problem": ...}. A broken file counts as switched OFF (killed): when in doubt, everything asks first."""
     raw, problem = _read_json(KILL_FILE)
     env = os.environ.get(KILL_ENV, "").strip().lower() in ("1", "true", "on", "yes")
@@ -102,7 +102,7 @@ def kill_state():
 
 def set_kill(on, *, door, note=None, now=None, con=None):
     """Switch everything off (on=True) or back on (on=False). Only your app's button or the tablet's terminal.
-    Switching off puts every tool skill back to asking first and makes satisfaction and sure-by-area count from now;
+    Switching off puts every tool skill back to asking first and makes her scores and sure-by-area count from now;
     switching back on keeps that fresh start. Logged."""
     if door not in KILL_DOORS:
         raise TrustError("not_allowed", "only your app's button or the tablet's terminal can use the off switch")

@@ -2,11 +2,11 @@
   1. who can write: thumbs only from the app's button, words only from the app's words door, never her
   2. values: thumbs and words +1/-1; quiet days can't be written any more (Dec 7, D1)
   3. a later thumb for a day takes an old stored quiet row off (counted once)
-  4. is_quiet_good is retired (Dec 7, piece 3b: it needed day plans); stored quiet rows still count and fade
-  5. satisfaction starts at 0.5, moves with your signals, fades; there is no quiet weight to adjust
+  4. is_quiet_good is retired (Dec 7, piece 3b); the satisfaction number is gone too (Dec 7, D3 follow-up)
+  5. Layer 6 scores only corrections about a wrong or made-up answer or an ignored rule (scored_corrections)
   6. every correction is about her answers in chat
   7. your words: tablet code hears praise or a correction (any thanks or approval, any correction or complaint about
-     her); unsure, a question or both means nothing; weight adjustable
+     her); unsure, a question or both means nothing
   8. refuses emotion.db; no fear words
     python test_satisfaction.py
 """
@@ -64,27 +64,34 @@ sat.add(con, "thumb", -1, door="app_button", day="2026-12-01", now=NOW + 3600, m
 srcs = [r["source"] for r in sat.rows(con) if r["day"] == "2026-12-01"]
 ok(srcs == ["thumb"], "your thumb replaced the old quiet signal for that day: %r" % srcs)
 
-print("4. the quiet good day judge is retired")
+print("4. the quiet good day judge is retired; there is no satisfaction number any more")
 ok(not hasattr(sat, "is_quiet_good"), "is_quiet_good is gone (it needed day plans, which went with scheduling)")
-ok(sat.satisfaction([{"at": NOW, "source": "quiet", "value": 0.5}], NOW)["counts"]["quiet"] == 1,
-   "a quiet row already stored still counts")
+ok(not hasattr(sat, "satisfaction") and not hasattr(sat, "QUIET_WEIGHT") and not hasattr(sat, "WORDS_WEIGHT"),
+   "no satisfaction number from praise and thumbs (Dec 7, D3 follow-up): Layer 6 scores two other things")
+ok(not hasattr(sat, "corrections"), "the all-thumbs corrections list is gone: only scored_corrections is left")
 
-print("5. the number")
-ok(sat.satisfaction([], NOW)["value"] == 0.5, "no signals: 0.5, don't know yet")
-ups = [{"at": NOW, "source": "thumb", "value": 1.0}] * 8
-downs = [{"at": NOW, "source": "thumb", "value": -1.0}] * 2
-s = sat.satisfaction(ups + downs, NOW)
-ok(abs(s["value"] - 0.75) < 0.001, "8 up, 2 down: (8+1)/(10+2) = 0.75: %s" % s["value"])
-quiet = [{"at": NOW, "source": "quiet", "value": 0.5}] * 4
-ok(abs(sat.satisfaction(quiet, NOW)["value"] - 3 / 4.0) < 0.001, "4 quiet days at half = 2 thumbs up: 0.75")
-ok(not hasattr(sat, "QUIET_WEIGHT") and "quiet_weight" not in sat.satisfaction.__code__.co_varnames,
-   "there is no quiet weight any more (Dec 7, D1)")
-q_old = sat.satisfaction([{"at": NOW - 30 * DAY, "source": "quiet", "value": 0.5}], NOW)
-ok(abs(q_old["good"] - 0.25) < 0.001, "an old quiet row fades like everything else: half after 30 days")
-old = sat.satisfaction([{"at": NOW - 30 * DAY, "source": "thumb", "value": -1.0}], NOW)
-ok(abs(old["bad"] - 0.5) < 0.001, "a 30-day-old thumbs down counts half")
-ok(sat.satisfaction(downs, NOW, since=NOW + 1)["value"] == 0.5, "the off switch's fresh start ignores older ones")
-ok(len(sat.corrections(ups + downs + quiet)) == 2, "only the downs are corrections")
+print("5. which corrections Layer 6 scores")
+ok(sat.correction_kind("that's wrong") == "accuracy" and sat.correction_kind("you made that up") == "accuracy"
+   and sat.correction_kind("you're hallucinating") == "accuracy", "wrong, made up, hallucinating: about making things up")
+ok(sat.correction_kind("you forgot") == "rules" and sat.correction_kind("i already told you") == "rules"
+   and sat.correction_kind("you ignored my rule") is None and sat.correction_kind("you ignored") == "rules",
+   "forgot, ignored, 'I already told you': about following her rules")
+ok(sat.correction_kind("you messed it up") == "other" and sat.correction_kind("that is not good enough") == "other"
+   and sat.correction_kind("thanks") is None, "other complaints are corrections but not scored; praise isn't one")
+rows_ = [
+    {"at": NOW, "source": "words", "value": -1.0, "note": "heard: that's wrong"},
+    {"at": NOW, "source": "words", "value": -1.0, "note": "heard: i already told you"},
+    {"at": NOW, "source": "words", "value": -1.0, "note": "heard: you messed it up"},
+    {"at": NOW, "source": "words", "value": 1.0, "note": "heard: thanks"},
+    {"at": NOW, "source": "thumb", "value": -1.0, "note": None},
+    {"at": NOW - 100, "source": "words", "value": -1.0, "note": "heard: you made that up"},
+]
+sc = sat.scored_corrections(rows_)
+ok([r["kind"] for r in sc] == ["accuracy", "rules", "accuracy"],
+   "scored: wrong or made-up and ignored-rule words only; not other complaints, praise or a thumbs-down button: %s"
+   % [r["kind"] for r in sc])
+ok(len(sat.scored_corrections(rows_, since=NOW - 50)) == 2, "the off switch's fresh start ignores older ones")
+
 
 print("6. areas: every correction is about her answers in chat (Dec 6: the day-plan areas went with scheduling)")
 for text in ("The ride from the farm to home took longer", "Your workout starts at 6", "That broke your farm rule",
@@ -101,22 +108,46 @@ cases = {
     # correction, complaint, "I told you": a thumbs down
     "That's wrong, the farm ride is 5 minutes": -1.0, "You forgot my gym time": -1.0, "That is not good enough": -1.0,
     "I think that won't work": -1.0, "you made that up": -1.0, "you're hallucinating": -1.0,
-    "That's not what I asked": -1.0, "I already told you": -1.0, "you ignored my rule": -1.0, "try again": -1.0,
+    "That's not what I asked": -1.0, "I already told you": -1.0, "you ignored my rule": -1.0, "Rivia, try again": -1.0, "try again": None,
     # scheduling words alone no longer count either way (Dec 7, D5)
     "Good plan": None, "That is not a good plan": None, "wrong time for the farm": None, "bad plan": None,
     # unsure, a question, both, or just life
-    "Is this right": None, "looks good?": None, "Perfect but that's wrong": None, "not perfect": None, "No thanks": None,
+    "Is this right": None, "looks good?": None, "Thanks but that's wrong": None, "not perfect": None, "No thanks": None,
     "What's wrong with my bike": None, "UGH THIS DAMN BUS, I'm so stressed": None, "good morning": None, "": None,
 }
 for text, want in cases.items():
-    got, heard = sat.read_words(text)
+    got, heard = sat.read_words(text, after_reply=True)   # the usual case: it comes right after her reply
     ok(got == want, "%r -> %s (%s)" % (text, {1.0: "praise", -1.0: "correction", None: "nothing"}[want], heard))
+print("7b. D5 fix (Jordan, Dec 7 10:08 PM): a phrase counts only when it is aimed at her or at her last answer")
+for text, why in (("The weather is great", "bare praise word about something else"),
+                  ("Great", "a bare great"), ("perfect", "a bare perfect"), ("awesome!", "a bare awesome"),
+                  ("excellent", "a bare excellent"), ("that restaurant was excellent", "excellent about a restaurant"),
+                  ("Try again later, the store is closed", "try again later, about something else"),
+                  ("try again", "a bare try again"), ("A made-up holiday called Tuesday Eve", "a made-up holiday"),
+                  ("They're making it up as they go", "they're making it up"),
+                  ("made-up", "a bare made-up"), ("the doctor says the whole thing is made up", "someone else's made up"),
+                  ("the printer doesn't work again", "the printer"), ("this doesn't work", "this doesn't work, not after her reply"),
+                  ("that's perfect for the weekend away", "that's perfect, not after her reply"),
+                  ("That sounds good for dinner", "that sounds good, not after her reply"),
+                  ("that's wrong, my sister said the bus was at 5", "that's wrong about someone else, not after her reply")):
+    ok(sat.read_words(text)[0] is None, "%s: %r counts for nothing" % (why, text))
+for text, want in (("this doesn't work", -1.0), ("That's perfect", 1.0), ("that's wrong", -1.0), ("Great job", 1.0)):
+    ok(sat.read_words(text, after_reply=True)[0] == want, "%r right after her reply counts" % text)
+for text, want in (("you made that up", -1.0), ("that's perfect, Rivia", 1.0), ("Rivia, try again", -1.0), ("thanks", 1.0),
+                   ("I already told you", -1.0), ("great answer", 1.0), ("you're awesome", 1.0), ("you forgot", -1.0),
+                   ("you're making it up", -1.0), ("stop making stuff up", -1.0), ("you're right", 1.0)):
+    ok(sat.read_words(text)[0] == want, "%r is aimed at her by itself: it counts without her reply" % text)
+ok(sat.read_words("that's perfect", after_reply=False)[0] is None, "the same words with no reply to point at: nothing")
+ok(sat.right_after_reply("Sure, 5 minutes", 1_000_000 + 60_000, 1_000_000)
+   and sat.right_after_reply("Sure", None, None) and not sat.right_after_reply(None, 1, 0)
+   and not sat.right_after_reply("Sure", 1_000_000 + 3_600_000, 1_000_000) and not sat.right_after_reply("  ", 5, 4)
+   and not sat.right_after_reply("Sure", 1_000, 2_000), "right after her reply: she spoke, within 30 minutes, in order")
+ok(sat.correction_kind("made-up") is None and sat.correction_kind("try again") is None,
+   "an old stored 'made-up' or 'try again' mark isn't scored by Layer 6 any more")
 ok(sat.read_words("Thanks. Is the gym open?")[0] == 1.0, "a question after the praise doesn't cancel it")
 ok(sat.read_words("x " * 3000 + "thanks")[0] is None, "only the first %d characters are read" % sat.WORDS_MAX)
-w_up = {"at": NOW, "day": "d", "source": "words", "value": 1.0}
-ok(sat.satisfaction([w_up], NOW)["value"] == sat.satisfaction([dict(w_up, source="thumb")], NOW)["value"],
-   "your words count as much as a thumb to start")
-ok(sat.satisfaction([w_up], NOW, words_weight=0)["value"] == 0.5, "words weight 0 turns them off")
+ok(sat.read_words("Thanks")[0] == 1.0 and sat.read_words("That's wrong", True)[0] == -1.0,
+   "thanks is still a thumbs up and a correction a thumbs down for every layer that reads your words")
 c2 = sqlite3.connect(":memory:", isolation_level=None)
 sat.rows(c2)
 c2.execute("insert into trust_feedback(at, day, source, value, area, door) values(?,?,?,?,?,?)",

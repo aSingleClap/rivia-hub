@@ -18,7 +18,7 @@
 # It is not a Gemini tool and it is on no door (4.8). It changes no mood (4.4 to 4.6 read body.db on their own).
 # Step 5.6: after 4.9's dials, rivia_progress logs the chat-day trend to body.db in shadow (RIVIA_PLAN_SHADOW=0
 # turns it off). It reads only body.db.
-# Step 6: after Step 5, rivia_trust_shadow works out satisfaction, area confidence and her skills in shadow
+# Step 6: after Step 5, rivia_trust_shadow scores how much she makes things up and how well she follows her rules, in shadow
 # (RIVIA_TRUST_SHADOW=0 switches it off).
 import asyncio
 import json
@@ -174,13 +174,13 @@ def collect_once(con=None, now=None, read=None):
                                    "would_read": res["mood"]["would_read"]}
                 except Exception as e:  # noqa: BLE001
                     out["plan_error"] = type(e).__name__
-            # Step 6: satisfaction, area confidence from his corrections, the off switch and the skill tree (the
+            # Step 6: the two scores (making things up, following rules), area confidence from his corrections, the off switch (the
             # day-plan judging went with scheduling, Dec 6). Logged to body.db only; a failure is noted and changes
             # nothing.
             if trust_on:
                 try:
                     res6 = trust_shadow.shadow_tick(con, now_epoch)
-                    out["trust"] = {"satisfaction": res6["satisfaction"]["value"], "killed": res6["killed"]}
+                    out["trust"] = {"scores": res6.get("scores"), "killed": res6["killed"]}
                 except Exception as e:  # noqa: BLE001
                     out["trust_error"] = type(e).__name__
             # Step 3: code-detected events, after Step 6 (its order is kept from before the day-plan judging went). Body.db

@@ -336,7 +336,7 @@ class FakeTrust:
     @staticmethod
     def shadow_tick(con, now):
         CALLS["trust"] += 1
-        return {"satisfaction": {"value": None}, "killed": False}
+        return {"scores": {}, "killed": False}
 
 
 class FakeAppraisal:

@@ -216,7 +216,7 @@ def progress_routes():
 
 
 def trust_routes():
-    """The app's layer 6 card (/app/trust, emotion spec Step 6.9): your satisfaction, thumbs on her messages,
+    """The app's layer 6 card (/app/trust, emotion spec Step 6.9): her two scores (making things up, following her rules), thumbs on her messages,
     your words and corrections, her skills, and the off switch. Plain routes behind the app token, never MCP tools, so Gemini
     can't see or call them. If they fail to load, the server keeps serving without them."""
     try:

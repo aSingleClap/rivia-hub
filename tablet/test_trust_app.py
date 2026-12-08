@@ -130,6 +130,16 @@ def words():
 
 st, r = http("/app/trust/words", APP, {"message_id": "u1", "text": "What's for dinner"})
 ok(st == 200 and not r["counted"] and words() == [], "nothing heard: nothing saved")
+st, r = http("/app/trust/words", APP, {"message_id": "u1a", "text": "The weather is great, try again later"})
+ok(st == 200 and not r["counted"] and words() == [], "D5 fix: bare praise words and 'try again later' aren't about her")
+st, r = http("/app/trust/words", APP, {"message_id": "u1b", "text": "This doesn't work"})
+ok(st == 200 and not r["counted"] and words() == [], "D5 fix: 'this doesn't work' with no reply of hers before it: not counted")
+st, r = http("/app/trust/words", APP, {"message_id": "u1c", "text": "This doesn't work", "reply_text": "Try the blue door",
+                                       "sent_at": 1_700_000_100_000, "reply_at": 1_700_000_040_000})
+ok(st == 200 and r["counted"] and r["saved"]["value"] == -1.0, "...but right after her reply it is")
+st, r = http("/app/trust/words", APP, {"message_id": "u1c", "text": "This doesn't work", "reply_text": "Try the blue door",
+                                       "sent_at": 1_700_000_000_000 + 7_200_000, "reply_at": 1_700_000_000_000})
+ok(st == 200 and not r["counted"] and words() == [], "...not two hours after it (and the same message id's old mark comes off)")
 st, r = http("/app/trust/words", APP, {"message_id": "u2", "text": "That's wrong, I left on time",
                                        "reply_text": "The ride from the farm to home is 5 minutes"})
 ok(st == 200 and r["counted"] and r["saved"]["value"] == -1.0 and r["saved"]["area"] == "chat",
@@ -171,7 +181,7 @@ ok({"value", "start", "days"} <= set(r["state"]["trust"]) and r["state"]["trust"
    and r["state"]["trust"]["start"] == 0.2 and r["state"]["trust"]["days"] == 0 and r["state"]["trust"]["retired"],
    "state.trust: the fixed 0.20 start v86 always showed, marked retired")
 ok("ladder" not in r["state"] and r["unlocks"] == {}, "no ladder; unlocks {} (v86 draws no switches)")
-ok({"satisfaction", "confidence", "flags"} <= set(r["state"]) and isinstance(r["kill"]["killed"], bool)
+ok({"scores", "confidence", "flags"} <= set(r["state"]) and "satisfaction" not in r["state"] and isinstance(r["kill"]["killed"], bool)
    and {"hard_limits", "days", "actions", "note", "problems", "thumbs", "skills", "unlocks", "trust"} <= set(r),
    "every key v86 reads is still there")
 
@@ -190,8 +200,8 @@ ok(_kill_users == ["rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.p
    "the off switch is reached only from the app route and the tablet terminal, no MCP door: %r" % _kill_users)
 
 print("5. settings")
-st, r = http("/app/trust", APP, {"set": {"sat.words_weight": 0.3}, "note": "less"})
-ok(st == 200 and r["edited"][0]["new"] == 0.3 and r["changed"] and r["history"][0]["note"] == "less",
+st, r = http("/app/trust", APP, {"set": {"sat.half_life_days": 20}, "note": "less"})
+ok(st == 200 and r["edited"][0]["new"] == 20 and r["changed"] and r["history"][0]["note"] == "less",
    "a value saved; the reply carries the new values and the log")
 st, r = http("/app/trust", APP, {"set": {"report_only": 1}})
 ok(st == 400 and r["code"] == "locked", "a locked name refused")

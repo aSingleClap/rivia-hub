@@ -5,12 +5,13 @@
 # piece 3b: the old 6.6 one-number trust and 6.7 unlock ladder are retired too):
 #   1. 6.8: the off switch is read first. While it's on, satisfaction and confidence only count what happened after
 #      it was last switched on, and every tool skill reads mode 1 (asks first).
-#   2. 6.3: your satisfaction, from your thumbs and your words.
-#   3. 6.4 + 6.5: confidence by area from your corrections; double-check flags. A flag going on or off is logged
-#      with its reason.
+#   2. The skill tree's tick (rivia_skills). Dec 7 (D3 follow-up, Jordan): this scores only how much she makes things up
+#      and how well she follows her prompts and rules. No satisfaction number from thumbs and praise any more.
+#   3. 6.4 + 6.5: confidence by area from your words correcting a made-up answer or an ignored rule; double-check
+#      flags. A flag going on or off is logged with its reason.
 #   4. One trust_state row when anything changed (or once an hour), kept a month, for the app card (6.9). The row
-#      no longer carries "trust" or "ladder" (older rows on disk still do; nothing reads them).
-#   5. The skill tree's tick.
+#      carries "scores" (hallucination, rule_following) and no longer "satisfaction", "trust" or "ladder" (older rows
+#      on disk still do; the app card shows nothing for a missing satisfaction).
 #
 # Shadow only: everything goes in body.db. Nothing reaches her replies, her mood, or her tools. She never writes
 # any of it (no tool imports this file; test_trust checks). RIVIA_TRUST_SHADOW=0 switches the tick off.
@@ -76,9 +77,16 @@ def shadow_tick(con, now):
     kill = trust.kill_state()
     since = kill["since"]
 
+    # The skill tree first (every 10 minutes): its two scores go in this row.
+    try:
+        import rivia_skills as skills
+        skills.tick(con, now, killed=bool(kill["killed"]), half_life_days=tsettings.sat_tune(vals)["half_life_days"])
+        sk_state = skills.latest(con) or {}
+    except Exception as e:  # noqa: BLE001  (the skill tree failing never stops Step 6)
+        print("rivia: skill tree skipped a tick (%s)" % type(e).__name__, file=sys.stderr)
+        sk_state = {}
     signals = sat.rows(con)
-    s = sat.satisfaction(signals, now, since=since, **tsettings.sat_tune(vals))
-    conf = aconf.confidence(sat.corrections(signals, since), now, tsettings.area_tune(vals), since)
+    conf = aconf.confidence(sat.scored_corrections(signals, since), now, tsettings.area_tune(vals), since)
     prev = last_state(con) or {}
     prev_flags = [f["area"] for f in prev.get("flags", [])]
     fl = aconf.flags(conf, prev_flags, tsettings.area_tune(vals))
@@ -93,7 +101,7 @@ def shadow_tick(con, now):
     if kill["problem"]:
         problems.append(kill["problem"] + ", so the off switch reads ON")
     row = {
-        "at": now, "satisfaction": s,
+        "at": now, "scores": sk_state.get("scores") or {},
         "confidence": conf, "flags": fl, "caution": aconf.caution_lines(fl),
         "killed": kill["killed"], "counting_since": since,
         "settings": {"edited": eff["changed"]}, "problems": problems, "shadow": True,
@@ -102,12 +110,6 @@ def shadow_tick(con, now):
         con.execute("insert or replace into trust_state values(?,?)", (now, json.dumps(row, sort_keys=True,
                                                                                          default=str)))
         con.execute("delete from trust_state where at < ?", (now - STATE_KEEP_S,))
-    # Skill tree (Layers 5 and 6 redesign, Jordan Dec 4): evidence and every skill's level, every 10 minutes. Shadow.
-    try:
-        import rivia_skills as skills
-        skills.tick(con, now, killed=bool(kill["killed"]))
-    except Exception as e:  # noqa: BLE001  (the skill tree failing never stops Step 6)
-        print("rivia: skill tree skipped a tick (%s)" % type(e).__name__, file=sys.stderr)
     return row
 
 

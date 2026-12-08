@@ -2,10 +2,12 @@
 and HOME; made-up data only; never touches ~/rivia.
   1. evidence from every source: thumbs, his words, the Flash read, the dream's grades, her tools, Layer 8 reactions,
      Layer 7 patterns; one message counts once; ticking twice adds nothing twice
-  2. scores: a skill starts at 0.20, satisfaction at 0.60; a miss costs more than a hit earns; old evidence fades
+  2. scores: a skill starts at 0.20; a miss costs more than a hit earns; old evidence fades
   3. levels need the score AND the chat days
   4. modes: only Jordan's app button sets them, only tool skills have them, never past the level or a hard limit's
-     cap, never up while satisfaction is low
+     cap
+  9. what Layer 6 scores (Dec 7, D3 follow-up): only making things up and following rules; the rest is collected
+     but not scored; sections 1-8 run with every skill scored (sk.SCORED = None) to test the machinery
   5. drop-back one mode under its drop line; the off switch sends every skill back to mode 1; both logged
   6. a failed tool during an outage isn't her miss
   7. Layer 6's card and route: the skill tree is in GET /app/trust; POST /app/trust/skill steps a skill
@@ -31,6 +33,8 @@ import rivia_normal as normal  # noqa: E402
 import rivia_reading as reading  # noqa: E402
 import rivia_satisfaction as sat  # noqa: E402
 import rivia_skills as sk  # noqa: E402
+SCORED_NOW = sk.SCORED
+sk.SCORED = None   # sections 1-8 test the machinery on every skill; section 9 puts the real setting back
 import rivia_style as style  # noqa: E402
 import rivia_tools as tools  # noqa: E402
 
@@ -163,8 +167,6 @@ ok("health_status" not in sk.tool_names() and "get_tablet_battery" in sk.tool_na
    "4.8 off: no health check skill; the other read-only tools stay")
 tg.set_switch("l4.8", True, door="app_button", note="test")
 ok(row["memory"]["score"] == 0.2 and row["memory"]["level"] == 1, "no evidence: 0.20, level 1")
-s_none, _, _ = sk.score_rows([], NOW, sk.SAT_PRIOR_HIT, sk.SAT_PRIOR_TOTAL)
-ok(abs(s_none - 0.6) < 1e-9, "satisfaction starts at 0.60")
 good = [(NOW, "hit", 1.0)] * 40
 base_, _, _ = sk.score_rows(good, NOW)
 up, _, _ = sk.score_rows(good + [(NOW, "hit", 1.0)], NOW)
@@ -187,7 +189,7 @@ for k in range(10):
     sk._add(con, NOW - k * 3600, "satisfaction", "test", "sat:%d" % k, "hit", 1.0)
 state = sk.tick(con, NOW + 120, force=True)
 rt = next(r for r in state["skills"] if r["skill"] == "tool:ride_time")
-ok(rt["level"] == 2 and rt["mode"] == 1 and rt["next_mode"] == 2, "level 2 and satisfaction over 0.65: ready for mode 2")
+ok(rt["level"] == 2 and rt["mode"] == 1 and rt["next_mode"] == 2, "level 2: ready for mode 2")
 ok(con.execute("select count(*) from skill_log where event = 'ready' and skill = 'tool:ride_time'").fetchone()[0] == 1,
    "'ready' is logged once")
 for args, code in ((("tool:ride_time", 2), "wrong_door"),):
@@ -286,6 +288,77 @@ c7 = normal.db_open()
 c7.executescript(progress.SCHEMA)
 ok(progress.goal_gaps(c7, NOW)[1] == "conversation", "the goal is chat days (the day-plan goal went with scheduling)")
 c7.close()
+
+# 9. what Layer 6 scores
+sk.SCORED = SCORED_NOW
+ok(SCORED_NOW == ("conversation", "instructions"), "Layer 6 scores two skills: conversation and instructions")
+c9 = normal.db_open()
+sk.prepare(c9)
+c9.execute("delete from skill_evidence")
+st0 = sk.compute(c9, NOW)
+ok([r["skill"] for r in st0["skills"]] == ["conversation", "instructions"], "only those two are in the state")
+ok(set(st0["scores"]) == {"hallucination", "rule_following"} and "satisfaction" not in st0
+   and not any("satisfaction" in k for r in st0["skills"] for k in r), "the state has the two scores and no satisfaction")
+ok(st0["scores"]["hallucination"]["score"] == 0.2 and st0["scores"]["rule_following"]["evidence"] == 0,
+   "no evidence yet: the 0.20 start, nothing counted")
+base9 = st0["scores"]["hallucination"]["score"]
+# everything that is not about making things up or rules is collected but doesn't move either score
+for i in range(30):
+    sk._add(c9, NOW - i, "satisfaction", "thumb", "t%d" % i, "hit", 1.0)
+    sk._add(c9, NOW - i, "satisfaction", "words", "pr%d" % i, "hit", 1.0)
+    sk._add(c9, NOW - i, "tool:ride_time", "tool", "tl%d" % i, "hit", 1.0)
+    sk._add(c9, NOW - i, "personality", "flash", "ps%d" % i, "miss", 1.0)
+    sk._add(c9, NOW - i, "conversation", "words", "other%d" % i, "miss", 1.0, "a correction in his words")
+    sk._add(c9, NOW - i, "instructions", "words", "oth2%d" % i, "hit", 1.0, "praise in his words")
+st9 = sk.compute(c9, NOW)
+ok(st9["scores"]["hallucination"]["score"] == base9 and st9["scores"]["hallucination"]["evidence"] == 0
+   and st9["scores"]["rule_following"]["score"] == 0.2 and st9["scores"]["rule_following"]["evidence"] == 0,
+   "thumbs, praise, tool results, style reactions and other complaints move neither score")
+ok(c9.execute("select count(*) from skill_evidence").fetchone()[0] == 180, "all of it is still collected for Layer 5")
+# the things that are scored
+sk._add(c9, NOW, "conversation", "dream", "d1", "miss", 1.0, "the dream graded the reply inaccurate")
+sk._add(c9, NOW, "conversation", "words", "w1", "miss", 1.0, "wrong or made up: that's wrong")
+sk._add(c9, NOW, "conversation", "flash", "f1", "miss", 0.75, "he corrected her")
+sk._add(c9, NOW, "instructions", "dream", "d2", "miss", 1.0, "the dream graded the reply off-instruction")
+sk._add(c9, NOW, "instructions", "words", "w2", "miss", 1.0, "ignored or forgot a rule: you forgot")
+st9 = sk.compute(c9, NOW)
+ok(st9["scores"]["hallucination"]["evidence"] == 3 and st9["scores"]["hallucination"]["score"] < base9,
+   "the dream's accuracy grade, a wrong or made-up word and a Flash correction lower the hallucination score")
+ok(st9["scores"]["rule_following"]["evidence"] == 2 and st9["scores"]["rule_following"]["score"] < 0.2,
+   "the dream's on-instruction grade and a forgotten-rule word lower the rule-following score")
+sk._add(c9, NOW - 5, "conversation", "dream", "d3", "hit", 1.0, "the dream graded the reply accurate")
+ok(sk.compute(c9, NOW)["scores"]["hallucination"]["score"] > st9["scores"]["hallucination"]["score"], "an accurate grade raises it")
+# his words are sorted by kind when collected
+c9.execute("delete from skill_evidence")
+c9.execute("delete from trust_feedback")
+for i, heard in enumerate(("that's wrong", "you made that up", "i already told you", "try again", "thanks")):
+    sat.add(c9, "words", -1.0 if heard != "thanks" else 1.0, door="app_words", day=day(NOW - 10 * i), now=NOW - 10 * i,
+            message_id="k%d" % i, note="heard: " + heard)
+sk.collect(c9, NOW)
+c9.execute("delete from skill_evidence where source != 'words'")
+got9 = {(r[0], r[1], r[2]) for r in c9.execute("select skill, kind, why from skill_evidence where source = 'words'")}
+ok(sum(1 for s, k, w in got9 if s == "conversation" and w.startswith("wrong or made up")) == 2
+   and sum(1 for s, k, w in got9 if s == "instructions" and w.startswith("ignored or forgot")) == 1
+   and ("conversation", "miss", "a correction in his words") in got9 and ("satisfaction", "hit", "praise in his words") in got9,
+   "his words are filed as making things up, ignoring a rule, another complaint (not scored) or praise (not scored)")
+sc9 = sk.compute(c9, NOW)["scores"]
+ok(sc9["hallucination"]["evidence"] == 2 and sc9["rule_following"]["evidence"] == 1, "only the first two kinds are scored")
+# skills Layer 6 doesn't score can't be opened or stepped up
+for sk_, md_ in (("memory", 2), ("tool:ride_time", 2), ("personality", 2)):
+    try:
+        sk.set_mode(c9, sk_, md_, door="app_button")
+        ok(False, "refused")
+    except sk.SkillError as e:
+        ok(e.code == "not_earned", "%s can't be earned: Layer 6 doesn't score it" % sk_)
+# no gate from satisfaction
+ok(not hasattr(sk, "SAT_STEP") and "satisfaction_line" not in sk.view(c9), "no satisfaction line on opening a skill")
+# the fade is adjustable
+c9.execute("delete from skill_evidence")
+sk._add(c9, NOW - 30 * DAY, "conversation", "dream", "old", "miss", 1.0, "inaccurate")
+slow = sk.compute(c9, NOW, half_life_days=300)["scores"]["hallucination"]["misses"]
+fast = sk.compute(c9, NOW, half_life_days=3)["scores"]["hallucination"]["misses"]
+ok(slow > 0.8 and fast < 0.01, "the fade days setting changes how long an old miss counts")
+c9.close()
 
 # 8. never a tool
 for m in ("rivia_tools.py", "rivia_server.py"):

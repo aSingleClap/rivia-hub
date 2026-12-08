@@ -17,7 +17,8 @@
 # the 6.7 unlock lines (unlock.<id>.trust/satisfaction/days) are retired with the old trust number and its unlocks.
 # A saved change to one is skipped, never a reason to drop the rest of Jordan's changes (RETIRED below).
 # Dec 7 (refactor piece 3e, D1 and D2): sat.quiet_weight is retired too (there are no quiet good days any more), and
-# the 6.3 and 6.4 card text says only what is scored now: your thumbs and words, and your corrections.
+# the 6.3 and 6.4 card text says only what is scored now. D3 follow-up: Layer 6 scores only how much she makes things
+# up and how well she follows her prompts and rules, so the satisfaction words weight is retired as well.
 import json
 import math
 import os
@@ -36,8 +37,8 @@ WRITE_DOORS = ("app_button",)
 NOTE_MAX = 200
 
 PIECES = {
-    "6.3": ("Your satisfaction", "How much your words count next to a thumb, and how fast old marks fade."),
-    "6.4": ("Sure by area", "How much a day of your corrections costs her, how fast it fades, and the lowest it goes."),
+    "6.3": ("Hallucinations and rules", "How fast her old hits and misses on making things up and following her rules fade."),
+    "6.4": ("Sure by area", "How much a day of your corrections about made-up answers or ignored rules costs her, how fast it fades, and the lowest it goes."),
     "6.5": ("Double-check flags", "When an area gets a double-check flag, and when it clears."),
 }
 
@@ -49,11 +50,9 @@ def _add(path, piece, words, typ, default, lo, hi, unit="", step=None):
                       "unit": unit, "step": step}
 
 
-_add("sat.words_weight", "6.3", "Your words (\"thanks\", \"that's wrong\") count as", "num",
-     lambda: sat.WORDS_WEIGHT, 0.0, 1.0, "of a thumbs up (0 turns them off)", 0.05)
-_add("sat.half_life_days", "6.3", "Your old thumbs and words count half after", "num",
+_add("sat.half_life_days", "6.3", "Her old hits and misses count half after", "num",
      lambda: sat.HALF_LIFE_DAYS, 3.0, 180.0, "days", 1)
-_add("area.penalty", "6.4", "A day of your corrections in an area costs", "num", lambda: aconf.PENALTY, 0.01, 0.50, "", 0.01)
+_add("area.penalty", "6.4", "A day of your corrections (made up, ignored rule) in an area costs", "num", lambda: aconf.PENALTY, 0.01, 0.50, "", 0.01)
 _add("area.half_life_days", "6.4", "That cost fades by half after", "num", lambda: aconf.HALF_LIFE_DAYS, 1.0, 30.0,
      "days", 0.5)
 _add("area.floor", "6.4", "Lowest an area can read", "num", lambda: aconf.FLOOR, 0.10, 0.90, "", 0.05)
@@ -61,13 +60,14 @@ _add("flag.below", "6.5", "Double-check flag under", "num", lambda: aconf.FLAG_B
 _add("flag.clear", "6.5", "Flag clears over", "num", lambda: aconf.FLAG_CLEAR, 0.25, 1.0, "", 0.01)
 # Dec 7 (refactor piece 3b): settings that went with the old trust number and its unlocks.
 # Dec 7 (piece 3e, D1): sat.quiet_weight went with the quiet good day.
-RETIRED = ("trust.", "unlock.", "sat.quiet_weight")
+# Dec 7 (D3 follow-up): sat.words_weight went with the satisfaction number Layer 6 no longer works out.
+RETIRED = ("trust.", "unlock.", "sat.quiet_weight", "sat.words_weight")
 
 LOCKED = {
     "hard_limits": "Spending money, messaging as you, deleting data, editing herself and root are never unlockable.",
     "kill_switch": "The off switch stays out of her reach.",
     "she_writes_trust": "She never writes her own trust, satisfaction or confidence.",
-    "only_your_corrections": "Only your thumbs down and your corrections in chat count against her.",
+    "only_your_corrections": "Only your own words about a made-up answer or an ignored rule count against her.",
     "report_only": "She only reads and reports.",
     "no_fear": "She never shows fear.",
 }
@@ -283,7 +283,7 @@ def _vals(values):
 
 def sat_tune(values=None):
     v = _vals(values)
-    return {"words_weight": v["sat.words_weight"], "half_life_days": v["sat.half_life_days"]}
+    return {"half_life_days": v["sat.half_life_days"]}
 
 
 def area_tune(values=None):
@@ -306,11 +306,17 @@ def listing():
 
 
 NOTES = {
-    "6.3": ["Your thumbs and your words count: praise or thanks is a thumbs up, a correction or complaint is a thumbs down.",
-            "Tablet code reads your words for praise or a correction, never Rivia. Unsure means it doesn't count.",
-            "Older marks fade: each counts half after the number of days above."],
-    "6.4": ["Only your thumbs down and your corrections in chat lower her confidence. A day counts once per area, and "
-            "the cost fades."],
+    "6.3": ["Layer 6 scores two things only: how much she makes things up, and how well she follows her prompts and rules.",
+            "Making things up: the dream's accuracy grade of each reply, your words about a wrong or made-up answer "
+            "(\"that's wrong\", \"you made that up\"), and corrections the Flash read caught.",
+            "Following rules: the dream's on-instruction grade of each reply, and your words about a forgotten or "
+            "ignored rule (\"I already told you\", \"you forgot\").",
+            "Not scored here: thumbs, thanks and praise, her tool results, how her style landed, and patterns you "
+            "confirmed. Other layers still read those.",
+            "Tablet code reads your words, never Rivia. Unsure means it doesn't count. Words count only when they are aimed at her or her last answer. Older marks fade by half after "
+            "the number of days above."],
+    "6.4": ["Only your words correcting a made-up answer or an ignored rule lower her confidence. A day counts once "
+            "per area, and the cost fades."],
     "6.5": ["Shadow only: a flag is logged and never reaches her replies yet."],
 }
 
