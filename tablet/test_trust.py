@@ -36,9 +36,9 @@ def raises(fn, code):
 
 print("1. the old trust number and unlocks are retired (Dec 7, refactor piece 3b)")
 for gone in ("trust", "ladder", "UNLOCKS", "KIND_WEIGHTS", "MISS_WEIGHTS", "set_unlock", "switched_on",
-             "bring_up_words", "last_brought_up", "SUGGEST_EVERY_DAYS", "TUNE"):
+             "bring_up_words", "last_brought_up", "SUGGEST_EVERY_DAYS", "TUNE", "UNLOCK_FILE"):
     ok(not hasattr(tr, gone), "rivia_trust.%s is gone" % gone)
-unl = os.path.join(TMP, "rivia", tr.UNLOCK_FILE)
+unl = os.path.join(TMP, "rivia", "trust_unlocks.json")
 os.makedirs(os.path.dirname(unl), exist_ok=True)
 with open(unl, "w") as f:
     f.write('{"version": 1, "on": {"speak_up": {"at": 1}}}')

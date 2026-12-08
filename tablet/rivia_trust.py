@@ -23,7 +23,6 @@ import os
 import time
 
 KILL_DOORS = ("app_button", "termux")
-UNLOCK_FILE = "trust_unlocks.json"   # retired Dec 7 (piece 3b); left on disk, never read
 KILL_FILE = "trust_kill.json"
 KILL_ENV = "RIVIA_TRUST_KILL"
 NOTE_MAX = 200
