@@ -1,7 +1,7 @@
 # rivia_trust_app.py: the phone app's door for Step 6 (emotion spec, Step 6.9), as plain HTTP on the app door.
 # DRAFT, Nov 23, not installed.
 #
-#   GET  /app/trust            Layer 6's card: your satisfaction, sure-by-area and flags, the off switch, the hard
+#   GET  /app/trust            Layer 6's card: her two scores, sure-by-area and flags, the off switch, the hard
 #                              limits (read-only), the action log, the skill tree, and every adjustable value grouped
 #                              by piece (6.3 to 6.5). Dec 7 (refactor piece 3b): the old trust number and unlocks are
 #                              retired; for app v86 the answer still carries them in a fixed retired shape (RETIRED_*).
@@ -184,7 +184,7 @@ def handle_words(body, con=None, now=None):
     # day, when Layer 9 is on. Never raises and never changes this route's answer.
     import rivia_memory as memory
     memory.log_words(body, now=now)
-    value, heard = sat.read_words(text)
+    value, heard = sat.read_words(text, sat.right_after_reply(reply, body.get("sent_at"), body.get("reply_at")))
     con, own = _open(con)
     try:
         row = None

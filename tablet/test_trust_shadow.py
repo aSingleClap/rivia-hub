@@ -1,10 +1,10 @@
 """Emotion spec Step 6, all pieces together in shadow. Fake clock, throwaway RIVIA_DIR, never touches ~/rivia.
 Dec 6 (refactor piece 2): her day plans were her predictions; with scheduling gone there are none to judge.
   1. a tick works with no plans; the old judged-prediction tables are dropped
-  2. satisfaction from your thumbs and words
-  3. your corrections lower "her answers in chat", and a flag and caution line go on under 0.70
+  2. the two scores (making things up, following rules); thumbs and praise are not scored (Dec 7, D3 follow-up)
+  3. your corrections (a wrong or made-up answer, an ignored rule) lower "her answers in chat", and a flag and caution line go on under 0.70
   4. the old trust number and unlock ladder are retired (Dec 7, piece 3b): the state row carries neither
-  5. the off switch: satisfaction and areas start over; a state row on change or hourly
+  5. the off switch: areas start over; a state row on change or hourly
   6. the collector runs it after Step 5, can switch it off, keeps collecting when it breaks; body.db only
   7. refuses emotion.db; no fear words in anything it logs
     python test_trust_shadow.py
@@ -56,23 +56,24 @@ legacy = sqlite3.connect(":memory:")
 legacy.execute("create table trust_predictions(pred_id text primary key)")
 legacy.execute("create table trust_days(day text primary key)")
 r0 = ts.shadow_tick(legacy, t("2026-12-01", "12:00"))
-ok("judged" not in r0 and "satisfaction" in r0, "a tick works with nothing to judge")
+ok("judged" not in r0 and "scores" in r0 and "satisfaction" not in r0, "a tick works with nothing to judge")
 ok(legacy.execute("select count(*) from sqlite_master where name in ('trust_predictions', 'trust_days')")
    .fetchone()[0] == 0, "an older body.db's judged-prediction tables are dropped")
 ok(not hasattr(ts, "recent_days") and not hasattr(ts, "judge_and_store"), "the day-plan judging is gone")
 
-print("2. satisfaction")
+print("2. thumbs and praise are not scored")
 A, B, C = "2026-12-01", "2026-12-02", "2026-12-03"
 sat.add(con, "thumb", 1, door="app_button", day=C, now=t(C, "18:00"), message_id="m-c", text="Nice")
 T1 = t("2026-12-04", "13:00")
 r = ts.shadow_tick(con, T1)
-ok(r["satisfaction"]["counts"]["thumb_up"] == 1 and r["satisfaction"]["counts"]["quiet"] == 0,
-   "satisfaction saw your thumb; no quiet days (they came from plans that held)")
+ok("satisfaction" not in r and set(r["scores"]) <= {"hallucination", "rule_following"},
+   "no satisfaction number: the row carries only the two scores")
+ok(r["confidence"] == {}, "and a thumbs up moves no confidence")
 
 print("3. sure about her answers in chat, flags")
 for i, d in enumerate((A, B, C)):
     sat.add(con, "words", -1, door="app_words", day=d, now=t(d, "19:00"), message_id="m-w%d" % i,
-            text="That's wrong")
+            note="heard: that's wrong")
 r = ts.shadow_tick(con, T1 + 60)
 ok(set(r["confidence"]) == {"chat"}, "every correction is about her answers in chat: %r" % list(r["confidence"]))
 ok(r["confidence"]["chat"]["value"] < 0.70, "three bad days: under 0.70 (%.2f)" % r["confidence"]["chat"]["value"])
@@ -95,7 +96,7 @@ K = T1 + 2 * DAY
 trust.set_kill(True, door="app_button", now=K, con=con)
 r = ts.shadow_tick(con, K + 60)
 ok(r["killed"], "the off switch reads on")
-ok(r["confidence"] == {} and r["satisfaction"]["value"] == 0.5, "areas and satisfaction start over")
+ok(r["confidence"] == {}, "areas start over")
 trust.set_kill(False, door="app_button", now=K + 120, con=con)
 ok(not ts.shadow_tick(con, K + 180)["killed"], "cleared")
 n = con.execute("select count(*) from trust_state").fetchone()[0]

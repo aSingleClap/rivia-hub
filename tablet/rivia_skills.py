@@ -7,7 +7,17 @@
 #   - tool skills: one per tool she can call ("tool:<name>")
 # Each tool skill has a mode Jordan sets by hand (1 when told or asks first, 2 does it and says so, 3 does it quietly).
 # A skill whose score falls 0.10 under the line that earned its mode drops back one mode on its own. Hard limits
-# never leave mode 1. Satisfaction (his thumbs, praise, thanks, cursing at her, quiet graded chats) stays one number.
+# never leave mode 1.
+#
+# Dec 7 (refactor piece 3e, D3 follow-up, Jordan: l6.score scores only how much she hallucinates and how well she
+# follows her prompts and rules): every source below is still COLLECTED into skill_evidence (Layer 5 reads all of it
+# for its daily gap), but only two skills are SCORED: "conversation" (is what she says true: the dream's accuracy
+# grade, his words about a wrong or made-up answer, the Flash read's corrections) and "instructions" (does she follow
+# her prompts and rules: the dream's on-instruction grade, his words about a forgotten or ignored rule). Thumbs,
+# praise, thanks, tool results, style reactions and pattern answers are not scored: no satisfaction number, no tool,
+# personality, memory or reading skill, and no satisfaction gate on opening a skill (SCORED below). In the table
+# below, a words correction is split by kind in _from_feedback: wrong or made up -> conversation, forgot or ignored a
+# rule -> instructions, any other complaint -> conversation but not scored.
 #
 # SHADOW: nothing here changes what she does yet. Modes are stored and shown; nothing reads them to act.
 #
@@ -57,9 +67,11 @@ CORE_OPENS = {   # what a core skill's level 2 can open (switched on by hand, li
 MODES = {1: "when told, or asks first", 2: "does it and says so", 3: "does it quietly"}
 LEVELS = ((3, 0.90, 30), (2, 0.75, 14))   # (level, score at least, chat days using the skill)
 DROP = {2: 0.65, 3: 0.80}                 # a mode drops back one step under this score (0.10 under its line)
-SAT_STEP = 0.65                           # every step up also needs satisfaction at least this
 PRIOR_HIT, PRIOR_TOTAL = 2.0, 10.0        # a skill starts at 0.20: score = (hits + 2) / (hits + 1.5 misses + 10)
-SAT_PRIOR_HIT, SAT_PRIOR_TOTAL = 3.0, 5.0  # satisfaction starts at 0.60
+# What Layer 6 scores (Dec 7). None means every skill (the old behaviour, used by the tests of the machinery).
+SCORED = ("conversation", "instructions")
+# His words only count toward a score when they were about a wrong or made-up answer, or an ignored rule.
+WORDS_SCORED = ("wrong or made up", "ignored or forgot")
 MISS_COST = 1.5                           # a miss costs more than a hit earns
 HALF_LIFE_DAYS = 30.0
 BACKFILL_DAYS = 14
@@ -160,9 +172,10 @@ def collect(con, now):
 def _from_feedback(con, since, now):
     if not _table(con, "trust_feedback"):
         return 0
+    import rivia_satisfaction as sat
     n = 0
-    for fid, at, source, value, mid in con.execute(
-            "select id, at, source, value, message_id from trust_feedback where at >= ? and source in "
+    for fid, at, source, value, mid, note in con.execute(
+            "select id, at, source, value, message_id, note from trust_feedback where at >= ? and source in "
             "('thumb', 'words')", (since,)):
         if source == "thumb":
             _add(con, at, "satisfaction", "thumb", "thumb:%s" % (mid or fid), "hit" if value > 0 else "miss", 1.0,
@@ -170,7 +183,15 @@ def _from_feedback(con, since, now):
         elif value > 0:
             _add(con, at, "satisfaction", "words", "words:%s" % (mid or fid), "hit", 1.0, "praise in his words")
         else:
-            _add(con, at, "conversation", "words", "words:%s" % (mid or fid), "miss", 1.0, "a correction in his words")
+            heard = str(note or "").replace("heard:", "", 1).strip()
+            kind = sat.correction_kind(heard)
+            ref = "words:%s" % (mid or fid)
+            if kind == "accuracy":
+                _add(con, at, "conversation", "words", ref, "miss", 1.0, "wrong or made up: %s" % heard)
+            elif kind == "rules":
+                _add(con, at, "instructions", "words", ref, "miss", 1.0, "ignored or forgot a rule: %s" % heard)
+            else:   # some other complaint: kept for Layer 5, not scored by Layer 6
+                _add(con, at, "conversation", "words", ref, "miss", 1.0, "a correction in his words")
         n += 1
     return n
 
@@ -310,14 +331,14 @@ def _from_patterns(con, since, now):
 
 # ---------- scores, levels, modes ----------
 
-def _fade(age_s):
-    return 0.5 ** (max(0.0, age_s) / (HALF_LIFE_DAYS * 86400))
+def _fade(age_s, half_life_days=HALF_LIFE_DAYS):
+    return 0.5 ** (max(0.0, age_s) / (half_life_days * 86400))
 
 
-def score_rows(rows, now, prior_hit=PRIOR_HIT, prior_total=PRIOR_TOTAL):
+def score_rows(rows, now, prior_hit=PRIOR_HIT, prior_total=PRIOR_TOTAL, half_life_days=HALF_LIFE_DAYS):
     """rows: (at, kind, weight). Returns (score, hits, misses), with fading and the miss cost."""
-    h = sum(w * _fade(now - at) for at, k, w in rows if k == "hit")
-    m = sum(w * _fade(now - at) for at, k, w in rows if k == "miss")
+    h = sum(w * _fade(now - at, half_life_days) for at, k, w in rows if k == "hit")
+    m = sum(w * _fade(now - at, half_life_days) for at, k, w in rows if k == "miss")
     return (h + prior_hit) / (h + MISS_COST * m + prior_total), h, m
 
 
@@ -371,20 +392,35 @@ def modes(con):
     return {s: m for s, m in con.execute("select skill, mode from skill_modes")}
 
 
-def compute(con, now):
-    """Every skill's score, level, mode and next step, plus satisfaction. Applies automatic drop-backs (logged).
-    Returns the state row."""
+def counts_for_score(skill, source, why):
+    """True when one evidence row is part of what Layer 6 scores (see SCORED)."""
+    if SCORED is None:
+        return True
+    if skill not in SCORED:
+        return False
+    return source != "words" or str(why or "").startswith(WORDS_SCORED)
+
+
+def compute(con, now, half_life_days=None):
+    """The score, level, mode and next step of each scored skill. Applies automatic drop-backs (logged). Returns the
+    state row, with "scores": {"hallucination", "rule_following"} for the two things Layer 6 scores."""
+    hl = float(half_life_days) if half_life_days else HALF_LIFE_DAYS
     ev = {}
     days = {}
-    for skill, at, kind, w, day in con.execute("select skill, at, kind, weight, day from skill_evidence"):
+    for skill, at, kind, w, day, source, why in con.execute(
+            "select skill, at, kind, weight, day, source, why from skill_evidence"):
+        if not counts_for_score(skill, source, why):
+            continue
         ev.setdefault(skill, []).append((at, kind, w))
         days.setdefault(skill, set()).add(day)
-    sat, sh, sm = score_rows(ev.get("satisfaction", []), now, SAT_PRIOR_HIT, SAT_PRIOR_TOTAL)
     md = modes(con)
-    skills = list(CORE) + sorted("tool:%s" % t for t in tool_names())   # only her active tools
+    if SCORED is None:
+        skills = list(CORE) + sorted("tool:%s" % t for t in tool_names())   # only her active tools
+    else:
+        skills = [s for s in CORE if s in SCORED]
     out = []
     for s in skills:
-        sc, h, m = score_rows(ev.get(s, []), now)
+        sc, h, m = score_rows(ev.get(s, []), now, half_life_days=hl)
         nd = len(days.get(s, ()))
         lvl = level_of(sc, nd)
         row = {"skill": s, "core": s in CORE, "score": round(sc, 3), "hits": round(h, 2), "misses": round(m, 2),
@@ -398,7 +434,7 @@ def compute(con, now):
                             (now, s, "dropped", 2, 1, "score %.2f fell under %.2f" % (sc, DROP[2])))
                 opened = False
             row.update(name=CORE[s][0], question=CORE[s][1], opens=CORE_OPENS[s], mode=2 if opened else 1,
-                       open_ready=lvl >= 2 and not opened and sat >= SAT_STEP, opened=opened)
+                       open_ready=lvl >= 2 and not opened, opened=opened)
         else:
             mode = md.get(s, 1)
             cap = 1 if hard(s) else 3
@@ -409,15 +445,21 @@ def compute(con, now):
                 con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
                             (now, s, "dropped", mode, new, "score %.2f fell under %.2f" % (sc, DROP[mode])))
                 mode = new
-            ready = mode < min(cap, lvl) and sat >= SAT_STEP
+            ready = mode < min(cap, lvl)
             row.update(name=s.split(":", 1)[1], mode=mode, mode_words=MODES[mode], cap=cap, hard_limit=cap == 1,
                        next_mode=(mode + 1) if ready else None)
         out.append(row)
-    return {"at": now, "satisfaction": round(sat, 3), "sat_hits": round(sh, 2), "sat_misses": round(sm, 2),
-            "skills": out, "shadow": True}
+    keys = ("score", "hits", "misses", "chat_days", "level", "evidence")
+    by = {r["skill"]: {k: r[k] for k in keys} for r in out}
+    scores = {}
+    if "conversation" in by:
+        scores["hallucination"] = by["conversation"]    # 1 is she never makes things up; low means she often does
+    if "instructions" in by:
+        scores["rule_following"] = by["instructions"]
+    return {"at": now, "scores": scores, "skills": out, "shadow": True}
 
 
-def tick(con, now=None, force=False, killed=False):
+def tick(con, now=None, force=False, killed=False, half_life_days=None):
     """Collect evidence and recompute, at most every TICK_EVERY_S. Never raises. Returns the state or None.
     killed: Layer 6's off switch (6.8) is on, so every tool skill goes back to mode 1 at once (logged)."""
     now = time.time() if now is None else now
@@ -437,7 +479,7 @@ def tick(con, now=None, force=False, killed=False):
         for (s,) in con.execute("select distinct skill from skill_evidence where skill like 'tool:%'").fetchall():
             if s not in active:   # evidence for a tool that isn't hers (or no longer active) isn't kept
                 con.execute("delete from skill_evidence where skill = ?", (s,))
-        state = compute(con, now)
+        state = compute(con, now, half_life_days)
         prev = latest(con) or {}
         prev_ready = {r["skill"] for r in prev.get("skills", []) if r.get("next_mode")}
         for r in state["skills"]:
@@ -473,16 +515,19 @@ def set_mode(con, skill, mode, *, door, note=None, now=None):
     if mode not in ((1, 2) if skill in CORE else (1, 2, 3)):
         raise SkillError("bad_value", "core skills are 1 (closed) or 2 (opened); tools are 1, 2 or 3")
     prepare(con)
+    if SCORED is not None and skill not in SCORED and mode > 1:
+        # Dec 7 (D3 follow-up): Layer 6 scores only making things up and following rules, so no other skill is earned
+        raise SkillError("not_earned", "Layer 6 only scores her hallucinations and rule-following, so this can't be earned")
     state = latest(con) or compute(con, now)
     row = next((r for r in state["skills"] if r["skill"] == skill), None)
+    if row is None and SCORED is not None:
+        row = {"skill": skill, "mode": (modes(con).get(skill, 1)), "level": 1}   # unscored: can only be set back to 1
     if row is None:
         raise SkillError("unknown", "no such skill")
     if mode > row.get("cap", 2):
         raise SkillError("hard_limit", "this is a hard limit: it stays at mode 1")
     if mode > row["mode"] and mode > row["level"]:
         raise SkillError("not_earned", "level %d: it can go up to mode %d" % (row["level"], row["level"]))
-    if mode > row["mode"] and state["satisfaction"] < SAT_STEP:
-        raise SkillError("not_earned", "satisfaction %.2f is under %.2f" % (state["satisfaction"], SAT_STEP))
     old = row["mode"]
     con.execute("insert or replace into skill_modes values (?,?,?,?,?)", (skill, mode, now, door,
                                                                            (note or "").strip()[:NOTE_MAX] or None))
@@ -546,4 +591,4 @@ def view(con, now=None):
         "select at, skill, event, from_mode, to_mode, why from skill_log order by id desc limit 20")]
     return {"state": latest(con), "log": log, "modes": MODES,
             "levels": [{"level": l, "score": s, "chat_days": d} for l, s, d in sorted(LEVELS)],
-            "drop": DROP, "satisfaction_line": SAT_STEP}
+            "drop": DROP}

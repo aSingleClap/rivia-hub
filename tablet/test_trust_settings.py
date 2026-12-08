@@ -39,8 +39,8 @@ eff = ts.effective()
 ok(not eff["changed"] and eff["values"] == ts.defaults(), "no file: the code's values")
 ok("sat.quiet_weight" not in eff["values"] and "sat.quiet_weight" not in ts.SETTINGS,
    "no quiet-day weight any more (Dec 7, D1: there are no quiet good days)")
-ok("quiet_weight" not in ts.sat_tune() and set(ts.sat_tune()) == {"words_weight", "half_life_days"},
-   "Step 6 reads only the words weight and the fade")
+ok("quiet_weight" not in ts.sat_tune() and set(ts.sat_tune()) == {"half_life_days"},
+   "Step 6 reads only the fade (the words weight went with the satisfaction number)")
 ok(not any(p.startswith(("trust.", "unlock.")) for p in ts.SETTINGS), "no trust tune or unlock lines any more")
 ok(list(ts.PIECES) == ["6.3", "6.4", "6.5"], "pieces 6.3 to 6.5 only (6.6 trust and 6.7 unlocks retired)")
 ok(all(s["piece"] in ts.PIECES and s["words"] and s["lo"] < s["hi"] for s in ts.SETTINGS.values()),
@@ -59,15 +59,19 @@ ok(raises(lambda: ts.save({"area.half_life_days": 15, "nope": 1}, door="app_butt
    "one bad name refuses the whole save")
 ok(not os.path.exists(ts.path()), "nothing was saved")
 ok(raises(lambda: ts.save({"sat.quiet_weight": 0.25}, door="app_button"), "unknown"), "the retired quiet weight can't be saved")
-r = ts.save({"area.half_life_days": 15, "sat.words_weight": 0.25}, door="app_button", note="looser")
-ok(sorted(c["what"] for c in r["changes"]) == ["area.half_life_days", "sat.words_weight"], "two changes saved")
-ok(ts.area_tune()["half_life_days"] == 15.0 and ts.sat_tune()["words_weight"] == 0.25, "Step 6 reads them")
+ok(raises(lambda: ts.save({"sat.words_weight": 0.25}, door="app_button"), "unknown"), "the retired words weight can't be saved")
+r = ts.save({"area.half_life_days": 15, "sat.half_life_days": 20}, door="app_button", note="looser")
+ok(sorted(c["what"] for c in r["changes"]) == ["area.half_life_days", "sat.half_life_days"], "two changes saved")
+ok(ts.area_tune()["half_life_days"] == 15.0 and ts.sat_tune()["half_life_days"] == 20.0, "Step 6 reads them")
 ok(list(ts.LOCKED).count("only_your_corrections") == 1 and "only_her_misses" not in ts.LOCKED,
    "the locked line now says only your corrections count (D2)")
 ok(not any(w in " ".join(sum(ts.NOTES.values(), []) + [t for t, _ in ts.PIECES.values()] + [a for _, a in ts.PIECES.values()]
                          + [s_["words"] for s_ in ts.SETTINGS.values()]).lower()
-           for w in ("quiet", "good plan", "late leaving", "scheduler", "outages are chance")),
-   "the 6.3 and 6.4 card text says only what is scored now (D2)")
+           for w in ("quiet", "good plan", "late leaving", "scheduler", "outages are chance", "thanks and praise count",
+                     "satisfaction")),
+   "the 6.3 and 6.4 card text says only what is scored now (D2, D3)")
+ok("makes things up" in " ".join(ts.NOTES["6.3"]) and "prompts and rules" in " ".join(ts.NOTES["6.3"]),
+   "6.3 says it scores making things up and following her prompts and rules")
 
 print("3. locked")
 for name in list(ts.LOCKED) + list(tr.HARD_LIMITS):
@@ -105,10 +109,11 @@ print("7. saved edits to retired settings are skipped")
 with open(ts.path(), "w") as f:
     json.dump({"version": 1, "changes": {"unlock.speak_up.trust": 0.65, "unlock.small_moves.days": 40,
                                          "trust.start": 0.3, "trust.hit.arrive": 2.0, "flag.below": 0.6,
-                                         "sat.words_weight": 0.5}}, f)
+                                         "sat.words_weight": 0.5, "sat.half_life_days": 40}}, f)
 e = ts.effective()
 ok(e["changed"] and not e["problems"], "an old file with retired edits still loads, with no problem noted")
-ok(e["values"]["flag.below"] == 0.6 and e["values"]["sat.words_weight"] == 0.5, "the other edits still apply")
+ok(e["values"]["flag.below"] == 0.6 and e["values"]["sat.half_life_days"] == 40.0 and "sat.words_weight" not in e["values"],
+   "the other edits still apply; a saved words weight is skipped")
 ok(not any(k.startswith(("trust.", "unlock.")) for k in e["values"]), "the retired ones are skipped")
 r = ts.save({"area.penalty": 0.2}, door="app_button")
 ok([c["what"] for c in r["changes"]] == ["area.penalty"] and ts.effective()["values"]["flag.below"] == 0.6,

@@ -269,7 +269,7 @@ def facts(text, *, at, reply_at=None, tune=None, lex=None):
     gap = None
     if reply_at is not None and reply_at <= at and at - reply_at <= 12 * 3600:
         gap = round((at - reply_at) / 60.0, 3)
-    corr, _ = sat.read_words(text)
+    corr, _ = sat.read_words(text, gap is not None and gap <= sat.AFTER_REPLY_MINUTES)
     lv = lexicon_vad(text, lex)
     return {"words": n, "gap_min": gap, "terse": int(n <= t["terse_words"]), "correction": int(corr == -1.0),
             "lex_v": lv["v"], "lex_a": lv["a"], "lex_d": lv["d"], "lex_matched": lv["matched"],
