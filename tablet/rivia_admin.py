@@ -60,7 +60,7 @@ def _selftest_status():
 
 
 def hub_status() -> dict:
-    """Tablet hub status: clock, selftest, Google sign-in, last backup, battery."""
+    """Tablet hub status: clock, Google sign-in, last backup, battery."""
     now = datetime.now(google.TZ)
     data = {
         "ok": True,

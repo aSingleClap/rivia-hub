@@ -16,8 +16,8 @@
 # What it never does: open emotion.db (5.4 refuses it too), open a sign-in file, ~/.rivia or auth.db, call Gemini
 # or the network, or write anywhere but the body.db connection it is handed.
 #
-# Goals (5.5): no code here runs a goal yet. Scheduling is parked, so there are no plan runs to limit, and the tool
-# loop doesn't report its use yet. start_goal(), save_goal() and log_goal() are the storage 5.5 asked 5.6 for,
+# Goals (5.5): no code here runs a goal yet. Scheduling is gone (Dec 6), so there are no plan runs to limit, and the
+# tool loop doesn't report its use yet. start_goal(), save_goal() and log_goal() are the storage 5.5 asked 5.6 for,
 # ready for when it does. A goal's limits come from the app (5.7); RIVIA_GOAL_COST_USD can add a money cap on top.
 import json
 import os
@@ -170,7 +170,7 @@ def reading_for_mood(tr, now, on_track=STANDING_GOOD_MAX):
     return {"direction": tr["direction"], "strength": strength, "standing": standing, "at": int(now)}
 
 
-def shadow_tick(con, now, body_share=(0.0, 0.0, 0.0), folder=None):
+def shadow_tick(con, now, body_share=(0.0, 0.0, 0.0)):
     """One Step 5 shadow reading at `now` (epoch seconds), in the body.db connection the collector holds.
     body_share is 4.9's dials row "share" from the same tick. Returns a summary dict. Changes nothing about her."""
     _guard(con)

@@ -396,8 +396,8 @@ def is_auth_failure(err):
 
 
 def record_calendar_auth_failure(err, now=None):
-    """Remember an auth/refresh failure from a calendar read (the same read
-    plan_day uses, and that the 5:30 AM auto-write job should call later).
+    """Remember an auth/refresh failure from a calendar read (from the 05:30 sign-in
+    check or any other calendar read).
 
     At most one record per New York day. Returns whether this is the first
     failure today so a notifier can hook in (Termux notification, not the
@@ -453,8 +453,8 @@ def post_signin_expired_notification():
 
 def maybe_notify_signin_expired(err, now=None):
     """Record an auth/refresh failure and, on the first one today, notify
-    via termux-notification. Safe for plan_day, the 05:30 sign-in check,
-    and the later 7b auto-write job. Never writes to the calendar.
+    via termux-notification. Safe for the 05:30 sign-in check and any
+    other calendar read. Never writes to the calendar.
     """
     rec = record_calendar_auth_failure(err, now=now)
     if not rec.get("first_today"):
@@ -583,7 +583,7 @@ def server_backup_enabled():
     The daily Drive backup is done by Antigravity (~/bin/rivia-agy-backup, started by termux-job-scheduler), outside
     the server: the server's own 05:30 run uploaded on the event loop and stalled it every morning (health check
     timeouts Nov 30 and Dec 2; on Dec 5, about 200 .bak copies got the server restarted by the watchdog). Off unless
-    RIVIA_SERVER_BACKUP=1. `rivia sched backup` (what Antigravity runs) and the after-ride backup are unchanged."""
+    RIVIA_SERVER_BACKUP=1. `rivia sched backup` (what Antigravity runs) is unchanged."""
     return os.environ.get("RIVIA_SERVER_BACKUP", "0").strip().lower() in ("1", "true", "on", "yes")
 
 
@@ -837,7 +837,7 @@ ARCHIVES = ("code", "secrets", "logs", "app")
 # Android app's source (its tracked and new files, as git sees them); the embedding model memory uses goes up as its
 # own file when it changes; RESTORE.md says how to start Rivia from these files.
 EXTRA_FILES = ("embed-model", "restore")
-HEAVY = ("app", "embed-model", "restore", "images")  # left out of the light backup after each ride
+HEAVY = ("app", "embed-model", "restore", "images")  # left out of the light backup
 NOT_BACKED_UP = (
     "~/models chat models (Hermes and Qwen coder, about 4.6 GB; your coder tools use them, Rivia does not)",
     "the Android app's build output, .gradle, local.properties and git history (the history is on GitHub)",

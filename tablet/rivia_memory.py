@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import rivia_store as store
 
-TZ = ZoneInfo("America/New_York")   # Jordan's day (was rivia_plan_score.TZ until Dec 6)
+TZ = ZoneInfo("America/New_York")   # Jordan's day
 
 TODAY = "today"
 MEMORY = "memory"

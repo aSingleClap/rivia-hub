@@ -170,8 +170,8 @@ k.execute("create table calls(ts text not null, door text not null, tool text no
           "ok integer not null, code text, ms integer not null)")
 first = ap.tick(c, NOW, T, live=LIVE, rivia_dir=core)
 ok(first["events"] == [] and ap._meta(c, "tick_at") == str(NOW), "first tick: starts from now, nothing replayed")
-calls = [(1, None, "plan_day"), (1, None, "find_place"), (0, "calendar_http", "plan_day"),
-         (0, "place_exists", "add_place"), (0, "internal", "app_trust"), (1, None, "health_status")]
+calls = [(1, None, "get_tablet_battery"), (1, None, "list_tools"), (0, "calendar_http", "get_tablet_battery"),
+         (0, "bad_value", "list_calls"), (0, "internal", "app_trust"), (1, None, "health_status")]
 for okk, code, tool in calls:
     k.execute("insert into calls values(?,?,?,?,?,?,?)", (rt.iso(int(NOW + 30)), "app", tool, "x", okk, code, 50))
 k.commit()

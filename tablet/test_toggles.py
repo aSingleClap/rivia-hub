@@ -321,11 +321,8 @@ class FakeProgress:
     @staticmethod
     def shadow_tick(con, now, body_share=(0.0, 0.0, 0.0)):
         CALLS["plan"] += 1
-        con.execute("create table if not exists plan_days(day text primary key, scored_at integer, scores text, "
-                    "gap real, gap_detail text, outage_info text, outages text, outage_minutes real)")
-        con.execute("insert or replace into plan_days(day, scored_at, scores, gap, gap_detail, outage_info, outages, "
-                    "outage_minutes) values(?,?,?,?,?,?,?,?)", ("2026-11-%02d" % (CALLS["plan"] % 28 + 1), now, "{}",
-                                                                 0.1, "{}", "{}", "[]", 0))
+        con.execute("create table if not exists fake_progress_rows(n integer primary key, at integer)")
+        con.execute("insert or replace into fake_progress_rows(n, at) values(?,?)", (CALLS["plan"], now))
         return {"scored": 1, "trend": {"direction": "flat"}, "mood": {"would_read": "neutral"}}
 
 
@@ -337,7 +334,7 @@ class FakeTrust:
     @staticmethod
     def shadow_tick(con, now):
         CALLS["trust"] += 1
-        return {"judged": 0, "trust": {"value": 0.2}, "satisfaction": {"value": None}, "killed": False}
+        return {"satisfaction": {"value": None}, "killed": False}
 
 
 class FakeAppraisal:
@@ -506,7 +503,7 @@ ok(piece(r, "l4.collect")["state"] == "off_by_env" and piece(r, "l4.collect")["w
 s_, r = http("/app/toggles", APP, {"id": "l4.collect", "on": True})
 ok(s_ == 409 and r["code"] == "env_off", "turning Layer 4 on while its env flag is off: 409 env_off")
 ticks = {"n": 0}
-days0, samples0 = count("plan_days"), count("samples")
+days0, samples0 = count("fake_progress_rows"), count("samples")
 
 
 async def one_tick_loop():
@@ -527,7 +524,7 @@ async def one_tick_loop():
 
 
 asyncio.run(one_tick_loop())
-ok(ticks["n"] == 1 and count("plan_days") == days0 + 1, "a tick still writes a plan_days row")
+ok(ticks["n"] == 1 and count("fake_progress_rows") == days0 + 1, "a tick still writes its progress row")
 ok(count("samples") == samples0, "and no body signal rows")
 
 

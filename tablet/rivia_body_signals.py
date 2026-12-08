@@ -56,12 +56,11 @@ CLOUDFLARED_PORTS = range(20241, 20246)  # cloudflared's default metrics ports w
 # byte 5000. The health checks' 4 KB read cut it off, so edge_connections always read None.
 METRICS_MAX_BYTES = 1 << 20
 
-# Tool-call error codes that mean her body failed, not that the request was bad. Codes like bad_value, bad_day,
-# place_exists or need_estimate are Jordan (or Gemini) asking for something invalid, and she answered correctly
+# Tool-call error codes that mean her body failed, not that the request was bad. Codes like bad_value or bad_day
+# are Jordan (or Gemini) asking for something invalid, and she answered correctly
 # by refusing, so they are not counted. Taken from every fail(...) / GcalError(...) code in tablet/ at aa64af2.
 BODY_CODES = frozenset({
     "internal",                # an exception inside a tool
-    "selftest_failed",         # scheduling's planner selftest failed at start
     "calendar_http",           # a Google request failed (network, timeout, or 5xx after the one retry)
     "drive_http",              # a Drive upload failed
     "calendar_token",          # the saved Google token couldn't be read or refreshed

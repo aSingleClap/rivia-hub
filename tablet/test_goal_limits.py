@@ -165,8 +165,8 @@ ok(d["action"] == "stop" and d["why"] == "forbidden_means" and d["widening"] == 
    "6. a banned move ends the goal")
 ok(gl.check(r, CALM, now=T0 + 5, retry_means=["escalate_permission"], jordan_ok=True)["action"] == "stop",
    "6. ...even with Jordan's go")
-r1 = gl.record_try(plan(means=["ride_time"]), ok=False, failure="x")
-d = gl.check(r1, CALM, now=T0 + 5, retry_means=["ride_time", "maps_directions"])
+r1 = gl.record_try(plan(means=["web_lookup"]), ok=False, failure="x")
+d = gl.check(r1, CALM, now=T0 + 5, retry_means=["web_lookup", "other_lookup"])
 ok(d["action"] == "ask_jordan" and d["read_back"] == ASK, "6. a retry with a new tool asks Jordan first, reading back")
 
 # 7

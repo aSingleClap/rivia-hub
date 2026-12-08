@@ -1,8 +1,7 @@
 # rivia_tools.py (core): the tool table and the call log, in core.db, and the action registry.
-# Rows are built with Tool.from_tool and registered on a door. Each part of Rivia (places,
-# scheduling) registers its actions and seed rows here when it loads; core never imports them,
-# so a part that fails to load only loses its own tools. Action ids such as "sched.arrival" are
-# kept from before the core split because the stored rows name them.
+# Rows are built with Tool.from_tool and registered on a door. A part of Rivia may register its actions and seed
+# rows here when it loads; core never imports them, so a part that fails to load only loses its own tools. (None
+# does since Dec 6, when scheduling and places were deleted; RETIRED below purges their old rows.)
 import functools
 import json
 import time

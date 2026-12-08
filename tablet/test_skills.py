@@ -272,7 +272,7 @@ cg = progress.conversation_gaps(c5, NOW)
 ok(len(cg) == 6 and cg[-1][0] == (progress._today(NOW) - progress.timedelta(days=1)).isoformat(),
    "chat days are laid end to end, ending yesterday")
 ok(cg[0][1] == 0.25 and cg[-1][1] < 0.01, "each day's gap is its share of misses")
-c5.executescript(progress.SCHEMA)   # the tick makes plan_days first
+c5.executescript(progress.SCHEMA)   # the tick's own tables first
 series, goal = progress.goal_gaps(c5, NOW)
 ok(goal == "conversation" and series == cg, "no graded plans: the trend reads chat days")
 ok(trendmod.trend(series, today=progress._today(NOW))["direction"] in ("shrinking", "flat"),

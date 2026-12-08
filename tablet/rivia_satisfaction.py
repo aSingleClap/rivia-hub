@@ -165,13 +165,6 @@ def rows(con, since=None):
     return [dict(zip(keys, r)) for r in con.execute(q + " order by at, id", args)]
 
 
-def said_anything(con, day_s):
-    """True if Jordan sent any thumb or words signal for that day."""
-    con.executescript(SCHEMA)
-    return con.execute("select 1 from trust_feedback where day = ? and source in ('thumb','words') limit 1",
-                       (day_s,)).fetchone() is not None
-
-
 def _fade(age_s, half_life_days):
     return 0.5 ** (max(0.0, age_s) / (half_life_days * 86400.0))
 
