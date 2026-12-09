@@ -5,7 +5,7 @@
 import functools
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastmcp.tools import Tool
@@ -14,6 +14,7 @@ from fastmcp.tools.tool_transform import ArgTransform
 import rivia_store as store
 
 CALL_LIMIT = 500
+HUB_ACTION_DAYS = 90
 TZ = ZoneInfo("America/New_York")
 
 FAIL_RULE = ("If a tool returns ok=false, report the failure as ok=false and stop that task. "
@@ -31,6 +32,9 @@ create table if not exists tools(
 create table if not exists calls(
     ts text not null, door text not null, tool text not null,
     action text not null, ok integer not null, code text, ms integer not null);
+create table if not exists hub_actions(
+    ts text not null, tool text not null, ok integer not null,
+    code text, ms integer not null, jti text);
 """
 
 # action id -> {fn, lockable, py_params, doors, kind, time_bearing, description, pending_line}
@@ -152,12 +156,81 @@ def list_tool_rows():
         con.close()
 
 
-def list_call_rows(limit=100):
+def list_call_rows(limit=100, door=None, tool=None, failures_only=False):
     con = open_db()
     try:
         cols = ["ts", "door", "tool", "action", "ok", "code", "ms"]
+        where = []
+        args = []
+        if door:
+            where.append("door = ?")
+            args.append(str(door))
+        if tool:
+            where.append("tool = ?")
+            args.append(str(tool))
+        if failures_only:
+            where.append("ok = 0")
+        q = "select ts, door, tool, action, ok, code, ms from calls"
+        if where:
+            q += " where " + " and ".join(where)
+        q += " order by ts desc, rowid desc limit ?"
+        args.append(int(limit))
+        rows = list(con.execute(q, args))
+        out = []
+        for r in rows:
+            item = dict(zip(cols, r))
+            item["ok"] = bool(item["ok"])
+            out.append(item)
+        return out
+    finally:
+        con.close()
+
+
+def _parse_ts(ts):
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TZ)
+    return dt
+
+
+def log_hub_action(tool, ok, code, ms, jti=None, now=None):
+    """Record one hub-door tool call in core.db's hub_actions table (never in calls).
+    Keeps the last HUB_ACTION_DAYS (90) days. jti is the admin token's jti claim, never the token."""
+    now_dt = now if now is not None else datetime.now(TZ)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=TZ)
+    ts = now_dt.replace(microsecond=0).isoformat()
+    cutoff = now_dt - timedelta(days=HUB_ACTION_DAYS)
+    con = open_db()
+    try:
+        con.execute(
+            "insert into hub_actions(ts, tool, ok, code, ms, jti) values(?,?,?,?,?,?)",
+            (ts, str(tool), 1 if ok else 0, code, int(ms), str(jti) if jti is not None else None),
+        )
+        # Prune rows older than 90 days (parse ISO timestamps so DST/offset changes stay exact).
+        stale_ids = []
+        for rowid, row_ts in con.execute("select rowid, ts from hub_actions"):
+            dt = _parse_ts(row_ts)
+            if dt is not None and dt < cutoff:
+                stale_ids.append((rowid,))
+        if stale_ids:
+            con.executemany("delete from hub_actions where rowid = ?", stale_ids)
+    finally:
+        con.close()
+
+
+def list_hub_actions(limit=100):
+    """Recent rows from hub_actions, newest first."""
+    con = open_db()
+    try:
+        cols = ["ts", "tool", "ok", "code", "ms", "jti"]
         rows = list(con.execute(
-            "select ts, door, tool, action, ok, code, ms from calls "
+            "select ts, tool, ok, code, ms, jti from hub_actions "
             "order by ts desc, rowid desc limit ?",
             (int(limit),),
         ))
@@ -169,6 +242,35 @@ def list_call_rows(limit=100):
         return out
     finally:
         con.close()
+
+
+def rows_since(table, days=7, now=None):
+    """Rows from 'calls' or 'hub_actions' within the last `days` days, opened read-only if present."""
+    import os
+    import sqlite3
+    if table not in ("calls", "hub_actions"):
+        raise ValueError("invalid table")
+    path = store.db_path("core")
+    if not os.path.exists(path):
+        return []
+    now_dt = now if now is not None else datetime.now(TZ)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=TZ)
+    cutoff = now_dt - timedelta(days=days)
+    con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+    try:
+        try:
+            raw = list(con.execute("select ts, tool, ok, ms from %s" % table))
+        except sqlite3.OperationalError:
+            return []
+    finally:
+        con.close()
+    out = []
+    for ts, tool, ok_v, ms in raw:
+        dt = _parse_ts(ts)
+        if dt is not None and cutoff <= dt <= now_dt + timedelta(seconds=60):
+            out.append({"ts": ts, "tool": tool, "ok": bool(ok_v), "ms": ms})
+    return out
 
 
 def log_call(door, tool, action, ok, code, ms):
