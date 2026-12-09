@@ -31,6 +31,7 @@ replies; the bearer token is still what grants access. Never put "*" or "null" i
   python rivia_auth.py revoke-all                # voids every token, including the stored admin token
   python rivia_auth.py status
 """
+from contextvars import ContextVar
 import hashlib
 import hmac
 import os
@@ -56,6 +57,12 @@ SCOPE = "rivia"
 OPEN_PREFIXES = ("/health",)
 APP_CLIENT = "rivia-app"
 ADMIN_CLIENT = "rivia-admin"
+CURRENT_JTI: ContextVar[str | None] = ContextVar("rivia_current_jti", default=None)
+
+
+def current_jti():
+    """The authenticated request's JWT jti claim (set by BearerGate), or None outside a request."""
+    return CURRENT_JTI.get()
 
 
 class Door:
@@ -121,6 +128,30 @@ def admin_token_matches(presented: str) -> bool:
     dummy = "missing-admin-token"  # always compare so a missing file is not a faster rejection
     ok = tokens_equal(stored if stored is not None else dummy, (presented or "").strip())
     return bool(stored) and ok
+
+
+def admin_token_expiry():
+    """The stored admin token's exp claim (epoch seconds), or None if no stored token exists.
+    Verifies the signature (not expiry, so an already-expired token still reports its date).
+    Raises ValueError if the stored token is unreadable/invalid. Never returns the token or any
+    claim other than exp."""
+    raw = load_admin_token()
+    if not raw:
+        return None
+    if not SIGNING_KEY:
+        raise ValueError("missing_signing_key")
+    try:
+        claims = jwt.decode(
+            raw, SIGNING_KEY, algorithms=["HS256"],
+            audience=RESOURCE, issuer=ISSUER,
+            options={"verify_exp": False},
+        )
+    except jwt.PyJWTError as e:
+        raise ValueError("invalid_admin_token") from e
+    exp = claims.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        raise ValueError("missing_exp")
+    return int(exp)
 
 
 def store_admin_token(token: str) -> str:
@@ -258,7 +289,11 @@ class BearerGate:
             if not admin_token_matches(raw):
                 return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
         scope.setdefault("state", {})["claims"] = claims
-        await self.app(scope, receive, send)
+        tok = CURRENT_JTI.set(claims.get("jti"))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            CURRENT_JTI.reset(tok)
 
 
 def with_cors(app):

@@ -168,8 +168,10 @@ else:
        "a battery the server can't read logs as a failure (no battery file on this machine)")
 
 n1 = before()
-st, _ = call("hub", ADMIN, "hub_status")
-ok(st == 200 and before() == n1, "the admin door's hub_status (the Server Hub's) is not logged")
+hub_before = len(tools.list_hub_actions(limit=500))
+st, _ = call("hub", ADMIN, "status")
+ok(st == 200 and before() == n1 and len(tools.list_hub_actions(limit=500)) == hub_before + 1,
+   "the hub door's status is not logged in calls and writes one hub_actions row")
 
 n2 = before()
 st, _ = get("/phone/v1/emotion", APP)
@@ -191,8 +193,8 @@ line = open(wl).read().strip().splitlines()[-1]
 ok(line.endswith(admin.PLANNED_RESTART_LINE) and len(line.split(" ", 2)[0]) == 10,
    "note_planned_restart writes a timestamped line to watch.log")
 ok("restarting" not in line, "the planned line itself never reads as a restart")
-st, body = call("hub", ADMIN, "restart_server")
-ok(st == 200, "restart_server still answers (hooked here, so nothing exits)")
+st, body = call("hub", ADMIN, "restart")
+ok(st == 200, "restart still answers (hooked here, so nothing exits)")
 
 server.should_exit = True
 print("FAILED: %d" % failed if failed else "all passed")

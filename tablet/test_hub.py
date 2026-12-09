@@ -53,20 +53,21 @@ ok("https://mcp.rivia.observer" in src, "the default server URL is the tablet tu
 ok("https://hub.rivia.observer" in src,
    "errors mention the live hub origin for CORS")
 
-ok("function restart()" in src and "restart_server" in src,
-   "Restart calls the admin restart_server tool")
-ok("pollHealth" in src and "/health" in src and "HEALTH_WAIT_MS" in src,
-   "Restart polls /health after requesting the restart")
+ok("function restart()" in src and "mcpCall('restart'" in src,
+   "Restart calls the hub restart tool")
+ok("pollHealth" in src and "/health" in src and "HEALTH_WAIT_MS = 180000" in src,
+   "Restart polls /health for up to 3 minutes after requesting the restart")
+ok("back in " in src.lower() and "come back" in src.lower(),
+   "Restart reports 'back in N s' or that she didn't come back")
 ok("setTimeout(() => setStatus('running'), 500)" not in src,
    "the fake 500 ms restart animation is gone")
 ok("onclick=\"setStatus('running')\"" not in src and "function setStatus(" not in src,
    "the fake Start and Stop buttons are gone")
 
-for name in ("Status", "Logs", "Tools", "Restart"):
+for name in ("Status", "Doors", "Calls", "Restart"):
     ok(name in src, "the hub includes a %s card or control" % name)
 ok("/hub/v1/mcp" in src and "adminMcpUrl" in src, "the hub talks to /hub/v1/mcp")
-ok("Connect with an admin token to see Status" in src
-   or "Connect with an admin token" in src,
+ok("Connect with an admin token" in src,
    "with no token the cards stay empty")
 ok(".replace(/&/g, '&amp;')" in src and ".replace(/</g, '&lt;')" in src,
    "escapeHtml actually escapes markup")
@@ -83,17 +84,35 @@ ok("Mcp-Session-Id" in src and "mcp-session-id" in src and "Mcp-Protocol-Version
 ok("Health is 200. Admin status loaded." in src
    and "Health is 200, but admin status failed" in src,
    "the health banner is updated after admin status succeeds or fails, not left on Loading")
-ok("mcpCall('hub_status'" in src and "mcpCall('list_calls'" in src and "mcpCall('restart_server'" in src,
-   "Status, Logs, and Restart share the same MCP helper")
-ok(not any(t in src for t in ("get_settings", "set_setting", "list_changes", "approve_change", "reject_change",
+ok("mcpCall('status'" in src and "mcpCall('doors'" in src
+   and "mcpCall('calls'" in src and "mcpCall('restart'" in src,
+   "Status, Doors, Calls and Restart call the four new hub tools")
+ok(not any(t in src for t in ("hub_status", "list_tools", "list_calls", "restart_server",
+                              "get_settings", "set_setting", "list_changes", "approve_change", "reject_change",
                               "undo_change", "list_actions", "view-settings", "view-pending")),
-   "the Settings and Pending cards and the action catalog are gone (refactor piece 2, install 5)")
+   "no old hub tool names or removed cards remain in public/index.html")
 
-# Dec 7 (refactor 3e, D6): the server stopped sending selftest_ok when scheduling went (Dec 6); the page no longer reads it
+# Admin token expiry warning (< 2 days and expired)
+ok("TOKEN_WARN_MS" in src and "admin_token_expires" in src
+   and "less than 2 days" in src and "has expired" in src,
+   "Status card warns when the admin token expires in less than 2 days or has expired")
+
+# Calls filters: door, tool, failures_only
+ok("callsDoor" in src and "callsTool" in src and "callsFailuresOnly" in src
+   and "failures_only" in src,
+   "Calls card has filters for door, tool and failures_only")
+
+# Dec 7 (refactor 3e, D6): no selftest anywhere
 ok("selftest" not in src.lower(), "no Selftest row, subtitle or selftest_ok check on the Status card")
-ok("'signed_in' in st" in src and "'clock_ok' in st" in src and "st.last_backup" in src and "st.battery" in src,
-   "the Status rows read only fields hub_status still sends: time, Google, clock, last backup, battery")
-ok("st.ok === false ? 'error' : 'ok'" in src, "the status light follows hub_status's ok")
+ok("st.ok === false ? 'error' : 'ok'" in src, "the status light follows status's ok")
+
+# Every element id used by getElementById in JS exists in the HTML
+html_ids = set(re.findall(r'\bid="([^"]+)"', src))
+js_ids = set(re.findall(r"getElementById\('([^']+)'\)", src))
+missing_ids = sorted(js_ids - html_ids)
+ok(not missing_ids, "every element id referenced by JS exists in the HTML (missing: %s)" % missing_ids)
+ok("@media (max-width:" in src and "table-wrap" in src,
+   "page includes responsive phone-width layout and horizontal scroll wrappers for tables")
 PRIVACY = os.path.join(os.path.dirname(HERE), "public", "privacy.html")
 if os.path.isfile(PRIVACY):
     priv = open(PRIVACY, encoding="utf-8").read()

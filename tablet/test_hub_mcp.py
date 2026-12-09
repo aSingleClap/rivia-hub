@@ -234,8 +234,9 @@ def unwrap(data):
 
 # tools/call for every card that used to hang with res.json() on a stream
 for tool, args, label in (
-    ("hub_status", {}, "Status"),
-    ("list_calls", {"limit": 10}, "Logs"),
+    ("status", {}, "Status"),
+    ("doors", {}, "Doors"),
+    ("calls", {"limit": 10}, "Calls"),
 ):
     started = time.time()
     st, h, data = mcp_post({
@@ -252,11 +253,13 @@ for tool, args, label in (
 
 st, h, data = mcp_post({
     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-    "params": {"name": "hub_status", "arguments": {}},
+    "params": {"name": "status", "arguments": {}},
 })
 status = unwrap(data)
-ok(status.get("scheduling") == "removed" and "time" in status,
-   "hub_status returns the clock and says scheduling is removed")
+ok(status.get("ok") is True and "time" in status and "installed_commit" in status
+   and "admin_token_expires" in status and isinstance(status.get("parts"), dict)
+   and not _looks_like_token(json.dumps(status)),
+   "status returns clock, commit, expiry date and loaded parts without leaking any token")
 
 # console origin is not allowed
 st, h, _b = request("OPTIONS", MCP, headers={

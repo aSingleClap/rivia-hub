@@ -5,8 +5,8 @@
 #               get_tablet_battery (rivia_battery), the read-only hub tools hub_status /
 #               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows (none today:
 #               scheduling went in refactor piece 1, places in piece 2, Dec 6 "Get rid of zones").
-#   /hub/v1/mcp      the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows: hub_status,
-#               list_tools, list_calls and restart_server.
+#   /hub/v1/mcp      the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows: status,
+#               doors, calls and restart (refactor piece 8).
 #   /phone/v1/<route>  the phone app's plain HTTP routes (/phone/v1/emotion, /trust, /progress, ...): app token, not tools.
 # The old /app/ and /admin/ doors were removed in refactor piece 4, PR B (Dec 2026); those paths now answer 404.
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
@@ -39,19 +39,67 @@ admin_mcp = FastMCP(
 # queue.
 SCHEDULING = {"loaded": False, "error": "removed"}
 
+# Which parts loaded on this server instance (read by the hub's status and doors tools).
+_LOADED_PHONE_GROUPS: dict[str, bool] = {}
+_PHONE_ROUTES_CACHE: list = []
+_REGISTERED_RIVIA_TOOLS: set[str] = set()
+
+
+def rivia_tool_names():
+    """Sorted tool names registered on Rivia's door (/rivia/v1/mcp)."""
+    tm = getattr(app_mcp, "_tool_manager", None)
+    if tm is not None and isinstance(getattr(tm, "_tools", None), dict):
+        if tm._tools:
+            return sorted(tm._tools.keys())
+    lp = getattr(app_mcp, "_local_provider", None)
+    if lp is not None and isinstance(getattr(lp, "_components", None), dict):
+        names = [v.name for k, v in lp._components.items() if str(k).startswith("tool:") and getattr(v, "name", None)]
+        if names:
+            return sorted(names)
+    return sorted(_REGISTERED_RIVIA_TOOLS)
+
+
+def phone_route_entries():
+    """Sorted unique (path, log_tool) pairs for the routes returned by phone_routes()."""
+    routes = list(_PHONE_ROUTES_CACHE) if _PHONE_ROUTES_CACHE else phone_routes()
+    by_path = {}
+    for r in routes:
+        p = getattr(r, "path", None)
+        if isinstance(p, str) and p:
+            by_path[p] = getattr(r, "_rivia_log_tool", None)
+    return sorted(by_path.items())
+
+
+def loaded_parts():
+    """Which phone route groups and Rivia tools loaded on this server."""
+    if not _LOADED_PHONE_GROUPS:
+        phone_routes()
+    return {
+        "phone_groups": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if v),
+        "phone_groups_failed": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if not v),
+        "rivia_tools": rivia_tool_names(),
+    }
+
 
 def build_doors():
     """Register every tool on the two FastMCP apps. Returns None."""
     import rivia_admin
     import rivia_battery
+    _REGISTERED_RIVIA_TOOLS.clear()
     rivia_battery.install_on(app_mcp)
+    _REGISTERED_RIVIA_TOOLS.add("get_tablet_battery")
     rivia_admin.install_read_only_on(app_mcp)
+    _REGISTERED_RIVIA_TOOLS.update(rivia_admin.READ_ONLY_APP_TOOLS)
     tools.install_on(app_mcp, door="app")
+    for row in tools.load_rows(door="app", enabled_only=True):
+        if row["action"] in tools.ACTIONS:
+            _REGISTERED_RIVIA_TOOLS.add(row["name"])
     # Step 4.8 (Jordan, Nov 22: "Let's keep it internal I still want to be able to check on the status of things if
     # I ask her"): one read-only lookup of the collector's last saved reading. No arguments, no network call.
     # Gemini sees it only once the app lets it through.
     import rivia_health_tool
     rivia_health_tool.install_on(app_mcp, log_fixed=tools.log_fixed)
+    _REGISTERED_RIVIA_TOOLS.add("health_status")
     rivia_admin.install_on(admin_mcp)
 
 
@@ -69,6 +117,11 @@ def public_app():
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(app_inner.lifespan(app))
             await stack.enter_async_context(admin_inner.lifespan(app))
+            try:
+                import rivia_admin
+                rivia_admin.mark_server_started()
+            except Exception as e:  # noqa: BLE001
+                print("rivia: mark_server_started failed (%s); continuing." % type(e).__name__, file=sys.stderr)
             # The daily Google sign-in check (05:30 ET). It belonged to scheduling's timer; since refactor piece 2 it
             # runs on its own, because the Drive backup needs a healthy sign-in.
             task = None
@@ -104,8 +157,10 @@ def public_app():
 
 def phone_routes():
     """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools."""
-    return (ping_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
-            + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
+    routes = (ping_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
+              + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
+    _PHONE_ROUTES_CACHE[:] = routes
+    return routes
 
 
 def start_dream_timer():
@@ -163,8 +218,11 @@ def appraisal_routes():
     without them."""
     try:
         import rivia_appraisal_app
-        return [_logged_route(r, "app_appraisal", "route.appraisal") for r in rivia_appraisal_app.routes()]
+        out = [_logged_route(r, "app_appraisal", "route.appraisal") for r in rivia_appraisal_app.routes()]
+        _LOADED_PHONE_GROUPS["appraisal"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["appraisal"] = False
         print("rivia: layer 3 card did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -175,8 +233,11 @@ def toggles_routes():
     an MCP tool, so Gemini can't see or call it. If it fails to load, the server keeps serving without it."""
     try:
         import rivia_toggles_app
-        return [_logged_route(r, "app_toggles", "route.toggles") for r in rivia_toggles_app.routes()]
+        out = [_logged_route(r, "app_toggles", "route.toggles") for r in rivia_toggles_app.routes()]
+        _LOADED_PHONE_GROUPS["toggles"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["toggles"] = False
         print("rivia: layer switches did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -187,8 +248,11 @@ def memory_routes():
     plain route behind the app token, never an MCP tool. If it fails to load, the server keeps serving without it."""
     try:
         import rivia_memory_app
-        return [_logged_route(r, "app_memory", "route.memory") for r in rivia_memory_app.routes()]
+        out = [_logged_route(r, "app_memory", "route.memory") for r in rivia_memory_app.routes()]
+        _LOADED_PHONE_GROUPS["memory"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["memory"] = False
         print("rivia: memory suite route did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -200,8 +264,11 @@ def ping_routes():
     If it fails to load, the server keeps serving without it."""
     try:
         import rivia_ping_app
-        return [_logged_route(r, "app_ping", "route.ping") for r in rivia_ping_app.routes()]
+        out = [_logged_route(r, "app_ping", "route.ping") for r in rivia_ping_app.routes()]
+        _LOADED_PHONE_GROUPS["ping"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["ping"] = False
         print("rivia: ping route did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -213,8 +280,11 @@ def emotion_routes():
     keeps serving without it."""
     try:
         import rivia_emotion_app
-        return [_logged_route(r) for r in rivia_emotion_app.routes()]
+        out = [_logged_route(r) for r in rivia_emotion_app.routes()]
+        _LOADED_PHONE_GROUPS["emotion"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["emotion"] = False
         print("rivia: emotion button did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -227,8 +297,11 @@ def progress_routes():
     call it. If it fails to load, the server keeps serving without it."""
     try:
         import rivia_progress_app
-        return [_logged_route(r, "app_progress", "route.progress") for r in rivia_progress_app.routes()]
+        out = [_logged_route(r, "app_progress", "route.progress") for r in rivia_progress_app.routes()]
+        _LOADED_PHONE_GROUPS["progress"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["progress"] = False
         print("rivia: layer 5 editor did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -240,8 +313,11 @@ def trust_routes():
     can't see or call them. If they fail to load, the server keeps serving without them."""
     try:
         import rivia_trust_app
-        return [_logged_route(r, "app_trust", "route.trust") for r in rivia_trust_app.routes()]
+        out = [_logged_route(r, "app_trust", "route.trust") for r in rivia_trust_app.routes()]
+        _LOADED_PHONE_GROUPS["trust"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["trust"] = False
         print("rivia: layer 6 card did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -254,8 +330,11 @@ def reading_routes():
     serving without them."""
     try:
         import rivia_reading_app
-        return [_logged_route(r, "app_reading", "route.reading") for r in rivia_reading_app.routes()]
+        out = [_logged_route(r, "app_reading", "route.reading") for r in rivia_reading_app.routes()]
+        _LOADED_PHONE_GROUPS["reading"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["reading"] = False
         print("rivia: layer 7 card did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -268,8 +347,11 @@ def style_routes():
     serving without them."""
     try:
         import rivia_style_app
-        return [_logged_route(r, "app_style", "route.style") for r in rivia_style_app.routes()]
+        out = [_logged_route(r, "app_style", "route.style") for r in rivia_style_app.routes()]
+        _LOADED_PHONE_GROUPS["style"] = True
+        return out
     except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["style"] = False
         print("rivia: layer 8 card did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
@@ -302,7 +384,10 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
             except Exception:  # noqa: BLE001
                 pass
 
-    return Route(route.path, endpoint, methods=sorted(route.methods or ()), name=route.name)
+    wrapped = Route(route.path, endpoint, methods=sorted(route.methods or ()), name=route.name)
+    wrapped._rivia_log_tool = tool
+    wrapped._rivia_log_action = action
+    return wrapped
 
 if __name__ == "__main__":
     import uvicorn

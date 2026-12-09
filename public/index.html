@@ -46,13 +46,13 @@
     :focus-visible { outline: 2px solid var(--bright); outline-offset: 2px; }
 
     header {
-      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-      height: 64px; padding: 0 12px 0 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+      min-height: 64px; padding: 10px 12px 10px 20px; flex-wrap: wrap;
     }
-    .logo { font-size: 17px; font-weight: 600; letter-spacing: 0.03em; }
+    .logo { font-size: 17px; font-weight: 600; letter-spacing: 0.03em; white-space: nowrap; }
     nav { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
     .nav-link {
-      height: 36px; padding: 0 14px;
+      height: 36px; padding: 0 12px;
       border: 1px solid transparent; border-radius: 18px;
       background: transparent; color: var(--muted);
       font: 500 13px var(--font); cursor: pointer;
@@ -113,7 +113,17 @@
       overflow-wrap: anywhere;
     }
     .conn-status.ok { color: var(--text); }
+    .conn-status.warn { color: var(--warn); border-color: rgba(242,184,75,0.45); }
     .conn-status.error { color: var(--error); border-color: rgba(255,107,107,0.35); }
+
+    .expiry-banner {
+      margin-bottom: 12px; padding: 12px 16px;
+      border: 1px solid var(--line-2); border-radius: 16px;
+      font-size: 13px; line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .expiry-banner.warn { color: var(--warn); border-color: rgba(242,184,75,0.5); background: rgba(242,184,75,0.06); }
+    .expiry-banner.error { color: var(--error); border-color: rgba(255,107,107,0.5); background: rgba(255,107,107,0.06); }
 
     .rows { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
     .row {
@@ -137,9 +147,9 @@
     .step.active { background: var(--bright); color: #000000; }
 
     .form-group { margin-bottom: 18px; }
-    .check-row { display: flex; align-items: flex-start; gap: 10px; margin: 10px 0 4px; }
-    .check-row input { margin-top: 3px; }
-    .check-row label { font-weight: 500; cursor: pointer; }
+    .check-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
+    .check-row input[type="checkbox"] { width: 18px; height: 18px; flex: none; padding: 0; border-radius: 4px; }
+    .check-row label { margin: 0; font-weight: 500; cursor: pointer; }
     label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 500; }
     .hint { font-size: 12px; color: var(--faint); margin-top: 6px; }
 
@@ -155,32 +165,53 @@
     input:focus, select:focus, textarea:focus { outline: none; border-color: rgba(255,255,255,0.5); }
     #serverUrl, #token { font-family: var(--mono); font-size: 14px; }
 
+    .filters {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+      margin-bottom: 14px;
+    }
+    .filters .filter-field label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .filters input, .filters select { height: 42px; padding: 0 14px; font-size: 14px; border-radius: 16px; }
+    .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+
     .review-title { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
     .review { color: var(--muted); font-size: 14px; line-height: 1.9; overflow-wrap: anywhere; }
     .review strong { color: var(--text); font-weight: 500; }
 
-    .wizard-actions { display: flex; justify-content: space-between; margin-top: 20px; gap: 8px; }
+    .wizard-actions { display: flex; justify-content: space-between; margin-top: 20px; gap: 8px; flex-wrap: wrap; }
     .hidden { display: none; }
 
-    .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 16px; font-size: 14px; }
+    .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 16px; font-size: 14px; }
     .kv dt { color: var(--faint); }
     .kv dd { color: var(--text); overflow-wrap: anywhere; }
+    .kv dd.warn-text { color: var(--warn); }
+    .kv dd.err-text { color: var(--error); }
 
-    .group-title { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .group-title { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .group-title:first-child { margin-top: 0; }
+    .group-path { font-family: var(--mono); font-size: 12px; color: var(--faint); text-transform: none; letter-spacing: 0; }
 
-    .log-item {
-      padding: 14px 0;
-      border-top: 1px solid var(--line);
-    }
-    .log-item:first-child { border-top: 0; }
     .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
 
+    .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table.logs { width: 100%; border-collapse: collapse; font-size: 13px; }
     table.logs th, table.logs td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    table.logs th { color: var(--faint); font-weight: 500; }
+    table.logs th { color: var(--faint); font-weight: 500; white-space: nowrap; }
     table.logs td { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+    .num { text-align: right; white-space: nowrap; }
+    table.logs th.num, table.logs td.num { text-align: right; }
     .ok-yes { color: var(--text); }
     .ok-no { color: var(--error); }
+
+    @media (max-width: 560px) {
+      header { padding: 10px 14px; }
+      main { padding: 8px 14px 40px; }
+      .card { padding: 16px; border-radius: 18px; }
+      .kv { grid-template-columns: 1fr; gap: 2px 0; }
+      .kv dt { margin-top: 8px; font-size: 12px; }
+      .kv dt:first-child { margin-top: 0; }
+      .filters { grid-template-columns: 1fr; }
+      .nav-link { padding: 0 10px; font-size: 12px; }
+    }
 
   </style>
 </head>
@@ -190,8 +221,8 @@
     <nav>
       <button type="button" class="nav-link active" id="nav-dashboard" onclick="showView('dashboard')">Home</button>
       <button type="button" class="nav-link" id="nav-status" onclick="showView('status')">Status</button>
-      <button type="button" class="nav-link" id="nav-logs" onclick="showView('logs')">Logs</button>
-      <button type="button" class="nav-link" id="nav-tools" onclick="showView('tools')">Tools</button>
+      <button type="button" class="nav-link" id="nav-doors" onclick="showView('doors')">Doors</button>
+      <button type="button" class="nav-link" id="nav-calls" onclick="showView('calls')">Calls</button>
       <button type="button" class="nav-link" id="nav-wizard" onclick="showView('wizard')">Connect</button>
     </nav>
   </header>
@@ -202,6 +233,8 @@
       <h1>Hub</h1>
       <p class="subtitle">Manage the MCP server on your Tab S7+.</p>
     </section>
+
+    <div id="homeExpiryWarn" class="expiry-banner hidden" role="alert"></div>
 
     <div class="card">
       <div class="status-header">
@@ -216,7 +249,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"></path><path d="M20 4v5h-5"></path></svg>Restart
         </button>
       </div>
-      <div class="info" id="infoText">Connect with an admin token to see Status and Logs.</div>
+      <div class="info" id="infoText">Connect with an admin token to see Status, Doors and Calls.</div>
       <div class="meta" id="serverMeta">URL: not set</div>
       <div id="connStatus" class="conn-status hidden"></div>
       <dl class="kv" id="statusPreview" style="margin-top:16px;"></dl>
@@ -225,19 +258,19 @@
     <div class="card rows" role="list">
       <button type="button" class="row" role="listitem" onclick="showView('status')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v4l3 2"></path></svg>
-        <span class="row-text"><span class="row-title">Status</span><span class="row-sub">Google sign-in, clock, last backup, battery.</span></span>
+        <span class="row-text"><span class="row-title">Status</span><span class="row-sub">Uptime, vitals, Google sign-in, backup, dream, drift, commit and token expiry.</span></span>
       </button>
-      <button type="button" class="row" role="listitem" onclick="showView('logs')">
+      <button type="button" class="row" role="listitem" onclick="showView('doors')">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v15"></path><path d="M2 20h16"></path><circle cx="12" cy="12" r="1"></circle></svg>
+        <span class="row-text"><span class="row-title">Doors</span><span class="row-sub">Rivia, phone and hub doors with 7-day uses, failures and typical ms.</span></span>
+      </button>
+      <button type="button" class="row" role="listitem" onclick="showView('calls')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"></path></svg>
-        <span class="row-text"><span class="row-title">Logs</span><span class="row-sub">Recent tool calls from the tablet (no arguments or results).</span></span>
-      </button>
-      <button type="button" class="row" role="listitem" onclick="showView('tools')">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6.5a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3z"></path><path d="M10 15l-4.5 4.5"></path></svg>
-        <span class="row-text"><span class="row-title">Tools</span><span class="row-sub">The tools on the admin door, and what each one does.</span></span>
+        <span class="row-text"><span class="row-title">Calls</span><span class="row-sub">Recent tool calls with door, tool and failure filters (no arguments or results).</span></span>
       </button>
       <button type="button" class="row" role="listitem" onclick="showView('wizard')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
-        <span class="row-text"><span class="row-title">Connection</span><span class="row-sub">Tunnel URL and admin token (token stays in this tab only).</span></span>
+        <span class="row-text"><span class="row-title">Connection</span><span class="row-sub">Tunnel URL and admin token (token stays in this tab unless Remember is checked).</span></span>
       </button>
     </div>
   </main>
@@ -245,40 +278,74 @@
   <main id="view-status" class="page-view">
     <div class="wizard-head">
       <h1>Status</h1>
-      <p class="subtitle">Live reading from hub_status on the admin door.</p>
+      <p class="subtitle">Live reading from the hub door's status tool.</p>
     </div>
     <div class="controls">
       <button type="button" class="btn btn-secondary" onclick="loadStatus()">Refresh</button>
     </div>
+    <div id="statusExpiryWarn" class="expiry-banner hidden" role="alert"></div>
     <div class="card" id="statusCard">
       <div class="empty" id="statusEmpty">Connect with an admin token to see status.</div>
       <dl class="kv hidden" id="statusKv"></dl>
     </div>
   </main>
 
-  <main id="view-logs" class="page-view">
+  <main id="view-doors" class="page-view">
     <div class="wizard-head">
-      <h1>Logs</h1>
-      <p class="subtitle">Recent tool calls. Arguments, results, and event titles are never logged.</p>
+      <h1>Doors</h1>
+      <p class="subtitle">Every door and what it offers, with 7-day uses, failures and typical response time.</p>
     </div>
     <div class="controls">
-      <button type="button" class="btn btn-secondary" onclick="loadLogs()">Refresh</button>
+      <button type="button" class="btn btn-secondary" onclick="loadDoors()">Refresh</button>
     </div>
-    <div class="card" id="logsCard">
-      <div class="empty">Connect with an admin token to see logs.</div>
+    <div class="card" id="doorsCard">
+      <div class="empty">Connect with an admin token to see doors.</div>
     </div>
   </main>
 
-  <main id="view-tools" class="page-view">
+  <main id="view-calls" class="page-view">
     <div class="wizard-head">
-      <h1>Tools</h1>
-      <p class="subtitle">Tools on the admin door.</p>
+      <h1>Calls</h1>
+      <p class="subtitle">Recent tool calls. Arguments, results and message text are never stored.</p>
     </div>
-    <div class="controls">
-      <button type="button" class="btn btn-secondary" onclick="loadTools()">Refresh</button>
+    <div class="card">
+      <div class="filters">
+        <div class="filter-field">
+          <label for="callsDoor">Door</label>
+          <input type="text" id="callsDoor" list="callsDoorList" placeholder="Any door" autocapitalize="off" autocomplete="off">
+          <datalist id="callsDoorList">
+            <option value="app"></option>
+            <option value="rivia"></option>
+            <option value="phone"></option>
+          </datalist>
+        </div>
+        <div class="filter-field">
+          <label for="callsTool">Tool</label>
+          <input type="text" id="callsTool" placeholder="Any tool" autocapitalize="off" autocomplete="off">
+        </div>
+        <div class="filter-field">
+          <label for="callsLimit">Limit</label>
+          <select id="callsLimit">
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="250">250</option>
+            <option value="500">500</option>
+          </select>
+        </div>
+      </div>
+      <div class="filter-bar">
+        <div class="check-row" style="margin:0;">
+          <input type="checkbox" id="callsFailuresOnly">
+          <label for="callsFailuresOnly">Failures only</label>
+        </div>
+        <div class="controls" style="margin-bottom:0;">
+          <button type="button" class="btn btn-secondary" onclick="resetCallFilters()">Clear</button>
+          <button type="button" class="btn btn-primary" onclick="loadCalls()">Filter / Refresh</button>
+        </div>
+      </div>
     </div>
-    <div id="toolsList" class="card" style="padding:8px;">
-      <div class="info" style="padding:16px;">Connect with an admin token to list tools.</div>
+    <div class="card" id="callsCard">
+      <div class="empty">Connect with an admin token to see calls.</div>
     </div>
   </main>
 
@@ -402,7 +469,8 @@
     const TOKEN_KEY = 'hub_token';
     const REMEMBER_KEY = 'hub_remember';
     const HEALTH_POLL_MS = 2000;
-    const HEALTH_WAIT_MS = 90000;
+    const HEALTH_WAIT_MS = 180000;
+    const TOKEN_WARN_MS = 2 * 24 * 60 * 60 * 1000;
     const MCP_TIMEOUT_MS = 20000;
     const MCP_PROTOCOL = '2025-03-26';
 
@@ -480,11 +548,42 @@
       el.textContent = message;
     }
 
+    function updateExpiryBanners(expiresIso) {
+      const banners = [
+        document.getElementById('homeExpiryWarn'),
+        document.getElementById('statusExpiryWarn')
+      ];
+      if (!expiresIso) {
+        for (const b of banners) { b.className = 'expiry-banner hidden'; b.textContent = ''; }
+        return null;
+      }
+      const expMs = Date.parse(expiresIso);
+      if (Number.isNaN(expMs)) {
+        for (const b of banners) { b.className = 'expiry-banner hidden'; b.textContent = ''; }
+        return null;
+      }
+      const leftMs = expMs - Date.now();
+      const dateStr = String(expiresIso).slice(0, 10);
+      if (leftMs <= 0) {
+        const msg = 'Admin token has expired (' + dateStr + '). Mint a new one on the tablet with rivia admin-token and reconnect.';
+        for (const b of banners) { b.className = 'expiry-banner error'; b.textContent = msg; }
+        return { state: 'expired', leftMs: leftMs };
+      }
+      if (leftMs < TOKEN_WARN_MS) {
+        const hrs = Math.max(1, Math.round(leftMs / 3600000));
+        const msg = 'Admin token expires in less than 2 days (' + dateStr + ', about ' + hrs + 'h left). Mint a fresh token soon with rivia admin-token.';
+        for (const b of banners) { b.className = 'expiry-banner warn'; b.textContent = msg; }
+        return { state: 'soon', leftMs: leftMs };
+      }
+      for (const b of banners) { b.className = 'expiry-banner hidden'; b.textContent = ''; }
+      return { state: 'ok', leftMs: leftMs };
+    }
+
     function loadConfig() {
       document.getElementById('serverTitle').textContent = config.name;
       setIndicator('idle', config.url ? (hasToken() ? 'Ready' : 'No token') : 'Not configured');
       document.getElementById('serverMeta').textContent = config.url
-        ? ('URL: ' + config.url + '  ·  admin: ' + adminMcpUrl())
+        ? ('URL: ' + config.url + '  ·  hub: ' + adminMcpUrl())
         : 'URL: not set';
       document.getElementById('serverUrl').value = config.url;
       document.getElementById('serverName').value = config.name;
@@ -494,15 +593,18 @@
       if (rememberBox) rememberBox.checked = rememberEnabled();
       document.getElementById('infoText').textContent = hasToken()
         ? (rememberEnabled()
-          ? 'Admin token is remembered on this device. Status and Logs will load from /hub/v1/mcp.'
-          : 'Admin token is in this tab only. Status and Logs will load from /hub/v1/mcp.')
-        : 'Connect with an admin token to see Status and Logs.';
+          ? 'Admin token is remembered on this device. Status, Doors and Calls load from /hub/v1/mcp.'
+          : 'Admin token is in this tab only. Status, Doors and Calls load from /hub/v1/mcp.')
+        : 'Connect with an admin token to see Status, Doors and Calls.';
       document.getElementById('restartBtn').disabled = !hasToken();
-      if (!hasToken()) document.getElementById('statusPreview').innerHTML = '';
+      if (!hasToken()) {
+        document.getElementById('statusPreview').innerHTML = '';
+        updateExpiryBanners(null);
+      }
     }
 
     function showView(view) {
-      const views = ['dashboard', 'status', 'logs', 'tools', 'wizard'];
+      const views = ['dashboard', 'status', 'doors', 'calls', 'wizard'];
       for (const v of views) {
         const el = document.getElementById('view-' + v);
         if (v === 'dashboard') el.style.display = view === 'dashboard' ? 'block' : 'none';
@@ -511,9 +613,9 @@
         if (nav) nav.classList.toggle('active', view === v);
       }
       if (view === 'wizard') showStep(1);
-      if (view === 'tools') loadTools();
       if (view === 'status') loadStatus();
-      if (view === 'logs') loadLogs();
+      if (view === 'doors') loadDoors();
+      if (view === 'calls') loadCalls();
     }
 
     function showStep(n) {
@@ -531,7 +633,7 @@
       const rows = [
         ['Name', document.getElementById('serverName').value],
         ['URL', document.getElementById('serverUrl').value],
-        ['Admin MCP', originOf(document.getElementById('serverUrl').value) + '/hub/v1/mcp'],
+        ['Hub MCP', originOf(document.getElementById('serverUrl').value) + '/hub/v1/mcp'],
         ['Token', (document.getElementById('token').value || config.token) ? (document.getElementById('rememberToken') && document.getElementById('rememberToken').checked ? 'Provided (remembered on this device)' : 'Provided (kept in this tab unless you Forget)') : 'None — cards will stay empty'],
         ['Description', document.getElementById('serverDesc').value || '—']
       ];
@@ -577,12 +679,13 @@
       mcpSessionId = null;
       mcpInit = null;
       loadConfig();
+      updateExpiryBanners(null);
       document.getElementById('statusEmpty').classList.remove('hidden');
       document.getElementById('statusKv').classList.add('hidden');
       document.getElementById('statusKv').textContent = '';
       document.getElementById('statusPreview').innerHTML = '';
-      document.getElementById('logsCard').innerHTML = '<div class="empty">Connect with an admin token to see logs.</div>';
-      document.getElementById('toolsList').innerHTML = '<div class="info" style="padding:16px;">Connect with an admin token to list tools.</div>';
+      document.getElementById('doorsCard').innerHTML = '<div class="empty">Connect with an admin token to see doors.</div>';
+      document.getElementById('callsCard').innerHTML = '<div class="empty">Connect with an admin token to see calls.</div>';
       buildReview();
     }
 
@@ -615,12 +718,12 @@
           setIndicator('ok', hasToken() ? 'Reachable' : 'No token');
           infoEl.textContent = hasToken()
             ? 'Server is reachable. Loading status from /hub/v1/mcp.'
-            : 'Server is reachable. Connect with an admin token to see Status and Logs.';
+            : 'Server is reachable. Connect with an admin token to see Status, Doors and Calls.';
           if (hasToken()) {
             try {
               await refreshHome();
               setConnStatus('Health is 200. Admin status loaded.', 'ok');
-              infoEl.textContent = 'Server is reachable. Status and Logs are loaded from /hub/v1/mcp.';
+              infoEl.textContent = 'Server is reachable. Status, Doors and Calls load from /hub/v1/mcp.';
             } catch (adminErr) {
               const why = adminErr && adminErr.message ? adminErr.message : String(adminErr);
               setConnStatus('Health is 200, but admin status failed: ' + why, 'error');
@@ -673,7 +776,7 @@
         return last;
       }
       try { return JSON.parse(text); } catch (e) {
-        const err = new Error('The admin door returned a non-JSON body.');
+        const err = new Error('The hub door returned a non-JSON body.');
         err.code = 'parse';
         throw err;
       }
@@ -725,7 +828,7 @@
           params: {
             protocolVersion: MCP_PROTOCOL,
             capabilities: {},
-            clientInfo: { name: 'rivia-hub', version: '1' }
+            clientInfo: { name: 'rivia-hub', version: '2' }
           }
         });
         raiseIfAuth(out.res);
@@ -743,7 +846,6 @@
       } catch (e) {
         mcpInit = null;
         if (e && (e.code === 'auth' || e.code === 'timeout')) throw e;
-        // Stateless JSON admin door may not require a session. tools/call will tell us.
       }
     }
 
@@ -782,46 +884,109 @@
       return unwrapTool(out.data);
     }
 
-    async function mcpList() {
-      if (!hasToken()) {
-        const err = new Error('no_token');
-        err.code = 'no_token';
-        throw err;
-      }
-      await ensureMcpSession();
-      const out = await mcpPost({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/list',
-        params: {}
-      });
-      raiseIfAuth(out.res);
-      if (!out.res.ok) throw new Error('HTTP ' + out.res.status);
-      const data = out.data || {};
-      if (data.error) throw new Error(data.error.message || data.error);
-      return (data.result && data.result.tools) || [];
+    function formatUptime(secs) {
+      if (typeof secs !== 'number' || Number.isNaN(secs)) return '—';
+      const s = Math.max(0, Math.round(secs));
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
+      if (h > 0) return h + 'h ' + m + 'm';
+      if (m > 0) return m + 'm ' + (s % 60) + 's';
+      return s + 's';
     }
 
     function fillKv(el, rows) {
       el.textContent = '';
-      for (const [label, value] of rows) {
+      for (const item of rows) {
+        const label = item[0], value = item[1], cls = item[2] || '';
         const dt = document.createElement('dt');
         dt.textContent = label;
         const dd = document.createElement('dd');
         dd.textContent = value;
+        if (cls) dd.className = cls;
         el.appendChild(dt);
         el.appendChild(dd);
       }
     }
 
-    function statusRows(st) {
+    function statusRows(st, compact) {
       const rows = [];
       if (st.time) rows.push(['Time', st.time + (st.tz ? ' ' + st.tz : '')]);
-      if ('signed_in' in st) rows.push(['Google', st.signed_in ? (st.scopes_complete ? 'signed in, scopes complete' : (st.needs_relogin ? 'signed in, needs re-login for Drive backup' : 'signed in')) : 'not signed in']);
-      if ('clock_ok' in st) rows.push(['Clock', st.clock_ok ? 'ok' : ('gap ' + st.clock_gap_s + 's')]);
-      if (st.last_backup) rows.push(['Last backup', st.last_backup]);
-      else rows.push(['Last backup', 'none recorded']);
-      if (st.battery) rows.push(['Battery', st.battery.battery_percent + '% ' + (st.battery.status || '')]);
+      if (st.uptime_s != null || st.started_at) {
+        const up = formatUptime(st.uptime_s);
+        rows.push(['Uptime', st.started_at ? (up + ' (since ' + st.started_at + ')') : up]);
+      }
+      if (st.installed_commit != null) rows.push(['Commit', String(st.installed_commit)]);
+      if (st.admin_token_expires != null) {
+        const expMs = Date.parse(st.admin_token_expires);
+        const leftMs = Number.isNaN(expMs) ? null : (expMs - Date.now());
+        let cls = '';
+        let suffix = '';
+        if (leftMs != null && leftMs <= 0) { cls = 'err-text'; suffix = ' (expired)'; }
+        else if (leftMs != null && leftMs < TOKEN_WARN_MS) { cls = 'warn-text'; suffix = ' (expires soon)'; }
+        rows.push(['Admin token', String(st.admin_token_expires).slice(0, 10) + suffix, cls]);
+      }
+      if (st.battery) {
+        rows.push(['Battery', st.battery.battery_percent + '%' + (st.battery.status ? ' ' + st.battery.status : '')]);
+      }
+      if (st.temperature_c != null || st.memory_used_pct != null) {
+        const bits = [];
+        if (st.temperature_c != null) bits.push(st.temperature_c + ' °C');
+        if (st.memory_used_pct != null) bits.push('RAM ' + st.memory_used_pct + '%');
+        if (st.storage_free_pct != null) bits.push('free ' + st.storage_free_pct + '%');
+        rows.push(['Vitals', bits.join(' · ')]);
+      }
+      if (st.restarts_today != null || st.recent_errors != null) {
+        const r = st.restarts_today == null ? '—' : String(st.restarts_today);
+        const e = st.recent_errors == null ? '—' : String(st.recent_errors);
+        const cls = (st.recent_errors > 0 || st.restarts_today > 0) ? 'warn-text' : '';
+        rows.push(['Restarts / Errors', r + ' restarts today · ' + e + ' recent errors', cls]);
+      }
+      if (compact) return rows;
+
+      if (st.clock_ok != null) {
+        rows.push(['Clock', st.clock_ok ? 'ok' : ('gap ' + st.clock_gap_s + 's'), st.clock_ok ? '' : 'warn-text']);
+      }
+      if (st.tunnel != null || st.tailscale != null) {
+        const parts = [];
+        if (st.tunnel != null) parts.push('tunnel: ' + st.tunnel);
+        if (st.tailscale != null) parts.push('tailscale: ' + st.tailscale);
+        if (st.reading != null) parts.push('reading: ' + st.reading);
+        rows.push(['Network', parts.join(' · ')]);
+      }
+      if (st.google) {
+        const g = st.google;
+        const gText = g.signed_in
+          ? (g.scopes_complete ? 'signed in, scopes complete' : (g.needs_relogin ? 'signed in, needs re-login' : 'signed in'))
+          : 'not signed in';
+        rows.push(['Google', gText, (!g.signed_in || g.needs_relogin) ? 'warn-text' : '']);
+      }
+      rows.push(['Last backup', st.last_backup ? String(st.last_backup) : 'none recorded']);
+      rows.push(['Last dream', st.last_dream ? String(st.last_dream) : 'none recorded']);
+      if (st.last_drift_check) {
+        rows.push(['Last drift check', st.last_drift_check.at + (st.last_drift_check.ok ? ' (ok)' : ' (failed)'), st.last_drift_check.ok ? '' : 'err-text']);
+      } else {
+        rows.push(['Last drift check', 'none recorded']);
+      }
+      if (st.last_restart) {
+        const lr = st.last_restart;
+        const lrText = lr.back_at
+          ? ('requested ' + lr.requested_at + ' · back ' + lr.back_at + (lr.seconds != null ? (' (' + lr.seconds + ' s)') : ''))
+          : ('requested ' + lr.requested_at + ' (waiting)');
+        rows.push(['Last restart', lrText]);
+      }
+      if (st.parts) {
+        const pg = st.parts.phone_groups || [];
+        const pf = st.parts.phone_groups_failed || [];
+        const rt = st.parts.rivia_tools || [];
+        rows.push(['Phone groups', pg.length ? pg.join(', ') : 'none']);
+        if (pf.length) rows.push(['Failed groups', pf.join(', '), 'err-text']);
+        rows.push(['Rivia tools', rt.length ? rt.join(', ') : 'none']);
+      }
+      if (Array.isArray(st.errors) && st.errors.length) {
+        rows.push(['Part errors', st.errors.join(', '), 'err-text']);
+      }
       return rows;
     }
 
@@ -833,103 +998,127 @@
         empty.textContent = 'Connect with an admin token to see status.';
         kv.classList.add('hidden');
         kv.textContent = '';
-        return;
+        updateExpiryBanners(null);
+        return null;
       }
       empty.textContent = 'Loading…';
       empty.classList.remove('hidden');
       kv.classList.add('hidden');
       try {
-        const st = await mcpCall('hub_status', {});
+        const st = await mcpCall('status', {});
         empty.classList.add('hidden');
         kv.classList.remove('hidden');
-        fillKv(kv, statusRows(st));
-        fillKv(document.getElementById('statusPreview'), statusRows(st));
+        updateExpiryBanners(st.admin_token_expires);
+        fillKv(kv, statusRows(st, false));
+        fillKv(document.getElementById('statusPreview'), statusRows(st, true));
         setIndicator(st.ok === false ? 'error' : 'ok', 'Running');
+        return st;
       } catch (err) {
         empty.classList.remove('hidden');
         empty.textContent = err.code === 'no_token'
           ? 'Connect with an admin token to see status.'
           : ('Could not load status: ' + err.message);
         if (err.code !== 'no_token') throw err;
+        return null;
       }
     }
 
-    async function loadLogs() {
-      const card = document.getElementById('logsCard');
+    async function loadDoors() {
+      const card = document.getElementById('doorsCard');
       if (!hasToken()) {
-        card.innerHTML = '<div class="empty">Connect with an admin token to see logs.</div>';
+        card.innerHTML = '<div class="empty">Connect with an admin token to see doors.</div>';
         return;
       }
       card.innerHTML = '<div class="empty">Loading…</div>';
       try {
-        const out = await mcpCall('list_calls', { limit: 100 });
-        const rows = (out && out.calls) || [];
-        if (!rows.length) {
-          card.innerHTML = '<div class="empty">No calls recorded yet.</div>';
-          return;
+        const out = await mcpCall('doors', {});
+        const doorsMap = (out && out.doors) || {};
+        const order = ['rivia', 'phone', 'hub'];
+        const labels = { rivia: 'Rivia door', phone: 'Phone door', hub: 'Hub door' };
+        let html = '';
+        for (const key of order) {
+          const info = doorsMap[key];
+          if (!info) continue;
+          const items = Array.isArray(info.items) ? info.items : [];
+          html += '<div class="group-title"><span>' + escapeHtml(labels[key] || key) + '</span>'
+            + '<span class="group-path">' + escapeHtml(info.path || '') + '</span></div>';
+          if (!items.length) {
+            html += '<div class="empty">No items registered.</div>';
+            continue;
+          }
+          html += '<div class="table-wrap"><table class="logs"><thead><tr>'
+            + '<th>Item</th><th class="num">Uses (7d)</th><th class="num">Failures</th><th class="num">Typical ms</th>'
+            + '</tr></thead><tbody>';
+          for (const it of items) {
+            const fails = it.failures == null ? 0 : it.failures;
+            const med = it.median_ms == null ? '—' : (String(it.median_ms) + ' ms');
+            html += '<tr>'
+              + '<td>' + escapeHtml(it.name || '') + '</td>'
+              + '<td class="num">' + escapeHtml(it.uses == null ? 0 : it.uses) + '</td>'
+              + '<td class="num ' + (fails > 0 ? 'ok-no' : 'ok-yes') + '">' + escapeHtml(fails) + '</td>'
+              + '<td class="num">' + escapeHtml(med) + '</td>'
+              + '</tr>';
+          }
+          html += '</tbody></table></div>';
         }
-        const table = document.createElement('table');
-        table.className = 'logs';
-        table.innerHTML = '<thead><tr><th>When</th><th>Door</th><th>Tool</th><th>Action</th><th>Ok</th><th>Code</th><th>ms</th></tr></thead>';
-        const body = document.createElement('tbody');
-        for (const r of rows) {
-          const tr = document.createElement('tr');
-          const cells = [r.ts, r.door, r.tool, r.action, r.ok ? 'yes' : 'no', r.code || '', r.ms];
-          cells.forEach((c, i) => {
-            const td = document.createElement('td');
-            td.textContent = c == null ? '' : String(c);
-            if (i === 4) td.className = r.ok ? 'ok-yes' : 'ok-no';
-            tr.appendChild(td);
-          });
-          body.appendChild(tr);
-        }
-        table.appendChild(body);
-        card.textContent = '';
-        card.appendChild(table);
+        card.innerHTML = html || '<div class="empty">No doors reported.</div>';
       } catch (err) {
-        card.innerHTML = '<div class="empty">' + escapeHtml(err.code === 'no_token' ? 'Connect with an admin token to see logs.' : ('Could not load logs: ' + err.message)) + '</div>';
+        card.innerHTML = '<div class="empty">' + escapeHtml(err.code === 'no_token'
+          ? 'Connect with an admin token to see doors.'
+          : ('Could not load doors: ' + err.message)) + '</div>';
         if (err.code !== 'no_token') throw err;
       }
     }
 
-    async function loadTools() {
-      const listEl = document.getElementById('toolsList');
+    function resetCallFilters() {
+      document.getElementById('callsDoor').value = '';
+      document.getElementById('callsTool').value = '';
+      document.getElementById('callsFailuresOnly').checked = false;
+      document.getElementById('callsLimit').value = '100';
+      loadCalls();
+    }
+
+    async function loadCalls() {
+      const card = document.getElementById('callsCard');
       if (!hasToken()) {
-        listEl.innerHTML = '<div class="info" style="padding:16px;">Connect with an admin token to list tools.</div>';
+        card.innerHTML = '<div class="empty">Connect with an admin token to see calls.</div>';
         return;
       }
-      listEl.innerHTML = '<div class="info" style="padding:16px;">Loading tools…</div>';
+      card.innerHTML = '<div class="empty">Loading…</div>';
+      const args = { limit: Number(document.getElementById('callsLimit').value) || 100 };
+      const door = document.getElementById('callsDoor').value.trim();
+      const tool = document.getElementById('callsTool').value.trim();
+      const failuresOnly = Boolean(document.getElementById('callsFailuresOnly').checked);
+      if (door) args.door = door;
+      if (tool) args.tool = tool;
+      if (failuresOnly) args.failures_only = true;
       try {
-        const tools = await mcpList();
-        listEl.textContent = '';
-        if (!tools.length) {
-          listEl.innerHTML = '<div class="info" style="padding:16px;">No tools returned.</div>';
+        const out = await mcpCall('calls', args);
+        const rows = (out && out.calls) || [];
+        if (!rows.length) {
+          card.innerHTML = '<div class="empty">No matching calls recorded.</div>';
           return;
         }
-        const heading = document.createElement('div');
-        heading.className = 'group-title';
-        heading.style.padding = '8px 12px 0';
-        heading.textContent = 'Admin door';
-        listEl.appendChild(heading);
-        for (const t of tools) {
-          const row = document.createElement('div');
-          row.className = 'row';
-          row.style.cursor = 'default';
-          const text = document.createElement('div');
-          text.className = 'row-text';
-          const title = document.createElement('span');
-          title.className = 'row-title';
-          title.textContent = t.name || 'Unnamed tool';
-          const sub = document.createElement('span');
-          sub.className = 'row-sub';
-          sub.textContent = t.description || 'No description';
-          text.appendChild(title);
-          text.appendChild(sub);
-          row.appendChild(text);
-          listEl.appendChild(row);
+        let html = '<div class="table-wrap"><table class="logs"><thead><tr>'
+          + '<th>When</th><th>Door</th><th>Tool</th><th>Action</th><th>Ok</th><th>Code</th><th class="num">ms</th>'
+          + '</tr></thead><tbody>';
+        for (const r of rows) {
+          html += '<tr>'
+            + '<td>' + escapeHtml(r.ts == null ? '' : r.ts) + '</td>'
+            + '<td>' + escapeHtml(r.door == null ? '' : r.door) + '</td>'
+            + '<td>' + escapeHtml(r.tool == null ? '' : r.tool) + '</td>'
+            + '<td>' + escapeHtml(r.action == null ? '' : r.action) + '</td>'
+            + '<td class="' + (r.ok ? 'ok-yes' : 'ok-no') + '">' + (r.ok ? 'yes' : 'no') + '</td>'
+            + '<td>' + escapeHtml(r.code == null ? '' : r.code) + '</td>'
+            + '<td class="num">' + escapeHtml(r.ms == null ? '' : r.ms) + '</td>'
+            + '</tr>';
         }
+        html += '</tbody></table></div>';
+        card.innerHTML = html;
       } catch (err) {
-        listEl.innerHTML = '<div class="info" style="padding:16px; color:var(--error);">' + escapeHtml(err.code === 'no_token' ? 'Connect with an admin token to list tools.' : ('Could not load tools: ' + err.message)) + '</div>';
+        card.innerHTML = '<div class="empty">' + escapeHtml(err.code === 'no_token'
+          ? 'Connect with an admin token to see calls.'
+          : ('Could not load calls: ' + err.message)) + '</div>';
         if (err.code !== 'no_token') throw err;
       }
     }
@@ -964,21 +1153,30 @@
       btn.disabled = true;
       setIndicator('idle', 'Restarting…');
       sphere.set('busy');
-      info.textContent = 'Calling restart_server, then polling /health…';
-      setConnStatus('Restart requested. Waiting for /health 200 (up to 90 s).');
+      info.textContent = 'Calling restart, then polling /health…';
+      setConnStatus('Restart requested. Waiting for /health 200 (up to 3 minutes).');
+      const startedMs = Date.now();
       try {
-        const out = await mcpCall('restart_server', {});
+        const out = await mcpCall('restart', {});
         if (out && out.ok === false) throw new Error((out.error && (out.error.msg || out.error.code)) || 'restart refused');
+        mcpSessionId = null;
+        mcpInit = null;
         await pollHealth(HEALTH_WAIT_MS);
+        const elapsedSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+        const st = await loadStatus();
+        const secs = (st && st.last_restart && st.last_restart.back_at && typeof st.last_restart.seconds === 'number')
+          ? Math.round(st.last_restart.seconds)
+          : elapsedSec;
         setIndicator('ok', 'Running');
-        setConnStatus('Health is 200 again.', 'ok');
-        info.textContent = 'Server came back. Reloading status.';
-        await refreshHome();
+        setConnStatus('Server is back in ' + secs + ' s.', 'ok');
+        info.textContent = 'Back in ' + secs + ' s. Status reloaded.';
       } catch (err) {
         setIndicator('error', 'Restart failed');
-        setConnStatus('Restart failed: ' + err.message, 'error');
+        setConnStatus(err.code === 'health_timeout'
+          ? 'She did not come back within 3 minutes.'
+          : ('Restart failed: ' + err.message), 'error');
         info.textContent = err.code === 'health_timeout'
-          ? 'restart_server was called, but /health did not return 200 in time.'
+          ? 'Restart was requested, but she didn\'t come back within 3 minutes.'
           : ('Could not restart: ' + err.message);
       } finally {
         btn.disabled = !hasToken();
@@ -995,7 +1193,8 @@
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     loadConfig();
