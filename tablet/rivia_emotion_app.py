@@ -285,26 +285,31 @@ def line_reply():
     return out
 
 
+async def line_after(after=None):
+    """The mood line, style, caution and permissions for one reply. When after is given, waits for the Flash read of
+    that message_id first, adds read and waited_ms, and logs the line in today.db."""
+    if after is None:
+        return line_reply()
+    # Nov 28 (Jordan: "Lets make this change"): ?after=<message_id> waits for the Flash read of the message he
+    # just typed (Step 3's push included), at most rivia_line_wait.WAIT_S, then builds the line as it stands.
+    import rivia_line_wait as line_wait
+    read, waited_ms = await line_wait.wait_for(after)
+    reply = line_reply()
+    reply.update(read=read, waited_ms=waited_ms)
+    # Skill tree (Dec 4): the day log keeps the line this reply got, so the dream can check she followed it.
+    try:
+        import rivia_memory as memory
+        memory.log_line(after, reply.get("line") or "", reply.get("style") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return reply
+
+
 async def line(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "this is read-only; use GET")
     try:
-        after = request.query_params.get("after")
-        if after is None:
-            return JSONResponse(line_reply())
-        # Nov 28 (Jordan: "Lets make this change"): ?after=<message_id> waits for the Flash read of the message he
-        # just typed (Step 3's push included), at most rivia_line_wait.WAIT_S, then builds the line as it stands.
-        import rivia_line_wait as line_wait
-        read, waited_ms = await line_wait.wait_for(after)
-        reply = line_reply()
-        reply.update(read=read, waited_ms=waited_ms)
-        # Skill tree (Dec 4): the day log keeps the line this reply got, so the dream can check she followed it.
-        try:
-            import rivia_memory as memory
-            memory.log_line(after, reply.get("line") or "", reply.get("style") or "")
-        except Exception:  # noqa: BLE001
-            pass
-        return JSONResponse(reply)
+        return JSONResponse(await line_after(request.query_params.get("after")))
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 

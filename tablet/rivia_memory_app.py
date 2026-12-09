@@ -231,29 +231,33 @@ def store_meta(con, key, value=None):
     return value
 
 
+async def context_after(after=None, record=True):
+    """M5 recall for one reply: waits up to 1.5 s for after to reach today.db, then runs context_view in a thread."""
+    import asyncio
+    if after:
+        # The words copy logs his message as it arrives; recall needs only that, not the Flash read, so it runs
+        # alongside the mood line's wait instead of after it (Dec 4, with 9.5's search by meaning).
+        import rivia_memory as memory
+        for _ in range(15):
+            tcon = memory.today_open()
+            try:
+                there = tcon.execute("select 1 from events where kind = 'message' and message_id = ?",
+                                     (after,)).fetchone()
+            finally:
+                tcon.close()
+            if there:
+                break
+            await asyncio.sleep(0.1)
+    return await asyncio.to_thread(context_view, after, None, record)
+
+
 async def context(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
     try:
         after = request.query_params.get("after")
-        if after:
-            # The words copy logs his message as it arrives; recall needs only that, not the Flash read, so it runs
-            # alongside the mood line's wait instead of after it (Dec 4, with 9.5's search by meaning).
-            import asyncio
-            import rivia_memory as memory
-            for _ in range(15):
-                tcon = memory.today_open()
-                try:
-                    there = tcon.execute("select 1 from events where kind = 'message' and message_id = ?",
-                                         (after,)).fetchone()
-                finally:
-                    tcon.close()
-                if there:
-                    break
-                await asyncio.sleep(0.1)
-        import asyncio
-        reply = await asyncio.to_thread(context_view, after, None, request.query_params.get("preview") != "1")
-        return JSONResponse(reply)
+        record = request.query_params.get("preview") != "1"
+        return JSONResponse(await context_after(after, record=record))
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 

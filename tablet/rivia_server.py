@@ -157,7 +157,7 @@ def public_app():
 
 def phone_routes():
     """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools."""
-    routes = (ping_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
+    routes = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
               + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -270,6 +270,22 @@ def ping_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["ping"] = False
         print("rivia: ping route did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def turn_routes():
+    """The phone's combined before-reply context (GET /phone/v1/turn/context, refactor piece 6): mood line, style,
+    caution, permissions and memory in one call. Plain route behind the app token, never an MCP tool. If it fails to
+    load, the server keeps serving without it."""
+    try:
+        import rivia_turn_app
+        out = [_logged_route(r, "app_turn", "route.turn") for r in rivia_turn_app.routes()]
+        _LOADED_PHONE_GROUPS["turn"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["turn"] = False
+        print("rivia: turn route did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 
