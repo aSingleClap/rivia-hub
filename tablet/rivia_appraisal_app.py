@@ -92,8 +92,10 @@ def handle_reply(body, con=None, now=None):
     return 200, {"ok": True, "kept": True, "outcome": row["outcome"]}
 
 
-def reword_after(body, status):
+def reword_after(body, status, outcome=None):
     if status != 200 or not isinstance(body, dict):
+        return None
+    if outcome is not None and outcome != "waiting":
         return None
     mid = body.get("message_id")
 
@@ -140,7 +142,7 @@ async def reply_copy(request: Request):
         if bad is not None:
             return bad
         status, reply = handle_reply(body)
-        later = reword_after(body, status)
+        later = reword_after(body, status, reply.get("outcome") if isinstance(reply, dict) else None)
         return JSONResponse(reply, status_code=status, background=BackgroundTask(later) if later else None)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

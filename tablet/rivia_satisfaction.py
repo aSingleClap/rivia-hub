@@ -41,7 +41,8 @@ NOTE_MAX = 200
 SCHEMA = """
 create table if not exists trust_feedback(
     id integer primary key autoincrement, at integer not null, day text not null, source text not null,
-    value real not null, area text not null, door text not null, message_id text, text text, note text);
+    value real not null, area text not null, door text not null, message_id text, text text, note text,
+    late integer not null default 0);
 """
 
 class FeedbackError(ValueError):
@@ -181,10 +182,18 @@ def _guard(con):
             raise ValueError("Step 6 rows never go in emotion.db")
 
 
-def add(con, source, value, *, door, day, now, area=None, message_id=None, text=None, note=None):
-    """One signal. Checked: the source's door, its allowed values, sizes. Returns the stored row as a dict."""
+def prepare(con):
     _guard(con)
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("pragma table_info(trust_feedback)")}
+    if "late" not in cols:
+        con.execute("alter table trust_feedback add column late integer not null default 0")
+    return con
+
+
+def add(con, source, value, *, door, day, now, area=None, message_id=None, text=None, note=None, late=False):
+    """One signal. Checked: the source's door, its allowed values, sizes. Returns the stored row as a dict."""
+    prepare(con)
     if source not in SOURCES:
         raise FeedbackError("bad_source", "source must be one of %s" % ", ".join(SOURCES))
     if door not in SOURCES[source]:
@@ -200,9 +209,9 @@ def add(con, source, value, *, door, day, now, area=None, message_id=None, text=
         area = area_from_text(text) if float(value) < 0 else "chat"
     if not isinstance(area, str) or not re.fullmatch(r"[a-z]+(:[a-z|]+)?", area) or len(area) > 40:
         raise FeedbackError("bad_value", "area must be lower case letters, like chat")
-    cur = con.execute("insert into trust_feedback(at, day, source, value, area, door, message_id, text, note) "
-                      "values(?,?,?,?,?,?,?,?,?)", (int(now), day, source, float(value), area, door, message_id,
-                                                     text, note))
+    cur = con.execute("insert into trust_feedback(at, day, source, value, area, door, message_id, text, note, late) "
+                      "values(?,?,?,?,?,?,?,?,?,?)", (int(now), day, source, float(value), area, door, message_id,
+                                                      text, note, 1 if late else 0))
     # An old quiet row for the same day (written before Dec 7) goes when your thumb or words arrive: counted once.
     con.execute("delete from trust_feedback where day = ? and source = 'quiet'", (day,))
     con.execute("delete from trust_feedback where at < ?", (int(now) - KEEP_DAYS * 86400,))
@@ -210,7 +219,7 @@ def add(con, source, value, *, door, day, now, area=None, message_id=None, text=
 
 
 def rows(con, since=None):
-    con.executescript(SCHEMA)
+    prepare(con)
     q = "select id, at, day, source, value, area, door, message_id, note from trust_feedback"
     args = ()
     if since is not None:

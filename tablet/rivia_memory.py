@@ -225,6 +225,23 @@ def _clean_id(v):
     return v if isinstance(v, str) and 0 < len(v) <= ID_MAX else None
 
 
+def dream_upto():
+    """The time up to which a live dream has already saved and closed the day log (rivia_dream.META_UPTO), or 0.0
+    when no live dream has run yet. Read-only: never creates memory.db if missing."""
+    try:
+        path = store.db_path(MEMORY)
+        if not os.path.exists(path):
+            return 0.0
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=2)
+        try:
+            row = con.execute("select value from meta where key = ?", ("dream_upto",)).fetchone()
+            return float(row[0]) if row and row[0] else 0.0
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, now=None):
     """One row in the day log. The same (kind, message_id) again replaces the text (an edited message). Her reply
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
@@ -255,8 +272,13 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
                 con.execute("update events set chat_id = coalesce(chat_id, ?) where id = ?", (cid, same[0]))
             return None
     if mid is not None:
-        old = con.execute("select id from events where kind = ? and message_id = ?", (kind, mid)).fetchone()
+        old = con.execute("select id, text_hash, chat_id, meta from events where kind = ? and message_id = ?",
+                          (kind, mid)).fetchone()
         if old:
+            if old[1] == h and old[3] == meta:
+                if cid is not None and old[2] is None:
+                    con.execute("update events set chat_id = ? where id = ?", (cid, old[0]))
+                return None
             con.execute("update events set text = ?, text_hash = ?, head_hash = ?, meta = ?, "
                         "chat_id = coalesce(?, chat_id), logged_at = ? where id = ?",
                         (text, h, head, meta, cid, now, old[0]))
@@ -292,17 +314,22 @@ def log_words(body, now=None, con=None):
         at, reply_at = reading.when_sent(body, now)
         text, reply, mid = body.get("text"), body.get("reply_text"), body.get("message_id")
         chat = body.get("chat_id")
+        upto = dream_upto()
+        r_at = reply_at if reply_at is not None and reply_at <= at else at - 0.001
+        want_reply = isinstance(reply, str) and bool(reply.strip()) and isinstance(mid, str) and not (upto > 0 and r_at < upto)
+        want_msg = isinstance(text, str) and bool(text.strip()) and not (upto > 0 and at < upto)
+        if not want_reply and not want_msg:
+            return 0
         if own:
             con = today_open()
         n = 0
         con.execute("begin immediate")
         try:
-            if isinstance(reply, str) and reply.strip() and isinstance(mid, str):
+            if want_reply:
                 # Her reply before his message: just before it when the app didn't say when.
-                r_at = reply_at if reply_at is not None and reply_at <= at else at - 0.001
                 if add_event(con, "reply", reply, at=r_at, message_id="before:" + mid, chat_id=chat, now=now):
                     n += 1
-            if isinstance(text, str) and text.strip():
+            if want_msg:
                 order = order_in(text)
                 if add_event(con, "message", text, at=at, message_id=mid, chat_id=chat,
                              meta={"order": order} if order else None, now=now):
@@ -341,9 +368,9 @@ def save_image(data, message_id, chat_id=None, at_ms=None, now=None):
             return 413, {"ok": False, "code": "too_big", "error": "a photo is at most %d bytes" % IMAGE_MAX}
         if not bytes(data[:3]) == b"\xff\xd8\xff":
             return 415, {"ok": False, "code": "not_jpeg", "error": "send a JPEG"}
-        at = now
-        if isinstance(at_ms, (int, float)) and not isinstance(at_ms, bool) and abs(at_ms / 1000.0 - now) < 7 * 86400:
-            at = at_ms / 1000.0
+        import rivia_reading as reading
+        trusted_at = reading.trust_ms(at_ms, now)
+        at = trusted_at if trusted_at is not None else now
         sha = hashlib.sha256(bytes(data)).hexdigest()
         day = _day(at)
         folder = os.path.join(images_dir(), day)
@@ -357,12 +384,14 @@ def save_image(data, message_id, chat_id=None, at_ms=None, now=None):
             with os.fdopen(fd, "wb") as f:
                 f.write(bytes(data))
             os.replace(tmp, path)
-        con = today_open()
-        try:
-            add_event(con, "image", IMAGE_TEXT, at=at, message_id="image:" + sha[:64], chat_id=chat_id,
-                      meta={"for": mid, "file": rel, "bytes": len(data)}, now=now)
-        finally:
-            con.close()
+        upto = dream_upto()
+        if not (upto > 0 and at < upto):
+            con = today_open()
+            try:
+                add_event(con, "image", IMAGE_TEXT, at=at, message_id="image:" + sha[:64], chat_id=chat_id,
+                          meta={"for": mid, "file": rel, "bytes": len(data)}, now=now)
+            finally:
+                con.close()
         return 200, {"ok": True, "kept": True, "new": new, "file": rel}
     except Exception as e:  # noqa: BLE001
         _log("photo not kept (%s)" % type(e).__name__)
@@ -402,6 +431,9 @@ def log_reply(body, now=None, con=None):
         if not isinstance(text, str) or not text.strip() or not isinstance(mid, str):
             return 0
         at, _ = reading.when_sent({"sent_at": body.get("at")}, now)
+        upto = dream_upto()
+        if upto > 0 and at < upto:
+            return 0
         if own:
             con = today_open()
         con.execute("begin immediate")

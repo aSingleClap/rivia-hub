@@ -150,6 +150,24 @@ def handle_feedback(body, con=None, now=None):
     return 200, {"ok": True, "saved": row}
 
 
+def is_late_copy(body, now=None):
+    """True when a words copy carries a trusted sent_at older than Layer 3's late_copy_min minutes.
+    Missing or untrusted sent_at means on time."""
+    if not isinstance(body, dict):
+        return False
+    now = time.time() if now is None else now
+    import rivia_reading as reading
+    sent = reading.trust_ms(body.get("sent_at"), now)
+    if sent is None:
+        return False
+    try:
+        import rivia_appraisal_settings as asettings
+        limit_min = asettings.effective()["values"]["events.late_copy_min"]
+    except Exception:  # noqa: BLE001
+        limit_min = 30
+    return (now - sent) > float(limit_min) * 60.0
+
+
 def handle_words(body, con=None, now=None):
     now = time.time() if now is None else now
     if not isinstance(body, dict) or set(body) - {"message_id", "text", "reply_text", "day", "sent_at", "reply_at",
@@ -172,14 +190,25 @@ def handle_words(body, con=None, now=None):
     # day, when Layer 9 is on. Never raises and never changes this route's answer.
     import rivia_memory as memory
     memory.log_words(body, now=now)
+    late = is_late_copy(body, now=now)
     value, heard = sat.read_words(text, sat.right_after_reply(reply, body.get("sent_at"), body.get("reply_at")))
     con, own = _open(con)
     try:
+        sat.prepare(con)
+        existing = con.execute("select id, at, day, source, value, area, note from trust_feedback "
+                               "where source = 'words' and message_id = ? order by id desc limit 1",
+                               (mid,)).fetchone()
         row = None
         if value is not None:
             area = sat.area_from_text(reply or text) if value < 0 else "chat"
-            row = sat.add(con, "words", value, door=WORDS_DOOR, day=body.get("day") or _today(now), now=now,
-                          area=area, message_id=mid, note=("heard: %s" % heard)[:sat.NOTE_MAX])
+            note = ("heard: %s" % heard)[:sat.NOTE_MAX]
+            if existing and existing[4] == float(value) and existing[5] == area and existing[6] == note:
+                # Resend of the same message with the same Step 6 verdict: keep the existing row and id.
+                row = {"id": existing[0], "at": existing[1], "day": existing[2], "source": existing[3],
+                       "value": existing[4], "area": existing[5]}
+            else:
+                row = sat.add(con, "words", value, door=WORDS_DOOR, day=body.get("day") or _today(now), now=now,
+                              area=area, message_id=mid, note=note, late=late)
         # One per message. An edited message is sent again with the same id: its new reading replaces the old one,
         # and an edit that took the praise or correction out takes the old signal off.
         con.execute("delete from trust_feedback where source = 'words' and message_id = ? and id != ?",
@@ -192,13 +221,16 @@ def handle_words(body, con=None, now=None):
     return 200, {"ok": True, "counted": row is not None, "heard": heard, "saved": row}
 
 
-def reading_after(body, status):
+def reading_after(body, status, now=None):
     """Step 7: once Step 6 has answered the phone, read the same copy for Step 7 (it may read the calendar), then the
     Flash read, all in the background so the phone never waits. Errors stay there: Step 6's answer is already sent."""
     if not isinstance(body, dict):
         return None
     if status != 200:
         _line_done(body)   # nothing will read it, so a mood line waiting on it needn't wait (Nov 28)
+        return None
+    if is_late_copy(body, now=now):
+        _line_done(body)   # late copy: no Flash read or Step 3; release any waiting mood line
         return None
     import rivia_toggles as toggles
     if not toggles.runs("l7"):
@@ -218,10 +250,16 @@ def _line_done(body):
 
 
 def reading_run(body):
+    release = True
     try:
         try:
             import rivia_reading as reading
             import rivia_reading_flash as flash
+            prev = reading.resend_status(body)
+            if prev is not None:
+                if prev == "waiting":
+                    release = False   # first read is still under way and will release the line when done
+                return
             row = reading.take(body)
             if row is not None and row["flash_status"] == "waiting":
                 flash.read(row["message_id"], body["text"])
@@ -239,7 +277,8 @@ def reading_run(body):
             import sys
             print("rivia: Step 8 style skipped a message (%s)" % type(e).__name__, file=sys.stderr)
     finally:
-        _line_done(body)   # after the Flash read, Step 3's push and Step 8's style
+        if release:
+            _line_done(body)   # after the Flash read, Step 3's push and Step 8's style
         body.clear()   # your text is dropped once read
 
 
