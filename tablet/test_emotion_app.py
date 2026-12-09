@@ -80,7 +80,7 @@ users = [f for f in os.listdir(HERE) if f.endswith(".py") and not f.startswith("
 # and never imports rivia_emotion, so it can't write her emotion. The guard is about emotion writers.
 ok(users == ["rivia_emotion_app.py"], "only rivia_emotion_app.py writes emotion as app_button (%s)" % users)
 server_src = open(os.path.join(HERE, "rivia_server.py")).read()
-ok("emotion_routes()" in server_src and "extra_routes=phone + legacy_aliases(phone)" in server_src and "app_mcp.tool" not in server_src,
+ok("emotion_routes()" in server_src and "extra_routes=phone" in server_src and "app_mcp.tool" not in server_src,
    "rivia_server hands the button to build_app as a route, not to app_mcp")
 
 # ── 2. over real HTTP ──

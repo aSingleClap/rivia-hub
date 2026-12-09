@@ -1,10 +1,11 @@
 """Door auth (rivia_auth) after the core split: app and admin tokens, the bearer gate, and the
 removed bot door. Stdlib only, throwaway secrets: python test_rivia_auth.py"""
-import asyncio, json, os, secrets, subprocess, sys, tempfile, time
+import asyncio, json, os, secrets, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 _DOT = tempfile.mkdtemp()
 os.environ.update(RIVIA_DB=os.path.join(_DOT, "t.db"), RIVIA_DOTDIR=_DOT, RIVIA_DIR=os.path.join(_DOT, "rivia"),
-                  RIVIA_JWT_KEY=secrets.token_hex(32), RIVIA_CORS_ORIGINS="https://hub.example")
+                  RIVIA_JWT_KEY=secrets.token_hex(32), RIVIA_CORS_ORIGINS="https://hub.example",
+                  RIVIA_SIGNIN_CHECK="0", RIVIA_GOOGLE_TOKEN_PATH=os.path.join(_DOT, "google_token.json"))
 for k in ("RIVIA_PASS_HASH", "RIVIA_TOTP_SECRET"):
     os.environ.pop(k, None)  # no longer needed: the consent page is gone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -134,44 +135,31 @@ ok(r.status == 200 and r.headers.get("access-control-allow-origin") == "https://
 r = call("OPTIONS", "/hub/v1/mcp", headers=dict(pre, origin="https://evil.example"))
 ok(r.headers.get("access-control-allow-origin") is None, "another origin gets no CORS headers")
 
-# 6b. Refactor piece 4, PR A: the door table (the new names; the old /app/ and /admin/ answer until PR B)
+# 6b. Refactor piece 4, PR B: the door table (only the three doors; the old /app/ and /admin/ doors are gone)
 print("6b. the door table")
-ok([(d.name, d.prefix, d.client, d.legacy) for d in ra.DOOR_TABLE] == [
-    ("rivia", "/rivia/", ra.APP_CLIENT, False), ("phone", "/phone/", ra.APP_CLIENT, False),
-    ("hub", "/hub/", ra.ADMIN_CLIENT, False), ("app (old)", "/app/", ra.APP_CLIENT, True),
-    ("admin (old)", "/admin/", ra.ADMIN_CLIENT, True)], "one door table: rivia, phone, hub (and the two old names)")
-ok(not hasattr(ra, "APP_PREFIX") and not hasattr(ra, "ADMIN_PREFIX") and not hasattr(ra, "APP_LOGIN_PATH"),
-   "APP_PREFIX, ADMIN_PREFIX and APP_LOGIN_PATH are gone")
+ok([(d.name, d.prefix, d.client) for d in ra.DOOR_TABLE] == [
+    ("rivia", "/rivia/", ra.APP_CLIENT), ("phone", "/phone/", ra.APP_CLIENT),
+    ("hub", "/hub/", ra.ADMIN_CLIENT)], "one door table: rivia, phone, hub only")
+ok(not hasattr(ra, "APP_PREFIX") and not hasattr(ra, "ADMIN_PREFIX") and not hasattr(ra, "APP_LOGIN_PATH")
+   and not hasattr(ra, "LEGACY_LOGIN_PATH") and not hasattr(ra, "LEGACY_MCP_MOUNTS")
+   and not hasattr(ra, "is_legacy_path") and not hasattr(ra, "legacy_log_path") and not hasattr(ra, "log_legacy_call"),
+   "old door constants, aliases and call log helpers are gone")
 ok(ra.RESOURCE == ra.ISSUER + "/mcp", "RESOURCE is unchanged, so every issued token stays valid")
 for client, path, want in ((ra.APP_CLIENT, "/rivia/v1/mcp", True), (ra.APP_CLIENT, "/phone/v1/trust", True),
                            (ra.APP_CLIENT, "/phone/v1/trust/words", True), (ra.APP_CLIENT, "/hub/v1/mcp", False),
                            (ra.ADMIN_CLIENT, "/hub/v1/mcp", True), (ra.ADMIN_CLIENT, "/rivia/v1/mcp", False),
                            (ra.ADMIN_CLIENT, "/phone/v1/trust", False), (ra.APP_CLIENT, "/rivia", True),
                            (ra.APP_CLIENT, "/riviax/v1/mcp", False), (ra.APP_CLIENT, "/phonex", False),
-                           (ra.APP_CLIENT, "/app/mcp", True), (ra.ADMIN_CLIENT, "/admin/mcp", True),
+                           (ra.APP_CLIENT, "/app/mcp", False), (ra.ADMIN_CLIENT, "/admin/mcp", False),
                            (ra.APP_CLIENT, "/admin/mcp", False), (ra.ADMIN_CLIENT, "/app/mcp", False),
                            ("grok-test", "/rivia/v1/mcp", False)):
     ok(ra.token_fits_path(client, path) is want, "%s on %s -> %s" % (client, path, "opens" if want else "refused"))
 ok(ra.is_open_path("/health", "GET") and ra.is_open_path("/phone/v1/login", "POST")
-   and ra.is_open_path("/app/login", "POST") and not ra.is_open_path("/admin/login", "POST")
-   and not ra.is_open_path("/app/loginx", "POST") and not ra.is_open_path("/phone/v1/login", "GET"),
-   "open: /health and POST /phone/v1/login (the old POST /app/login too, until PR B)")
-ok(ra.is_legacy_path("/app/mcp") and ra.is_legacy_path("/admin/mcp") and ra.is_legacy_path("/app/trust")
-   and not ra.is_legacy_path("/rivia/v1/mcp") and not ra.is_legacy_path("/phone/v1/login")
-   and not ra.is_legacy_path("/hub/v1/mcp") and not ra.is_legacy_path("/application"), "which paths are the old names")
+   and not ra.is_open_path("/app/login", "POST") and not ra.is_open_path("/admin/login", "POST")
+   and not ra.is_open_path("/phone/v1/loginx", "POST") and not ra.is_open_path("/phone/v1/login", "GET"),
+   "open: /health and POST /phone/v1/login only")
 
-print("6c. the new doors, the wrong token on each, and the old names")
-LOG = ra.legacy_log_path()
-ok(LOG == os.path.join(_DOT, "rivia", "logs", "old-doors.log"), "the old-door log is <RIVIA_DIR>/logs/old-doors.log")
-
-
-def log_lines():
-    try:
-        return open(LOG).read().splitlines()
-    except OSError:
-        return []
-
-
+print("6c. the three doors and the wrong token on each")
 appt = ra.mint_door_token("app")["token"]
 admt = ra.mint_door_token("admin")["token"]
 for path in ("/rivia/v1/mcp", "/hub/v1/mcp"):
@@ -182,40 +170,71 @@ ok(call("POST", "/rivia/v1/mcp", admt).status == 403 and call("POST", "/phone/v1
    and call("GET", "/phone/v1/emotion", admt).status == 403, "the admin token is rejected on /rivia/ and /phone/ (403)")
 ok(call("GET", "/phone/v1/trust").status == 401, "no token on /phone/ -> 401")
 ok(call("POST", "/phone/v1/mcp", appt).status == 404, "there is no MCP on /phone/ (404)")
-ok(log_lines() == [], "calls on the new doors write nothing to the old-door log")
-r = call("POST", "/app/mcp", appt)
-ok(r.status == 200 and r.json()["client"] == ra.APP_CLIENT, "the old /app/mcp still opens with the app token")
-ok(call("POST", "/admin/mcp", admt).status == 200, "the old /admin/mcp still opens with the admin token")
-ok(call("POST", "/admin/mcp", appt).status == 403 and call("POST", "/app/mcp", admt).status == 403,
-   "the old doors keep their wrong-token rule too (403)")
-ok(call("POST", "/app/mcp").status == 401, "no token on /app/mcp -> 401")
-lines = log_lines()
-import re
-shape = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d old-door [A-Z]+ /\S* (\d{3}|-)$")
-ok(len(lines) == 5 and all(shape.match(l) for l in lines), "one line per old-path call, in a fixed shape: %r" % lines)
-ok([l.split(" ", 2)[2] for l in lines] == ["POST /app/mcp 200", "POST /admin/mcp 200", "POST /admin/mcp 403",
-                                           "POST /app/mcp 403", "POST /app/mcp 401"],
-   "each line has the method, the path and the status the gate answered")
-ok(appt not in "\n".join(lines) and admt not in "\n".join(lines), "the log never holds a token")
-n = len(log_lines())
-call("GET", "/app/trust?after=secret-m1", appt)
-ok(len(log_lines()) == n + 1 and "secret" not in log_lines()[-1] and "?" not in log_lines()[-1], "no query string in the log")
-for p in ("/rivia/v1/mcp", "/hub/v1/mcp", "/phone/v1/trust", "/health", "/mcp"):
-    call("POST", p, appt)
-ok(len(log_lines()) == n + 1, "the new doors, /health and the removed /mcp add no log lines")
-ok(call("POST", "/app/login").status != 401 and log_lines()[-1].endswith(" /app/login " + str(call("POST", "/app/login").status)),
-   "the old POST /app/login stays open (no bearer) and is logged too")
-big = ra.LEGACY_LOG_MAX
-ra.LEGACY_LOG_MAX = 10
-ra.log_legacy_call("GET", "/app/x", 200)
-ra.LEGACY_LOG_MAX = big
-ok(os.path.exists(LOG + ".1") and len(log_lines()) == 1, "a log over its size cap moves aside to old-doors.log.1")
-os.chmod(os.path.dirname(LOG), 0o500)
-try:
-    ra.log_legacy_call("GET", "/app/y", 200)   # a log that can't be written never raises
-    ok(True, "an unwritable log never raises")
-finally:
-    os.chmod(os.path.dirname(LOG), 0o700)
+
+# 6d. Refactor piece 4, PR B: every old /app/ and /admin/ path returns 404 on a real test server,
+# with an app token, with an admin token, or with no token, and nothing writes old-doors.log.
+print("6d. old doors are gone (real test server -> 404, no old-doors.log)")
+import uvicorn
+import rivia_server as rs
+
+with socket.socket() as _s:
+    _s.bind(("127.0.0.1", 0))
+    _PORT = _s.getsockname()[1]
+_srv = uvicorn.Server(uvicorn.Config(rs.public_app(), host="127.0.0.1", port=_PORT, log_level="warning"))
+threading.Thread(target=_srv.run, daemon=True).start()
+for _ in range(200):
+    if _srv.started:
+        break
+    time.sleep(0.05)
+ok(_srv.started, "real test server started for old-doors 404 check")
+
+phone_paths = sorted({r.path for r in rs.phone_routes()})
+ok(len(phone_paths) >= 8 and all(p.startswith("/phone/v1/") for p in phone_paths),
+   "derived old phone paths from live /phone/v1/ route list (%d routes)" % len(phone_paths))
+old_phone_paths = ["/app/" + p[len("/phone/v1/"):] for p in phone_paths]
+
+
+def _http_status(method, path, token=None):
+    data = b"{}" if method == "POST" else None
+    headers = {"content-type": "application/json"} if data is not None else {}
+    if token:
+        headers["authorization"] = "Bearer " + token
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (_PORT, path), data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+old_targets = ["/app/mcp", "/admin/mcp", "/app/login", "/app/", "/admin/", "/app", "/admin"] + old_phone_paths
+failures = []
+checked = 0
+for path in old_targets:
+    for method in ("GET", "POST"):
+        for who, tok in (("none", None), ("app", appt), ("admin", admt)):
+            st = _http_status(method, path, tok)
+            checked += 1
+            if st != 404:
+                failures.append((method, path, who, st))
+for path in ("/app/", "/admin/", "/app/mcp", "/admin/mcp"):
+    for who, tok in (("none", None), ("app", appt), ("admin", admt)):
+        st = _http_status("DELETE", path, tok)
+        checked += 1
+        if st != 404:
+            failures.append(("DELETE", path, who, st))
+ok(not failures, "all %d old-door requests (/app/mcp, /admin/mcp, /app/login, /app/, /admin/, %d old phone routes x GET/POST x none/app/admin) -> 404: %s"
+   % (checked, len(old_phone_paths), failures[:5]))
+# Real doors still keep their 401/403/200 behavior on the same live server
+ok(_http_status("GET", "/health") == 200
+   and _http_status("POST", "/rivia/v1/mcp") == 401 and _http_status("POST", "/rivia/v1/mcp", admt) == 403
+   and _http_status("POST", "/hub/v1/mcp") == 401 and _http_status("POST", "/hub/v1/mcp", appt) == 403
+   and _http_status("GET", "/phone/v1/trust") == 401 and _http_status("GET", "/phone/v1/trust", admt) == 403
+   and _http_status("GET", "/phone/v1/trust", appt) == 200,
+   "real doors keep their 401/403/200 behavior alongside 404 for unknown/old paths")
+old_log_file = os.path.join(os.environ["RIVIA_DIR"], "logs", "old-doors.log")
+ok(not os.path.exists(old_log_file), "nothing writes logs/old-doors.log in RIVIA_DIR")
+_srv.should_exit = True
 
 # 7. revoke-all and the CLI
 cli_env = dict(os.environ)

@@ -59,22 +59,16 @@ async def main():
         res = await client.call_tool("get_tablet_battery", {}, raise_on_error=False)
         data = res.structured_content or {}
         ok("ok" in data and data.get("device") == "Galaxy Tab S7+", f"tool call through the gate: {data}")
-    # Refactor piece 4, PR A: the app token on the other doors, and the old names until PR B
+    # Refactor piece 4: the app token on the other doors
     def with_token(url, tok, method="POST", data=b"{}"):
         req = urllib.request.Request(url, data=data, method=method, headers={"authorization": "Bearer " + tok})
         try:
             return urllib.request.urlopen(req, timeout=5).status
         except urllib.error.HTTPError as e:
             return e.code
-    ok(with_token(BASE + "/hub/v1/mcp", token) == 403 and with_token(BASE + "/admin/mcp", token) == 403,
-       "the app token is refused on /hub/v1/mcp and /admin/mcp (403)")
+    ok(with_token(BASE + "/hub/v1/mcp", token) == 403,
+       "the app token is refused on /hub/v1/mcp (403)")
     ok(with_token(BASE + "/phone/v1/trust", token, "GET", None) == 200, "the app token opens /phone/v1/trust")
-    async with Client(BASE + "/app/mcp", auth=token) as old_client:
-        old_names = {t.name for t in await old_client.list_tools()}
-    ok(old_names == names, "until PR B the old /app/mcp lists the same tools: %s" % sorted(old_names))
-    old_log = open(ra.legacy_log_path()).read().splitlines()
-    ok(any(" /app/mcp " in l for l in old_log) and not any("/rivia/" in l or "/phone/" in l or "/hub/" in l for l in old_log),
-       "the old-path calls are logged, the new ones are not: %d lines" % len(old_log))
     accepted = False
     try:
         async with Client(URL, auth=token[:-4] + "AAAA") as client:

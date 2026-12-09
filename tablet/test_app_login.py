@@ -187,7 +187,7 @@ def backups():
 
 
 # ── the gate: only exactly /phone/v1/login is open ──
-for path in ("/rivia/v1/mcp", "/app/loginx", "/phone/v1/login/x", "/admin/login"):
+for path in ("/rivia/v1/mcp", "/phone/v1/loginx", "/phone/v1/login/x", "/hub/v1/login"):
     ok(call(APP, "POST", path).status == 401, "POST %s still needs a bearer" % path)
 for method in ("GET", "PUT", "DELETE", "OPTIONS"):
     ok(call(APP, method, "/phone/v1/login").status == 401, "%s /phone/v1/login needs a bearer (only POST is open)" % method)
@@ -196,16 +196,6 @@ for raw, label in ((b"not json", "a body that is not JSON"), (json.dumps({"serve
     r = call(APP, "POST", "/phone/v1/login", raw=raw)
     ok(r.status == 400 and r.json() == {"ok": False, "error": "bad_request"}, "%s is a 400" % label)
 ok(not SEEN, "bad requests never reach Google")
-
-# ── refactor piece 4, PR A: the old POST /app/login still answers until PR B (and is logged); nothing else is open ──
-OLD_LOG = ra.legacy_log_path()
-r = call(APP, "POST", "/app/login", raw=b"not json")
-ok(r.status == 400 and r.json() == {"ok": False, "error": "bad_request"}, "the old POST /app/login is the same route, same 400")
-ok(call(APP, "GET", "/app/login").status == 401, "GET /app/login still needs a bearer")
-ok(call(APP, "POST", "/admin/login").status == 401 and call(APP, "POST", "/hub/v1/login").status == 401,
-   "no other door has a login")
-_lines = open(OLD_LOG).read().splitlines()
-ok(any(l.endswith(" old-door POST /app/login 400") for l in _lines), "and the old login call is in the old-door log: %s" % _lines[:2])
 
 # ── not configured: no login email, no Google call ──
 os.environ.pop("RIVIA_LOGIN_EMAIL")

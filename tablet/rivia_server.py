@@ -1,6 +1,6 @@
 # rivia_server.py: RIVIA's MCP server on the tablet (core).
 #
-# Three doors behind the bearer gate (rivia_auth.py; refactor piece 4, PR A: the doors were renamed):
+# Three doors behind the bearer gate (rivia_auth.py; refactor piece 4):
 #   /rivia/v1/mcp    Rivia's tools (app token: `rivia token`, or POST /phone/v1/login with Google):
 #               get_tablet_battery (rivia_battery), the read-only hub tools hub_status /
 #               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows (none today:
@@ -8,9 +8,7 @@
 #   /hub/v1/mcp      the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows: hub_status,
 #               list_tools, list_calls and restart_server.
 #   /phone/v1/<route>  the phone app's plain HTTP routes (/phone/v1/emotion, /trust, /progress, ...): app token, not tools.
-# Until PR B the old names also answer, because the phone app v88 still calls them: /app/mcp, /app/<route>, /app/login
-# and /admin/mcp (same handlers, same tools). Each such call is logged to <RIVIA_DIR>/logs/old-doors.log
-# (rivia_auth.log_legacy_call). PR B deletes the old names and legacy_aliases() below.
+# The old /app/ and /admin/ doors were removed in refactor piece 4, PR B (Dec 2026); those paths now answer 404.
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
 # git tag oauth-bot-archive keeps it.
 #
@@ -61,9 +59,8 @@ def public_app():
     """Both doors behind the bearer gate. This is what the tunnel points at."""
     import rivia_auth
     build_doors()
-    # Mounted by rivia_auth.build_app under /rivia/v1 and /hub/v1, so served at /rivia/v1/mcp and /hub/v1/mcp (and, until
-    # PR B, at the old /app/mcp and /admin/mcp too: the same app, so each door has one tool list). Stateless + plain
-    # JSON: one POST per call (no session, no event stream), which keeps the clients tiny.
+    # Mounted by rivia_auth.build_app under /rivia/v1 and /hub/v1, so served at /rivia/v1/mcp and /hub/v1/mcp.
+    # Stateless + plain JSON: one POST per call (no session, no event stream), which keeps the clients tiny.
     app_inner = app_mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
     admin_inner = admin_mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
 
@@ -100,22 +97,15 @@ def public_app():
                     with suppress(asyncio.CancelledError, Exception):
                         await body_task
 
-    phone = (emotion_routes() + progress_routes() + trust_routes() + style_routes() + appraisal_routes()
-             + toggles_routes() + memory_routes() + reading_routes())
+    phone = phone_routes()
     return rivia_auth.build_app(lifespan=lifespan, app_mcp=app_inner, admin_mcp=admin_inner,
-                                extra_routes=phone + legacy_aliases(phone))
+                                extra_routes=phone)
 
 
-def legacy_aliases(routes):
-    """PR A only (PR B deletes this): the same phone routes again at their old /app/<route> names, because the phone
-    app v88 still calls them. Same handlers, same methods; each call on one is logged by the bearer gate."""
-    from starlette.routing import Route
-    out = []
-    for r in routes:
-        if r.path.startswith("/phone/v1/"):
-            out.append(Route("/app/" + r.path[len("/phone/v1/"):], r.endpoint, methods=sorted(r.methods or ()),
-                             name=(r.name or "route") + "_old_app"))
-    return out
+def phone_routes():
+    """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools."""
+    return (emotion_routes() + progress_routes() + trust_routes() + style_routes() + appraisal_routes()
+            + toggles_routes() + memory_routes() + reading_routes())
 
 
 def start_dream_timer():
@@ -306,7 +296,6 @@ if __name__ == "__main__":
     port = 8787
     if "--port" in sys.argv:
         port = int(sys.argv[sys.argv.index("--port") + 1])
-    print("rivia server starting (doors /rivia/v1/mcp, /phone/v1/ and /hub/v1/mcp, http 127.0.0.1:%d; the old /app/ and "
-          "/admin/ names still answer until PR B, logged to ~/rivia/logs/old-doors.log). Ctrl+C to stop." % port,
-          file=sys.stderr)
+    print("rivia server starting (doors /rivia/v1/mcp, /phone/v1/ and /hub/v1/mcp, http 127.0.0.1:%d). Ctrl+C to stop."
+          % port, file=sys.stderr)
     uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True)

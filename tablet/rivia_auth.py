@@ -1,5 +1,5 @@
 """
-RIVIA door auth (core): a bearer gate in front of the doors (refactor piece 4, PR A: the doors are renamed).
+RIVIA door auth (core): a bearer gate in front of the doors (refactor piece 4).
 
   /rivia/v1/mcp    Rivia's tools (MCP; app token: `rivia token`, or the app's Google sign-in)
   /phone/v1/<route>  the phone app's plain HTTP routes (app token), e.g. /phone/v1/emotion, /phone/v1/trust. Not MCP
@@ -14,10 +14,7 @@ Door tokens are HS256 JWTs signed with RIVIA_JWT_KEY and listed in auth.db so th
 revoked. The app token opens only /rivia/ and /phone/, the admin token only /hub/ (and the admin
 bearer must also equal the token stored under ~/.rivia). Any other path is 404.
 
-Until PR B (piece 4) the OLD names still answer, because the phone app v88 calls them: /app/mcp, /app/<route>,
-/app/login (same handlers, same tokens) and /admin/mcp. Every call that still arrives on /app/ or /admin/ is logged
-as one line to LEGACY_LOG (rivia_auth.legacy_log_path()), so we can see when nothing uses them. PR B deletes the
-old doors, the old login path and that log; look for "PR B" below.
+The old /app/ and /admin/ doors were removed in refactor piece 4, PR B (Dec 2026); those paths now answer 404.
 
 The Grok bot door (/mcp), its OAuth 2.1 sign-in (/authorize, /token, /register, the
 .well-known documents, passphrase + TOTP consent) and the bot tools were removed in the core
@@ -63,8 +60,8 @@ ADMIN_CLIENT = "rivia-admin"
 
 class Door:
     """One door: a name, the path prefix it owns, and the one token kind (client id) that opens it."""
-    def __init__(self, name, prefix, client, legacy=False):
-        self.name, self.prefix, self.client, self.legacy = name, prefix, client, legacy
+    def __init__(self, name, prefix, client):
+        self.name, self.prefix, self.client = name, prefix, client
 
 
 # The door table: the one place that says which token opens which paths. A token opens only its own doors.
@@ -73,17 +70,11 @@ DOOR_TABLE = (
     Door("rivia", "/rivia/", APP_CLIENT),      # /rivia/v1/mcp: Rivia's tools
     Door("phone", "/phone/", APP_CLIENT),      # /phone/v1/<route>: the phone app's plain HTTP routes
     Door("hub", "/hub/", ADMIN_CLIENT),        # /hub/v1/mcp: the Server Hub
-    # PR B: delete these two rows (the old names, kept only while the phone app v88 still calls them).
-    Door("app (old)", "/app/", APP_CLIENT, legacy=True),
-    Door("admin (old)", "/admin/", ADMIN_CLIENT, legacy=True),
 )
 # The app's Google sign-in. The only open path on a door, and only a POST to exactly this
 # path: /phone/v1/login/x, /phone/v1/loginx, GET /phone/v1/login and /rivia/v1/mcp still need a bearer. No CORS.
 LOGIN_PATH = "/phone/v1/login"
-LEGACY_LOGIN_PATH = "/app/login"   # PR B: delete
-LOGIN_PATHS = (LOGIN_PATH, LEGACY_LOGIN_PATH)
 MCP_MOUNTS = {"rivia": "/rivia/v1", "hub": "/hub/v1"}   # each MCP app is served at <mount>/mcp
-LEGACY_MCP_MOUNTS = {"rivia": "/app", "hub": "/admin"}   # PR B: delete
 ADMIN_TOKEN_DAYS = 7
 APP_TOKEN_DAYS = 365
 CORS_HEADERS = [
@@ -174,16 +165,10 @@ def door_for_path(path: str):
     return next((d for d in DOOR_TABLE if p.startswith(d.prefix)), None)
 
 
-def is_legacy_path(path: str) -> bool:
-    """True for a path on the old doors (/app/..., /admin/...), which PR B removes."""
-    d = door_for_path(path)
-    return d is not None and d.legacy
-
-
 def is_open_path(path: str, method: str = "") -> bool:
-    """No bearer needed: /health, and a POST to exactly /phone/v1/login (or the old /app/login until PR B)."""
+    """No bearer needed: /health, and a POST to exactly /phone/v1/login."""
     if door_for_path(path) is not None:
-        return path in LOGIN_PATHS and method == "POST"
+        return path == LOGIN_PATH and method == "POST"
     return path.startswith(OPEN_PREFIXES)
 
 
@@ -196,40 +181,6 @@ def token_fits_path(client_id, path) -> bool:
     """True if this client_id's token may open path (its own doors only)."""
     d = door_for_path(path)
     return d is not None and client_id in (APP_CLIENT, ADMIN_CLIENT) and d.client == client_id
-
-
-# ---------- the old names (PR B deletes this block) ----------
-LEGACY_LOG_MAX = 5 * 1024 * 1024
-
-
-def legacy_log_path():
-    """Where calls on the old /app/ and /admin/ doors are logged: <RIVIA_DIR>/logs/old-doors.log (RIVIA_DIR is
-    ~/rivia on the tablet, next to server.log)."""
-    base = os.environ.get("RIVIA_DIR") or os.path.expanduser("~/rivia")
-    return os.path.join(base, "logs", "old-doors.log")
-
-
-def log_legacy_call(method, path, status):
-    """One line for one call that arrived on /app/ or /admin/:
-        2026-12-08T04:41:07-05:00 old-door POST /app/trust/words 200
-    ISO time in the tablet's zone, the word old-door, the method, the path (no query string, no headers, no token),
-    the HTTP status the gate or handler answered. Never raises, never changes the reply."""
-    try:
-        path_ = legacy_log_path()
-        os.makedirs(os.path.dirname(path_), exist_ok=True)
-        try:
-            if os.path.getsize(path_) > LEGACY_LOG_MAX:
-                os.replace(path_, path_ + ".1")   # one old copy, so the file can't grow without bound
-        except OSError:
-            pass
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        stamp = stamp[:-2] + ":" + stamp[-2:]
-        line = "%s old-door %s %s %s\n" % (stamp, (method or "-")[:10], "".join(c for c in path if c.isprintable())[:200],
-                                           status if status is not None else "-")
-        with open(path_, "a", encoding="utf-8") as f:
-            f.write(line)
-    except Exception:  # noqa: BLE001
-        pass
 
 
 # ---------- storage ----------
@@ -272,8 +223,7 @@ async def health(request: Request):
 
 
 async def app_login(request: Request):
-    """POST /phone/v1/login (and the old /app/login until PR B): Google sign-in in the app -> the tablet's Google
-    token + the app token."""
+    """POST /phone/v1/login: Google sign-in in the app -> the tablet's Google token + the app token."""
     import rivia_applogin  # loaded on first use; keeps the Google code out of this module
     return await rivia_applogin.handle(request, mint_door_token)
 
@@ -288,32 +238,11 @@ class BearerGate:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and is_legacy_path(scope["path"]):
-            return await self._legacy(scope, receive, send)   # PR B: delete this branch
-        return await self._gate(scope, receive, send)
-
-    async def _legacy(self, scope, receive, send):
-        """A call on an old door: the same gate as ever, plus one line in the old-doors log (PR B deletes this)."""
-        seen = {}
-
-        async def spy(message):
-            if message["type"] == "http.response.start" and not seen:
-                # Written BEFORE the answer goes out, so a caller that reads the log right after its reply sees the line.
-                seen["status"] = message.get("status")
-                log_legacy_call(scope.get("method", ""), scope["path"], seen["status"])
-            await send(message)
-        try:
-            await self._gate(scope, receive, spy)
-        finally:
-            if not seen:   # no answer was ever started (the call died first): still one line, status "-"
-                log_legacy_call(scope.get("method", ""), scope["path"], None)
-
-    async def _gate(self, scope, receive, send):
         if scope["type"] != "http" or is_open_path(scope["path"], scope.get("method", "")):
             return await self.app(scope, receive, send)
         path = scope["path"]
         if door_for_path(path) is None:
-            return await not_found(scope, receive, send)  # no bot door any more
+            return await not_found(scope, receive, send)  # unknown prefix (including removed /app/, /admin/, /mcp)
         auth = dict(scope["headers"]).get(b"authorization", b"").decode()
         claims = decode(auth[7:], "access") if auth[:7].lower() == "bearer " else None
         if not claims:
@@ -334,7 +263,7 @@ class BearerGate:
 
 def with_cors(app):
     """Wrap the gated app so listed browser origins (the hub) can call it. Sits OUTSIDE the
-    gate: a preflight (OPTIONS) carries no token. Never on /phone/v1/login (or the old /app/login). Pure ASGI."""
+    gate: a preflight (OPTIONS) carries no token. Never on /phone/v1/login. Pure ASGI."""
     origins = cors_origins()
     if not origins:
         return app
@@ -350,7 +279,7 @@ def with_cors(app):
 
     async def no_cors_for_login(scope, receive, send):
         # The app's sign-in is for the phone, never a web page: no CORS headers, no preflight.
-        if scope["type"] == "http" and scope["path"] in LOGIN_PATHS:
+        if scope["type"] == "http" and scope["path"] == LOGIN_PATH:
             return await app(scope, receive, send)
         return await cors(scope, receive, send)
     return no_cors_for_login
@@ -358,7 +287,7 @@ def with_cors(app):
 
 def build_app(lifespan=None, app_mcp=None, admin_mcp=None, extra_routes=()):
     """app_mcp / admin_mcp: ASGI apps serving MCP at /mcp. app_mcp is mounted at /rivia/v1 (so /rivia/v1/mcp), admin_mcp at
-    /hub/v1 (so /hub/v1/mcp); until PR B the same two apps also answer at the old /app/mcp and /admin/mcp.
+    /hub/v1 (so /hub/v1/mcp).
     Pass a lifespan that starts every mounted MCP app, or the session managers never start.
     extra_routes: plain HTTP routes (not MCP tools), matched before the mounts. Each must sit under a door in the door
     table (the phone's are under /phone/v1/) so the bearer gate checks it like that door, and must not be an open
@@ -367,20 +296,17 @@ def build_app(lifespan=None, app_mcp=None, admin_mcp=None, extra_routes=()):
         raise SystemExit("Missing RIVIA_JWT_KEY. Run: python rivia_auth.py setup")
     for r in extra_routes:
         p = getattr(r, "path", "")
-        if p in LOGIN_PATHS or is_open_path(p, "POST") or door_for_path(p) is None:
+        if p == LOGIN_PATH or is_open_path(p, "POST") or door_for_path(p) is None:
             raise SystemExit("extra route %r must be under /phone/v1/ (or another door) and need a bearer" % p)
     init_db()
     routes = [
         Route("/health", health),
         Route(LOGIN_PATH, app_login, methods=["POST"]),
-        Route(LEGACY_LOGIN_PATH, app_login, methods=["POST"]),   # PR B: delete
     ] + list(extra_routes)
     if app_mcp:
         routes.append(Mount(MCP_MOUNTS["rivia"], app=app_mcp))
-        routes.append(Mount(LEGACY_MCP_MOUNTS["rivia"], app=app_mcp))   # PR B: delete
     if admin_mcp:
         routes.append(Mount(MCP_MOUNTS["hub"], app=admin_mcp))
-        routes.append(Mount(LEGACY_MCP_MOUNTS["hub"], app=admin_mcp))   # PR B: delete
     return with_cors(BearerGate(Starlette(routes=routes, lifespan=lifespan)))
 
 
