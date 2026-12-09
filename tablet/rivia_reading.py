@@ -29,6 +29,7 @@
 # (needs Step 3, parked).
 #
 # Writes body.db only (tables reading_*). Never emotion.db, never a sign-in file. Never an MCP tool.
+import hashlib
 import json
 import math
 import re
@@ -132,7 +133,8 @@ create table if not exists reading_messages(
     words integer not null, gap_min real, terse integer not null, correction integer not null,
     lex_v real, lex_a real, lex_d real, lex_matched integer not null default 0,
     flash_v real, flash_a real, flash_d real, flash_status text not null default 'waiting',
-    personal integer not null default 0, other_reading integer, said text, received real not null);
+    personal integer not null default 0, other_reading integer, said text, received real not null,
+    text_hash text);
 create index if not exists reading_messages_at on reading_messages(at);
 create table if not exists reading_shifts(
     day text primary key, shifts text not null, ok integer not null, read_at real not null, note text);
@@ -166,6 +168,9 @@ def _guard(con):
 def prepare(con):
     _guard(con)
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("pragma table_info(reading_messages)")}
+    if "text_hash" not in cols:
+        con.execute("alter table reading_messages add column text_hash text")
     return con
 
 
@@ -360,16 +365,51 @@ def _num(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+PAST_TRUST_S = 4 * 86400      # 4 days in the past (outbox resends up to 3 days)
+FUTURE_TRUST_S = 5 * 60       # 5 minutes in the future
+RESEND_STATUSES = ("waiting", "ok", "off", "no_key", "at_limit", "unusable", "failed")
+
+
+def trust_ms(v, now):
+    """Parse an app timestamp (milliseconds). Trusted when at most 4 days in the past and at most 5 minutes in
+    the future; otherwise returns None (treated as missing)."""
+    if not _num(v):
+        return None
+    s = float(v) / 1000.0
+    return s if now - PAST_TRUST_S <= s <= now + FUTURE_TRUST_S else None
+
+
 def when_sent(body, now):
-    """The app's sent_at / reply_at (milliseconds). A time more than a day off the tablet's clock isn't trusted."""
-    def ms(k):
-        v = body.get(k)
-        if not _num(v):
-            return None
-        s = float(v) / 1000.0
-        return s if abs(s - now) <= 86400 else None
-    at = ms("sent_at")
-    return (at if at is not None else now), ms("reply_at")
+    """The app's sent_at / reply_at (milliseconds). Trusted when at most 4 days in the past and at most 5 minutes in
+    the future; otherwise treated as missing (sent_at falls back to now, reply_at to None)."""
+    at = trust_ms(body.get("sent_at"), now)
+    return (at if at is not None else now), trust_ms(body.get("reply_at"), now)
+
+
+def text_hash(text):
+    """SHA-256 hex digest of a message's text, for spotting resends without storing the words."""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def resend_status(body, con=None):
+    """The stored flash_status when message_id is already stored with the same words and its Flash read is done or
+    under way, else None."""
+    if not isinstance(body, dict):
+        return None
+    mid, text = body.get("message_id"), body.get("text")
+    if not isinstance(mid, str) or not mid or len(mid) > 80 or not isinstance(text, str) or not text.strip():
+        return None
+    h = text_hash(text)
+    con, own = _open(con)
+    try:
+        prepare(con)
+        r = con.execute("select text_hash, flash_status from reading_messages where message_id = ?", (mid,)).fetchone()
+        if r and r[0] == h and r[1] in RESEND_STATUSES:
+            return r[1]
+        return None
+    finally:
+        if own:
+            con.close()
 
 
 def take(body, con=None, now=None, tune=None, lex=None):
@@ -383,10 +423,14 @@ def take(body, con=None, now=None, tune=None, lex=None):
     if not isinstance(mid, str) or not mid or len(mid) > 80 or not isinstance(text, str) or not text.strip():
         return None
     t = _tune(tune)
+    h = text_hash(text)
     con, own = _open(con)
     try:
         prepare(con)
-        old = con.execute("select at from reading_messages where message_id = ?", (mid,)).fetchone()
+        old = con.execute("select at, text_hash, flash_status from reading_messages where message_id = ?",
+                          (mid,)).fetchone()
+        if old and old[1] == h and old[2] in RESEND_STATUSES:
+            return message(con, mid)
         at, reply_at = when_sent(body, now)
         if old:
             at = old[0]                  # an edit is sent again with the same id: keep when it was first sent
@@ -394,10 +438,10 @@ def take(body, con=None, now=None, tune=None, lex=None):
         sit = situation(con, at, now, tune=t)
         flash = "waiting" if t.get("flash_on", 1) else "off"
         con.execute("insert or replace into reading_messages(message_id, at, day, situation, words, gap_min, terse, "
-                    "correction, lex_v, lex_a, lex_d, lex_matched, flash_status, personal, said, received) "
-                    "values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "correction, lex_v, lex_a, lex_d, lex_matched, flash_status, personal, said, received, text_hash) "
+                    "values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (mid, at, _day(at), sit, f["words"], f["gap_min"], f["terse"], f["correction"], f["lex_v"],
-                     f["lex_a"], f["lex_d"], f["lex_matched"], flash, f["personal"], f["said"], now))
+                     f["lex_a"], f["lex_d"], f["lex_matched"], flash, f["personal"], f["said"], now, h))
         con.execute("delete from reading_messages where at < ?", (now - t["keep_days"] * 86400,))
         con.execute("delete from reading_log where at < ?", (now - t["keep_days"] * 86400,))
         answer_last_ask(con, text, at, now)

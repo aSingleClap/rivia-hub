@@ -26,6 +26,7 @@
 import json
 import re
 import sys
+import threading
 import time
 from collections import Counter
 
@@ -162,7 +163,10 @@ def take_reply(body, con=None, now=None, tune=None):
     try:
         prepare(con)
         at, _ = reading.when_sent({"sent_at": body.get("at")}, now)
-        old = con.execute("select at from expression_replies where message_id = ?", (mid,)).fetchone()
+        old = con.execute("select at, plain from expression_replies where message_id = ?", (mid,)).fetchone()
+        if old and old[1] == text:
+            # Resend with the same message_id and text: keep the stored row and outcome so rewording isn't re-run.
+            return row(con, mid)
         if old:
             at = old[0]
         outcome, why = skip_reason(text, tool_only, t)
@@ -312,11 +316,20 @@ def fact_check(plain, reworded):
 
 # ---------- the shadow run ----------
 
+_IN_FLIGHT = set()
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
 def reword(message_id, con=None, now=None, tune=None, live=None):
     """Works out, checks and keeps the reworded reply. Returns the outcome. Never raises."""
     now = time.time() if now is None else now
-    con, own = reading._open(con)
+    with _IN_FLIGHT_LOCK:
+        if message_id in _IN_FLIGHT:
+            return "waiting"
+        _IN_FLIGHT.add(message_id)
+    own = False
     try:
+        con, own = reading._open(con)
         t = _tune(tune)
         prepare(con)
         r = con.execute("select plain, outcome from expression_replies where message_id = ?", (message_id,)).fetchone()
@@ -371,6 +384,8 @@ def reword(message_id, con=None, now=None, tune=None, live=None):
         print("rivia: shadow rewording skipped a reply (%s)" % type(e).__name__, file=sys.stderr)
         return "failed"
     finally:
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT.discard(message_id)
         if own:
             con.close()
 

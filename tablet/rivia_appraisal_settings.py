@@ -49,6 +49,8 @@ _add("events.message_on", "3.1", "Events from your messages (1 on, 0 off)", "int
      lambda: appraisal.MESSAGE_EVENTS_ON, 0, 1, "", 1)
 _add("events.unanswered_hours", "3.1", "Her question counts as unanswered after", "num",
      lambda: appraisal.UNANSWERED_HOURS, 1, 48, "hours (never during a work shift)", 0.5)
+_add("events.late_copy_min", "3.1", "Skip mood reaction for copies older than", "int",
+     lambda: appraisal.LATE_COPY_MIN, 5, 240, "minutes", 5)
 for _n, _e in appraisal.EVENTS.items():
     _add("size." + _n, "3.2", _e["words"][0].upper() + _e["words"][1:], "num",
          (lambda n=_n: appraisal.EVENTS[n]["size"]), 0.0, 1.0, "of the limit", 0.05)
@@ -82,6 +84,7 @@ LOCKED = {
 }
 
 TUNE_KEYS = {"events.message_on": "message_events_on", "events.unanswered_hours": "unanswered_hours",
+             "events.late_copy_min": "late_copy_min",
              "strength.share_1": "share_1", "strength.share_2": "share_2", "limit.per_message": "limit",
              "limit.mood_soak": "mood_soak", "reword.short_words": "short_words", "reword.on": "reword_on",
              "tone.cap": "tone_cap", "tone.length_max": "length_max"}

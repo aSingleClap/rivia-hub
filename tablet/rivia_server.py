@@ -104,8 +104,8 @@ def public_app():
 
 def phone_routes():
     """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools."""
-    return (emotion_routes() + progress_routes() + trust_routes() + style_routes() + appraisal_routes()
-            + toggles_routes() + memory_routes() + reading_routes())
+    return (ping_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
+            + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
 
 
 def start_dream_timer():
@@ -190,6 +190,19 @@ def memory_routes():
         return [_logged_route(r, "app_memory", "route.memory") for r in rivia_memory_app.routes()]
     except Exception as e:  # noqa: BLE001
         print("rivia: memory suite route did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def ping_routes():
+    """The phone's server check (GET /phone/v1/ping, refactor piece 5): installed commit, start time, switches,
+    mounted /phone/v1/ routes and the late-copy limit. Plain route behind the app token, never an MCP tool.
+    If it fails to load, the server keeps serving without it."""
+    try:
+        import rivia_ping_app
+        return [_logged_route(r, "app_ping", "route.ping") for r in rivia_ping_app.routes()]
+    except Exception as e:  # noqa: BLE001
+        print("rivia: ping route did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 

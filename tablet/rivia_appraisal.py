@@ -55,6 +55,7 @@ SHARE_1 = 1.0 / 3       # 3.2 strength 1 = this share of the event's push
 SHARE_2 = 2.0 / 3       # 3.2 strength 2 (strength 3 is always the whole push)
 UNANSWERED_HOURS = 6    # 3.1 her question counts as unanswered after this long (never during a work shift)
 MESSAGE_EVENTS_ON = 1   # 3.4 Flash-picked events on (1) or off (0); code events always run
+LATE_COPY_MIN = 30      # 3.1 a words copy older than this many minutes is late (no Flash read, no mood move)
 MAX_EVENTS = 3          # 3.4 at most this many events taken from one message
 TONE_CAP = 3            # 3.7 outward strength never above this for an unpleasant mood: 1 faint, 2 mild, 3 moderate,
                         #     4 strong (her inner would-be mood can be stronger)
@@ -149,7 +150,8 @@ def prepare(con):
 
 def code_tune():
     t = {"limit": LIMIT, "mood_soak": MOOD_SOAK, "share_1": SHARE_1, "share_2": SHARE_2,
-         "unanswered_hours": UNANSWERED_HOURS, "message_events_on": MESSAGE_EVENTS_ON, "tone_cap": TONE_CAP}
+         "unanswered_hours": UNANSWERED_HOURS, "message_events_on": MESSAGE_EVENTS_ON,
+         "late_copy_min": LATE_COPY_MIN, "tone_cap": TONE_CAP}
     for n, e in EVENTS.items():
         t["size_" + n] = e["size"]
     return t
@@ -544,13 +546,17 @@ def tick(con, now=None, tune=None, live=None, rivia_dir=None):
         if worked:
             evs.append({"name": "tool_worked", "strength": min(3, worked), "ref": "calls:%d:w" % int(now)})
         fb_last = int(_meta(con, "feedback_id", 0) or 0)
-        for fid, source, value, mid in _rows(con, "select id, source, value, message_id from trust_feedback "
-                                                  "where id > ? and source in ('thumb','words') order by id",
-                                             (fb_last,)):
+        has_late = any(r[1] == "late" for r in _rows(con, "pragma table_info(trust_feedback)", ()))
+        fb_sql = ("select id, source, value, message_id, late from trust_feedback "
+                  if has_late else "select id, source, value, message_id, 0 from trust_feedback ")
+        for fid, source, value, mid, late in _rows(con, fb_sql + "where id > ? and source in ('thumb','words') "
+                                                   "order by id", (fb_last,)):
             fb_last = max(fb_last, fid)
             if source == "thumb":
                 evs.append({"name": "thumbs_up" if value > 0 else "thumbs_down", "strength": 3,
                             "ref": "fb:%d" % fid, "message_id": mid})
+            elif late:
+                continue
             else:
                 name = "thanked" if value > 0 else "corrected"
                 if mid and con.execute("select 1 from appraisal_events where ref = ?",
