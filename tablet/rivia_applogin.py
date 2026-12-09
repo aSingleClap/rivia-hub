@@ -183,7 +183,7 @@ async def handle(request: Request, mint):
     """Starlette handler for POST /phone/v1/login (no bearer, no CORS, rate-limited)."""
     if not rate_ok():
         _log("refused (rate_limited)")
-        return _reply({"ok": False, "error": "rate_limited"}, 429)
+        return _reply({"ok": False, "code": "rate_limited", "error": "rate_limited"}, 429)
     try:
         body = json.loads((await request.body()) or b"null")
     except (ValueError, UnicodeDecodeError):
@@ -191,14 +191,14 @@ async def handle(request: Request, mint):
     code = body.get("server_auth_code") if isinstance(body, dict) else None
     if not isinstance(code, str) or not (10 <= len(code.strip()) <= CODE_MAX_LEN):
         _log("refused (bad_request)")
-        return _reply({"ok": False, "error": "bad_request"}, 400)
+        return _reply({"ok": False, "code": "bad_request", "error": "bad_request"}, 400)
     try:
         out = await asyncio.to_thread(login, code.strip(), mint)
     except Refused as e:
         _log("refused (%s)" % e.reason)
-        return _reply({"ok": False, "error": e.reason}, e.status)
+        return _reply({"ok": False, "code": e.reason, "error": e.reason}, e.status)
     except Exception as e:  # noqa: BLE001
         _log("failed (%s)" % type(e).__name__)
-        return _reply({"ok": False, "error": "internal"}, 500)
+        return _reply({"ok": False, "code": "internal", "error": "internal"}, 500)
     _log("ok (Google token saved, app token minted)")
     return _reply(out)

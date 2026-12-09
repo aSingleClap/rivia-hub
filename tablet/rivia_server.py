@@ -103,9 +103,13 @@ def public_app():
 
 
 def phone_routes():
-    """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools."""
-    return (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
+    """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools.
+    Refactor piece 7 PR A: keeps every old path as an alias and adds the regrouped turn/,
+    screens/ and settings/ paths from rivia_phone_paths.ROUTE_MAP pointing at the same handlers."""
+    import rivia_phone_paths as phone_paths
+    base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
+    return phone_paths.with_new_paths(base)
 
 
 def start_dream_timer():
