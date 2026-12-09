@@ -133,16 +133,16 @@ def get(path, token):
 
 
 def call(door, token, name, args=None):
-    return post("/%s/mcp" % door, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                          "params": {"name": name, "arguments": args or {}}})
+    return post("/%s/v1/mcp" % door, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": name, "arguments": args or {}}})
 
 
 def listed(door, token):
-    st, body = post("/%s/mcp" % door, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    st, body = post("/%s/v1/mcp" % door, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     return {t["name"]: t for t in json.loads(body)["result"]["tools"]}
 
 
-app_tools = listed("app", APP)
+app_tools = listed("rivia", APP)
 ok({"get_tablet_battery", "hub_status", "list_tools", "list_calls"} <= set(app_tools),
    "the app door still lists the fixed tools")
 ok("limit" in json.dumps(app_tools["list_calls"].get("inputSchema", {})),
@@ -153,7 +153,7 @@ ok(not [n for n in app_tools if "emotion" in n], "still no emotion tool on the a
 
 seen = {}
 for name, args in (("get_tablet_battery", {}), ("hub_status", {}), ("list_tools", {}), ("list_calls", {"limit": 5})):
-    st, body = call("app", APP, name, args)
+    st, body = call("rivia", APP, name, args)
     seen[name] = st
 ok(all(v == 200 for v in seen.values()), "each fixed tool answers on the app door")
 rows = tools.list_call_rows(limit=50)
@@ -168,7 +168,7 @@ else:
        "a battery the server can't read logs as a failure (no battery file on this machine)")
 
 n1 = before()
-st, _ = call("admin", ADMIN, "hub_status")
+st, _ = call("hub", ADMIN, "hub_status")
 ok(st == 200 and before() == n1, "the admin door's hub_status (the Server Hub's) is not logged")
 
 n2 = before()
@@ -191,7 +191,7 @@ line = open(wl).read().strip().splitlines()[-1]
 ok(line.endswith(admin.PLANNED_RESTART_LINE) and len(line.split(" ", 2)[0]) == 10,
    "note_planned_restart writes a timestamped line to watch.log")
 ok("restarting" not in line, "the planned line itself never reads as a restart")
-st, body = call("admin", ADMIN, "restart_server")
+st, body = call("hub", ADMIN, "restart_server")
 ok(st == 200, "restart_server still answers (hooked here, so nothing exits)")
 
 server.should_exit = True

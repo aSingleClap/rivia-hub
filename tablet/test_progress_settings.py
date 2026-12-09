@@ -395,7 +395,7 @@ for f in ("rivia_progress_app.py", "rivia_progress_settings.py"):
     ok("tool" not in calls and not {m for m in mods if m.startswith(("fastmcp", "mcp", "rivia_tools"))},
        "%s registers no tool and doesn't touch the tool table" % f)
 server_src = open(os.path.join(HERE, "rivia_server.py")).read()
-ok("emotion_routes() + progress_routes()" in server_src and "extra_routes=phone + legacy_aliases(phone)" in server_src and "app_mcp.tool" not in server_src,
+ok("emotion_routes() + progress_routes()" in server_src and "extra_routes=phone" in server_src and "app_mcp.tool" not in server_src,
    "rivia_server hands the editor to build_app as a route, not to app_mcp")
 
 # ── 8. over real HTTP ──

@@ -183,20 +183,7 @@ ok(status == 403 and b"wrong_door" in body, "an old bot token is 403 wrong_door 
 status, _h, body = raw_post("/rivia/v1/mcp", BOT, tools_list_body())
 ok(status == 403 and b"wrong_door" in body, "an old bot token is 403 wrong_door on the app door")
 
-# Refactor piece 4, PR A: the old /admin/mcp answers the same tools until PR B, with the same token rule, and is logged
-status, _h, body = raw_post("/admin/mcp", ADMIN2, tools_list_body())
-ok(status == 200 and {t["name"] for t in json.loads(body)["result"]["tools"]} == set(admin.ADMIN_TOOLS),
-   "until PR B the old /admin/mcp lists the same four tools as /hub/v1/mcp")
-status, _h, body = raw_post("/admin/mcp", APP, tools_list_body())
-ok(status == 403 and b"wrong_door" in body, "the app token on the old /admin/mcp is 403 wrong_door")
-status, _h, body = raw_post("/app/mcp", ADMIN2, tools_list_body())
-ok(status == 403 and b"wrong_door" in body, "the admin token on the old /app/mcp is 403 wrong_door")
-import rivia_auth as _ra_log
-_old = open(_ra_log.legacy_log_path()).read().splitlines()
-ok([l.split(" ", 2)[2] for l in _old[-3:]] == ["POST /admin/mcp 200", "POST /admin/mcp 403", "POST /app/mcp 403"],
-   "each of those old-path calls left a line in the old-door log: %s" % _old[-3:])
-
-# The revoked first admin token is rejected on /admin (file + jti)
+# The revoked first admin token is rejected on /hub/v1/mcp (file + jti)
 status, _h, _body = raw_post("/hub/v1/mcp", ADMIN, tools_list_body())
 ok(status == 401, "a revoked admin token is 401 on the admin door")
 
