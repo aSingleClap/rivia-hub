@@ -2,8 +2,7 @@
 # Refactor piece 8: the hub door has exactly four tools — status, doors, calls and restart.
 # Every hub call is recorded in core.db's hub_actions table (with the admin token's jti, never the token)
 # and never in the calls table.
-# Rivia's door (/rivia/v1/mcp) keeps its read-only copies (hub_status, list_tools and list_calls via
-# install_read_only_on) unchanged until piece 9 replaces them.
+# Rivia's door (/rivia/v1/mcp) has its own registry and tools in rivia_registry.py (refactor piece 9).
 import functools
 import json
 import os
@@ -25,7 +24,6 @@ ADMIN_TOOLS = (
     "calls",
     "restart",
 )
-READ_ONLY_APP_TOOLS = ("hub_status", "list_tools", "list_calls")
 LAST_RESTART_KEY = "last_restart"
 DOORS_WINDOW_DAYS = 7
 
@@ -75,49 +73,6 @@ def _backup_value():
 
 def _backup_status():
     return {"last_backup": _backup_value()}
-
-
-def _selftest_status():
-    # Refactor piece 2 (Dec 6): scheduling is removed, and its planner selftest with it.
-    return {"scheduling": "removed"}
-
-
-# ---------- Rivia's door read-only copies (unchanged until piece 9) ----------
-
-def hub_status() -> dict:
-    """Tablet hub status: clock, Google sign-in, last backup, battery."""
-    now = datetime.now(google.TZ)
-    data = {
-        "ok": True,
-        "time": now.strftime("%Y-%m-%d %H:%M"),
-        "tz": "America/New_York",
-    }
-    data.update(_selftest_status())
-    data.update(_google_status())
-    data.update(_backup_status())
-    data.update(google.clock_status())
-    batt = _battery()
-    if batt:
-        data["battery"] = batt
-    return data
-
-
-def list_tools() -> dict:
-    """Rows in the tool table (app-door tools). Admin tools are not rows."""
-    return {"ok": True, "tools": tools.list_tool_rows()}
-
-
-def list_calls(limit: int = 100) -> dict:
-    """Recent tool calls from the calls table, newest first."""
-    try:
-        limit_n = int(limit)
-    except (TypeError, ValueError):
-        limit_n = 100
-    if limit_n < 1:
-        limit_n = 1
-    if limit_n > 500:
-        limit_n = 500
-    return {"ok": True, "calls": tools.list_call_rows(limit=limit_n)}
 
 
 # ---------- restart tracking and execution ----------
@@ -321,10 +276,16 @@ def _health_status():
                 vitals[k] = live_v.get(k)
     ts_info = summary.get("tailscale")
     ts_state = ts_info.get("state") if isinstance(ts_info, dict) else "unknown"
+    srv = summary.get("server")
+    response_ms = srv.get("response_ms") if isinstance(srv, dict) else None
+    if response_ms is None:
+        import rivia_body_signals as body
+        response_ms = body.tool_calls(rivia_dir=rivia_dir).get("response_time")
     return {
         "temperature_c": vitals.get("temperature_c"),
         "memory_used_pct": vitals.get("memory_used_pct"),
         "storage_free_pct": vitals.get("storage_free_pct"),
+        "response_ms": response_ms,
         "tunnel": summary.get("tunnel") or "unknown",
         "tailscale": ts_state or "unknown",
         "reading": summary.get("reading") or "none",
@@ -448,6 +409,7 @@ def _item_stats(rows):
 
 def doors() -> dict:
     """Every door (rivia, phone, hub) and its items with 7-day use count, failures and median ms."""
+    import rivia_registry as registry
     import rivia_server as server
     call_rows = tools.rows_since("calls", days=DOORS_WINDOW_DAYS)
     hub_rows = tools.rows_since("hub_actions", days=DOORS_WINDOW_DAYS)
@@ -461,7 +423,7 @@ def doors() -> dict:
         hub_by_tool.setdefault(r["tool"], []).append(r)
 
     rivia_items = []
-    for name in server.rivia_tool_names():
+    for name in registry.listed_names():
         st = _item_stats(calls_by_tool.get(name, ()))
         rivia_items.append({"name": name, **st})
 
@@ -551,14 +513,6 @@ def _log_hub(fn, name=None):
                 pass
 
     return run
-
-
-def install_read_only_on(mcp, door="app"):
-    """hub_status, list_tools and list_calls on Rivia's door, read only (unchanged until piece 9).
-    Each call goes in the call log (emotion spec Step 4.1), so her response time and failures include them."""
-    mcp.tool()(tools.log_fixed(hub_status, door))
-    mcp.tool()(tools.log_fixed(list_tools, door))
-    mcp.tool()(tools.log_fixed(list_calls, door))
 
 
 def install_on(mcp):

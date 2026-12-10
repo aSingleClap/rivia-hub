@@ -151,22 +151,22 @@ rs.build_doors()
 async def main():
     async with Client(rs.app_mcp) as c:
         names = sorted(t.name for t in await c.list_tools())
-        hs = (await c.call_tool("hub_status", {}, raise_on_error=False)).structured_content or {}
+        cm = (await c.call_tool("check_myself", {}, raise_on_error=False)).structured_content or {}
     async with Client(rs.admin_mcp) as c:
         admin_names = sorted(t.name for t in await c.list_tools())
-    print(json.dumps({"names": names, "admin": admin_names, "hs": hs, "loaded": rs.SCHEDULING}))
+    print(json.dumps({"names": names, "admin": admin_names, "cm": cm, "loaded": rs.SCHEDULING}))
 asyncio.run(main())
 """
 r = run_py(DOORS, os.path.join(TMP, "doors"))
 ok(r.returncode == 0, "the doors build")
 ns = json.loads(r.stdout.strip().splitlines()[-1])
 ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling is gone")
-ok(set(ns["names"]) == {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"},
-   "the app door has battery, the hub tools and health_status: %s" % ns["names"])
+ok(set(ns["names"]) == {"check_myself", "my_tools", "my_recent_tool_use"},
+   "Rivia's door has her three registry tools (piece 9): %s" % ns["names"])
 ok(set(ns["admin"]) == {"status", "doors", "calls", "restart"},
    "the admin door has its four new tools (piece 8): %s" % ns["admin"])
-ok(ns["hs"].get("ok") is True and ns["hs"].get("scheduling") == "removed",
-   "hub_status works and says scheduling is removed (refactor piece 2)")
+ok(ns["cm"].get("ok") is True and "uptime_s" in ns["cm"],
+   "check_myself works cleanly without scheduling")
 ok(not [f_ for f_ in ("scheduler.db", "places.db", "approvals.db")
         if os.path.exists(os.path.join(TMP, "doors", f_))],
    "building and calling the doors creates none of the deleted DBs")
@@ -203,9 +203,8 @@ for _ in range(200):
 ok(server.started and PORT != 8787, "a test server is up on port %d (not the live 8787)" % PORT)
 APP_TOKEN = ra.mint_door_token("app")["token"]
 ADMIN_TOKEN = ra.mint_door_token("admin")["token"]
-# Refactor piece 2 (Dec 6): neither scheduling nor places registers tools; test_echo is this file's own row tool
-EXPECTED = {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status",  # 4.8
-            "test_echo"}
+# Refactor piece 9: Rivia's three registry tools plus test_echo (this file's own row tool via the core.db adapter)
+EXPECTED = {"check_myself", "my_tools", "my_recent_tool_use", "test_echo"}
 
 
 async def over_http():
@@ -213,25 +212,25 @@ async def over_http():
         names = {t.name for t in await c.list_tools()}
         tl = {t.name: t for t in await c.list_tools()}
         pl = (await c.call_tool("test_echo", {"word": "rivia"}, raise_on_error=False)).structured_content or {}
-        lt = (await c.call_tool("list_tools", {}, raise_on_error=False)).structured_content or {}
-        hs = (await c.call_tool("hub_status", {}, raise_on_error=False)).structured_content or {}
+        mt = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
+        cm = (await c.call_tool("check_myself", {}, raise_on_error=False)).structured_content or {}
     async with Client("http://127.0.0.1:%d/hub/v1/mcp" % PORT, auth=ADMIN_TOKEN) as c:
         admin_names = {t.name for t in await c.list_tools()}
-    return names, tl, pl, lt, hs, admin_names
+    return names, tl, pl, mt, cm, admin_names
 
 
-names, tl, pl, lt, hs, admin_names = asyncio.run(over_http())
+names, tl, pl, mt, cm, admin_names = asyncio.run(over_http())
 ok(names == EXPECTED, "tools/list on /rivia/v1/mcp returns exactly the expected tools: %s" % sorted(names))
 ok(tools.FAIL_RULE.split(".")[0] in (tl["test_echo"].description or ""),
    "a row tool's description includes the failed-tool rule")
 ok(pl.get("ok") is True and pl.get("kind") == "echo" and pl["data"] == {"word": "rivia"},
    "a row tool round-trips over HTTP")
-lt_names = {t["name"] for t in lt["tools"]}
-ok(lt.get("ok") is True and "test_echo" in lt_names
-   and not ({"app_places", "app_arrival", "app_pin_place", "app_open"} & lt_names),
-   "list_tools (read only) round-trips, without the retired place tools")
-ok(hs.get("ok") is True and hs.get("scheduling") == "removed" and "selftest_ok" not in hs,
-   "hub_status round-trips and says scheduling is removed (its planner selftest with it)")
+mt_names = {t["name"] for t in mt["tools"]}
+ok(mt.get("ok") is True and mt_names == EXPECTED
+   and not ({"app_places", "app_arrival", "app_pin_place", "app_open"} & mt_names),
+   "my_tools round-trips from the registry, without the retired place tools")
+ok(cm.get("ok") is True and "uptime_s" in cm and "selftest_ok" not in cm,
+   "check_myself round-trips cleanly without selftest_ok")
 ok("restart" in admin_names and "restart" not in names, "restart stays on /hub/v1/mcp only")
 ADMIN_EXPECTED = {"status", "doors", "calls", "restart"}
 ok(admin_names == ADMIN_EXPECTED, "tools/list on /hub/v1/mcp returns exactly the expected tools: %s" % sorted(admin_names))

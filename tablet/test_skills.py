@@ -75,7 +75,7 @@ con.execute("insert into appraisal_events(at, day, name, message_id) values (?,?
 core = tools.open_db()
 for name, enabled, model in (("ride_time", 1, 1), ("delete_pin", 1, 1),
                              ("plan_day", 0, 1), ("app_open", 1, 0)):   # active, active, parked, app route
-    # (health_status isn't a row: it's one of the app door's fixed tools, hers while 4.8 runs)
+    # (her three built-in tools live in rivia_registry, not as rows in core.db)
     core.execute("insert or replace into tools(name, door, action, preset, description, model, enabled, updated) "
                  "values (?,?,?,?,?,?,?,?)", (name, "app", "x." + name, "{}", "test", model, enabled, "2026-12-04"))
 core.commit()
@@ -154,18 +154,28 @@ ok(not con.execute("select 1 from skill_evidence where skill = 'tool:plan_day'")
 row = {r["skill"]: r for r in state["skills"]}
 ok(set(sk.CORE) <= set(row) and "tool:ride_time" in row, "the five core skills and her tools")
 ok("tool:plan_day" not in row and "tool:app_open" not in row, "parked tools and app routes aren't skills")
-# Dec 4 (Jordan: "rivia should have access to all of the tools in any modality of communication"): the app door's
-# fixed read-only tools are hers, the health check only while 4.8 runs
-import rivia_admin as admin  # noqa: E402
+# Refactor piece 9: her active tool skills come solely from rivia_registry (FIXED_APP_TOOLS / HEALTH_TOOL are gone)
+import rivia_registry as reg  # noqa: E402
 import rivia_toggles as tg  # noqa: E402
-ok(set(sk.FIXED_APP_TOOLS) == {"get_tablet_battery"} | set(admin.READ_ONLY_APP_TOOLS),
-   "the fixed tools match what the server puts on the app door")
-ok(all("tool:%s" % t in row for t in sk.FIXED_APP_TOOLS), "her read-only tools are skills")
-ok(("health_status" in sk.tool_names()) == tg.runs("l4.8"), "the health check is hers while 4.8 runs")
-tg.set_switch("l4.8", False, door="app_button", note="test")
-ok("health_status" not in sk.tool_names() and "get_tablet_battery" in sk.tool_names(),
-   "4.8 off: no health check skill; the other read-only tools stay")
-tg.set_switch("l4.8", True, door="app_button", note="test")
+ok(not hasattr(sk, "FIXED_APP_TOOLS") and not hasattr(sk, "HEALTH_TOOL"),
+   "FIXED_APP_TOOLS and HEALTH_TOOL are removed in favour of rivia_registry")
+ok(sk.tool_names() == set(reg.listed_names()), "rivia_skills.tool_names() matches rivia_registry.listed_names()")
+ok(all("tool:%s" % t in row for t in ("check_myself", "my_tools", "my_recent_tool_use")),
+   "her three registry tools are skills")
+# Adding a switched tool to the registry: skill_names tracks its switch live
+_sw_entry = reg.ToolEntry(
+    name="test_switched_skill", description="test", label="Tablet", switch="l4.8",
+    kind="reads", time_budget_s=5, fn=lambda: {"ok": True},
+)
+reg.REGISTRY.append(_sw_entry)
+try:
+    ok(("test_switched_skill" in sk.tool_names()) == tg.runs("l4.8"), "switched tool is hers while its switch runs")
+    tg.set_switch("l4.8", False, door="app_button", note="test")
+    ok("test_switched_skill" not in sk.tool_names() and "check_myself" in sk.tool_names(),
+       "4.8 off: switched tool leaves tool_names(); check_myself stays")
+    tg.set_switch("l4.8", True, door="app_button", note="test")
+finally:
+    reg.REGISTRY.remove(_sw_entry)
 ok(row["memory"]["score"] == 0.2 and row["memory"]["level"] == 1, "no evidence: 0.20, level 1")
 good = [(NOW, "hit", 1.0)] * 40
 base_, _, _ = sk.score_rows(good, NOW)
@@ -241,11 +251,11 @@ real_ow = progress.outage_windows
 progress.outage_windows = lambda c, lo, hi, now: [(NOW - 100, NOW + 100)]
 core = tools.open_db()
 core.execute("insert into calls(ts, door, tool, action, ok, code, ms) values (?,?,?,?,?,?,?)",
-             (iso(NOW), "app", "health_status", "fixed.health_status", 0, "internal", 40))
+             (iso(NOW), "app", "check_myself", "fixed.check_myself", 0, "internal", 40))
 core.commit()
 core.close()
 sk.tick(con, NOW + 500, force=True)
-ok(not con.execute("select 1 from skill_evidence where skill = 'tool:health_status'").fetchone(),
+ok(not con.execute("select 1 from skill_evidence where skill = 'tool:check_myself'").fetchone(),
    "a tool failing during an outage counts nothing")
 progress.outage_windows = real_ow
 

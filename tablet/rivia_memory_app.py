@@ -94,17 +94,29 @@ SELF_MAX = 8
 SELF_CHARS = 900
 # Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
 # to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
-SELF_FACTS = (
+# Refactor piece 9: the sentence listing her current tools is built from rivia_registry so it can't go stale.
+_SELF_FACTS_HEAD = (
     "About yourself, always true: you are Rivia. Your thinking runs on Google's Gemini, in the cloud, not on the "
     "tablet. Jordan's Galaxy Tab S7+ runs your server: it keeps your mood, how you sound, your skills and your "
     "memory, and adds them to your instructions before each reply. Each night your dream (a stronger Gemini model) "
     "sorts the day into what you remember, so you keep memories across chats. When the tablet offers you tools in a "
-    "reply, you can use them: right now they only read things (the battery, the hub's status, the health check, the "
-    "list of tools, the log of tool calls). They can't open files, change settings, restart or fix anything; if he "
+    "reply, you can use them: "
+)
+_SELF_FACTS_TAIL = (
+    " They can't open files, change settings, restart or fix anything; if he "
     "asks for that, say you can't yet. When Jordan sends a photo or a screenshot of his screen, you see it with his "
     "message: say what you actually see, and say so when you can't make something out. You can't see your own code; "
     "when you're unsure how part of you works, say so and ask him."
 )
+
+
+def self_facts():
+    """Plain facts about Rivia, with her current tool list built from rivia_registry."""
+    import rivia_registry as registry
+    return _SELF_FACTS_HEAD + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL
+
+
+SELF_FACTS = self_facts()
 
 
 def recall_on():
@@ -196,7 +208,7 @@ def context_view(after=None, now=None, record=True):
                     store_meta(mcon, "question_shown_at", now)
         finally:
             mcon.close()
-        parts = [SELF_FACTS]
+        parts = [self_facts()]
         if selves:
             parts.append("What Jordan has told you about yourself (trust these over guesses):\n" + "\n".join(selves))
         if lines:

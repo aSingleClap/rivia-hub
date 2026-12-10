@@ -303,14 +303,15 @@ async def main():
     A, D = BASE + "/rivia/v1/mcp", BASE + "/hub/v1/mcp"
     at, dt = await listed(A, APP), await listed(D, ADMIN2)
 
-    # Hub door has only status, doors, calls, restart; Rivia's door is unchanged
+    # Hub door has only status, doors, calls, restart; Rivia's door has her three registry tools
     ok(set(dt) == {"status", "doors", "calls", "restart"},
        "hub door lists exactly status, doors, calls, restart")
+    ok(set(at) == {"check_myself", "my_tools", "my_recent_tool_use"},
+       "Rivia's door lists exactly check_myself, my_tools, my_recent_tool_use")
     for name in admin.ADMIN_TOOLS:
         ok(name not in at, "hub tool %s is off Rivia's door" % name)
-    for name in admin.READ_ONLY_APP_TOOLS:
-        ok(name in at, "Rivia's door still lists %s unchanged" % name)
-        ok(name not in dt, "old hub name %s is gone from the hub door" % name)
+    for name in ("get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"):
+        ok(name not in at and name not in dt, "old Rivia-door tool %s is gone from both doors" % name)
     ok("restart_server" not in dt and "restart_server" not in at, "restart_server is gone from both doors")
 
     for gone in ("hub_status", "list_tools", "list_calls", "restart_server",
@@ -380,8 +381,8 @@ async def main():
         ok(isinstance(st["parts"], dict)
            and "ping" in st["parts"]["phone_groups"]
            and "emotion" in st["parts"]["phone_groups"]
-           and "get_tablet_battery" in st["parts"]["rivia_tools"],
-           "status reports loaded phone route groups and registered Rivia tools")
+           and set(st["parts"]["rivia_tools"]) == {"check_myself", "my_tools", "my_recent_tool_use"},
+           "status reports loaded phone route groups and Rivia's three registry tools")
         ok(st["installed_commit"] == "a1b2c3d",
            "status reuses piece 5's INSTALLED_COMMIT reader (got %r)" % st["installed_commit"])
         ok(isinstance(st["admin_token_expires"], str) and st["admin_token_expires"].startswith(ADMIN2_EXP_DATE),
@@ -417,11 +418,11 @@ async def main():
         try:
             con.execute("delete from calls")
             seeded_calls = [
-                # Rivia tool: get_tablet_battery -> 3 recent (1 fail), ms=[10, 20, 90] -> median 20.0; 1 old (ignored)
-                (recent_ts, "app", "get_tablet_battery", "fixed.get_tablet_battery", 1, None, 10),
-                (recent_ts, "app", "get_tablet_battery", "fixed.get_tablet_battery", 1, None, 20),
-                (recent_ts, "app", "get_tablet_battery", "fixed.get_tablet_battery", 0, "unreadable", 90),
-                (old_ts, "app", "get_tablet_battery", "fixed.get_tablet_battery", 0, "internal", 999),
+                # Rivia tool: check_myself -> 3 recent (1 fail), ms=[10, 20, 90] -> median 20.0; 1 old (ignored)
+                (recent_ts, "app", "check_myself", "fixed.check_myself", 1, None, 10),
+                (recent_ts, "app", "check_myself", "fixed.check_myself", 1, None, 20),
+                (recent_ts, "app", "check_myself", "fixed.check_myself", 0, "unreadable", 90),
+                (old_ts, "app", "check_myself", "fixed.check_myself", 0, "internal", 999),
                 # Phone route: app_ping -> 2 recent (0 fail), ms=[12, 18] -> median 15.0
                 (recent_ts, "app", "app_ping", "route.ping", 1, None, 12),
                 (recent_ts, "app", "app_ping", "route.ping", 1, None, 18),
@@ -456,8 +457,10 @@ async def main():
         rivia_map = {x["name"]: x for x in drs["doors"]["rivia"]["items"]}
         phone_map = {x["name"]: x for x in drs["doors"]["phone"]["items"]}
         hub_map = {x["name"]: x for x in drs["doors"]["hub"]["items"]}
-        ok(rivia_map.get("get_tablet_battery") == {"name": "get_tablet_battery", "uses": 3, "failures": 1, "median_ms": 20.0},
-           "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("get_tablet_battery"))
+        ok(set(rivia_map.keys()) == {"check_myself", "my_tools", "my_recent_tool_use"},
+           "doors rivia lists Rivia's three tools from the registry: %s" % sorted(rivia_map.keys()))
+        ok(rivia_map.get("check_myself") == {"name": "check_myself", "uses": 3, "failures": 1, "median_ms": 20.0},
+           "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("check_myself"))
         ok(phone_map.get("/phone/v1/ping") == {"name": "/phone/v1/ping", "uses": 2, "failures": 0, "median_ms": 15.0},
            "doors phone stats match 7-day seeded calls: %s" % phone_map.get("/phone/v1/ping"))
         ok(hub_map.get("status") == {"name": "status", "uses": 3, "failures": 1, "median_ms": 40.0},
@@ -487,7 +490,7 @@ async def main():
         c_fail = await call(D, ADMIN2, "calls", {"failures_only": True})
         ok(len(c_fail["calls"]) == 3 and all(r["ok"] is False for r in c_fail["calls"]),
            "calls failures_only filter works")
-        c_combo = await call(D, ADMIN2, "calls", {"door": "app", "tool": "get_tablet_battery", "failures_only": True, "limit": 1})
+        c_combo = await call(D, ADMIN2, "calls", {"door": "app", "tool": "check_myself", "failures_only": True, "limit": 1})
         ok(len(c_combo["calls"]) == 1 and c_combo["calls"][0]["ok"] is False,
            "calls combined filters + limit work")
 

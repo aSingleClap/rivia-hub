@@ -74,7 +74,7 @@ ok(tr.actions(con, 1)[0]["reason"] == "try it", "your note is the reason")
 ok(open(unl).read() == '{"version": 1, "on": {"speak_up": {"at": 1}}}', "trust_unlocks.json is left on disk untouched")
 step6 = ("rivia_trust", "rivia_predict", "rivia_satisfaction", "rivia_area_confidence", "rivia_trust_shadow",
          "rivia_trust_settings", "rivia_trust_app")
-for p in ("rivia_tools.py", "rivia_health_tool.py"):
+for p in ("rivia_tools.py", "rivia_registry.py"):
     path = os.path.join(HERE, p)
     if os.path.exists(path):
         src = open(path).read()

@@ -354,42 +354,124 @@ def hard(skill):
     return skill.startswith("tool:") and any(w in name for w in HARD_WORDS)
 
 
-# The app door's fixed read-only tools (rivia_server.build_doors): the battery reading plus rivia_admin's
-# READ_ONLY_APP_TOOLS (test_skills checks the two match). They aren't rows in core.db's tools table.
-FIXED_APP_TOOLS = ("get_tablet_battery", "hub_status", "list_tools", "list_calls")
-HEALTH_TOOL = "health_status"   # step 4.8's lookup; the phone hides it from Gemini while 4.8 is off (LayerSwitches)
+# Refactor piece 9: one-time migration from the five old Rivia-door tool skills to the three new ones.
+TOOL_SKILL_MIGRATION = {
+    "tool:get_tablet_battery": "tool:check_myself",
+    "tool:hub_status": "tool:check_myself",
+    "tool:health_status": "tool:check_myself",
+    "tool:list_tools": "tool:my_tools",
+    "tool:list_calls": "tool:my_recent_tool_use",
+}
+TOOL_MIGRATION_META_KEY = "migrated_rivia_door_tools_v1"
+
+
+def migrate_tool_skills(con, now=None):
+    """One-time migration of the five old Rivia-door tool skills to the three new ones.
+    Re-keys skill_evidence (keeping all history) and skill_modes (keeping the most cautious mode
+    when multiple old skills map to one new skill). Recorded in skill_meta so it runs once."""
+    if not (_table(con, "skill_meta") and _table(con, "skill_evidence") and _table(con, "skill_modes")):
+        return False
+    if _meta(con, TOOL_MIGRATION_META_KEY):
+        return False
+    for old_skill, new_skill in TOOL_SKILL_MIGRATION.items():
+        rows = con.execute(
+            "select id, source, ref from skill_evidence where skill = ? order by id",
+            (old_skill,),
+        ).fetchall()
+        old_short = old_skill.split(":", 1)[-1]
+        for row_id, src, ref in rows:
+            clash = con.execute(
+                "select 1 from skill_evidence where source = ? and ref = ? and skill = ?",
+                (src, ref, new_skill),
+            ).fetchone()
+            if clash is None:
+                con.execute("update skill_evidence set skill = ? where id = ?", (new_skill, row_id))
+            else:
+                new_ref = "%s:from:%s" % (ref, old_short)
+                if con.execute(
+                    "select 1 from skill_evidence where source = ? and ref = ? and skill = ?",
+                    (src, new_ref, new_skill),
+                ).fetchone() is not None:
+                    new_ref = "%s:from:%s:%d" % (ref, old_short, row_id)
+                con.execute(
+                    "update skill_evidence set skill = ?, ref = ? where id = ?",
+                    (new_skill, new_ref, row_id),
+                )
+    by_target = {}
+    for old_skill, new_skill in TOOL_SKILL_MIGRATION.items():
+        by_target.setdefault(new_skill, []).append(old_skill)
+    for new_skill, old_skills in by_target.items():
+        candidates = [new_skill] + old_skills
+        placeholders = ",".join("?" for _ in candidates)
+        rows = con.execute(
+            "select skill, mode, set_at, door, note from skill_modes where skill in (%s)" % placeholders,
+            candidates,
+        ).fetchall()
+        if not rows:
+            continue
+        rows.sort(key=lambda r: (r[1], 0 if r[0] == new_skill else 1, -float(r[2])))
+        best = rows[0]
+        for old_skill in old_skills:
+            con.execute("delete from skill_modes where skill = ?", (old_skill,))
+        con.execute(
+            "insert or replace into skill_modes(skill, mode, set_at, door, note) values (?,?,?,?,?)",
+            (new_skill, best[1], best[2], best[3], best[4]),
+        )
+    _meta(con, TOOL_MIGRATION_META_KEY, str(time.time() if now is None else now))
+    return True
+
+
+def is_acting_tool(skill):
+    """True when skill is a tool whose registry entry has kind == 'acts'."""
+    if not isinstance(skill, str) or not skill.startswith("tool:"):
+        return False
+    name = skill.split(":", 1)[1]
+    try:
+        import rivia_registry as registry
+        entry = registry.entry_by_name(name)
+        return entry is not None and entry.kind == "acts"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def tool_names():
-    """Her ACTIVE tools: every tool the app door offers Gemini in her chats. Dec 4 (Jordan: "rivia should have
-    access to all of the tools in any modality of communication (when we give them to her)"): the phone now gives
-    Rivia every tool the tablet offers, typed and in voice. So her tools are the fixed read-only ones (battery, hub
-    status, tool list, call log, and the health check while 4.8 runs) plus any row switched on and offered to the
-    model; never the phone app's own app_* routes. The scheduling rows are parked (enabled 0). The call log has no
-    chat id, so a Labs chat's use of one of these tools counts as hers too. A tool skill exists only while its tool
-    is active."""
-    names = set(FIXED_APP_TOOLS)
-    try:
-        import rivia_toggles as toggles
-        if toggles.runs("l4.8"):
-            names.add(HEALTH_TOOL)
-    except Exception:  # noqa: BLE001
-        pass
-    core = _ro("core")
-    if core is not None:
-        try:
-            if _table(core, "tools"):
-                names |= {r[0] for r in core.execute("select name from tools where enabled = 1 and model = 1")
-                          if not str(r[0]).startswith("app_")}
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            core.close()
-    return names
+    """Her ACTIVE tools: every tool listed right now in rivia_registry (the single source of truth)."""
+    import rivia_registry as registry
+    return set(registry.listed_names())
 
 
 def modes(con):
-    return {s: m for s, m in con.execute("select skill, mode from skill_modes")}
+    out = {}
+    for s, m, door in con.execute("select skill, mode, door from skill_modes"):
+        # Acting tools start at mode 1 ("asks first") and only Jordan (app_button) can move them up.
+        if m > 1 and is_acting_tool(s) and door != DOOR:
+            out[s] = 1
+        else:
+            out[s] = m
+    return out
+
+
+def read_modes():
+    """Read-only {skill: mode} from body.db without creating it. Honors the acting-tool guard
+    and folds un-migrated old tool skills in memory if the one-time migration hasn't run yet."""
+    con = _ro("body")
+    if con is None:
+        return {}
+    try:
+        if not _table(con, "skill_modes"):
+            return {}
+        out = modes(con)
+        migrated = _table(con, "skill_meta") and bool(_meta(con, TOOL_MIGRATION_META_KEY))
+        if not migrated:
+            for old_skill, new_skill in TOOL_SKILL_MIGRATION.items():
+                if old_skill in out:
+                    old_m = out.pop(old_skill)
+                    out[new_skill] = min(out[new_skill], old_m) if new_skill in out else old_m
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
 
 
 def counts_for_score(skill, source, why):
@@ -404,6 +486,7 @@ def counts_for_score(skill, source, why):
 def compute(con, now, half_life_days=None):
     """The score, level, mode and next step of each scored skill. Applies automatic drop-backs (logged). Returns the
     state row, with "scores": {"hallucination", "rule_following"} for the two things Layer 6 scores."""
+    migrate_tool_skills(con, now)
     hl = float(half_life_days) if half_life_days else HALF_LIFE_DAYS
     ev = {}
     days = {}
@@ -465,6 +548,7 @@ def tick(con, now=None, force=False, killed=False, half_life_days=None):
     now = time.time() if now is None else now
     try:
         prepare(con)
+        migrate_tool_skills(con, now)
         if killed:
             for s, m in con.execute("select skill, mode from skill_modes where mode > 1").fetchall():
                 con.execute("update skill_modes set mode = 1, set_at = ?, door = 'code', note = ? where skill = ?",
@@ -515,6 +599,7 @@ def set_mode(con, skill, mode, *, door, note=None, now=None):
     if mode not in ((1, 2) if skill in CORE else (1, 2, 3)):
         raise SkillError("bad_value", "core skills are 1 (closed) or 2 (opened); tools are 1, 2 or 3")
     prepare(con)
+    migrate_tool_skills(con, now)
     if SCORED is not None and skill not in SCORED and mode > 1:
         # Dec 7 (D3 follow-up): Layer 6 scores only making things up and following rules, so no other skill is earned
         raise SkillError("not_earned", "Layer 6 only scores her hallucinations and rule-following, so this can't be earned")

@@ -51,14 +51,16 @@ async def main():
     ok(status_of(BASE + "/health", data=None, method="GET") == 200, "/health is open")
     async with Client(URL, auth=token) as client:
         names = {t.name for t in await client.list_tools()}
-        ok({"get_tablet_battery", "hub_status", "list_tools", "list_calls"} <= names
-           and not ({"app_places", "app_arrival", "app_pin_place", "app_open"} & names),
-           f"tools/list through the gate, without the retired place tools: {sorted(names)}")
-        ok(not ({"ask_bot", "check_reply", "post_reply", "set_setting", "restart_server"} & names),
-           "no bot tools and no admin-only tools on the app door")
-        res = await client.call_tool("get_tablet_battery", {}, raise_on_error=False)
+        ok(names == {"check_myself", "my_tools", "my_recent_tool_use"},
+           f"tools/list through the gate lists exactly Rivia's three tools: {sorted(names)}")
+        ok(not ({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"} & names),
+           "old five tool names are gone from Rivia's door")
+        ok(not ({"ask_bot", "check_reply", "post_reply", "set_setting", "restart_server",
+                 "status", "doors", "calls", "restart"} & names),
+           "no bot tools and no hub tools on Rivia's door")
+        res = await client.call_tool("check_myself", {}, raise_on_error=False)
         data = res.structured_content or {}
-        ok("ok" in data and data.get("device") == "Galaxy Tab S7+", f"tool call through the gate: {data}")
+        ok(data.get("ok") is True and data.get("device") == "Galaxy Tab S7+", f"tool call through the gate: {data}")
     # Refactor piece 4: the app token on the other doors
     def with_token(url, tok, method="POST", data=b"{}"):
         req = urllib.request.Request(url, data=data, method=method, headers={"authorization": "Bearer " + tok})

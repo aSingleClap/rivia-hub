@@ -3,7 +3,9 @@
 #   GET /phone/v1/ping   behind the app token (401 without it, 403 for the admin token, 405 for non-GET):
 #                        {"ok": true, "server": <short sha or "unknown">, "started_at": <epoch ms>,
 #                         "switches": {<switch id>: true|false}, "routes": [<mounted /phone/v1/ paths>],
-#                         "late_copy_min": <current Layer 3 value, default 30>}
+#                         "late_copy_min": <current Layer 3 value, default 30>,
+#                         "tools_version": <short hash of listed Rivia tools>,
+#                         "tool_budgets": {<tool name>: <budget seconds>}}
 #
 # Fast and cheap: no database writes, no network, no Flash. INSTALLED_COMMIT is read once at server start from
 # the code folder the server runs from; "routes" is built from the routes actually mounted on the app.
@@ -68,6 +70,12 @@ def late_copy_min():
         return 30
 
 
+def tools_info():
+    """(tools_version, tool_budgets) from rivia_registry (read-only, no DB writes)."""
+    import rivia_registry as registry
+    return registry.tools_version(), registry.tool_budgets()
+
+
 def routes(commit_path=None, started_at=None):
     """What rivia_server hands build_app beside the other phone routes. INSTALLED_COMMIT is read once here at start."""
     server_sha = read_commit(commit_path)
@@ -77,6 +85,7 @@ def routes(commit_path=None, started_at=None):
         if request.method not in ("GET", "HEAD"):
             return _err(405, "method_not_allowed", "use GET")
         try:
+            tools_ver, budgets = tools_info()
             return JSONResponse({
                 "ok": True,
                 "server": server_sha,
@@ -84,6 +93,8 @@ def routes(commit_path=None, started_at=None):
                 "switches": switches_map(),
                 "routes": mounted_phone_routes(request.app),
                 "late_copy_min": late_copy_min(),
+                "tools_version": tools_ver,
+                "tool_budgets": budgets,
             })
         except Exception as e:  # noqa: BLE001
             return _err(500, "internal", type(e).__name__)

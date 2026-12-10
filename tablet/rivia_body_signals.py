@@ -27,7 +27,7 @@
 #                                      tablet Nov 22 (177 = 17.7 C), and so were the CPU thermal zones
 #   memory_used          percent       /proc/meminfo: 100 * (1 - MemAvailable / MemTotal)
 #   storage_free         percent       os.statvfs(~/rivia): free space on the /data partition
-#   battery              percent       /sys/class/power_supply/battery/capacity (same file get_tablet_battery reads)
+#   battery              percent       /sys/class/power_supply/battery/capacity (same file rivia_battery reads)
 #
 # Parked (no reader here):
 #   unanswered_question_rate   needs Step 3's "question left unanswered" event. Parked until Step 3.
@@ -67,7 +67,7 @@ BODY_CODES = frozenset({
     "calendar_login_expired",  # Google sign-in expired
     "needs_relogin",           # Google sign-in is missing a scope
     "login_timeout",
-    "unreadable",              # a fixed tool (e.g. get_tablet_battery) couldn't read its source (the server/ drafts)
+    "unreadable",              # a fixed tool couldn't read its source
 })
 # The subset of BODY_CODES that are a failed outbound connection.
 CONNECTION_CODES = frozenset({"calendar_http", "drive_http"})
@@ -87,7 +87,7 @@ PLANNED_GRACE_S = 180
 # How far back "right now" looks for restarts, tool failures and response time. Jordan, Nov 22 (4.3 thread):
 # "15 minutes", the same span as 4.3's average, so a problem shows within about 15 minutes, not an hour.
 WINDOW_S = 900
-LOOKUP_TOOL = "health_status"  # 4.8's read-only lookup; its rows are not her body (4.9 merge)
+LOOKUP_TOOL = "check_myself"  # Rivia's self-check lookup; its rows are not her body (4.9 merge, piece 9)
 
 
 def _read(path):
@@ -227,7 +227,7 @@ def _calls(window_s, now, rivia_dir):
     try:
         con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=2)
         try:
-            # 4.9 merge: her own health_status lookups (4.8) are left out, so looking at her numbers can't
+            # 4.9 merge (piece 9): her own check_myself lookups are left out, so looking at her numbers can't
             # pull her median response time down or dilute her tool failure rate.
             return list(con.execute("select ok, code, ms from calls where ts > ? and ts <= ? and tool != ?",
                                     (since, now.replace(microsecond=0).isoformat(), LOOKUP_TOOL)))
@@ -241,7 +241,7 @@ def tool_calls(window_s=None, now=None, rivia_dir=None):
     """Tool failure rate (percent, body codes only), median response time (ms) and outbound connection
     failures (count) from the row tools' call log. Each is None when there were no calls in the window.
     Today only row tools are logged (places, scheduling). With the server/ drafts the app door's fixed
-    tools (get_tablet_battery, hub_status, list_tools, list_calls) and the emotion button (app_emotion) are
+    tools (check_myself, my_tools, my_recent_tool_use) and the emotion button (app_emotion) are
     logged too. A refused button press logs http_4xx, which isn't a body code, so it doesn't count."""
     now = now or datetime.now(TZ)
     window_s = window_s or WINDOW_S

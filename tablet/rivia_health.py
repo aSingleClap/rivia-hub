@@ -2,7 +2,7 @@
 #
 # Jordan, Nov 22 (4.8 thread): "Let's keep it internal I still want to be able to check on the status of things if
 # I ask her". So everything here is internal code on no Gemini door. The one thing she can see is status_summary(),
-# through the read-only lookup in rivia_health_tool.py, and it only hands back numbers and short codes.
+# through check_myself in rivia_registry.py, and it only hands back numbers and short codes.
 #
 # The readers:
 #   recent_errors()      the last few failed tool calls (from core.db) and a count of error lines in server.log.
@@ -41,7 +41,7 @@ TAILSCALE_STALE_S = 15 * 60     # a supervisor status file older than this says 
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # the range Tailscale gives its devices
 TAILSCALE_FILE = os.path.join(RIVIA_DIR, "state", "tailscale.json")
 SIOCGIFADDR = 0x8915            # Linux ioctl: an interface's IPv4 address
-LOOKUP_TOOL = "health_status"   # the lookup's tool name; 4.9 keeps it out of 4.1's tool numbers (README)
+LOOKUP_TOOL = "check_myself"    # Rivia's self-check tool name; 4.9 keeps it out of 4.1's tool numbers (piece 9)
 
 SAFE_NAME = re.compile(r"^[a-z0-9_.]{1,64}$")
 EXC_TYPE = re.compile(r"\b([A-Z][A-Za-z0-9]{2,40}(?:Error|Exception|Timeout))\b")
