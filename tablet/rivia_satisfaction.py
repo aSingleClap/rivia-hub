@@ -12,7 +12,7 @@
 #   thumb   a thumbs up (+1) or down (-1) on one of her messages, from the app's button (door app_button)
 #   words   you telling her "thanks, that's perfect" (+1) or "that's wrong" (-1). Your chats go phone -> Google and
 #           never pass the tablet, so the app sends a copy of each message you type in a Rivia chat to
-#           /phone/v1/trust/words (door app_words). read_words() below, plain code with a fixed phrase list, decides
+#           /phone/v1/turn/words (door app_words). read_words() below, plain code with a fixed phrase list, decides
 #           praise, correction, or neither. Rivia never decides it: she'd be grading her own work. Your message's
 #           text is not kept; only what was heard ("that's wrong") goes in the note.
 # Old "quiet" rows (a day you said nothing, +0.5, written by a judge that went with scheduling) can still be on disk.

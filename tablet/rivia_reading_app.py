@@ -1,20 +1,20 @@
 # rivia_reading_app.py: the phone app's door for Step 7 (emotion spec, Step 7.11), as plain HTTP on the app door.
 # DRAFT, Nov 24, not installed.
 #
-#   GET  /phone/v1/reading            Layer 7's card: each situation with its message count and normal, how you read
-#                                right now against your normal, pattern guesses (proposed, confirmed, rejected), the
-#                                questions she would have asked (shadow: she didn't), times she'd quietly adjust, how
-#                                often what you said matched her read, whether the word list and Flash read are on,
+#   GET  /phone/v1/screens/reading           Layer 7's card: each situation with its message count and normal, how you
+#                                read right now against your normal, pattern guesses (proposed, confirmed, rejected),
+#                                the questions she would have asked (shadow: she didn't), times she'd quietly adjust,
+#                                how often what you said matched her read, whether the word list and Flash read are on,
 #                                the wording rules, and every adjustable value grouped by piece (7.1 to 7.8).
-#   POST /phone/v1/reading            {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:7.4" | path}
-#   POST /phone/v1/reading/pattern    {"id": 3, "confirm": true | false, "note": "..."}  you confirm or reject a guess
+#   POST /phone/v1/settings/reading          {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:7.4" | path}
+#   POST /phone/v1/settings/reading/pattern  {"id": 3, "confirm": true | false, "note": "..."}  you confirm or reject a guess
 #
-# Messages come in through Step 6's /phone/v1/trust/words (the app's copy of each message you type). That route hands
+# Messages come in through Step 6's /phone/v1/turn/words (the app's copy of each message you type). That route hands
 # them to rivia_reading.take() after Step 6 has read them, and then runs the Flash read in the background.
 #
-# Same pattern as /phone/v1/trust and /phone/v1/progress: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only
-# app code holding the app token reaches them; every write checks for the "app_button" door. Rivia can't touch any
-# of it. test_reading_app.py checks that.
+# Same pattern as /phone/v1/screens/trust and /phone/v1/screens/progress: plain routes, never MCP tools, never in
+# /rivia/v1/mcp's tools/list. Only app code holding the app token reaches them; every write checks for the "app_button"
+# door. Rivia can't touch any of it. test_reading_app.py checks that.
 import json
 import time
 
@@ -25,8 +25,9 @@ from starlette.routing import Route
 import rivia_reading as reading
 import rivia_reading_settings as rsettings
 
-PATH = "/phone/v1/reading"
-PATTERN_PATH = "/phone/v1/reading/pattern"
+SCREEN_PATH = "/phone/v1/screens/reading"
+SETTINGS_PATH = "/phone/v1/settings/reading"
+PATTERN_PATH = "/phone/v1/settings/reading/pattern"
 DOOR = "app_button"
 MAX_BODY = 8192
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -88,12 +89,19 @@ async def _body(request):
         return None, _err(400, "bad_json", "body must be JSON")
 
 
-async def card(request: Request):
-    if request.method not in ("GET", "HEAD", "POST"):
-        return _err(405, "method_not_allowed", "use GET or POST")
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
     try:
-        if request.method in ("GET", "HEAD"):
-            return JSONResponse(view(now=time.time()))
+        return JSONResponse(view(now=time.time()))
+    except Exception as e:  # noqa: BLE001  (a broken file must not take the server down)
+        return _err(500, "internal", type(e).__name__)
+
+
+async def settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
         body, bad = await _body(request)
         if bad is not None:
             return bad
@@ -117,6 +125,8 @@ async def pattern(request: Request):
 
 
 def routes():
-    """What rivia_server hands build_app beside /phone/v1/trust. Every method lands here (405 for the rest) so none falls
-    through to the MCP mounts."""
-    return [Route(PATH, card, methods=ALL_METHODS), Route(PATTERN_PATH, pattern, methods=ALL_METHODS)]
+    """What rivia_server hands build_app beside /phone/v1/screens/trust. Every method lands here (405 for the rest) so
+    none falls through to the MCP mounts."""
+    return [Route(SCREEN_PATH, screen, methods=ALL_METHODS),
+            Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
+            Route(PATTERN_PATH, pattern, methods=ALL_METHODS)]

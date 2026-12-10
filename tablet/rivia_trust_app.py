@@ -1,17 +1,17 @@
 # rivia_trust_app.py: the phone app's door for Step 6 (emotion spec, Step 6.9), as plain HTTP on the app door.
 # DRAFT, Nov 23, not installed.
 #
-#   GET  /phone/v1/trust            Layer 6's card: her two scores, sure-by-area and flags, the off switch, the hard
-#                              limits (read-only), the action log, the skill tree, and every adjustable value grouped
-#                              by piece (6.3 to 6.5). Dec 7 (refactor piece 3b): the old trust number and unlocks are
-#                              retired. Dec 7 (piece 3f, app v88 on the phone): the v86 shims are gone too, so the answer
-#                              no longer carries "trust", "unlocks" or "days", and POST /phone/v1/trust/unlock no longer exists.
-#   POST /phone/v1/trust            {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:6.4" | path}
-#   POST /phone/v1/trust/feedback   a thumbs up or down on one of her messages:
+#   GET  /phone/v1/screens/trust            Layer 6's card: her two scores, sure-by-area and flags, the off switch, the
+#                              hard limits (read-only), the action log, the skill tree, and every adjustable value
+#                              grouped by piece (6.3 to 6.5). Dec 7 (refactor piece 3b): the old trust number and
+#                              unlocks are retired. Dec 7 (piece 3f, app v88 on the phone): the v86 shims are gone too,
+#                              so the answer no longer carries "trust", "unlocks" or "days".
+#   POST /phone/v1/settings/trust           {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:6.4" | path}
+#   POST /phone/v1/settings/trust/feedback  a thumbs up or down on one of her messages:
 #                              {"value": 1 | -1, "message_id": "...", "text": "<her message>", "day": "YYYY-MM-DD"?}
 #                              The text is only used to pick the area (6.3) and is kept so you can see what you rated.
-#   POST /phone/v1/trust/words      a copy of a message you typed in a Rivia chat (your chats go phone -> Google and never
-#                              pass the tablet, so the app sends this copy):
+#   POST /phone/v1/turn/words               a copy of a message you typed in a Rivia chat (your chats go phone -> Google
+#                              and never pass the tablet, so the app sends this copy):
 #                              {"message_id": "...", "text": "<your message>", "reply_text": "<her reply before it>"?}
 #                              Tablet code (rivia_satisfaction.read_words), not Rivia, decides praise, correction or
 #                              neither. Your text is read and dropped; only what was heard is kept. Her reply's words
@@ -22,12 +22,13 @@
 #                              in the background. A Step 7 problem never changes this route's answer.
 #                              Memory M1 (Dec 3): when Layer 9 is on, his text and her reply_text are also kept in
 #                              today.db (rivia_memory) for one day, until the nightly dream. Optional "chat_id".
-#   POST /phone/v1/trust/kill       {"kill": true | false, "note": "..."}  the off switch
+#   POST /phone/v1/settings/trust/skill     {"skill": "tool:<name>", "mode": 1 | 2 | 3, "note": "..."}  skill tree
+#   POST /phone/v1/settings/trust/kill      {"kill": true | false, "note": "..."}  the off switch
 #
-# Same pattern as /phone/v1/progress (Step 5.7) and the emotion button (Step 1.5): plain routes, never MCP tools, so they
-# are never in /rivia/v1/mcp's tools/list (what the app hands Gemini). Only app code holding the app token reaches them;
-# rivia_auth's bearer gate covers everything under /phone/. Rivia can't rate herself, step up a skill or touch the off
-# switch: no tool reaches these, and every write checks for the "app_button" door.
+# Same pattern as /phone/v1/screens/progress (Step 5.7) and the emotion button (Step 1.5): plain routes, never MCP
+# tools, so they are never in /rivia/v1/mcp's tools/list (what the app hands Gemini). Only app code holding the app
+# token reaches them; rivia_auth's bearer gate covers everything under /phone/. Rivia can't rate herself, step up a
+# skill or touch the off switch: no tool reaches these, and every write checks for the "app_button" door.
 #
 # Rules: never register these with mcp.tool(), never add them to rivia_tools.ACTIONS, import no tool module.
 # test_trust_app.py checks all three.
@@ -47,11 +48,12 @@ import rivia_trust_settings as tsettings
 
 TZ = ZoneInfo("America/New_York")   # Jordan's day
 
-PATH = "/phone/v1/trust"
-FEEDBACK_PATH = "/phone/v1/trust/feedback"
-SKILL_PATH = "/phone/v1/trust/skill"   # skill tree (Dec 4): Jordan steps a tool skill up or down, by hand
-KILL_PATH = "/phone/v1/trust/kill"
-WORDS_PATH = "/phone/v1/trust/words"
+SCREEN_PATH = "/phone/v1/screens/trust"
+SETTINGS_PATH = "/phone/v1/settings/trust"
+FEEDBACK_PATH = "/phone/v1/settings/trust/feedback"
+SKILL_PATH = "/phone/v1/settings/trust/skill"   # skill tree (Dec 4): Jordan steps a tool skill up or down, by hand
+KILL_PATH = "/phone/v1/settings/trust/kill"
+WORDS_PATH = "/phone/v1/turn/words"
 DOOR = "app_button"
 WORDS_DOOR = "app_words"
 REPLY_MAX = 2000
@@ -101,7 +103,7 @@ def view(con=None, now=None):
         "note": None if state else "nothing yet: Step 6 reads your thumbs, words and corrections as they come in",
         "kill": trust.kill_state(),
         "hard_limits": trust.HARD_LIMITS,
-        # The adjustable values, in /phone/v1/progress's shape (layers, notes, locked, history, changed, problems).
+        # The adjustable values, in /phone/v1/screens/progress's shape (layers, notes, locked, history, changed, problems).
         **sv,
         "problems": sv["problems"],
         "actions": acts,
@@ -241,7 +243,7 @@ def reading_after(body, status, now=None):
 
 def _line_done(body):
     """Nov 28 (Jordan: "Lets make this change"): tells a mood line waiting on this message (GET
-    /phone/v1/emotion/line?after=) that its read is over, so it goes out with Step 3's push in it. Never raises."""
+    /phone/v1/turn/context?after=) that its read is over, so it goes out with Step 3's push in it. Never raises."""
     try:
         import rivia_line_wait as line_wait
         line_wait.mark_done(body.get("message_id"))
@@ -341,26 +343,28 @@ def _post_only(fn, after=None):
     return endpoint
 
 
-async def card(request: Request):
-    if request.method not in ("GET", "HEAD", "POST"):
-        return _err(405, "method_not_allowed", "use GET or POST")
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
     try:
-        if request.method in ("GET", "HEAD"):
-            return JSONResponse(view())
-        body, bad = await _body(request)
-        if bad is not None:
-            return bad
-        status, reply = handle_settings(body)
-        return JSONResponse(reply, status_code=status)
+        return JSONResponse(view())
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 
 
+settings = _post_only(handle_settings)
+feedback = _post_only(handle_feedback)
+words = _post_only(handle_words, after=reading_after)
+skill = _post_only(handle_skill)
+kill = _post_only(handle_kill)
+
+
 def routes():
-    """What rivia_server hands build_app beside the emotion button and /phone/v1/progress. Every method lands here (405
-    for the rest) so none falls through to the MCP mounts."""
-    return [Route(PATH, card, methods=ALL_METHODS),
-            Route(FEEDBACK_PATH, _post_only(handle_feedback), methods=ALL_METHODS),
-            Route(WORDS_PATH, _post_only(handle_words, after=reading_after), methods=ALL_METHODS),
-            Route(SKILL_PATH, _post_only(handle_skill), methods=ALL_METHODS),
-            Route(KILL_PATH, _post_only(handle_kill), methods=ALL_METHODS)]
+    """What rivia_server hands build_app beside the emotion button and /phone/v1/screens/progress. Every method lands
+    here (405 for the rest) so none falls through to the MCP mounts."""
+    return [Route(SCREEN_PATH, screen, methods=ALL_METHODS),
+            Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
+            Route(FEEDBACK_PATH, feedback, methods=ALL_METHODS),
+            Route(WORDS_PATH, words, methods=ALL_METHODS),
+            Route(SKILL_PATH, skill, methods=ALL_METHODS),
+            Route(KILL_PATH, kill, methods=ALL_METHODS)]

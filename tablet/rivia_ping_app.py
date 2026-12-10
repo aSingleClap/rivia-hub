@@ -76,27 +76,35 @@ def tools_info():
     return registry.tools_version(), registry.tool_budgets()
 
 
+async def _ping_reply(request: Request, server_sha: str, started: int):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        tools_ver, budgets = tools_info()
+        return JSONResponse({
+            "ok": True,
+            "server": server_sha,
+            "started_at": started,
+            "switches": switches_map(),
+            "routes": mounted_phone_routes(request.app),
+            "late_copy_min": late_copy_min(),
+            "tools_version": tools_ver,
+            "tool_budgets": budgets,
+        })
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+async def ping(request: Request):
+    return await _ping_reply(request, read_commit(), STARTED_AT)
+
+
 def routes(commit_path=None, started_at=None):
     """What rivia_server hands build_app beside the other phone routes. INSTALLED_COMMIT is read once here at start."""
     server_sha = read_commit(commit_path)
     started = STARTED_AT if started_at is None else int(started_at)
 
-    async def ping(request: Request):
-        if request.method not in ("GET", "HEAD"):
-            return _err(405, "method_not_allowed", "use GET")
-        try:
-            tools_ver, budgets = tools_info()
-            return JSONResponse({
-                "ok": True,
-                "server": server_sha,
-                "started_at": started,
-                "switches": switches_map(),
-                "routes": mounted_phone_routes(request.app),
-                "late_copy_min": late_copy_min(),
-                "tools_version": tools_ver,
-                "tool_budgets": budgets,
-            })
-        except Exception as e:  # noqa: BLE001
-            return _err(500, "internal", type(e).__name__)
+    async def endpoint(request: Request):
+        return await _ping_reply(request, server_sha, started)
 
-    return [Route(PATH, ping, methods=ALL_METHODS)]
+    return [Route(PATH, endpoint, methods=ALL_METHODS)]

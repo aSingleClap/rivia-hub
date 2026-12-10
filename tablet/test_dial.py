@@ -238,7 +238,8 @@ BASE_URL = "http://127.0.0.1:%d" % port
 
 def http(body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE_URL + eapp.PATH, data=data, method="POST" if data else "GET")
+    path = eapp.SETTINGS_PATH if data else eapp.SCREEN_PATH
+    req = urllib.request.Request(BASE_URL + path, data=data, method="POST" if data else "GET")
     if data:
         req.add_header("content-type", "application/json")
     try:

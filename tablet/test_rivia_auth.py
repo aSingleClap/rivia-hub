@@ -145,10 +145,10 @@ ok(not hasattr(ra, "APP_PREFIX") and not hasattr(ra, "ADMIN_PREFIX") and not has
    and not hasattr(ra, "is_legacy_path") and not hasattr(ra, "legacy_log_path") and not hasattr(ra, "log_legacy_call"),
    "old door constants, aliases and call log helpers are gone")
 ok(ra.RESOURCE == ra.ISSUER + "/mcp", "RESOURCE is unchanged, so every issued token stays valid")
-for client, path, want in ((ra.APP_CLIENT, "/rivia/v1/mcp", True), (ra.APP_CLIENT, "/phone/v1/trust", True),
-                           (ra.APP_CLIENT, "/phone/v1/trust/words", True), (ra.APP_CLIENT, "/hub/v1/mcp", False),
+for client, path, want in ((ra.APP_CLIENT, "/rivia/v1/mcp", True), (ra.APP_CLIENT, "/phone/v1/screens/trust", True),
+                           (ra.APP_CLIENT, "/phone/v1/turn/words", True), (ra.APP_CLIENT, "/hub/v1/mcp", False),
                            (ra.ADMIN_CLIENT, "/hub/v1/mcp", True), (ra.ADMIN_CLIENT, "/rivia/v1/mcp", False),
-                           (ra.ADMIN_CLIENT, "/phone/v1/trust", False), (ra.APP_CLIENT, "/rivia", True),
+                           (ra.ADMIN_CLIENT, "/phone/v1/screens/trust", False), (ra.APP_CLIENT, "/rivia", True),
                            (ra.APP_CLIENT, "/riviax/v1/mcp", False), (ra.APP_CLIENT, "/phonex", False),
                            (ra.APP_CLIENT, "/app/mcp", False), (ra.ADMIN_CLIENT, "/admin/mcp", False),
                            (ra.APP_CLIENT, "/admin/mcp", False), (ra.ADMIN_CLIENT, "/app/mcp", False),
@@ -166,9 +166,9 @@ for path in ("/rivia/v1/mcp", "/hub/v1/mcp"):
     ok(call("POST", path, appt if "rivia" in path else admt).status == 200, "the right token opens %s" % path)
 ok(call("POST", "/hub/v1/mcp", appt).status == 403 and call("POST", "/hub/v1/anything", appt).status == 403,
    "the app token is rejected on /hub/ (403)")
-ok(call("POST", "/rivia/v1/mcp", admt).status == 403 and call("POST", "/phone/v1/trust", admt).status == 403
-   and call("GET", "/phone/v1/emotion", admt).status == 403, "the admin token is rejected on /rivia/ and /phone/ (403)")
-ok(call("GET", "/phone/v1/trust").status == 401, "no token on /phone/ -> 401")
+ok(call("POST", "/rivia/v1/mcp", admt).status == 403 and call("POST", "/phone/v1/settings/trust", admt).status == 403
+   and call("GET", "/phone/v1/screens/emotion", admt).status == 403, "the admin token is rejected on /rivia/ and /phone/ (403)")
+ok(call("GET", "/phone/v1/screens/trust").status == 401, "no token on /phone/ -> 401")
 ok(call("POST", "/phone/v1/mcp", appt).status == 404, "there is no MCP on /phone/ (404)")
 
 # 6d. Refactor piece 4, PR B: every old /app/ and /admin/ path returns 404 on a real test server,
@@ -229,8 +229,8 @@ ok(not failures, "all %d old-door requests (/app/mcp, /admin/mcp, /app/login, /a
 ok(_http_status("GET", "/health") == 200
    and _http_status("POST", "/rivia/v1/mcp") == 401 and _http_status("POST", "/rivia/v1/mcp", admt) == 403
    and _http_status("POST", "/hub/v1/mcp") == 401 and _http_status("POST", "/hub/v1/mcp", appt) == 403
-   and _http_status("GET", "/phone/v1/trust") == 401 and _http_status("GET", "/phone/v1/trust", admt) == 403
-   and _http_status("GET", "/phone/v1/trust", appt) == 200,
+   and _http_status("GET", "/phone/v1/screens/trust") == 401 and _http_status("GET", "/phone/v1/screens/trust", admt) == 403
+   and _http_status("GET", "/phone/v1/screens/trust", appt) == 200,
    "real doors keep their 401/403/200 behavior alongside 404 for unknown/old paths")
 old_log_file = os.path.join(os.environ["RIVIA_DIR"], "logs", "old-doors.log")
 ok(not os.path.exists(old_log_file), "nothing writes logs/old-doors.log in RIVIA_DIR")

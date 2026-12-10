@@ -1,25 +1,26 @@
 # rivia_progress_app.py: the phone app's door for adjusting Step 5's values (goals, scores, weights, mood pull),
 # (emotion spec, Step 5.7), as plain HTTP on the app door. DRAFT, Nov 23, not installed.
 #
-#   GET  /phone/v1/progress   every adjustable value grouped by layer and step, with words, hard range, code value and
-#                        value in use; the locked list; the last edits
-#   POST /phone/v1/progress   {"set": {path: value, ...}, "note": "..."}
+#   GET  /phone/v1/screens/progress        every adjustable value grouped by layer and step, with words, hard range, code
+#                        value and value in use; the locked list; the last edits
+#   POST /phone/v1/settings/progress       {"set": {path: value, ...}, "note": "..."}
 #                        or {"reset": "all" | "piece:5.4" | "piece:5.5" | "piece:models" |
 #                        "piece:goals" | path}. Goal limits (time, tokens, calls, money, tries) and each model's
 #                        RPM/TPM/RPD are settings here like any other; 5.5 reads them and keeps no copy.
-#   POST /phone/v1/progress/usage  {"calls": [{"id", "at", "model", "in", "out", "kind"}, ...]}  the phone app reports its
-#                        own Gemini calls (token counts only, never words) so Layer 5 counts them too (Nov 25,
-#                        Jordan: "I want the flash usage tracked"). Same id twice counts once. Writes phone_calls only.
-#   GET  /phone/v1/progress/usage?days=14   what section 5.5's graphs and gauges draw. 5.5's usage_view()
+#   POST /phone/v1/turn/usage              {"calls": [{"id", "at", "model", "in", "out", "kind"}, ...]}  the phone app
+#                        reports its own Gemini calls (token counts only, never words) so Layer 5 counts them too
+#                        (Nov 25, Jordan: "I want the flash usage tracked"). Same id twice counts once. Writes
+#                        phone_calls only.
+#   GET  /phone/v1/screens/progress/usage?days=14   what section 5.5's graphs and gauges draw. 5.5's usage_view()
 #                        (tokens per goal per day, requests and peaks per model per day), plus each model's
 #                        RPM/TPM/RPD right now against Jordan's numbers (5.5's rivia_model_limits.usage()), when
 #                        RPD resets, and the limits in use for the limit lines. Never writes anything.
 #
-# Same pattern as the emotion button (/phone/v1/emotion, Step 1.5): a plain route, never an MCP tool, so it is never in
-# /rivia/v1/mcp's tools/list (what the app hands Gemini). Only app code that knows the path and holds the app token can
-# reach it; rivia_auth's bearer gate covers it because it sits under /phone/ (admin token 403, no token 401).
-# Rivia can't edit her own goals or weights: no tool reaches this, and rivia_progress_settings only writes for the
-# "app_button" door.
+# Same pattern as the emotion button (/phone/v1/screens/emotion, Step 1.5): plain routes, never MCP tools, so they are
+# never in /rivia/v1/mcp's tools/list (what the app hands Gemini). Only app code that knows the path and holds the app
+# token can reach them; rivia_auth's bearer gate covers them because they sit under /phone/ (admin token 403, no token
+# 401). Rivia can't edit her own goals or weights: no tool reaches these, and rivia_progress_settings only writes for
+# the "app_button" door.
 #
 # Rules: never register these functions with mcp.tool(), never add them to the tool table (rivia_tools.ACTIONS),
 # and import no tool module. test_progress_settings.py checks all three.
@@ -31,12 +32,15 @@ from starlette.routing import Route
 
 import rivia_progress_settings as ps
 
-PATH = "/phone/v1/progress"
-USAGE_PATH = "/phone/v1/progress/usage"
+SCREEN_PATH = "/phone/v1/screens/progress"
+SETTINGS_PATH = "/phone/v1/settings/progress"
+USAGE_SCREEN_PATH = "/phone/v1/screens/progress/usage"
+USAGE_TURN_PATH = "/phone/v1/turn/usage"
 USAGE_DAYS = 14
 DOOR = "app_button"
 MAX_BODY = 8192  # a full set of changes is under 2 KB
 MAX_USAGE_BODY = 65536  # 200 calls at about 150 bytes each
+ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
 def _err(status, code, msg):
@@ -67,8 +71,8 @@ def handle(body):
 
 
 def usage_reply(now=None, days=USAGE_DAYS, con=None):
-    """What GET /phone/v1/progress/usage returns. Reads body.db (5.5's goal_log and model_calls) and the settings; writes
-    nothing. The gauges count only calls the tablet made (see seen_note)."""
+    """What GET /phone/v1/screens/progress/usage returns. Reads body.db (5.5's goal_log and model_calls) and the
+    settings; writes nothing. The gauges count only calls the tablet made (see seen_note)."""
     import time
 
     import rivia_goal_limits as gl
@@ -130,22 +134,26 @@ def phone_reply(body, now=None, con=None):
     return 200, {"ok": True, **r}
 
 
-async def usage(request: Request):
-    if request.method == "POST":
+async def usage_post(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = await request.body()
+        if len(raw) > MAX_USAGE_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % MAX_USAGE_BODY)
         try:
-            raw = await request.body()
-            if len(raw) > MAX_USAGE_BODY:
-                return _err(413, "too_big", "body is over %d bytes" % MAX_USAGE_BODY)
-            try:
-                body = json.loads(raw or b"null")
-            except ValueError:
-                return _err(400, "bad_json", "body must be JSON")
-            status, reply = phone_reply(body)
-            return JSONResponse(reply, status_code=status)
-        except Exception as e:  # noqa: BLE001
-            return _err(500, "internal", type(e).__name__)
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = phone_reply(body)
+        return JSONResponse(reply, status_code=status)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+async def usage_screen(request: Request):
     if request.method not in ("GET", "HEAD"):
-        return _err(405, "method_not_allowed", "use GET to read, POST to report phone calls")
+        return _err(405, "method_not_allowed", "use GET")
     days = _days(request)
     if days is None:
         return _err(400, "bad_value", "days must be a whole number")
@@ -158,12 +166,19 @@ async def usage(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
-async def progress(request: Request):
-    if request.method not in ("GET", "HEAD", "POST"):
-        return _err(405, "method_not_allowed", "use GET or POST")
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
     try:
-        if request.method in ("GET", "HEAD"):
-            return JSONResponse(get_reply())
+        return JSONResponse(get_reply())
+    except Exception as e:  # noqa: BLE001  (a broken settings file must not take the server down)
+        return _err(500, "internal", type(e).__name__)
+
+
+async def settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
         raw = await request.body()
         if len(raw) > MAX_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_BODY)
@@ -178,7 +193,9 @@ async def progress(request: Request):
 
 
 def routes():
-    """The route rivia_server hands build_app beside the emotion button. Every method lands here (405 for the rest)
+    """The routes rivia_server hands build_app beside the emotion button. Every method lands here (405 for the rest)
     so none falls through to the MCP mounts."""
-    return [Route(PATH, progress, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]),
-            Route(USAGE_PATH, usage, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])]
+    return [Route(SCREEN_PATH, screen, methods=ALL_METHODS),
+            Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
+            Route(USAGE_SCREEN_PATH, usage_screen, methods=ALL_METHODS),
+            Route(USAGE_TURN_PATH, usage_post, methods=ALL_METHODS)]

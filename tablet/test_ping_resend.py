@@ -259,8 +259,8 @@ st_f, pf = http(BASE, "/phone/v1/ping", APP)
 ok(st_f == 200 and pf["ok"] is True and pf["server"] == "unknown",
    "full server without INSTALLED_COMMIT reports server='unknown'")
 ok("/phone/v1/ping" in pf["routes"] and "/phone/v1/login" in pf["routes"]
-   and "/phone/v1/trust/words" in pf["routes"] and "/phone/v1/appraisal/reply" in pf["routes"]
-   and "/phone/v1/memory/image" in pf["routes"],
+   and "/phone/v1/turn/words" in pf["routes"] and "/phone/v1/turn/reply" in pf["routes"]
+   and "/phone/v1/turn/image" in pf["routes"],
    "full server ping routes list includes ping, login and all mounted phone routes")
 ok(pf["routes"] == sorted(set(pf["routes"])) and all(r.startswith("/phone/v1/") for r in pf["routes"]),
    "full server ping routes are sorted, unique, /phone/v1/ paths only")
@@ -346,7 +346,7 @@ now_ms = int(time.time() * 1000)
 
 # 2a. Words copy: first send + resend after done + edit
 f0 = count_flash("read")
-st_, r1 = http(BASE, "/phone/v1/trust/words", APP, {
+st_, r1 = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-resend-1",
     "text": "Thanks Rivia, I got great news at work today!",
     "sent_at": now_ms,
@@ -379,7 +379,7 @@ _c.close()
 emo_log_before_resend = len(emo.history(50))
 
 # Now RESEND exact same words copy
-st_, r2 = http(BASE, "/phone/v1/trust/words", APP, {
+st_, r2 = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-resend-1",
     "text": "Thanks Rivia, I got great news at work today!",
     "sent_at": now_ms,
@@ -406,14 +406,14 @@ ok(len([r for r in today_rows("message") if r[3] == "w-resend-1"]) == 1,
 FLASH_DELAY["s"] = 0.4
 f_w = count_flash("read")
 now_ms2 = int(time.time() * 1000)
-st_a, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_a, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-inflight-1",
     "text": "I had a really good morning at the barn",
     "sent_at": now_ms2,
 })
 ok(st_a == 200 and wait_for(lambda: (lambda c_: (rd.message(c_, "w-inflight-1") is not None, c_.close())[0])(body_con())),
    "in-flight words copy stored as waiting")
-st_b, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_b, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-inflight-1",
     "text": "I had a really good morning at the barn",
     "sent_at": now_ms2,
@@ -427,7 +427,7 @@ ok(count_flash("read") == f_w + 1, "in-flight words resend did NOT start a secon
 
 # 2c. Words copy EDIT (same message_id, different text) STILL re-reads!
 f_ed = count_flash("read")
-st_e, r_e = http(BASE, "/phone/v1/trust/words", APP, {
+st_e, r_e = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-resend-1",
     "text": "Actually Rivia that's wrong, let me fix it",
     "sent_at": now_ms,
@@ -441,7 +441,7 @@ ok(len(edited_day) == 1 and "wrong" in edited_day[0][4], "edited words copy upda
 
 # 2d. Reply copy resend: skips shadow rewording and model call; 1 day-log row; edit still rewords
 rw0 = count_flash("reword")
-st_r1, rr1 = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_r1, rr1 = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-resend-1",
     "text": LONG_REPLY,
     "at": now_ms,
@@ -454,7 +454,7 @@ ok(wait_for(lambda: (lambda c_: ((ex.row(c_, "rep-resend-1") or {}).get("outcome
    "reply first send stored outcome='passed'")
 
 # Resend same reply
-st_r2, rr2 = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_r2, rr2 = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-resend-1",
     "text": LONG_REPLY,
     "at": now_ms,
@@ -469,7 +469,7 @@ ok(len([r for r in today_rows("reply") if r[3] == "rep-resend-1"]) == 1,
 
 # Reply edit (same message_id, different text) still re-runs rewording
 edited_reply = LONG_REPLY + " Also the parking lot on the east side stays lit until midnight."
-st_re, rre = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_re, rre = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-resend-1",
     "text": edited_reply,
     "at": now_ms,
@@ -484,13 +484,13 @@ ok(wait_for(lambda: (lambda c_: ((ex.row(c_, "rep-resend-1") or {}).get("outcome
 FLASH_DELAY["s"] = 0.4
 rw_if = count_flash("reword")
 long_reply_2 = LONG_REPLY + " Let me know if you want to head over earlier."
-st_ra, _ = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_ra, _ = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-inflight-1",
     "text": long_reply_2,
     "at": now_ms + 1000,
     "tool_only": False,
 })
-st_rb, _ = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_rb, _ = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-inflight-1",
     "text": long_reply_2,
     "at": now_ms + 1000,
@@ -505,9 +505,9 @@ ok(count_flash("reword") == rw_if + 1, "in-flight reply resend triggered ZERO ex
 
 # 2e. Image resend: adds no second day-log event
 JPEG = b"\xff\xd8\xff\xe0" + b"test-photo-resend-bytes" * 10
-st_i1, ri1 = http(BASE, "/phone/v1/memory/image?message_id=img-msg-1&at=%d" % now_ms, APP,
+st_i1, ri1 = http(BASE, "/phone/v1/turn/image?message_id=img-msg-1&at=%d" % now_ms, APP,
                   raw=JPEG, content_type="image/jpeg")
-st_i2, ri2 = http(BASE, "/phone/v1/memory/image?message_id=img-msg-1&at=%d" % now_ms, APP,
+st_i2, ri2 = http(BASE, "/phone/v1/turn/image?message_id=img-msg-1&at=%d" % now_ms, APP,
                   raw=JPEG, content_type="image/jpeg")
 ok(st_i1 == 200 and ri1["kept"] and ri1["new"] is True, "first photo saved")
 ok(st_i2 == 200 and ri2["kept"] and ri2["new"] is False and ri2["file"] == ri1["file"],
@@ -527,7 +527,7 @@ _c.close()
 emo_before_late = len(emo.history(50))
 
 late_sent_ms = int((time.time() - 45 * 60) * 1000)
-st_l, rl = http(BASE, "/phone/v1/trust/words", APP, {
+st_l, rl = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-late-1",
     "text": "Thanks Rivia, that really helped!",
     "sent_at": late_sent_ms,
@@ -552,7 +552,7 @@ ok(len([r for r in today_rows("message") if r[3] == "w-late-1"]) == 1,
 
 # 3b. Missing sent_at is treated as on time
 f_no = count_flash("read")
-st_no, r_no = http(BASE, "/phone/v1/trust/words", APP, {
+st_no, r_no = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-nosent-1",
     "text": "Old app build message without sent_at",
 })
@@ -560,26 +560,26 @@ ok(st_no == 200 and wait_for(lambda: count_flash("read") == f_no + 1),
    "missing sent_at is treated as on time and runs Flash")
 
 # 3c. Layer 3 adjustable value events.late_copy_min
-st_ap, ap_card = http(BASE, "/phone/v1/appraisal", APP)
+st_ap, ap_card = http(BASE, "/phone/v1/screens/appraisal", APP)
 p31 = next(p for p in ap_card["layers"][0]["pieces"] if p["piece"] == "3.1")
 lcm_row = next((s_ for s_ in p31["settings"] if s_["path"] == "events.late_copy_min"), None)
 ok(st_ap == 200 and lcm_row is not None and lcm_row["code"] == 30 and lcm_row["value"] == 30
    and lcm_row["min"] == 5 and lcm_row["max"] == 240,
-   "GET /phone/v1/appraisal exposes events.late_copy_min in piece 3.1 (default 30, range 5-240)")
+   "GET /phone/v1/screens/appraisal exposes events.late_copy_min in piece 3.1 (default 30, range 5-240)")
 
-ok(http(BASE, "/phone/v1/appraisal", APP, {"set": {"events.late_copy_min": 2}})[0] == 400,
+ok(http(BASE, "/phone/v1/settings/appraisal", APP, {"set": {"events.late_copy_min": 2}})[0] == 400,
    "events.late_copy_min below min refused")
-ok(http(BASE, "/phone/v1/appraisal", APP, {"set": {"events.late_copy_min": 300}})[0] == 400,
+ok(http(BASE, "/phone/v1/settings/appraisal", APP, {"set": {"events.late_copy_min": 300}})[0] == 400,
    "events.late_copy_min above max refused")
-ok(http(BASE, "/phone/v1/appraisal", APP, {"set": {"events.late_copy_min": 15.5}})[0] == 400,
+ok(http(BASE, "/phone/v1/settings/appraisal", APP, {"set": {"events.late_copy_min": 15.5}})[0] == 400,
    "events.late_copy_min non-integer refused")
 
 # Raise limit to 60 min -> ping reports 60, and a 45-min-old copy is now ON TIME
-st_set, _ = http(BASE, "/phone/v1/appraisal", APP, {"set": {"events.late_copy_min": 60}, "note": "wider"})
+st_set, _ = http(BASE, "/phone/v1/settings/appraisal", APP, {"set": {"events.late_copy_min": 60}, "note": "wider"})
 ok(st_set == 200 and http(BASE, "/phone/v1/ping", APP)[1]["late_copy_min"] == 60,
    "setting events.late_copy_min=60 updates GET /phone/v1/ping")
 f_60 = count_flash("read")
-st_60, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_60, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-45m-ontime",
     "text": "45 minutes old is on time when limit is 60",
     "sent_at": int((time.time() - 45 * 60) * 1000),
@@ -588,11 +588,11 @@ ok(st_60 == 200 and wait_for(lambda: count_flash("read") == f_60 + 1),
    "45-min-old copy is on time when late_copy_min=60")
 
 # Lower limit to 5 min -> ping reports 5, and a 10-min-old copy is now LATE
-st_set5, _ = http(BASE, "/phone/v1/appraisal", APP, {"set": {"events.late_copy_min": 5}})
+st_set5, _ = http(BASE, "/phone/v1/settings/appraisal", APP, {"set": {"events.late_copy_min": 5}})
 ok(st_set5 == 200 and http(BASE, "/phone/v1/ping", APP)[1]["late_copy_min"] == 5,
    "setting events.late_copy_min=5 updates GET /phone/v1/ping")
 f_5 = count_flash("read")
-st_10m, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_10m, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-10m-late",
     "text": "10 minutes old is late when limit is 5",
     "sent_at": int((time.time() - 10 * 60) * 1000),
@@ -602,7 +602,7 @@ ok(st_10m == 200 and count_flash("read") == f_5 and line_wait.is_done("w-10m-lat
    "10-min-old copy is late when late_copy_min=5 (no Flash, mood line released)")
 
 # Reset back to default 30
-ok(http(BASE, "/phone/v1/appraisal", APP, {"reset": "events.late_copy_min"})[0] == 200
+ok(http(BASE, "/phone/v1/settings/appraisal", APP, {"reset": "events.late_copy_min"})[0] == 200
    and http(BASE, "/phone/v1/ping", APP)[1]["late_copy_min"] == 30,
    "resetting events.late_copy_min restores 30 in ping")
 
@@ -620,10 +620,10 @@ ok(abs(rd.when_sent({"sent_at": (now_s - 2 * 86400) * 1000, "reply_at": (now_s -
        - (now_s - 2 * 86400)) < 1,
    "when_sent trusts 2-day-old sent_at and reply_at")
 
-# End-to-end via /phone/v1/trust/words:
+# End-to-end via /phone/v1/turn/words:
 # 5 days old -> untrusted -> treated as no sent_at -> ON TIME -> runs Flash!
 f_tw = count_flash("read")
-st_5d, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_5d, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-tw-5d",
     "text": "Clock way in the past (5 days old)",
     "sent_at": int((time.time() - 5 * 86400) * 1000),
@@ -633,7 +633,7 @@ ok(st_5d == 200 and wait_for(lambda: count_flash("read") == f_tw + 1),
 
 # 10 minutes ahead -> untrusted -> treated as no sent_at -> ON TIME -> runs Flash!
 f_tw2 = count_flash("read")
-st_10f, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_10f, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-tw-10m-future",
     "text": "Clock 10 minutes ahead",
     "sent_at": int((time.time() + 10 * 60) * 1000),
@@ -643,7 +643,7 @@ ok(st_10f == 200 and wait_for(lambda: count_flash("read") == f_tw2 + 1),
 
 # 2 days late -> trusted -> LATE -> no Flash, no mood move!
 f_tw3 = count_flash("read")
-st_2d, _ = http(BASE, "/phone/v1/trust/words", APP, {
+st_2d, _ = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-tw-2d-late",
     "text": "Thanks Rivia, two days ago from the outbox!",
     "sent_at": int((time.time() - 2 * 86400) * 1000),
@@ -654,7 +654,7 @@ ok(st_2d == 200 and count_flash("read") == f_tw3 and line_wait.is_done("w-tw-2d-
 
 # Reply copy and photo use the same trust window (5 days old -> falls back to now; 10 min future -> falls back to now)
 now_check = time.time()
-st_r_old, _ = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_r_old, _ = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-tw-5d",
     "text": "Short reply with 5-day-old timestamp.",
     "at": int((now_check - 5 * 86400) * 1000),
@@ -665,7 +665,7 @@ ok(st_r_old == 200 and rep_row and abs(rep_row[0][1] - now_check) < 30,
    "reply copy with 5-day-old 'at' uses tablet clock (untrusted)")
 
 JPEG_TW = b"\xff\xd8\xff\xe0" + b"photo-trust-window-5d" * 10
-st_p_old, _ = http(BASE, "/phone/v1/memory/image?message_id=img-tw-5d&at=%d" % int((now_check - 5 * 86400) * 1000),
+st_p_old, _ = http(BASE, "/phone/v1/turn/image?message_id=img-tw-5d&at=%d" % int((now_check - 5 * 86400) * 1000),
                    APP, raw=JPEG_TW, content_type="image/jpeg")
 sha_tw = hashlib.sha256(JPEG_TW).hexdigest()
 img_tw_row = [r for r in today_rows("image") if r[3] == "image:" + sha_tw[:64]]
@@ -673,7 +673,7 @@ ok(st_p_old == 200 and img_tw_row and abs(img_tw_row[0][1] - now_check) < 30,
    "photo with 5-day-old 'at' uses tablet clock (untrusted)")
 
 JPEG_TW_F = b"\xff\xd8\xff\xe0" + b"photo-trust-window-10m-future" * 10
-st_p_fut, _ = http(BASE, "/phone/v1/memory/image?message_id=img-tw-10m&at=%d" % int((now_check + 10 * 60) * 1000),
+st_p_fut, _ = http(BASE, "/phone/v1/turn/image?message_id=img-tw-10m&at=%d" % int((now_check + 10 * 60) * 1000),
                    APP, raw=JPEG_TW_F, content_type="image/jpeg")
 sha_twf = hashlib.sha256(JPEG_TW_F).hexdigest()
 img_twf_row = [r for r in today_rows("image") if r[3] == "image:" + sha_twf[:64]]
@@ -689,7 +689,7 @@ store.set_meta(mcon, dream.META_UPTO, dream_cutoff)
 mcon.close()
 
 # 5a. Late words copy from BEFORE dream_upto (12h ago) -> NO day-log row (but Step 6 still counts, 200 no 'late' field)
-st_db, r_db = http(BASE, "/phone/v1/trust/words", APP, {
+st_db, r_db = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-before-dream",
     "text": "Thanks Rivia, sent before last night's dream",
     "reply_text": "Glad that helped before the dream.",
@@ -702,7 +702,7 @@ ok(not [r for r in today_rows() if r[3] in ("w-before-dream", "before:w-before-d
    "late words copy before dream_upto writes NO day-log row")
 
 # 5b. Late words copy from AFTER dream_upto (2h ago) -> DOES write day-log row
-st_da, r_da = http(BASE, "/phone/v1/trust/words", APP, {
+st_da, r_da = http(BASE, "/phone/v1/turn/words", APP, {
     "message_id": "w-after-dream",
     "text": "Sent after last night's dream, still late",
     "sent_at": int((dream_cutoff + 4 * 3600) * 1000),
@@ -711,13 +711,13 @@ ok(st_da == 200 and len([r for r in today_rows("message") if r[3] == "w-after-dr
    "late words copy after dream_upto DOES write day-log row")
 
 # 5c. Reply copy BEFORE dream_upto -> NO day-log row; AFTER dream_upto -> DOES write day-log row
-st_rb1, _ = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_rb1, _ = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-before-dream",
     "text": "Short reply before dream cutoff.",
     "at": int((dream_cutoff - 3600) * 1000),
     "tool_only": False,
 })
-st_ra1, _ = http(BASE, "/phone/v1/appraisal/reply", APP, {
+st_ra1, _ = http(BASE, "/phone/v1/turn/reply", APP, {
     "message_id": "rep-after-dream",
     "text": "Short reply after dream cutoff.",
     "at": int((dream_cutoff + 3600) * 1000),
@@ -731,14 +731,14 @@ ok(st_ra1 == 200 and len([r for r in today_rows("reply") if r[3] == "rep-after-d
 # 5d. Photo BEFORE dream_upto -> NO day-log row (photo file still saved); AFTER dream_upto -> DOES write day-log row
 JPEG_BEFORE = b"\xff\xd8\xff\xe0" + b"photo-before-dream-cutoff" * 10
 sha_before = hashlib.sha256(JPEG_BEFORE).hexdigest()
-st_pb, rpb = http(BASE, "/phone/v1/memory/image?message_id=img-before-dream&at=%d" % int((dream_cutoff - 3600) * 1000),
+st_pb, rpb = http(BASE, "/phone/v1/turn/image?message_id=img-before-dream&at=%d" % int((dream_cutoff - 3600) * 1000),
                   APP, raw=JPEG_BEFORE, content_type="image/jpeg")
 ok(st_pb == 200 and rpb["kept"] is True and not [r for r in today_rows("image") if r[3] == "image:" + sha_before[:64]],
    "photo before dream_upto writes NO day-log row (photo file still kept)")
 
 JPEG_AFTER = b"\xff\xd8\xff\xe0" + b"photo-after-dream-cutoff" * 10
 sha_after = hashlib.sha256(JPEG_AFTER).hexdigest()
-st_pa, rpa = http(BASE, "/phone/v1/memory/image?message_id=img-after-dream&at=%d" % int((dream_cutoff + 3600) * 1000),
+st_pa, rpa = http(BASE, "/phone/v1/turn/image?message_id=img-after-dream&at=%d" % int((dream_cutoff + 3600) * 1000),
                   APP, raw=JPEG_AFTER, content_type="image/jpeg")
 ok(st_pa == 200 and rpa["kept"] is True and len([r for r in today_rows("image") if r[3] == "image:" + sha_after[:64]]) == 1,
    "photo after dream_upto DOES write day-log row")

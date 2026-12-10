@@ -7,7 +7,7 @@
 #               places in piece 2, Dec 6 "Get rid of zones").
 #   /hub/v1/mcp      the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows: status,
 #               doors, calls and restart (refactor piece 8).
-#   /phone/v1/<route>  the phone app's plain HTTP routes (/phone/v1/emotion, /trust, /progress, ...): app token, not tools.
+#   /phone/v1/<route>  the phone app's plain HTTP routes (/phone/v1/turn/*, /screens/*, /settings/*, /ping, /login): app token, not tools.
 # The old /app/ and /admin/ doors were removed in refactor piece 4, PR B (Dec 2026); those paths now answer 404.
 # The Grok bot door (/mcp, ask_bot / check_reply / post_reply) was removed in the core split;
 # git tag oauth-bot-archive keeps it.
@@ -134,12 +134,12 @@ def public_app():
 
 def phone_routes():
     """All plain HTTP phone routes (/phone/v1/<route>), never MCP tools.
-    Refactor piece 7 PR A: keeps every old path as an alias and adds the regrouped turn/,
-    screens/ and settings/ paths from rivia_phone_paths.ROUTE_MAP pointing at the same handlers."""
+    Only the regrouped turn/, screens/ and settings/ paths (plus ping) are registered;
+    old phone paths were removed in refactor piece 7 PR B."""
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
-    routes = phone_paths.with_new_paths(base)
+    routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
 
@@ -192,11 +192,11 @@ def _body_collector_ended(t):
 
 
 def appraisal_routes():
-    """The app's layer 3 card (/phone/v1/appraisal, emotion spec Step 3.9) and the copy of her finished typed replies
-    (/phone/v1/appraisal/reply): what just happened and how far it moved her (live since Nov 26: Step 3's pushes move her
-    real mood; these routes only read it), the shadow rewording with its fact check, and the Layer 3 values. Plain routes behind
-    the app token, never MCP tools, so Gemini can't see or call them. If they fail to load, the server keeps serving
-    without them."""
+    """The app's layer 3 card (GET /phone/v1/screens/appraisal, POST /phone/v1/settings/appraisal, emotion spec Step 3.9)
+    and the copy of her finished typed replies (POST /phone/v1/turn/reply): what just happened and how far it moved her
+    (live since Nov 26: Step 3's pushes move her real mood; these routes only read it), the shadow rewording with its
+    fact check, and the Layer 3 values. Plain routes behind the app token, never MCP tools, so Gemini can't see or call
+    them. If they fail to load, the server keeps serving without them."""
     try:
         import rivia_appraisal_app
         out = [_logged_route(r, "app_appraisal", "route.appraisal") for r in rivia_appraisal_app.routes()]
@@ -210,8 +210,9 @@ def appraisal_routes():
 
 
 def toggles_routes():
-    """The layer and piece switches (/phone/v1/toggles, Nov 24: "Toggles first"). A plain route behind the app token, never
-    an MCP tool, so Gemini can't see or call it. If it fails to load, the server keeps serving without it."""
+    """The layer and piece switches (GET /phone/v1/screens/toggles, POST /phone/v1/settings/toggles, Nov 24: "Toggles
+    first"). Plain routes behind the app token, never MCP tools, so Gemini can't see or call them. If they fail to load,
+    the server keeps serving without them."""
     try:
         import rivia_toggles_app
         out = [_logged_route(r, "app_toggles", "route.toggles") for r in rivia_toggles_app.routes()]
@@ -225,8 +226,10 @@ def toggles_routes():
 
 
 def memory_routes():
-    """The Memory Suite screen (/phone/v1/memory, Memory spec M2, Dec 3): whether Layer 9 is logging, and counts only. A
-    plain route behind the app token, never an MCP tool. If it fails to load, the server keeps serving without it."""
+    """The Memory Suite screen (GET /phone/v1/screens/memory, GET /phone/v1/screens/memory/items,
+    POST /phone/v1/settings/memory/item, POST /phone/v1/settings/memory/question, POST /phone/v1/turn/image; Memory spec
+    M2, Dec 3): whether Layer 9 is logging, and counts only. Plain routes behind the app token, never MCP tools. If they
+    fail to load, the server keeps serving without them."""
     try:
         import rivia_memory_app
         out = [_logged_route(r, "app_memory", "route.memory") for r in rivia_memory_app.routes()]
@@ -272,9 +275,9 @@ def turn_routes():
 
 
 def emotion_routes():
-    """The app's emotion button (/phone/v1/emotion, emotion spec Step 1.5): a plain route behind the app
-    token, never an MCP tool, so it is never in Gemini's tool list. If it fails to load, the server
-    keeps serving without it."""
+    """The app's emotion button (GET /phone/v1/screens/emotion, POST /phone/v1/settings/emotion, emotion spec Step 1.5):
+    plain routes behind the app token, never MCP tools, so they are never in Gemini's tool list. If they fail to load,
+    the server keeps serving without them."""
     try:
         import rivia_emotion_app
         out = [_logged_route(r) for r in rivia_emotion_app.routes()]
@@ -289,9 +292,11 @@ def emotion_routes():
 
 
 def progress_routes():
-    """The app's layer 5 editor (/phone/v1/progress, emotion spec Step 5.7): Jordan adjusts Step 5's values (goals, scores,
-    weights, mood pull), each at its own step. A plain route behind the app token like the emotion button, never an MCP tool, so Gemini can't see or
-    call it. If it fails to load, the server keeps serving without it."""
+    """The app's layer 5 editor (GET /phone/v1/screens/progress, POST /phone/v1/settings/progress,
+    GET /phone/v1/screens/progress/usage, POST /phone/v1/turn/usage, emotion spec Step 5.7): Jordan adjusts Step 5's
+    values (goals, scores, weights, mood pull), each at its own step. Plain routes behind the app token like the emotion
+    button, never MCP tools, so Gemini can't see or call them. If they fail to load, the server keeps serving without
+    them."""
     try:
         import rivia_progress_app
         out = [_logged_route(r, "app_progress", "route.progress") for r in rivia_progress_app.routes()]
@@ -305,9 +310,10 @@ def progress_routes():
 
 
 def trust_routes():
-    """The app's layer 6 card (/phone/v1/trust, emotion spec Step 6.9): her two scores (making things up, following her rules), thumbs on her messages,
-    your words and corrections, her skills, and the off switch. Plain routes behind the app token, never MCP tools, so Gemini
-    can't see or call them. If they fail to load, the server keeps serving without them."""
+    """The app's layer 6 card (GET /phone/v1/screens/trust, POST /phone/v1/settings/trust, feedback, skill, kill, and
+    POST /phone/v1/turn/words, emotion spec Step 6.9): her two scores (making things up, following her rules), thumbs on
+    her messages, your words and corrections, her skills, and the off switch. Plain routes behind the app token, never
+    MCP tools, so Gemini can't see or call them. If they fail to load, the server keeps serving without them."""
     try:
         import rivia_trust_app
         out = [_logged_route(r, "app_trust", "route.trust") for r in rivia_trust_app.routes()]
@@ -321,10 +327,10 @@ def trust_routes():
 
 
 def reading_routes():
-    """The app's layer 7 card (/phone/v1/reading, emotion spec Step 7.11, DRAFT Nov 24): how she reads you against your own
-    normal, pattern guesses you confirm or reject, and the questions she would have asked (shadow). Plain routes
-    behind the app token, never MCP tools, so Gemini can't see or call them. If they fail to load, the server keeps
-    serving without them."""
+    """The app's layer 7 card (GET /phone/v1/screens/reading, POST /phone/v1/settings/reading,
+    POST /phone/v1/settings/reading/pattern, emotion spec Step 7.11): how she reads you against your own normal, pattern
+    guesses you confirm or reject, and the questions she would have asked (shadow). Plain routes behind the app token,
+    never MCP tools, so Gemini can't see or call them. If they fail to load, the server keeps serving without them."""
     try:
         import rivia_reading_app
         out = [_logged_route(r, "app_reading", "route.reading") for r in rivia_reading_app.routes()]
@@ -338,10 +344,10 @@ def reading_routes():
 
 
 def style_routes():
-    """The app's layer 8 card (/phone/v1/style, emotion spec Step 8.11, DRAFT Nov 24): how she would sound (shadow: her
-    replies don't change yet), the steady-then-calmer plan when you're worked up, and the Layer 8 values. Plain routes
-    behind the app token, never MCP tools, so Gemini can't see or call them. If they fail to load, the server keeps
-    serving without them."""
+    """The app's layer 8 card (GET /phone/v1/screens/style, POST /phone/v1/settings/style, emotion spec Step 8.11): how
+    she would sound (shadow: her replies don't change yet), the steady-then-calmer plan when you're worked up, and the
+    Layer 8 values. Plain routes behind the app token, never MCP tools, so Gemini can't see or call them. If they fail
+    to load, the server keeps serving without them."""
     try:
         import rivia_style_app
         out = [_logged_route(r, "app_style", "route.style") for r in rivia_style_app.routes()]

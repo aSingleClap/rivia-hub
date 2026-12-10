@@ -19,7 +19,7 @@
 #     nothing is saved. Every saved change is logged: who, what (old and new), when, and Jordan's note.
 #
 # Who can write: only the app's button door ("app_button": Jordan's app, holding the app token, on the plain
-# /phone/v1/progress route). Never Gemini, never a tool, never Rivia herself. save()/reset() refuse any other door.
+# /phone/v1/settings/progress route). Never Gemini, never a tool, never Rivia herself. save()/reset() refuse any other door.
 # Spec, Step 6: she can't game her own scores, so she can't touch them or their weights either.
 #
 # Fixed, never on any card, refused if sent (LOCKED): report only, skip-confirmation and more-access (banned even on
@@ -457,7 +457,7 @@ def listing():
 
 
 def view():
-    """What GET /phone/v1/progress returns."""
+    """What GET /phone/v1/screens/progress returns."""
     eff = effective()
     return {
         "layers": [listing()], "changed": eff["changed"], "problems": eff["problems"],

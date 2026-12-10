@@ -91,6 +91,6 @@ with open(s.path(), "w") as f:
 ok("no longer fit" in s.effective()["problems"][0], "saved values that don't fit together are ignored, said plainly")
 os.remove(s.path())
 v = s.view()
-ok(v["layers"][0]["layer"] == 3 and v["notes"] and v["locked"], "the card's data in /phone/v1/style's shape")
+ok(v["layers"][0]["layer"] == 3 and v["notes"] and v["locked"], "the card's data in /phone/v1/screens/style's shape")
 
 print("\n%d checks passed" % COUNT["n"])

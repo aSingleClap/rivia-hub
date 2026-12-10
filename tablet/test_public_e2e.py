@@ -45,8 +45,8 @@ def status_of(url, data=b"{}", method="POST"):
 async def main():
     ok(status_of(URL) == 401, "no token on /rivia/v1/mcp -> 401")
     ok(status_of(BASE + "/mcp") == 404, "the bot door /mcp is gone -> 404")
-    ok(status_of(BASE + "/hub/v1/mcp") == 401 and status_of(BASE + "/phone/v1/trust", data=None, method="GET") == 401,
-       "no token on /hub/v1/mcp or /phone/v1/trust -> 401")
+    ok(status_of(BASE + "/hub/v1/mcp") == 401 and status_of(BASE + "/phone/v1/screens/trust", data=None, method="GET") == 401,
+       "no token on /hub/v1/mcp or /phone/v1/screens/trust -> 401")
     ok(status_of(BASE + "/phone/v1/login", data=b"not json") == 400, "POST /phone/v1/login is open and answers (400 for junk)")
     ok(status_of(BASE + "/health", data=None, method="GET") == 200, "/health is open")
     async with Client(URL, auth=token) as client:
@@ -70,7 +70,7 @@ async def main():
             return e.code
     ok(with_token(BASE + "/hub/v1/mcp", token) == 403,
        "the app token is refused on /hub/v1/mcp (403)")
-    ok(with_token(BASE + "/phone/v1/trust", token, "GET", None) == 200, "the app token opens /phone/v1/trust")
+    ok(with_token(BASE + "/phone/v1/screens/trust", token, "GET", None) == 200, "the app token opens /phone/v1/screens/trust")
     accepted = False
     try:
         async with Client(URL, auth=token[:-4] + "AAAA") as client:

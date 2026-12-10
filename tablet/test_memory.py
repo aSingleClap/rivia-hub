@@ -11,8 +11,8 @@ touches ~/rivia. Made-up messages only.
   8. counts() carries numbers only
   9. M2: her finished reply (the reply copy) is logged with its own id and chat; the cut copy in the next words copy
      doesn't add a second row; an old-style reply copy (no chat_id) still works
- 10. M2: GET /phone/v1/memory: the Memory Suite screen's data, numbers only, never an MCP tool
- 11. Dec 6: POST /phone/v1/memory/image keeps a photo in images/<day>/<sha256>.jpg with an 'image' line in the day log;
+ 10. M2: GET /phone/v1/screens/memory: the Memory Suite screen's data, numbers only, never an MCP tool
+ 11. Dec 6: POST /phone/v1/turn/image keeps a photo in images/<day>/<sha256>.jpg with an 'image' line in the day log;
      once per photo; JPEG only, at most 4 MB; nothing kept with the Day Log off; the dream reads it as his photo
     python test_memory.py
 """
@@ -233,7 +233,7 @@ aapp.handle_reply({"message_id": "her-32", "text": "A reply long after.", "at": 
                    "tool_only": False, "chat_id": "chat-late"})
 ok([x for x in rows() if x["message_id"] == "m-32"][0]["chat_id"] is None, "nothing is filled past 15 minutes")
 
-# 10. GET /phone/v1/memory
+# 10. GET /phone/v1/screens/memory
 import rivia_memory_app as mapp  # noqa: E402
 v = mapp.view()
 ok(v["ok"] and v["on"] is True and set(v["counts"]) == {"today_events", "today_days", "memories", "open_questions",
@@ -249,9 +249,10 @@ ok(by_id["M6"]["switch"] is None and by_id["M6"]["on"] is True, "the memory scre
 ok(all(by_id[i]["on"] == _tg.runs(by_id[i]["switch"]) for i in ("M1", "M2", "M3", "M5")), "the others follow their switches")
 dumped = json.dumps(v)
 ok("long week" not in dumped and "clinic" not in dumped, "the screen's data never carries a message")
-ok([r.path for r in mapp.routes()] == ["/phone/v1/memory", "/phone/v1/memory/context", "/phone/v1/memory/items", "/phone/v1/memory/item",
-                                      "/phone/v1/memory/question", "/phone/v1/memory/image"],
-   "the screen's routes (M5, M6 since Dec 4, photos since Dec 6)")
+ok([r.path for r in mapp.routes()] == ["/phone/v1/screens/memory", "/phone/v1/screens/memory/items",
+                                      "/phone/v1/settings/memory/item", "/phone/v1/settings/memory/question",
+                                      "/phone/v1/turn/image"],
+   "the screen's routes (M6 and photos, piece 7 regrouped)")
 import ast  # noqa: E402
 src = open(os.path.join(HERE, "rivia_memory_app.py")).read()
 ok("mcp" not in {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} and "@mcp" not in src,
@@ -265,7 +266,7 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 JPEG = b"\xff\xd8\xff\xe0" + b"made-up photo bytes" * 10
 img_client = TestClient(Starlette(routes=mapp.routes()))
-r = img_client.post("/phone/v1/memory/image?message_id=m-photo-1&chat_id=chat-p&at=%d" % NOW_MS, content=JPEG,
+r = img_client.post("/phone/v1/turn/image?message_id=m-photo-1&chat_id=chat-p&at=%d" % NOW_MS, content=JPEG,
                     headers={"content-type": "image/jpeg"})
 j = r.json()
 import hashlib  # noqa: E402
@@ -280,17 +281,17 @@ img_rows = [x for x in rows() if x["kind"] == "image"]
 ok(len(img_rows) == 1 and img_rows[0]["text"] == memory.IMAGE_TEXT and img_rows[0]["chat_id"] == "chat-p" and
    json.loads(img_rows[0]["meta"]) == {"for": "m-photo-1", "file": j["file"], "bytes": len(JPEG)},
    "the day log says he sent a photo, with the file and his message")
-r2 = img_client.post("/phone/v1/memory/image?message_id=m-photo-1&at=%d" % NOW_MS, content=JPEG)
+r2 = img_client.post("/phone/v1/turn/image?message_id=m-photo-1&at=%d" % NOW_MS, content=JPEG)
 ok(r2.json()["kept"] and r2.json()["new"] is False and len([x for x in rows() if x["kind"] == "image"]) == 1,
    "the same photo again is kept once")
-ok(img_client.post("/phone/v1/memory/image?message_id=m-photo-2", content=b"GIF89a not a jpeg").status_code == 415,
+ok(img_client.post("/phone/v1/turn/image?message_id=m-photo-2", content=b"GIF89a not a jpeg").status_code == 415,
    "JPEG only")
-ok(img_client.post("/phone/v1/memory/image", content=JPEG).status_code == 400, "his message id is needed")
-ok(img_client.post("/phone/v1/memory/image?message_id=m-big", content=JPEG + b"x" * memory.IMAGE_MAX).status_code == 413,
+ok(img_client.post("/phone/v1/turn/image", content=JPEG).status_code == 400, "his message id is needed")
+ok(img_client.post("/phone/v1/turn/image?message_id=m-big", content=JPEG + b"x" * memory.IMAGE_MAX).status_code == 413,
    "at most 4 MB")
-ok(img_client.get("/phone/v1/memory/image").status_code == 405, "POST only")
+ok(img_client.get("/phone/v1/turn/image").status_code == 405, "POST only")
 _tg.set_switch("l9", False, door="app_button", note="test")
-r3 = img_client.post("/phone/v1/memory/image?message_id=m-photo-3", content=JPEG + b"3")
+r3 = img_client.post("/phone/v1/turn/image?message_id=m-photo-3", content=JPEG + b"3")
 ok(r3.status_code == 200 and r3.json()["kept"] is False and
    not os.path.exists(os.path.join(os.environ["RIVIA_DIR"], "images", day, hashlib.sha256(JPEG + b"3").hexdigest() + ".jpg")),
    "with the Day Log off nothing is kept")

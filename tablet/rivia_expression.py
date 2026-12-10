@@ -1,6 +1,6 @@
 # rivia_expression.py: how her finished reply WOULD be reworded for her mood and style (emotion spec, Step 3.6 to 3.8).
 # DRAFT, Nov 24, not installed. Shadow only: the app copies each finished typed reply of hers to the tablet AFTER you've
-# seen it (POST /phone/v1/appraisal/reply). The tablet works out the reworded version, checks it, and keeps both. Your chat
+# seen it (POST /phone/v1/turn/reply). The tablet works out the reworded version, checks it, and keeps both. Your chat
 # never shows the reworded one and never waits for it. When this is switched on later, it moves into the app
 # (Jordan, Nov 24: "Split").
 #

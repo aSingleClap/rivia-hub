@@ -1,21 +1,18 @@
 # rivia_memory_app.py: the phone app's door for the memory suite (Memory spec M2, Jordan Dec 3: "Yes").
 #
-#   GET /phone/v1/memory   the Memory Suite screen's data: whether the Day Log is logging, the newest dream report (M3),
-#                     and counts only (today's log,
-#                     long-term memories, open questions, archived nights). Never any message text.
-#
-#   GET  /phone/v1/memory/context?after=<id>   M5 recall: what she remembers for this reply (a short profile, memories
-#                     and today's lines related to his message, and at most one queued question), as one text block
-#                     the phone adds to her instructions. Waits for the Flash read like the mood line. "" when off.
-#   GET  /phone/v1/memory/items      M6: every active memory, open questions, the last 7 dream reports
-#   POST /phone/v1/memory/item       M6: {"id", "action": "forget" | "delete" | "edit", "text"?}  Jordan only
-#   POST /phone/v1/memory/question   M6: {"id", "action": "drop"}  Jordan only
-#   POST /phone/v1/memory/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
+#   GET  /phone/v1/screens/memory         the Memory Suite screen's data: whether the Day Log is logging, the newest
+#                     dream report (M3), and counts only (today's log, long-term memories, open questions, archived
+#                     nights). Never any message text.
+#   GET  /phone/v1/screens/memory/items   M6: every active memory, open questions, the last 7 dream reports
+#   POST /phone/v1/settings/memory/item      M6: {"id", "action": "forget" | "delete" | "edit", "text"?}  Jordan only
+#   POST /phone/v1/settings/memory/question  M6: {"id", "action": "drop"}  Jordan only
+#   POST /phone/v1/turn/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
 #                     at most 4 MB), kept in ~/rivia/images/<day>/ with a line in the day log. Never returns the photo.
+#   context_view() / context_after()      M5 recall half of GET /phone/v1/turn/context (rivia_turn_app).
 #
-# Same pattern as /phone/v1/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or call
-# them. The day log itself is filled by the words copy (/phone/v1/trust/words) and the reply copy (/phone/v1/appraisal/reply);
-# The Day Log's switch (id l9) is set through /phone/v1/toggles like every other switch.
+# Same pattern as /phone/v1/screens/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or
+# call them. The day log itself is filled by the words copy (/phone/v1/turn/words) and the reply copy
+# (/phone/v1/turn/reply); the Day Log's switch (id l9) is set through /phone/v1/settings/toggles like every other switch.
 import json
 import time
 
@@ -23,7 +20,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-PATH = "/phone/v1/memory"
+SCREEN_PATH = "/phone/v1/screens/memory"
+ITEMS_PATH = "/phone/v1/screens/memory/items"
+ITEM_PATH = "/phone/v1/settings/memory/item"
+QUESTION_PATH = "/phone/v1/settings/memory/question"
+IMAGE_PATH = "/phone/v1/turn/image"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 # The six parts in the spec's order, each with the switch it runs under (None: no switch of its own). All are built.
@@ -263,17 +264,6 @@ async def context_after(after=None, record=True):
     return await asyncio.to_thread(context_view, after, None, record)
 
 
-async def context(request: Request):
-    if request.method not in ("GET", "HEAD"):
-        return _err(405, "method_not_allowed", "use GET")
-    try:
-        after = request.query_params.get("after")
-        record = request.query_params.get("preview") != "1"
-        return JSONResponse(await context_after(after, record=record))
-    except Exception as e:  # noqa: BLE001
-        return _err(500, "internal", type(e).__name__)
-
-
 # ---------- M6 the memory screen ----------
 
 def items_view(now=None):
@@ -373,8 +363,12 @@ def _post(fn):
     return endpoint
 
 
+item = _post(handle_item)
+question = _post(handle_question)
+
+
 async def image(request: Request):
-    """Dec 6: POST /phone/v1/memory/image (rivia_memory.save_image). Reads at most 4 MB and a byte more."""
+    """Dec 6: POST /phone/v1/turn/image (rivia_memory.save_image). Reads at most 4 MB and a byte more."""
     import rivia_memory as memory
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
@@ -398,9 +392,8 @@ async def image(request: Request):
 def routes():
     """What rivia_server hands build_app. Every method lands here (405 for the rest) so none falls through to the
     MCP mounts."""
-    return [Route(PATH, card, methods=ALL_METHODS),
-            Route(PATH + "/context", context, methods=ALL_METHODS),
-            Route(PATH + "/items", items, methods=ALL_METHODS),
-            Route(PATH + "/item", _post(handle_item), methods=ALL_METHODS),
-            Route(PATH + "/question", _post(handle_question), methods=ALL_METHODS),
-            Route(PATH + "/image", image, methods=ALL_METHODS)]
+    return [Route(SCREEN_PATH, card, methods=ALL_METHODS),
+            Route(ITEMS_PATH, items, methods=ALL_METHODS),
+            Route(ITEM_PATH, item, methods=ALL_METHODS),
+            Route(QUESTION_PATH, question, methods=ALL_METHODS),
+            Route(IMAGE_PATH, image, methods=ALL_METHODS)]

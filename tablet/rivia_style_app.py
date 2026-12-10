@@ -1,18 +1,18 @@
 # rivia_style_app.py: the phone app's door for Step 8 (emotion spec, Step 8.11), as plain HTTP on the app door.
 # DRAFT, Nov 24, not installed.
 #
-#   GET  /phone/v1/style    Layer 8's card: the latest would-be style (shadow: she didn't use it), the last few, how
-#                      often each style came up, where the steady-then-calmer plan stands, how often you were worked
-#                      up, what she has learned per style (empty in shadow), how many bits are cooling down, the fixed
-#                      rules, and every adjustable value grouped by piece (8.1 to 8.8).
-#   POST /phone/v1/style    {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:8.2" | path}
+#   GET  /phone/v1/screens/style    Layer 8's card: the latest would-be style (shadow: she didn't use it), the last
+#                      few, how often each style came up, where the steady-then-calmer plan stands, how often you were
+#                      worked up, what she has learned per style (empty in shadow), how many bits are cooling down, the
+#                      fixed rules, and every adjustable value grouped by piece (8.1 to 8.8).
+#   POST /phone/v1/settings/style   {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:8.2" | path}
 #
-# Messages come in through Step 6's /phone/v1/trust/words (the app's copy of each message you type). That route hands
+# Messages come in through Step 6's /phone/v1/turn/words (the app's copy of each message you type). That route hands
 # them to Step 7, then to rivia_style.take(), then drops the text.
 #
-# Same pattern as /phone/v1/reading: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only app code holding
-# the app token reaches them; every write checks for the "app_button" door. Rivia can't touch any of it.
-# test_style_app.py checks that.
+# Same pattern as /phone/v1/screens/reading: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only
+# app code holding the app token reaches them; every write checks for the "app_button" door. Rivia can't touch any of
+# it. test_style_app.py checks that.
 import json
 import time
 
@@ -23,7 +23,8 @@ from starlette.routing import Route
 import rivia_style as style
 import rivia_style_settings as ssettings
 
-PATH = "/phone/v1/style"
+SCREEN_PATH = "/phone/v1/screens/style"
+SETTINGS_PATH = "/phone/v1/settings/style"
 DOOR = "app_button"
 MAX_BODY = 8192
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -74,12 +75,19 @@ async def _body(request):
         return None, _err(400, "bad_json", "body must be JSON")
 
 
-async def card(request: Request):
-    if request.method not in ("GET", "HEAD", "POST"):
-        return _err(405, "method_not_allowed", "use GET or POST")
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
     try:
-        if request.method in ("GET", "HEAD"):
-            return JSONResponse(view(now=time.time()))
+        return JSONResponse(view(now=time.time()))
+    except Exception as e:  # noqa: BLE001  (a broken file must not take the server down)
+        return _err(500, "internal", type(e).__name__)
+
+
+async def settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
         body, bad = await _body(request)
         if bad is not None:
             return bad
@@ -90,6 +98,6 @@ async def card(request: Request):
 
 
 def routes():
-    """What rivia_server hands build_app beside /phone/v1/reading. Every method lands here (405 for the rest) so none
-    falls through to the MCP mounts."""
-    return [Route(PATH, card, methods=ALL_METHODS)]
+    """What rivia_server hands build_app beside /phone/v1/screens/reading. Every method lands here (405 for the rest) so
+    none falls through to the MCP mounts."""
+    return [Route(SCREEN_PATH, screen, methods=ALL_METHODS), Route(SETTINGS_PATH, settings, methods=ALL_METHODS)]
