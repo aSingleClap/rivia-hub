@@ -689,6 +689,66 @@ ok(all(fake.files[k] == retired_before[k] for k in retired_before)
 ok("backup-state" not in [f["db"] for f in after["files"]], "backup-state.db is never uploaded")
 ok(g.state_meta_readonly("drive_file_id.core"), "the backup's notes are still there, in backup-state.db")
 
+# ── mailbox.db retired (old bot door ticket store, Dec 10 2026) ──
+# Keep mailbox.db and a .bak copy in RIVIA_DIR, plus an existing rivia-mailbox.db in Drive and its row in
+# backup-state.db. Also add memory.db so core, emotion, body, auth, memory and extra.db are all present.
+for _n in ("mailbox", "memory"):
+    _c = _sq.connect(os.path.join(RIVIA, _n + ".db"))
+    _c.execute("create table t(x)")
+    _c.execute("insert into t values (1)")
+    _c.commit()
+    _c.close()
+_w(os.path.join(RIVIA, "mailbox.db.bak-20261210"), b"SQLite format 3\0mailbox")
+fake.files["old-mailbox"] = {"id": "old-mailbox", "name": "rivia-mailbox.db", "modifiedTime": "", "bytes": 0,
+                             "content": b"old", "parents": ["my-drive-root"]}
+g._meta_set("drive_file_id.mailbox", "old-mailbox")
+mailbox_drive_before = dict(fake.files["old-mailbox"])
+
+names_with_mailbox = g._backup_names()
+ok("mailbox" not in names_with_mailbox, "_backup_names excludes retired mailbox.db: %s" % names_with_mailbox)
+ok({"core", "emotion", "body", "auth", "memory", "extra"} <= set(names_with_mailbox),
+   "_backup_names still includes core, emotion, body, auth, memory and other .db files: %s" % names_with_mailbox)
+ok(not [b for b in g.bak_items() if "mailbox" in b[0] or "mailbox" in b[1]],
+   "bak_items excludes mailbox.db.bak-<stamp>")
+
+n_mb_up = len(fake.uploads)
+mb_run = g.run_drive_backup()
+ok(mb_run["ok"] is True and mb_run["uploaded"] is True, "backup runs cleanly with mailbox.db present")
+ok("mailbox" not in {f["db"] for f in mb_run["files"]}
+   and not [u for u in fake.uploads[n_mb_up:] if "mailbox" in u["name"].lower()],
+   "backup uploads no rivia-mailbox.db or mailbox .bak: %s" % [u["name"] for u in fake.uploads[n_mb_up:]])
+ok(not [l for l in mb_run["ledger"] if "mailbox" in (l.get("name") or "").lower()],
+   "mailbox.db.bak-<stamp> is not sent to the History Ledger")
+ok("memory" in {f["db"] for f in mb_run["files"]}
+   and any(f["name"] == "rivia-memory.db" for f in mb_run["files"]),
+   "memory.db is still backed up as rivia-memory.db")
+restore_bytes = open(os.path.join(RIVIA, "backup", "RESTORE.md"), "rb").read()
+ok(b"rivia-memory.db" in restore_bytes and b"rivia-mailbox.db" not in restore_bytes,
+   "RESTORE.md lists rivia-memory.db and does not list rivia-mailbox.db")
+
+touch_db("mailbox", 2)
+mb_quiet = g.run_drive_backup()
+ok(mb_quiet["ok"] is True and mb_quiet["uploaded"] is False,
+   "a local change to mailbox.db triggers no upload")
+
+n_mb_force = len(fake.uploads)
+mb_force = g.run_drive_backup(force=True)
+mb_force_dbs = {f["db"] for f in mb_force["files"]}
+ok(mb_force["ok"] is True and {"core", "emotion", "body", "auth", "memory", "extra"} <= mb_force_dbs
+   and "mailbox" not in mb_force_dbs,
+   "force backup still backs up core, emotion, body, auth, memory and extra.db, but not mailbox.db: %s"
+   % sorted(mb_force_dbs))
+ok(not [u for u in fake.uploads[n_mb_force:] if "mailbox" in u["name"].lower()],
+   "force backup uploads no rivia-mailbox.db or mailbox .bak")
+ok(fake.files["old-mailbox"] == mailbox_drive_before
+   and not [p for p in fake.meta_patches if p["id"] == "old-mailbox"]
+   and not [c for c in fake.copies if c["from"] == "old-mailbox"]
+   and not [u for u in fake.uploads if u["id"] == "old-mailbox"]
+   and not fake.deletes,
+   "existing rivia-mailbox.db in Drive is left untouched (no update, move, rename, ledger copy or delete)")
+ok(g.state_meta_readonly("drive_file_id.mailbox") == "old-mailbox",
+   "drive_file_id.mailbox stays in backup-state.db")
+
 # rivia.sh routes the command
 sh = open(_paths.rivia_sh()).read()
 ok("backup) sched_gcal" in sh, "rivia.sh has rivia sched backup")
