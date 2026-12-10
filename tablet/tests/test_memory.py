@@ -1,0 +1,305 @@
+"""Memory spec M1 (Jordan, Dec 3: "Yes"): the day log and the memory databases. Throwaway RIVIA_DIR and HOME; never
+touches ~/rivia. Made-up messages only.
+  1. today.db and memory.db open with their schemas; today.db is private (0600)
+  2. the words copy logs his message and her reply before it; an edit replaces; her repeated reply is kept once;
+     "remember" / "forget" orders are tagged
+  3. Day Log off, RIVIA_MEMORY_LOG=0 or the words copy (6.3) off: nothing is logged; the route's answer is unchanged
+  4. never raises, and a failure never prints his words
+  5. search: finds by his words, best first; any character in his text is safe (no FTS syntax gets through)
+  6. long-term memory search returns active memories only
+  7. Drive backup: today.db and dream_archive are left out of the DB list, the .bak* copies and the snapshots
+  8. counts() carries numbers only
+  9. M2: her finished reply (the reply copy) is logged with its own id and chat; the cut copy in the next words copy
+     doesn't add a second row; an old-style reply copy (no chat_id) still works
+ 10. M2: GET /phone/v1/screens/memory: the Memory Suite screen's data, numbers only, never an MCP tool
+ 11. Dec 6: POST /phone/v1/turn/image keeps a photo in images/<day>/<sha256>.jpg with an 'image' line in the day log;
+     once per photo; JPEG only, at most 4 MB; nothing kept with the Day Log off; the dream reads it as his photo
+    python test_memory.py
+"""
+import contextlib, io, json, os, secrets, stat, sys, tempfile, time
+
+import _paths  # tests/_paths.py: the one place tests learn where the code is
+_paths.add_code_to_path()
+TMP = tempfile.mkdtemp()
+DOT = os.path.join(TMP, "dot")
+os.makedirs(DOT, mode=0o700)
+os.environ.update(RIVIA_DIR=os.path.join(TMP, "rivia"), RIVIA_HOME=os.path.join(TMP, "rivia"), RIVIA_DOTDIR=DOT,
+                  RIVIA_DB=os.path.join(TMP, "auth.db"), HOME=TMP, RIVIA_JWT_KEY=secrets.token_hex(32),
+                  RIVIA_SIGNIN_CHECK="0", RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
+                  RIVIA_CODE_DIR=os.path.join(TMP, "code"), RIVIA_CLOUDFLARED_DIR=os.path.join(TMP, "cloudflared"))
+for k in ("RIVIA_MEMORY_LOG", "RIVIA_TRUST_KILL"):
+    os.environ.pop(k, None)
+os.makedirs(os.environ["RIVIA_DIR"], exist_ok=True)
+
+import rivia_memory as memory  # noqa: E402
+import rivia_toggles as toggles  # noqa: E402
+import rivia_trust_app as tapp  # noqa: E402
+
+import rivia_normal as normal  # noqa: E402
+import rivia_satisfaction as sat  # noqa: E402
+
+_c = normal.db_open()
+sat.rows(_c)   # makes body.db's trust tables, as the live tablet already has them
+_c.close()
+
+COUNT = {"n": 0}
+
+
+def ok(cond, label):
+    assert cond, label
+    COUNT["n"] += 1
+
+
+def rows():
+    con = memory.today_open()
+    try:
+        return [dict(zip(("id", "at", "day", "kind", "chat_id", "message_id", "text", "meta"), r))
+                for r in con.execute("select id, at, day, kind, chat_id, message_id, text, meta from events "
+                                     "order by at, id")]
+    finally:
+        con.close()
+
+
+def words(**body):
+    return tapp.handle_words(body)
+
+
+NOW_MS = int(time.time() * 1000)
+
+# 1. schemas and privacy
+con = memory.today_open()
+tables = {r[0] for r in con.execute("select name from sqlite_master")}
+con.close()
+ok({"events", "events_fts"} <= tables, "today.db has the day log and its search index")
+mode = stat.S_IMODE(os.stat(os.path.join(os.environ["RIVIA_DIR"], "today.db")).st_mode)
+ok(mode == 0o600, "today.db is readable by its owner only")
+con = memory.memory_open()
+tables = {r[0] for r in con.execute("select name from sqlite_master")}
+con.close()
+ok({"memories", "memories_fts", "questions", "dream_reports", "changes"} <= tables, "memory.db has its tables")
+ok(not toggles.runs("l9"), "the Day Log is off by default: installing it saves nothing")
+ok(toggles.BY_ID["l9"]["title"] == "Day Log", "it is called the Day Log, not a numbered layer")
+s, r = tapp.handle_words({"message_id": "m-0", "text": "saved only once Jordan switches it on"})
+con = memory.today_open()
+ok(s == 200 and con.execute("select count(*) from events").fetchone()[0] == 0, "default off: nothing logged")
+con.close()
+toggles.set_switch("l9", True, door="app_button", note="Jordan switches the day log on")
+ok(toggles.runs("l9"), "switched on by hand, it runs")
+
+# 2. logging through the real route
+s, r = words(message_id="m-1", text="The new shift schedule starts Monday at the clinic",
+             reply_text="Morning! How did you sleep?", sent_at=NOW_MS, reply_at=NOW_MS - 60_000, chat_id="chat-a")
+ok(s == 200 and r["ok"] and set(r) == {"ok", "counted", "heard", "saved"}, "the route answers exactly as before")
+rs = rows()
+ok([x["kind"] for x in rs] == ["reply", "message"], "her reply first, then his message, in time order")
+ok(rs[1]["text"].startswith("The new shift") and rs[1]["message_id"] == "m-1" and rs[1]["chat_id"] == "chat-a",
+   "his message is kept word for word with its ids")
+ok(rs[0]["message_id"] == "before:m-1" and abs(rs[1]["at"] - rs[0]["at"] - 60) < 1, "her reply keeps its own time")
+
+s, r = words(message_id="m-1", text="The new shift schedule starts Tuesday at the clinic", sent_at=NOW_MS)
+rs = rows()
+ok(len(rs) == 2 and "Tuesday" in rs[1]["text"], "an edited message replaces the old words, no second row")
+
+words(message_id="m-2", text="ok", reply_text="Morning! How did you sleep?", sent_at=NOW_MS + 1000)
+ok(sum(1 for x in rows() if x["kind"] == "reply") == 1, "her reply repeated by the next copy is kept once")
+
+words(message_id="m-3", text="Remember that Sam is my cousin, not my coworker", sent_at=NOW_MS + 2000)
+words(message_id="m-4", text="actually forget what i said about the gym", sent_at=NOW_MS + 3000)
+meta = {x["message_id"]: json.loads(x["meta"]) for x in rows() if x["kind"] == "message"}
+ok(meta["m-3"] == {"order": "remember"} and meta["m-4"] == {"order": "forget"} and meta["m-2"] == {},
+   "remember and forget orders are tagged for the dream")
+ok(memory.order_in("I can't remember where I parked") is None, "remembering in passing is not an order")
+
+s, r = words(message_id="m-5", text="hi", chat_id="x" * 81)
+ok(s == 200 and [x for x in rows() if x["message_id"] == "m-5"][0]["chat_id"] is None, "an odd chat id is dropped")
+s, r = words(message_id="m-6", text="hi", extra="nope")
+ok(s == 400, "unknown fields are still refused")
+
+# 3. the switches
+before = len(rows())
+toggles.set_switch("l9", False, door="app_button", note="test")
+words(message_id="m-7", text="this should not be logged", sent_at=NOW_MS + 4000)
+ok(len(rows()) == before, "Day Log off: nothing logged")
+toggles.set_switch("l9", True, door="app_button", note="test")
+os.environ["RIVIA_MEMORY_LOG"] = "0"
+words(message_id="m-8", text="this should not be logged either", sent_at=NOW_MS + 5000)
+ok(len(rows()) == before, "RIVIA_MEMORY_LOG=0: nothing logged")
+os.environ.pop("RIVIA_MEMORY_LOG")
+toggles.set_switch("l6.words", False, door="app_button", note="test")
+s, r = words(message_id="m-9", text="nor this", sent_at=NOW_MS + 6000)
+ok(s == 200 and len(rows()) == before and not toggles.runs("l9"), "words copy off: the Day Log waits, nothing logged")
+toggles.set_switch("l6.words", True, door="app_button", note="test")
+words(message_id="m-10", text="logging is back", sent_at=NOW_MS + 7000)
+ok(len(rows()) == before + 1, "switched back on: logging resumes")
+
+# 4. never raises, never prints his words
+secret_words = "my very private sentence about the dentist"
+err = io.StringIO()
+real_open = memory.today_open
+memory.today_open = lambda: (_ for _ in ()).throw(OSError("disk full: " + secret_words))
+with contextlib.redirect_stderr(err):
+    n = memory.log_words({"message_id": "m-11", "text": secret_words})
+    s, r = words(message_id="m-12", text=secret_words)
+memory.today_open = real_open
+ok(n == 0 and s == 200 and r["ok"], "a broken day log never breaks the words copy")
+ok(secret_words not in err.getvalue() and "OSError" in err.getvalue(), "the failure is logged by type, never by words")
+ok(memory.log_words(None) == 0 and memory.log_words({"text": 5}) == 0, "odd bodies log nothing")
+
+# 5. search
+con = memory.today_open()
+hits = memory.search_today(con, "when does the clinic shift start?")
+ok(hits and "clinic" in hits[0]["text"], "search finds his message by its words")
+for nasty in ('"', 'NEAR(a b)', 'clinic AND OR NOT', '*', "a' OR 1=1 --", "(((", "column:text", ""):
+    memory.search_today(con, nasty)   # must not raise
+ok(True, "no character in his text is read as search syntax")
+ok(memory.fts_query("The THE the cat's cat") == '"the" OR "cat\'s" OR "cat"', "words are quoted, deduped, joined")
+con.close()
+
+# 6. long-term memory search
+con = memory.memory_open()
+t = time.time()
+con.execute("insert into memories(kind, text, about, created_at, updated_at) values "
+            "('person', 'Sam is his cousin.', 'sam', ?, ?)", (t, t))
+con.execute("insert into memories(kind, text, about, status, created_at, updated_at) values "
+            "('person', 'Sam is his coworker.', 'sam', 'replaced', ?, ?)", (t, t))
+hits = memory.search_memories(con, "is Sam coming over?")
+ok([h["text"] for h in hits] == ["Sam is his cousin."], "only active memories come back")
+con.close()
+
+# 7. Drive backup leaves the day log out
+import rivia_gcal as gcal  # noqa: E402
+rdir = os.environ["RIVIA_DIR"]
+os.makedirs(os.path.join(rdir, "dream_archive"), exist_ok=True)
+with open(os.path.join(rdir, "dream_archive", "2026-12-02.db"), "wb") as fh:
+    fh.write(b"SQLite format 3\0")
+with open(os.path.join(rdir, "today.db.bak-test-1"), "wb") as fh:
+    fh.write(b"SQLite format 3\0")
+names = gcal._backup_names()
+ok("today" not in names and "memory" in names, "Drive backs up memory.db, never today.db")
+ok(gcal._drive_name("memory") == "rivia-memory.db", "memory.db goes to Drive as rivia-memory.db")
+baks = [k for k, _, _, _ in gcal.bak_items()]
+ok(not any("today.db" in k for k in baks), "no .bak copy of today.db goes to the History Ledger")
+code = [arc for arc, _ in gcal.archive_entries("code")]
+ok(not any("dream_archive" in a or "today" in a for a in code), "the code archive carries no day log or archive")
+ok(any("today.db" in x for x in gcal.NOT_BACKED_UP) and any("dream_archive" in x for x in gcal.NOT_BACKED_UP),
+   "the not-backed-up list says so")
+
+# 8. counts are numbers only
+c = memory.counts()
+ok(all(isinstance(v, int) for v in c.values()) and c["memories"] == 1 and c["archives"] == 1, "counts are numbers")
+
+# 9. M2: her replies from the reply copy
+import rivia_appraisal_app as aapp  # noqa: E402
+before = len(rows())
+long_reply = "That sounds like a long week. " * 80          # about 2,400 characters
+s, r = aapp.handle_reply({"message_id": "her-1", "text": long_reply, "at": NOW_MS + 8000, "tool_only": False,
+                          "chat_id": "chat-b"})
+ok(s == 200 and r["ok"] and set(r) == {"ok", "kept", "outcome"}, "the reply copy answers exactly as before")
+mine = [x for x in rows() if x["message_id"] == "her-1"]
+ok(len(rows()) == before + 1 and mine and mine[0]["kind"] == "reply" and mine[0]["chat_id"] == "chat-b",
+   "her finished reply is in the day log with her own id and the chat")
+ok(len(mine[0]["text"]) == len(long_reply), "the whole reply is kept, not a cut copy")
+words(message_id="m-20", text="yeah it really was", reply_text=long_reply[:1500], sent_at=NOW_MS + 9000)
+ok(sum(1 for x in rows() if x["kind"] == "reply" and x["text"].startswith("That sounds like")) == 1,
+   "the words copy's cut copy of her reply adds no second row")
+words(message_id="m-21", text="and today too", reply_text="Brand new reply nobody copied yet.", sent_at=NOW_MS + 10000)
+aapp.handle_reply({"message_id": "her-2", "text": "Brand new reply nobody copied yet.", "at": NOW_MS + 9500,
+                   "tool_only": False})
+r2 = [x for x in rows() if x["text"] == "Brand new reply nobody copied yet."]
+ok(len(r2) == 1 and r2[0]["message_id"] == "her-2", "words copy first, reply copy second: one row, her own id")
+s, r = aapp.handle_reply({"message_id": "her-3", "text": "Old app, no chat id.", "at": NOW_MS, "tool_only": False})
+ok(s == 200 and any(x["message_id"] == "her-3" for x in rows()), "an old-style reply copy still works")
+s, r = aapp.handle_reply({"message_id": "her-4", "text": "x", "at": NOW_MS, "tool_only": False, "nope": 1})
+ok(s == 400, "unknown fields are still refused on the reply copy")
+toggles.set_switch("l9", False, door="app_button", note="test")
+n0 = len(rows())
+aapp.handle_reply({"message_id": "her-5", "text": "Not while the Day Log is off.", "at": NOW_MS, "tool_only": False})
+ok(len(rows()) == n0, "Day Log off: her replies aren't logged either")
+toggles.set_switch("l9", True, door="app_button", note="test")
+
+# 9b. Dec 4 fix: a new chat's first message gets its chat id from her reply
+memory.BACKFILL_S = 15 * 60
+words(message_id="m-30", text="hey rivia, new chat here", sent_at=NOW_MS + 60_000)
+aapp.handle_reply({"message_id": "her-30", "text": "Hey! New chat, fresh start.", "at": NOW_MS + 70_000,
+                   "tool_only": False, "chat_id": "chat-new"})
+first = [x for x in rows() if x["message_id"] == "m-30"][0]
+ok(first["chat_id"] == "chat-new", "the first message of a new chat gets the chat id from her reply")
+words(message_id="m-31", text="second message", sent_at=NOW_MS + 80_000, chat_id="chat-new")
+aapp.handle_reply({"message_id": "her-31", "text": "Second reply.", "at": NOW_MS + 90_000, "tool_only": False,
+                   "chat_id": "chat-other"})
+ok([x for x in rows() if x["message_id"] == "m-31"][0]["chat_id"] == "chat-new", "a chat id already there never changes")
+words(message_id="m-32", text="an old message without a chat", sent_at=NOW_MS - 20 * 60_000)
+aapp.handle_reply({"message_id": "her-32", "text": "A reply long after.", "at": NOW_MS - 4 * 60_000,
+                   "tool_only": False, "chat_id": "chat-late"})
+ok([x for x in rows() if x["message_id"] == "m-32"][0]["chat_id"] is None, "nothing is filled past 15 minutes")
+
+# 10. GET /phone/v1/screens/memory
+import rivia_memory_app as mapp  # noqa: E402
+v = mapp.view()
+ok(v["ok"] and v["on"] is True and set(v["counts"]) == {"today_events", "today_days", "memories", "open_questions",
+                                                        "archives"}, "the screen's data: on, and the counts")
+ok([x["id"] for x in v["steps"]] == ["M1", "M2", "M3", "M4", "M5", "M6"], "the six steps in the spec's order")
+# Dec 5: each step says whether its switch runs now (LIVE or OFF on the app); "state" stays "built" for older app builds
+import rivia_toggles as _tg  # noqa: E402
+by_id = {x["id"]: x for x in v["steps"]}
+ok(all(x["state"] == "built" for x in v["steps"]), "every step still says built, for app builds that don't read on")
+ok(by_id["M4"]["switch"] == "l9.dream_live" and by_id["M4"]["on"] == _tg.runs("l9.dream_live") == v["saves_on"],
+   "M4 is on exactly when 9.4 runs, and saves_on says the same")
+ok(by_id["M6"]["switch"] is None and by_id["M6"]["on"] is True, "the memory screen has no switch: always on")
+ok(all(by_id[i]["on"] == _tg.runs(by_id[i]["switch"]) for i in ("M1", "M2", "M3", "M5")), "the others follow their switches")
+dumped = json.dumps(v)
+ok("long week" not in dumped and "clinic" not in dumped, "the screen's data never carries a message")
+ok([r.path for r in mapp.routes()] == ["/phone/v1/screens/memory", "/phone/v1/screens/memory/items",
+                                      "/phone/v1/settings/memory/item", "/phone/v1/settings/memory/question",
+                                      "/phone/v1/turn/image"],
+   "the screen's routes (M6 and photos, piece 7 regrouped)")
+import ast  # noqa: E402
+src = open(_paths.src("rivia_memory_app.py")).read()
+ok("mcp" not in {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} and "@mcp" not in src,
+   "never an MCP tool")
+server_src = open(_paths.src("rivia_server.py")).read()
+ok("+ memory_routes()" in server_src and "rivia_memory_app.routes()" in server_src, "rivia_server hands it over as routes")
+
+# 11. Dec 6: photos (Jordan: "Let's give rivia the ability you see my screen and images"; "Keep everywhere")
+import asyncio  # noqa: E402
+from starlette.applications import Starlette  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
+JPEG = b"\xff\xd8\xff\xe0" + b"made-up photo bytes" * 10
+img_client = TestClient(Starlette(routes=mapp.routes()))
+r = img_client.post("/phone/v1/turn/image?message_id=m-photo-1&chat_id=chat-p&at=%d" % NOW_MS, content=JPEG,
+                    headers={"content-type": "image/jpeg"})
+j = r.json()
+import hashlib  # noqa: E402
+sha = hashlib.sha256(JPEG).hexdigest()
+day = memory._day(NOW_MS / 1000.0)
+ok(r.status_code == 200 and j["kept"] and j["new"] and j["file"] == "%s/%s.jpg" % (day, sha), "a photo is kept by day and hash")
+fpath = os.path.join(os.environ["RIVIA_DIR"], "images", day, sha + ".jpg")
+ok(open(fpath, "rb").read() == JPEG, "the file is the photo, byte for byte")
+ok(stat.S_IMODE(os.stat(fpath).st_mode) == 0o600, "and private (0600)")
+ok("made-up" not in r.text, "the answer never carries the photo")
+img_rows = [x for x in rows() if x["kind"] == "image"]
+ok(len(img_rows) == 1 and img_rows[0]["text"] == memory.IMAGE_TEXT and img_rows[0]["chat_id"] == "chat-p" and
+   json.loads(img_rows[0]["meta"]) == {"for": "m-photo-1", "file": j["file"], "bytes": len(JPEG)},
+   "the day log says he sent a photo, with the file and his message")
+r2 = img_client.post("/phone/v1/turn/image?message_id=m-photo-1&at=%d" % NOW_MS, content=JPEG)
+ok(r2.json()["kept"] and r2.json()["new"] is False and len([x for x in rows() if x["kind"] == "image"]) == 1,
+   "the same photo again is kept once")
+ok(img_client.post("/phone/v1/turn/image?message_id=m-photo-2", content=b"GIF89a not a jpeg").status_code == 415,
+   "JPEG only")
+ok(img_client.post("/phone/v1/turn/image", content=JPEG).status_code == 400, "his message id is needed")
+ok(img_client.post("/phone/v1/turn/image?message_id=m-big", content=JPEG + b"x" * memory.IMAGE_MAX).status_code == 413,
+   "at most 4 MB")
+ok(img_client.get("/phone/v1/turn/image").status_code == 405, "POST only")
+_tg.set_switch("l9", False, door="app_button", note="test")
+r3 = img_client.post("/phone/v1/turn/image?message_id=m-photo-3", content=JPEG + b"3")
+ok(r3.status_code == 200 and r3.json()["kept"] is False and
+   not os.path.exists(os.path.join(os.environ["RIVIA_DIR"], "images", day, hashlib.sha256(JPEG + b"3").hexdigest() + ".jpg")),
+   "with the Day Log off nothing is kept")
+_tg.set_switch("l9", True, door="app_button", note="test")
+import rivia_dream as dream  # noqa: E402
+ptext, _dropped = dream.prompt_text({"events": [{"id": 7, "at": NOW_MS / 1000.0, "kind": "image", "chat": "", "text": memory.IMAGE_TEXT,
+                                       "order": None}], "moods": [], "memories": [], "questions": []})
+ok("Jordan sent a photo" in ptext and "Rivia" not in ptext.split("[7]")[1].split("\n")[0].replace("her reply", ""),
+   "the dream reads it as his photo, not her line")
+
+print("test_memory: %d checks passed" % COUNT["n"])
