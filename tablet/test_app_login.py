@@ -194,7 +194,8 @@ for method in ("GET", "PUT", "DELETE", "OPTIONS"):
 for raw, label in ((b"not json", "a body that is not JSON"), (json.dumps({"server_auth_code": 5}).encode(), "a code that is not text"),
                    (json.dumps({"server_auth_code": "short"}).encode(), "a too-short code"), (b"[]", "a JSON list")):
     r = call(APP, "POST", "/phone/v1/login", raw=raw)
-    ok(r.status == 400 and r.json() == {"ok": False, "error": "bad_request"}, "%s is a 400" % label)
+    ok(r.status == 400 and r.json() == {"ok": False, "code": "bad_request", "error": "bad_request"},
+       "%s is a 400" % label)
 ok(not SEEN, "bad requests never reach Google")
 
 # ── not configured: no login email, no Google call ──
@@ -249,7 +250,7 @@ for kind, reason in (("otheremail", "wrong_account"), ("caseemail", "wrong_accou
                      ("noid", "no_id_token"), ("norefresh", "no_refresh_token"), ("fewscopes", "missing_scopes"),
                      ("bad", "google_refused_code")):
     r = login(code(kind))
-    ok(r.status == 403 and r.json() == {"ok": False, "error": reason}, "%s: 403 %s" % (kind, reason))
+    ok(r.status == 403 and r.json() == {"ok": False, "code": reason, "error": reason}, "%s: 403 %s" % (kind, reason))
 ok(token_bytes() == current and len(backups()) == n_backups, "a refused sign-in never touches google_token.json")
 ok(ra.decode(live_app, "access") is not None, "a refused sign-in never mints or revokes an app token")
 

@@ -255,6 +255,8 @@ async def health(request: Request):
 
 async def app_login(request: Request):
     """POST /phone/v1/login: Google sign-in in the app -> the tablet's Google token + the app token."""
+    if request.method != "POST":
+        return JSONResponse({"ok": False, "code": "method_not_allowed", "error": "use POST"}, status_code=405)
     import rivia_applogin  # loaded on first use; keeps the Google code out of this module
     return await rivia_applogin.handle(request, mint_door_token)
 
@@ -279,7 +281,8 @@ class BearerGate:
         if not claims:
             return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
         if not token_fits_path(claims.get("client_id"), path):
-            return await JSONResponse({"error": "wrong_door",
+            return await JSONResponse({"ok": False, "code": "wrong_door",
+                                       "error": "wrong_door",
                                        "error_description": "this token isn't for this path"},
                                       status_code=403)(scope, receive, send)
         # The admin bearer must also match the token stored on the tablet (mode 600), compared in
@@ -333,16 +336,19 @@ def build_app(lifespan=None, app_mcp=None, admin_mcp=None, extra_routes=()):
         p = getattr(r, "path", "")
         if p == LOGIN_PATH or is_open_path(p, "POST") or door_for_path(p) is None:
             raise SystemExit("extra route %r must be under /phone/v1/ (or another door) and need a bearer" % p)
+    import rivia_phone_paths as phone_paths
     init_db()
     routes = [
         Route("/health", health),
-        Route(LOGIN_PATH, app_login, methods=["POST"]),
+        Route(LOGIN_PATH, app_login, methods=phone_paths.ALL_METHODS),
     ] + list(extra_routes)
     if app_mcp:
         routes.append(Mount(MCP_MOUNTS["rivia"], app=app_mcp))
     if admin_mcp:
         routes.append(Mount(MCP_MOUNTS["hub"], app=admin_mcp))
-    return with_cors(BearerGate(Starlette(routes=routes, lifespan=lifespan)))
+    inner = Starlette(routes=routes, lifespan=lifespan)
+    gated = BearerGate(phone_paths.PhoneBodyLimitMiddleware(inner))
+    return with_cors(phone_paths.OldPathLogMiddleware(gated))
 
 
 def mint_door_token(kind, days=None):
