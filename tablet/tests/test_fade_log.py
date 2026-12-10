@@ -163,7 +163,7 @@ helpers = os.path.dirname(os.path.abspath(store.__file__))
 start = time.time() + 2.0
 code = ("import time, sys; time.sleep(max(0, %r - time.time())); import rivia_emotion as e; c = e.db_open(); c.close()"
         % start)
-env = dict(os.environ, RIVIA_DIR=race_dir, PYTHONPATH=os.pathsep.join([str(_paths.CODE), helpers]), PYTHONDONTWRITEBYTECODE="1")
+env = dict(os.environ, RIVIA_DIR=race_dir, PYTHONPATH=os.pathsep.join([_paths.pythonpath(), helpers]), PYTHONDONTWRITEBYTECODE="1")
 procs = [subprocess.Popen([sys.executable, "-c", code], env=env, stderr=subprocess.PIPE) for _ in range(6)]
 errs = [(p.wait(), p.stderr.read().decode()) for p in procs]
 ok(all(rc == 0 for rc, _ in errs), "6 processes opened it at the same moment; none failed %s"

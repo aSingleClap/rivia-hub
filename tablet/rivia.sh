@@ -40,6 +40,14 @@ PUBLIC="https://mcp.rivia.observer/health"
 WATCH_S="${RIVIA_WATCH_S:-60}"      # watchdog checks this often (seconds)
 export PYTHONDONTWRITEBYTECODE=1    # no __pycache__ clutter in the shared folder
 
+# The server modules live in five folders by job (reorganize, step 2). Every python call below finds them by
+# name through PYTHONPATH: the code folder and core/ doors/ body/ mind/ memory/, ahead of any value already set.
+# (rivia_server.py does the same for itself through rivia_paths.py.)
+code_pythonpath() {  # $1 = a code folder
+    export PYTHONPATH="$1:$1/core:$1/doors:$1/body:$1/mind:$1/memory${PYTHONPATH:+:$PYTHONPATH}"
+}
+code_pythonpath "$CODE"
+
 mkdir -p "$LOGS"
 
 die() { echo "rivia: $*" >&2; exit 1; }
@@ -193,13 +201,14 @@ sched_code_and_python() {
     # script lives in (run it with bash; shared storage is noexec).
     local here
     here="$(cd "$(dirname "$0")" && pwd)"
-    if [ -f "$here/rivia_gcal.py" ]; then
+    if [ -f "$here/core/rivia_gcal.py" ]; then
         code="$here"
-    elif [ -f "$CODE/rivia_gcal.py" ]; then
+    elif [ -f "$CODE/core/rivia_gcal.py" ]; then
         code="$CODE"
     else
-        die "can't see rivia_gcal.py next to $0 or in $CODE"
+        die "can't see core/rivia_gcal.py next to $0 or in $CODE"
     fi
+    [ "$code" = "$CODE" ] || code_pythonpath "$code"   # the copy we run finds its own modules first
     if [ -x "$VENV/bin/python" ]; then
         # shellcheck disable=SC1091
         . "$VENV/bin/activate"
@@ -219,7 +228,7 @@ sched_gcal() {
     if [ -z "${RIVIA_GOOGLE_CLIENT_ID:-}" ] || [ -z "${RIVIA_GOOGLE_CLIENT_SECRET:-}" ]; then
         load_env
     fi
-    "$py" rivia_gcal.py "$@"
+    "$py" core/rivia_gcal.py "$@"
 }
 
 sched() {
@@ -270,8 +279,9 @@ case "${1:-}" in
     test)    load_venv
              here="$(cd "$(dirname "$0")" && pwd)"
              if [ -f "$here/tests/test_rivia_auth.py" ]; then testdir="$here"; else testdir="$CODE"; fi
+             [ "$testdir" = "$CODE" ] || code_pythonpath "$testdir"
              cd "$testdir" || exit 1
-             for t in tests/test_rivia_auth.py tests/test_public_e2e.py tests/test_gcal.py tests/test_signin_check.py tests/test_drive_backup.py tests/test_admin_door.py tests/test_hub.py tests/test_hub_mcp.py tests/test_app_login.py tests/test_core_split.py tests/test_emotion.py tests/test_changelog.py tests/test_acceptance.py tests/test_inject.py tests/test_emotion_app.py tests/test_layers.py tests/test_decay.py tests/test_dial.py tests/test_fade_log.py tests/test_drift_limits.py tests/test_label_layers.py tests/test_no_fear.py tests/test_step2_acceptance.py tests/test_drift.py tests/test_drift_weekly.py tests/test_fixed_logging.py tests/test_body_signals.py tests/test_body_collect.py tests/test_normal.py tests/test_stress.py tests/test_confidence.py tests/test_body_cap.py tests/test_caution.py tests/test_health.py tests/test_body_shadow.py tests/test_trend.py tests/test_trend_mood.py tests/test_goal_limits.py tests/test_usage.py tests/test_progress.py tests/test_progress_settings.py tests/test_satisfaction.py tests/test_area_confidence.py tests/test_trust.py tests/test_trust_settings.py tests/test_trust_app.py tests/test_trust_shadow.py tests/test_reading.py tests/test_reading_flash.py tests/test_reading_settings.py tests/test_reading_app.py tests/test_style.py tests/test_style_settings.py tests/test_style_app.py tests/test_appraisal.py tests/test_appraisal_live.py tests/test_expression.py tests/test_appraisal_settings.py tests/test_appraisal_app.py tests/test_toggles.py tests/test_output_text.py tests/test_line_wait.py tests/test_memory.py tests/test_dream.py tests/test_skills.py tests/test_live.py tests/test_embed.py tests/test_ping_resend.py tests/test_turn_context.py tests/test_phone_paths.py tests/test_rivia_door.py; do
+             for t in tests/test_rivia_auth.py tests/test_public_e2e.py tests/test_gcal.py tests/test_signin_check.py tests/test_drive_backup.py tests/test_admin_door.py tests/test_hub.py tests/test_hub_mcp.py tests/test_app_login.py tests/test_core_split.py tests/test_emotion.py tests/test_changelog.py tests/test_acceptance.py tests/test_inject.py tests/test_emotion_app.py tests/test_layers.py tests/test_decay.py tests/test_dial.py tests/test_fade_log.py tests/test_drift_limits.py tests/test_label_layers.py tests/test_no_fear.py tests/test_step2_acceptance.py tests/test_drift.py tests/test_drift_weekly.py tests/test_fixed_logging.py tests/test_body_signals.py tests/test_body_collect.py tests/test_normal.py tests/test_stress.py tests/test_confidence.py tests/test_body_cap.py tests/test_caution.py tests/test_health.py tests/test_body_shadow.py tests/test_trend.py tests/test_trend_mood.py tests/test_goal_limits.py tests/test_usage.py tests/test_progress.py tests/test_progress_settings.py tests/test_satisfaction.py tests/test_area_confidence.py tests/test_trust.py tests/test_trust_settings.py tests/test_trust_app.py tests/test_trust_shadow.py tests/test_reading.py tests/test_reading_flash.py tests/test_reading_settings.py tests/test_reading_app.py tests/test_style.py tests/test_style_settings.py tests/test_style_app.py tests/test_appraisal.py tests/test_appraisal_live.py tests/test_expression.py tests/test_appraisal_settings.py tests/test_appraisal_app.py tests/test_toggles.py tests/test_output_text.py tests/test_line_wait.py tests/test_memory.py tests/test_dream.py tests/test_skills.py tests/test_live.py tests/test_embed.py tests/test_ping_resend.py tests/test_turn_context.py tests/test_phone_paths.py tests/test_rivia_door.py tests/test_layout.py; do
                  if python "$t" > "$LOGS/test.log" 2>&1; then echo "$t: PASS"
                  else echo "$t: FAILED"; tail -n 15 "$LOGS/test.log"; exit 1; fi
              done ;;
@@ -279,27 +289,27 @@ case "${1:-}" in
              echo "== boot =="; tail -n 5 "$LOGS/boot.log" 2>/dev/null
              echo "== server =="; tail -n 25 "$LOGS/server.log" 2>/dev/null
              echo "== tunnel =="; tail -n 15 "$LOGS/tunnel.log" 2>/dev/null ;;
-    revoke)  load_venv; cd "$CODE" && python rivia_auth.py revoke-all ;;
+    revoke)  load_venv; cd "$CODE" && python core/rivia_auth.py revoke-all ;;
     setup)   load_venv; mkdir -p "$HOME/.rivia"; chmod 700 "$HOME/.rivia"
              [ -f "$HOME/.rivia/.env" ] && die "~/.rivia/.env already exists. Delete it first if you really want new secrets."
              umask 077; cd "$CODE" || exit 1
-             if python rivia_auth.py setup > "$HOME/.rivia/.env.new"; then
+             if python core/rivia_auth.py setup > "$HOME/.rivia/.env.new"; then
                  mv "$HOME/.rivia/.env.new" "$HOME/.rivia/.env"
                  echo "Saved ~/.rivia/.env (RIVIA_JWT_KEY). Add the Google keys and RIVIA_LOGIN_EMAIL to it."
              else rm -f "$HOME/.rivia/.env.new"; die "setup failed; nothing saved"; fi ;;
-    token)   load_venv; load_env; cd "$CODE" && python rivia_auth.py mint-token app "${2:-365}" ;;
-    admin-token) load_venv; load_env; cd "$CODE" && python rivia_auth.py mint-token admin "${2:-7}" ;;
+    token)   load_venv; load_env; cd "$CODE" && python core/rivia_auth.py mint-token app "${2:-365}" ;;
+    admin-token) load_venv; load_env; cd "$CODE" && python core/rivia_auth.py mint-token admin "${2:-7}" ;;
     sched)   sched "${@:2}" ;;
-    drift)   load_venv; cd "$CODE" && python rivia_drift_weekly.py "${@:2}" ;;
-    dream)   load_venv; cd "$CODE" && python rivia_dream.py "${@:2}" ;;
+    drift)   load_venv; cd "$CODE" && python mind/rivia_drift_weekly.py "${@:2}" ;;
+    dream)   load_venv; cd "$CODE" && python memory/rivia_dream.py "${@:2}" ;;
     body)    load_venv; cd "$CODE"
-             if [ "${2:-}" = "dials" ]; then python rivia_body_shadow.py
-             elif [ "${2:-}" = "plan" ]; then python rivia_progress.py
-             else python rivia_body_collect.py "${@:2}"; fi ;;
-    trust)   load_venv; cd "$CODE" && python rivia_trust_shadow.py "${@:2}" ;;
-    reading) load_venv; cd "$CODE" && python rivia_reading.py "${@:2}" ;;
-    style)   load_venv; cd "$CODE" && python rivia_style.py "${@:2}" ;;
-    appraisal) load_venv; cd "$CODE" && python rivia_appraisal.py "${@:2}" ;;
+             if [ "${2:-}" = "dials" ]; then python body/rivia_body_shadow.py
+             elif [ "${2:-}" = "plan" ]; then python mind/rivia_progress.py
+             else python body/rivia_body_collect.py "${@:2}"; fi ;;
+    trust)   load_venv; cd "$CODE" && python mind/rivia_trust_shadow.py "${@:2}" ;;
+    reading) load_venv; cd "$CODE" && python mind/rivia_reading.py "${@:2}" ;;
+    style)   load_venv; cd "$CODE" && python mind/rivia_style.py "${@:2}" ;;
+    appraisal) load_venv; cd "$CODE" && python mind/rivia_appraisal.py "${@:2}" ;;
     install-cli) install_cli ;;
     *)       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" ;;   # the header comment
 esac

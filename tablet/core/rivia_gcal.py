@@ -934,7 +934,14 @@ def _snapshot(con, name):
 
 
 def _code_dir():
-    return os.environ.get("RIVIA_CODE_DIR") or os.path.dirname(os.path.abspath(__file__))
+    """The code folder's top ($RIVIA_CODE_DIR, else rivia_paths.CODE_ROOT): the code archive covers all of it,
+    the module folders (core/, doors/, body/, mind/, memory/) included."""
+    import rivia_paths
+    return os.environ.get("RIVIA_CODE_DIR") or rivia_paths.CODE_ROOT
+
+
+# The module folders under the code folder (reorganize, step 2). bak_items() looks in each for .bak copies.
+CODE_FOLDERS = ("core", "doors", "body", "mind", "memory")
 
 
 def _cloudflared_dir():
@@ -1196,12 +1203,15 @@ def _write_archive(kind, entries):
 
 def bak_items():
     """Every .bak* copy Rivia keeps, as (key, Drive name, path, is_folder): files in ~/rivia, ~/.rivia and
-    the code folder (and its tests/), and the old rivia.bak-* code folders next to the code folder."""
+    the code folder (its tests/ and each module folder: code-core, code-doors, ...), and the old rivia.bak-*
+    code folders next to the code folder."""
     import rivia_auth
     out = []
     code = _code_dir()
-    for label, folder in (("data", _store().rivia_dir()), ("dotdir", rivia_auth.dot_dir()),
-                          ("code", code), ("code-tests", os.path.join(code, "tests"))):
+    folders = [("data", _store().rivia_dir()), ("dotdir", rivia_auth.dot_dir()),
+               ("code", code), ("code-tests", os.path.join(code, "tests"))]
+    folders += [("code-" + f, os.path.join(code, f)) for f in CODE_FOLDERS]
+    for label, folder in folders:
         try:
             names = sorted(os.listdir(folder))
         except OSError:
