@@ -450,32 +450,32 @@ def http(base, p, token=None, body=None, method=None, raw=None):
 server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(), extra_routes=papp.routes()))
 APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]
-st, r = http(BASE, "/phone/v1/progress", APP)
+st, r = http(BASE, "/phone/v1/screens/progress", APP)
 rows_ = {x["path"]: x for pc in r["layers"][0]["pieces"] for x in pc["settings"]} if st == 200 else {}
 ok(st == 200 and r["ok"] and {p: x["value"] for p, x in rows_.items()} == ps.defaults() and not r["changed"]
    and r["locked"] and [pc["piece"] for pc in r["layers"][0]["pieces"]] == ["5.4", "5.5", "models", "goals"],
    "GET with the app token: every value grouped by step, code values, nothing changed, locked list")
-ok(http(BASE, "/phone/v1/progress")[0] == 401, "no token: 401")
-ok(http(BASE, "/phone/v1/progress", ADMIN)[0] == 403, "admin token: 403 (wrong door)")
-ok(http(BASE, "/phone/v1/progress", "x.y.z", {"set": {"mood.on_track_line": 0.3}})[0] == 401, "bad token: 401")
+ok(http(BASE, "/phone/v1/screens/progress")[0] == 401, "no token: 401")
+ok(http(BASE, "/phone/v1/screens/progress", ADMIN)[0] == 403, "admin token: 403 (wrong door)")
+ok(http(BASE, "/phone/v1/settings/progress", "x.y.z", {"set": {"mood.on_track_line": 0.3}})[0] == 401, "bad token: 401")
 ok(not os.path.exists(ps.path()), "refused calls saved nothing")
-st, r = http(BASE, "/phone/v1/progress", APP, {"set": {"mood.caps.worried": 0.10, "mood.stale_h": 24}, "note": "app"})
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"set": {"mood.caps.worried": 0.10, "mood.stale_h": 24}, "note": "app"})
 row = [x for x in r["layers"][0]["pieces"][0]["settings"] if x["path"] == "mood.caps.worried"][0] if st == 200 else {}
 ok(st == 200 and row["value"] == 0.10 and row["changed"] and row["code"] == 0.20 and len(r["edited"]) == 2
    and r["history"][0]["who"] == "app_button", "POST set: saved, changes listed, logged as app_button")
-st, r = http(BASE, "/phone/v1/progress", APP, {"set": {"mood.on_track_line": 0.9}})
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"set": {"mood.on_track_line": 0.9}})
 ok(st == 400 and r["code"] == "out_of_range" and "between" in r["error"], "out of range: 400 with a plain reason")
-st, r = http(BASE, "/phone/v1/progress", APP, {"set": {"skip_confirmation": True}})
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"set": {"skip_confirmation": True}})
 ok(st == 400 and r["code"] == "locked", "a locked name: 400 locked")
 for name, body, raw in (("not JSON", None, b"{nope"), ("both", {"set": {}, "reset": "all"}, None),
                         ("extra key", {"set": {}, "door": "admin"}, None), ("a list", [1], None)):
-    ok(http(BASE, "/phone/v1/progress", APP, body, method="POST", raw=raw)[0] == 400, "refused: %s" % name)
-ok(http(BASE, "/phone/v1/progress", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
-ok(http(BASE, "/phone/v1/progress", APP, method="DELETE")[0] == 405, "DELETE: 405")
-st, r = http(BASE, "/phone/v1/progress", APP, {"reset": "all", "note": "back to code"})
+    ok(http(BASE, "/phone/v1/settings/progress", APP, body, method="POST", raw=raw)[0] == 400, "refused: %s" % name)
+ok(http(BASE, "/phone/v1/settings/progress", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
+ok(http(BASE, "/phone/v1/screens/progress", APP, method="DELETE")[0] == 405, "DELETE: 405")
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"reset": "all", "note": "back to code"})
 ok(st == 200 and not r["changed"] and not os.path.exists(ps.path()), "POST reset all: code values back")
-st, r = http(BASE, "/phone/v1/progress", APP, {"set": {"mood.caps.hopeful": 0.1}})
-st, r = http(BASE, "/phone/v1/progress", APP, {"reset": "piece:5.4"})
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"set": {"mood.caps.hopeful": 0.1}})
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"reset": "piece:5.4"})
 ok(st == 200 and not os.path.exists(ps.path()), "POST reset one step (5.4): its values back")
 st, r = http(BASE, "/rivia/v1/mcp", APP, {"x": 1})
 ok(st == 200 and r == "mcp mount", "/rivia/v1/mcp still reaches the MCP mount")
@@ -485,7 +485,7 @@ import rivia_normal as normal  # noqa: E402
 import rivia_usage as us  # noqa: E402
 import rivia_model_limits as ml2  # noqa: E402
 now_ = time.time()
-st, r = http(BASE, "/phone/v1/progress/usage", APP)
+st, r = http(BASE, "/phone/v1/screens/progress/usage", APP)
 ok(st == 200 and r["ok"] and len(r["days"]) == 14 and set(r["kinds"]) == set(goals.DEFAULT_LIMITS)
    and r["gauges"]["gemini-4-neon"]["worst"] == "not_set" and r["mode"] == "measure" and r["seen"] == ["tablet", "phone"],
    "empty: 14 days, every kind, every model not set, measuring, tablet and phone counted")
@@ -503,8 +503,8 @@ try:
     c_.commit()
 finally:
     c_.close()
-http(BASE, "/phone/v1/progress", APP, {"set": {"models.hydrogen.rpm": 10, "limits.question.tokens": 70_000}})
-st, r = http(BASE, "/phone/v1/progress/usage?days=7", APP)
+http(BASE, "/phone/v1/settings/progress", APP, {"set": {"models.hydrogen.rpm": 10, "limits.question.tokens": 70_000}})
+st, r = http(BASE, "/phone/v1/screens/progress/usage?days=7", APP)
 pr_ = r["kinds"]["question"][-1] if st == 200 else {}
 ok(st == 200 and len(r["days"]) == 7 and pr_["goals"] == 1 and pr_["tokens_max"] == 60_000 and pr_["would_stop"] == 1,
    "a goal that used 60,000 tokens shows on today's bar and counts as would-have-stopped (its limit was 50,000)")
@@ -512,25 +512,25 @@ ok(st == 200 and r["models"]["gemini-4-hydrogen"][-1]["requests"] == 9
    and r["gauges"]["gemini-4-hydrogen"]["rpm"] == {"used": 9, "limit": 10, "share": 0.9, "status": "near"}
    and r["goal_limits"]["question"]["tokens"] == 70_000,
    "9 calls a minute against your 10 RPM reads near; your new 70,000 token line is what the graph draws")
-ok(http(BASE, "/phone/v1/progress/usage?days=99", APP)[0] == 400 and http(BASE, "/phone/v1/progress/usage?days=x", APP)[0] == 400,
+ok(http(BASE, "/phone/v1/screens/progress/usage?days=99", APP)[0] == 400 and http(BASE, "/phone/v1/screens/progress/usage?days=x", APP)[0] == 400,
    "days outside 1 to 31: 400")
-ok(http(BASE, "/phone/v1/progress/usage", APP, {"x": 1})[0] == 400 and http(BASE, "/phone/v1/progress/usage")[0] == 401
-   and http(BASE, "/phone/v1/progress/usage", ADMIN)[0] == 403, "POST needs {calls}, app token only (401, 403)")
-ok(http(BASE, "/phone/v1/progress/usage", APP, method="DELETE")[0] == 405, "usage DELETE: 405")
+ok(http(BASE, "/phone/v1/turn/usage", APP, {"x": 1})[0] == 400 and http(BASE, "/phone/v1/screens/progress/usage")[0] == 401
+   and http(BASE, "/phone/v1/screens/progress/usage", ADMIN)[0] == 403, "POST needs {calls}, app token only (401, 403)")
+ok(http(BASE, "/phone/v1/screens/progress/usage", APP, method="DELETE")[0] == 405, "usage DELETE: 405")
 pcall_ = {"id": "r-ab12-1", "at": time.time() - 3, "model": "gemini-3.8-flash", "in": 700, "out": 150, "kind": "rivia_text"}
-st, r = http(BASE, "/phone/v1/progress/usage", APP, {"calls": [pcall_]})
+st, r = http(BASE, "/phone/v1/turn/usage", APP, {"calls": [pcall_]})
 ok(st == 200 and r == {"ok": True, "added": 1, "already": 0, "too_old": 0}, "POST: the phone's call is stored")
-st, r = http(BASE, "/phone/v1/progress/usage", APP, {"calls": [pcall_]})
+st, r = http(BASE, "/phone/v1/turn/usage", APP, {"calls": [pcall_]})
 ok(st == 200 and r["already"] == 1 and r["added"] == 0, "POST again: counted once")
-st, r = http(BASE, "/phone/v1/progress/usage", APP, {"calls": [dict(pcall_, id="r-ab12-2", text="hello")]})
+st, r = http(BASE, "/phone/v1/turn/usage", APP, {"calls": [dict(pcall_, id="r-ab12-2", text="hello")]})
 ok(st == 400 and r["code"] == "bad_value", "POST with words in it: refused")
-ok(http(BASE, "/phone/v1/progress/usage", APP, raw=b"x" * 70000, method="POST")[0] == 413, "usage POST too big: 413")
-ok(http(BASE, "/phone/v1/progress/usage", ADMIN, {"calls": [pcall_]})[0] == 403, "admin token can't report phone calls")
-st, r = http(BASE, "/phone/v1/progress/usage?days=1", APP)
+ok(http(BASE, "/phone/v1/turn/usage", APP, raw=b"x" * 70000, method="POST")[0] == 413, "usage POST too big: 413")
+ok(http(BASE, "/phone/v1/turn/usage", ADMIN, {"calls": [pcall_]})[0] == 403, "admin token can't report phone calls")
+st, r = http(BASE, "/phone/v1/screens/progress/usage?days=1", APP)
 ok(st == 200 and r["models"]["gemini-3.8-flash"][-1]["phone_requests"] == 1
    and r["gauges"]["gemini-3.8-flash"]["worst"] == "not_set",
    "the phone's call shows on today's Flash bar; Flash has no limit set")
-st, r = http(BASE, "/phone/v1/progress", APP, {"set": {"models.hydrogen.rpm": None, "limits.question.cost_usd": 0.25}})
+st, r = http(BASE, "/phone/v1/settings/progress", APP, {"set": {"models.hydrogen.rpm": None, "limits.question.cost_usd": 0.25}})
 ok(st == 200 and ps.model_limits()["hydrogen"]["rpm"] is None and ps.goal_limits("question")["cost_usd"] == 0.25,
    "over HTTP a blank (null) clears a model limit, and a money cap can be set")
 

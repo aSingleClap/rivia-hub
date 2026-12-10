@@ -2,8 +2,8 @@
 RIVIA door auth (core): a bearer gate in front of the doors (refactor piece 4).
 
   /rivia/v1/mcp    Rivia's tools (MCP; app token: `rivia token`, or the app's Google sign-in)
-  /phone/v1/<route>  the phone app's plain HTTP routes (app token), e.g. /phone/v1/emotion, /phone/v1/trust. Not MCP
-                   tools, so Gemini never sees them. Regrouping the routes is piece 7.
+  /phone/v1/<route>  the phone app's plain HTTP routes (app token), grouped under turn/, screens/ and settings/
+                   (plus login and ping; refactor piece 7). Not MCP tools, so Gemini never sees them.
   /phone/v1/login  POST only, no bearer, no CORS, about 5 a minute: the app's Google sign-in. It gives the tablet
                    its Google token and the app a new app token (rivia_applogin.py). Only RIVIA_LOGIN_EMAIL's
                    Google account is accepted.
@@ -267,15 +267,19 @@ async def not_found(scope, receive, send):
 
 # ---------- bearer gate (pure ASGI, doesn't buffer SSE) ----------
 class BearerGate:
-    def __init__(self, app):
+    def __init__(self, app, phone_paths=None):
         self.app = app
+        self.phone_paths = None if phone_paths is None else frozenset(phone_paths)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or is_open_path(scope["path"], scope.get("method", "")):
             return await self.app(scope, receive, send)
         path = scope["path"]
-        if door_for_path(path) is None:
+        door = door_for_path(path)
+        if door is None:
             return await not_found(scope, receive, send)  # unknown prefix (including removed /app/, /admin/, /mcp)
+        if door.name == "phone" and self.phone_paths is not None and path not in self.phone_paths:
+            return await not_found(scope, receive, send)  # unmounted/removed /phone/ path -> 404 even without a token
         auth = dict(scope["headers"]).get(b"authorization", b"").decode()
         claims = decode(auth[7:], "access") if auth[:7].lower() == "bearer " else None
         if not claims:
@@ -346,9 +350,14 @@ def build_app(lifespan=None, app_mcp=None, admin_mcp=None, extra_routes=()):
         routes.append(Mount(MCP_MOUNTS["rivia"], app=app_mcp))
     if admin_mcp:
         routes.append(Mount(MCP_MOUNTS["hub"], app=admin_mcp))
+    mounted_phone = None
+    if extra_routes:
+        mounted_phone = {LOGIN_PATH} | {
+            getattr(r, "path", "") for r in extra_routes if getattr(r, "path", "").startswith("/phone/")
+        }
     inner = Starlette(routes=routes, lifespan=lifespan)
-    gated = BearerGate(phone_paths.PhoneBodyLimitMiddleware(inner))
-    return with_cors(phone_paths.OldPathLogMiddleware(gated))
+    gated = BearerGate(phone_paths.PhoneBodyLimitMiddleware(inner), phone_paths=mounted_phone)
+    return with_cors(gated)
 
 
 def mint_door_token(kind, days=None):

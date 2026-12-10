@@ -480,7 +480,7 @@ def cooling(con, now, t):
 # ---------- 8.10 the per-message run ----------
 
 def take(message_id, text, con=None, now=None, tune=None, her=None):
-    """One of his typed messages, after Step 7 has read it (the words copy from /phone/v1/trust/words). Works out the
+    """One of his typed messages, after Step 7 has read it (the words copy from /phone/v1/turn/words). Works out the
     would-be style for her NEXT reply and logs it. His text is read and dropped. Never raises on bad input; returns
     None when Step 7 has no row for the message."""
     now = time.time() if now is None else now
@@ -548,7 +548,7 @@ def for_expression(con=None):
 # ---------- 8.10 live through her instructions (Dec 4) ----------
 # Jordan, Dec 4: "Lets just build the layers". The rewording pass (3.6) stays parked: in shadow it added about 10 s
 # per reply (28 s at worst) and 4 of 12 rewrites failed the fact check. Instead the style rides beside her mood line
-# (GET /phone/v1/emotion/line, "style"), so Gemini writes in it from the start: no extra call, nothing rewritten. Switch
+# (GET /phone/v1/turn/context, "style"), so Gemini writes in it from the start: no extra call, nothing rewritten. Switch
 # 8.10 (l8.line) turns it off; Layer 8's switch (l8) turns all of Layer 8 off. While it's on, the replies are styled,
 # so 8.7 learning from his reactions works for real.
 

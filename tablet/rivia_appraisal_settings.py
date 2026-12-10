@@ -323,7 +323,7 @@ NOTES = {
 
 
 def view():
-    """The adjustable values in the same shape as GET /phone/v1/style."""
+    """The adjustable values in the same shape as GET /phone/v1/screens/style."""
     eff = effective()
     return {"layers": [listing()], "changed": eff["changed"], "problems": eff["problems"], "notes": NOTES,
             "locked": [{"name": k, "why": v} for k, v in LOCKED.items()], "history": history()}

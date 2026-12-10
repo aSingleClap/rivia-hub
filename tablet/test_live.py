@@ -217,7 +217,8 @@ ok(mcon.execute("select count(*) from memories where id = ?", (mid,)).fetchone()
 ok(mcon.execute("select action from changes where memory_id = ? order by id", (mid,)).fetchall()[-1][0] == "delete",
    "the change log keeps that it happened, not what it said")
 mcon.close()
-ok([r.path for r in mapp.routes()][1:] == ["/phone/v1/memory/context", "/phone/v1/memory/items", "/phone/v1/memory/item",
-                                           "/phone/v1/memory/question", "/phone/v1/memory/image"], "the M5, M6 and photo routes")
+ok([r.path for r in mapp.routes()] == ["/phone/v1/screens/memory", "/phone/v1/screens/memory/items",
+                                       "/phone/v1/settings/memory/item", "/phone/v1/settings/memory/question",
+                                       "/phone/v1/turn/image"], "the M6 and photo routes")
 
 print("test_live: %d checks passed" % COUNT["n"])

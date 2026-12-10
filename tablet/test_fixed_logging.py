@@ -170,14 +170,14 @@ ok(st == 200 and before() == n1 and len(tools.list_hub_actions(limit=500)) == hu
    "the hub door's status is not logged in calls and writes one hub_actions row")
 
 n2 = before()
-st, _ = get("/phone/v1/emotion", APP)
+st, _ = get("/phone/v1/screens/emotion", APP)
 r_ = tools.list_call_rows(limit=1)[0]
 ok(st == 200 and before() == n2 + 1 and r_["tool"] == "app_emotion" and r_["door"] == "app" and r_["ok"]
    and r_["action"] == "route.emotion", "a button read is logged as app_emotion")
-st, _ = post("/phone/v1/emotion", APP, {"nudge": {"dv": 0.1}, "door": "admin"})
+st, _ = post("/phone/v1/settings/emotion", APP, {"nudge": {"dv": 0.1}, "door": "admin"})
 r_ = tools.list_call_rows(limit=1)[0]
 ok(st == 400 and not r_["ok"] and r_["code"] == "http_400", "a refused press logs http_400, not a failure of hers")
-st, _ = get("/phone/v1/emotion", ADMIN)
+st, _ = get("/phone/v1/screens/emotion", ADMIN)
 ok(st == 403, "the admin token still gets 403 on the button")
 ok(not any(a.startswith("route.") or a.startswith("fixed.") for a in tools.ACTIONS),
    "nothing was added to the tool table's actions")

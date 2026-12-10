@@ -90,6 +90,6 @@ with open(ss.path(), "w") as f:
 ok("doesn't pass" in ss.effective()["problems"][0], "a saved value out of range is ignored, said plainly")
 os.remove(ss.path())
 v = ss.view()
-ok(v["layers"][0]["layer"] == 8 and v["notes"] and v["locked"], "the card's data in /phone/v1/reading's shape")
+ok(v["layers"][0]["layer"] == 8 and v["notes"] and v["locked"], "the card's data in /phone/v1/screens/reading's shape")
 
 print("\n%d checks passed" % COUNT["n"])

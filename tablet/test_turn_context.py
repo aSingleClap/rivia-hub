@@ -1,7 +1,7 @@
 """Refactor piece 6 (tablet): GET /phone/v1/turn/context (one call before each reply).
 Checks:
-  1. For the same message, /phone/v1/turn/context's fields equal what /phone/v1/emotion/line and
-     /phone/v1/memory/context answer (both with ?after=<id> and without ?after), and mood is never mutated.
+  1. For the same message, /phone/v1/turn/context's fields equal what rivia_emotion_app.line_after and
+     rivia_memory_app.context_after answer (both with ?after=<id> and without ?after), and mood is never mutated.
   2. line_wait.wait_for runs once per call, memory.log_line runs once per call, and both halves run in parallel.
   3. Partial failure isolation: memory half failing alone still answers 200 with the line; line half failing alone
      still answers 200 with memory; both failing answers 500.
@@ -200,15 +200,15 @@ try:
        "rivia_turn_app registers no MCP tool and imports no tool module")
 
     # =========================================================================
-    print("2. Equality with the two old routes (with ?after and without ?after)")
+    print("2. Equality with line_after and context_after (with ?after and without ?after)")
     # =========================================================================
     line_wait.mark_done("m-turn-1")
 
     st_t, r_turn = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
-    st_l, r_line = http(BASE, "/phone/v1/emotion/line?after=m-turn-1", APP)
-    st_m, r_mem = http(BASE, "/phone/v1/memory/context?after=m-turn-1", APP)
+    r_line = asyncio.run(eapp.line_after("m-turn-1"))
+    r_mem = asyncio.run(mapp.context_after("m-turn-1", record=True))
 
-    ok(st_t == 200 and st_l == 200 and st_m == 200, "with ?after: turn/context and both old routes return 200")
+    ok(st_t == 200, "with ?after: turn/context returns 200")
     ok(set(r_turn) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory"},
        "with ?after: exact keys %r" % sorted(r_turn))
     ok(r_turn["ok"] is True and r_turn["line"] != "" and r_turn["style"] == "Keep it brief and steady."
@@ -216,24 +216,24 @@ try:
        and r_turn["read"] == "done" and isinstance(r_turn["waited_ms"], int),
        "with ?after: non-empty line, style, caution, read=done, int waited_ms")
     for k in ("ok", "line", "shadow", "style", "caution", "permissions", "read"):
-        ok(r_turn[k] == r_line[k], "with ?after: field %r matches /emotion/line" % k)
+        ok(r_turn[k] == r_line[k], "with ?after: field %r matches line_after" % k)
     ok(r_turn["memory"] == r_mem and "greenhouse" in r_turn["memory"]["text"].lower(),
-       "with ?after: memory object equals /memory/context exactly")
+       "with ?after: memory object equals context_after exactly")
 
     # Without ?after: no waits, matches line_reply() + context_view(None)
     t0 = time.monotonic()
     st_tn, r_turn_no = http(BASE, "/phone/v1/turn/context", APP)
     took_no = time.monotonic() - t0
-    st_ln, r_line_no = http(BASE, "/phone/v1/emotion/line", APP)
-    st_mn, r_mem_no = http(BASE, "/phone/v1/memory/context", APP)
+    r_line_no = asyncio.run(eapp.line_after(None))
+    r_mem_no = asyncio.run(mapp.context_after(None, record=True))
 
-    ok(st_tn == 200 and st_ln == 200 and st_mn == 200 and took_no < 0.5,
+    ok(st_tn == 200 and took_no < 0.5,
        "without ?after: 200 and fast (%.2fs, no waits)" % took_no)
     ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory"},
        "without ?after: exact keys (no read/waited_ms): %r" % sorted(r_turn_no))
     for k in ("ok", "line", "shadow", "style", "caution", "permissions"):
-        ok(r_turn_no[k] == r_line_no[k], "without ?after: field %r matches /emotion/line" % k)
-    ok(r_turn_no["memory"] == r_mem_no, "without ?after: memory object equals /memory/context exactly")
+        ok(r_turn_no[k] == r_line_no[k], "without ?after: field %r matches line_after" % k)
+    ok(r_turn_no["memory"] == r_mem_no, "without ?after: memory object equals context_after exactly")
     ok(emo.read() == mood_before, "turn/context only reads mood and never modifies it")
 
     # =========================================================================
@@ -382,24 +382,24 @@ try:
        "without preview=1: records last_used, increments question shown, sets question_shown_at")
 
     # =========================================================================
-    print("6. Switches: l3 off -> caution ''; l9.recall off -> memory matches old route")
+    print("6. Switches: l3 off -> caution ''; l9.recall off -> memory matches context_after")
     # =========================================================================
     toggles.set_switch("l3", False, door="app_button", note="test l3 off")
     try:
         st_l3, r_l3 = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
-        st_l3o, r_l3o = http(BASE, "/phone/v1/emotion/line?after=m-turn-1", APP)
+        r_l3o = asyncio.run(eapp.line_after("m-turn-1"))
         ok(st_l3 == 200 and r_l3["caution"] == "" and r_l3o["caution"] == "",
-           "l3 off gives caution '' on both turn/context and emotion/line")
+           "l3 off gives caution '' on both turn/context and line_after")
     finally:
         toggles.set_switch("l3", True, door="app_button", note="restore l3")
 
     toggles.set_switch("l9.recall", False, door="app_button", note="test recall off")
     try:
         st_ro, r_ro = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
-        st_roo, r_roo = http(BASE, "/phone/v1/memory/context?after=m-turn-1", APP)
-        ok(st_ro == 200 and st_roo == 200 and r_ro["memory"] == r_roo
+        r_roo = asyncio.run(mapp.context_after("m-turn-1", record=True))
+        ok(st_ro == 200 and r_ro["memory"] == r_roo
            and r_ro["memory"]["on"] is False and r_ro["memory"]["text"] == "",
-           "l9.recall off gives memory matching /memory/context exactly: %r" % r_ro["memory"])
+           "l9.recall off gives memory matching context_after exactly: %r" % r_ro["memory"])
     finally:
         toggles.set_switch("l9.recall", True, door="app_button", note="restore recall")
 

@@ -235,7 +235,7 @@ ok("restart" in admin_names and "restart" not in names, "restart stays on /hub/v
 ADMIN_EXPECTED = {"status", "doors", "calls", "restart"}
 ok(admin_names == ADMIN_EXPECTED, "tools/list on /hub/v1/mcp returns exactly the expected tools: %s" % sorted(admin_names))
 ok(not [n for n in names | admin_names if "emotion" in n or "line" in n or "inject" in n],
-   "Layer 1 live (Nov 26) added no tool on either door: the line is the route GET /phone/v1/emotion/line")
+   "Layer 1 live (Nov 26) added no tool on either door: the line is served via GET /phone/v1/turn/context")
 
 
 def _get(path, token=None):
@@ -250,10 +250,10 @@ def _get(path, token=None):
         return e.code, None
 
 
-st_, body_ = _get("/phone/v1/emotion/line", APP_TOKEN)
-ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions"} and body_["shadow"] is False,
-   "the real server serves GET /phone/v1/emotion/line on the app door: %s" % json.dumps(body_))
-ok(_get("/phone/v1/emotion/line", ADMIN_TOKEN)[0] == 403 and _get("/phone/v1/emotion/line")[0] == 401,
+st_, body_ = _get("/phone/v1/turn/context", APP_TOKEN)
+ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory"} and body_["shadow"] is False,
+   "the real server serves GET /phone/v1/turn/context on the app door: %s" % json.dumps(body_))
+ok(_get("/phone/v1/turn/context", ADMIN_TOKEN)[0] == 403 and _get("/phone/v1/turn/context")[0] == 401,
    "and only to the app token (admin 403, none 401)")
 # Refactor piece 4: the phone routes and door isolation
 def _post(path, token=None, body=b"{}"):
@@ -269,13 +269,14 @@ def _post(path, token=None, body=b"{}"):
         return e.code
 
 
-for new in ("/phone/v1/emotion", "/phone/v1/trust", "/phone/v1/progress", "/phone/v1/reading", "/phone/v1/style",
-            "/phone/v1/appraisal", "/phone/v1/toggles", "/phone/v1/memory"):
+for new in ("/phone/v1/screens/emotion", "/phone/v1/screens/trust", "/phone/v1/screens/progress",
+            "/phone/v1/screens/reading", "/phone/v1/screens/style", "/phone/v1/screens/appraisal",
+            "/phone/v1/screens/toggles", "/phone/v1/screens/memory"):
     ok(_get(new, APP_TOKEN)[0] == 200 and _get(new, ADMIN_TOKEN)[0] == 403 and _get(new)[0] == 401,
        "GET %s: app token 200, admin token 403, none 401" % new)
 ok(_get("/hub/v1/mcp", APP_TOKEN)[0] == 403 and _get("/rivia/v1/mcp", ADMIN_TOKEN)[0] == 403
-   and _get("/phone/v1/trust", ADMIN_TOKEN)[0] == 403 and _post("/hub/v1/mcp", APP_TOKEN) == 403
-   and _post("/rivia/v1/mcp", ADMIN_TOKEN) == 403 and _post("/phone/v1/trust/words", ADMIN_TOKEN) == 403,
+   and _get("/phone/v1/screens/trust", ADMIN_TOKEN)[0] == 403 and _post("/hub/v1/mcp", APP_TOKEN) == 403
+   and _post("/rivia/v1/mcp", ADMIN_TOKEN) == 403 and _post("/phone/v1/turn/words", ADMIN_TOKEN) == 403,
    "the app token is refused on /hub/, the admin token on /rivia/ and /phone/ (403)")
 ok(_post("/phone/v1/unlock", APP_TOKEN) == 404 and _post("/phone/v1/mcp", APP_TOKEN) == 404
    and _post("/rivia/v1/unlock", APP_TOKEN) == 404 and _post("/mcp", APP_TOKEN) == 404, "nothing else answers: 404")

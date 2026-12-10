@@ -1,4 +1,4 @@
-"""The layer and piece switches (rivia_toggles, /phone/v1/toggles), from server-proposal.md, server-proposal-layer8.md and
+"""The layer and piece switches (rivia_toggles, /phone/v1/screens/toggles, /phone/v1/settings/toggles), from server-proposal.md, server-proposal-layer8.md and
 BUILD.md (Nov 24, "Toggles first"). Throwaway RIVIA_DIR, HOME and auth.db; never touches ~/rivia.
   1. route: app token only (401 without, 403 admin); the exact GET shape, every piece with step; POST codes
   2. defaults: no file = today's behavior; a broken or half-written file = defaults, reported in problems
@@ -150,11 +150,11 @@ APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]
 
 print("1. route")
-ok(http("/phone/v1/toggles")[0] == 401, "no token: 401")
-ok(http("/phone/v1/toggles", body={"id": "l7", "on": False})[0] == 401, "POST without a token: 401")
-ok(http("/phone/v1/toggles", ADMIN)[0] == 403, "the admin token can't open the app's door")
+ok(http("/phone/v1/screens/toggles")[0] == 401, "no token: 401")
+ok(http("/phone/v1/settings/toggles", body={"id": "l7", "on": False})[0] == 401, "POST without a token: 401")
+ok(http("/phone/v1/screens/toggles", ADMIN)[0] == 403, "the admin token can't open the app's door")
 ok(not os.path.exists(tg.path()), "nothing saved by a refused POST")
-st_, r = http("/phone/v1/toggles", APP)
+st_, r = http("/phone/v1/screens/toggles", APP)
 ok(st_ == 200 and r["ok"] is True and r["version"] == 1 and r["note"] is None and r["problems"] == [],
    "GET: ok, version 1, no note, no problems")
 KEYS = {"id", "layer", "step", "title", "where", "switchable", "value", "state", "needs", "needed_by", "why",
@@ -202,7 +202,7 @@ for body, code in (({"id": "l7"}, "bad_request"), ({"id": "l7", "on": "no"}, "ba
                    ({"id": "l7", "on": False, "extra": 1}, "bad_request"), ({"id": "nope", "on": False}, "unknown_id"),
                    ({"id": "l1.2", "on": False}, "not_switchable"), ({"id": "l2.2", "on": False}, "not_switchable"),
                    ({"id": "l6.8", "on": False}, "not_switchable"), ({"id": "p1.5", "on": False}, "phone_piece")):
-    s_, rr = http("/phone/v1/toggles", APP, body)
+    s_, rr = http("/phone/v1/settings/toggles", APP, body)
     ok(s_ == 400 and rr["code"] == code and not os.path.exists(tg.path()), "%s refused: %s, nothing saved" % (body, code))
 try:
     tg.set_switch("l7", False, door="app")
@@ -210,7 +210,7 @@ try:
 except tg.ToggleError as e:
     refused = e.code == "not_allowed"
 ok(refused and not os.path.exists(tg.path()), "any door but app_button is refused, nothing saved")
-ok(http("/phone/v1/toggles", APP, method="DELETE")[0] == 405, "other methods: 405, never the MCP mount")
+ok(http("/phone/v1/screens/toggles", APP, method="DELETE")[0] == 405, "other methods: 405, never the MCP mount")
 
 print("2. defaults equal today")
 vals = tg.values()
@@ -222,7 +222,7 @@ ok(all(tg.runs(i) for i in ("l1", "l2", "l3", "l3.6", "l4.collect", "l4.dials", 
 ok(not tg.runs("l2.8") and piece(r, "l2.8")["state"] == "off_by_env", "2.8 weekly check: off, as today (env unset)")
 with open(tg.path(), "w") as f:
     f.write('{"version": 1, "choices": {"l7": fal')
-s_, r = http("/phone/v1/toggles", APP)
+s_, r = http("/phone/v1/screens/toggles", APP)
 ok(s_ == 200 and r["problems"] and "can't be read" in r["problems"][0] and piece(r, "l7")["state"] == "on",
    "half-written file: code defaults, reported in problems")
 ok(tg.runs("l7"), "a broken file never switches anything off")
@@ -235,7 +235,7 @@ ok(tg.view()["problems"] and tg.runs("l1"), "a guardrail in the file: ignored, r
 clear()
 
 print("3. only Jordan's choices are saved; atomic writes; the log")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l7", "on": False, "note": "quiet week"})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l7", "on": False, "note": "quiet week"})
 ok(s_ == 200 and piece(r, "l7")["value"] is False and piece(r, "l7")["state"] == "off",
    "POST answers with the full GET body after the change")
 saved = json.load(open(tg.path()))
@@ -246,7 +246,7 @@ log = [json.loads(x) for x in open(tg.log_path())]
 ok(len(log) == 1 and log[0]["who"] == "app_button" and log[0]["action"] == "set" and log[0]["note"] == "quiet week"
    and log[0]["changes"] == [{"what": "l7", "old": True, "new": False}] and isinstance(log[0]["at"], int),
    "one log line: who, what, old, new, when, note")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l7", "on": True})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l7", "on": True})
 ok(s_ == 200 and json.load(open(tg.path())) == {"version": 1, "choices": {}} and len(open(tg.log_path()).readlines()) == 2,
    "back at the default: the choice is dropped from the file, and the change logged")
 # A crash between the temp write and the replace leaves the old file whole.
@@ -262,7 +262,7 @@ def crash(*a, **k):
 
 os.replace = crash
 try:
-    s_, rr = http("/phone/v1/toggles", APP, {"id": "l7.8", "on": False})
+    s_, rr = http("/phone/v1/settings/toggles", APP, {"id": "l7.8", "on": False})
 finally:
     os.replace = _real_replace
 ok(s_ == 500 and rr["code"] == "write_failed", "the failed write answers 500 write_failed")
@@ -273,25 +273,25 @@ ok(tg.runs("l7.8") and not tg.runs("l7.7"), "the switches read as before the cra
 clear()
 
 print("4. cascades")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l1", "on": False})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l1", "on": False})
 ok(piece(r, "l2")["state"] == "off_by_parent" and piece(r, "l2")["why"] == "Off because Layer 1: Her emotion is off"
    and piece(r, "l2")["value"] is True, "l1 off forces l2 off, says why; l2's own setting is kept")
-s_, rr = http("/phone/v1/toggles", APP, {"id": "l2", "on": True})
+s_, rr = http("/phone/v1/settings/toggles", APP, {"id": "l2", "on": True})
 ok(s_ == 409 and rr["code"] == "parent_off" and rr["error"] == "Turn Layer 1: Her emotion on first",
    "turning l2 on while l1 is off: 409 parent_off, parent named")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l1", "on": True})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l1", "on": True})
 ok(piece(r, "l2")["state"] == "on", "l1 back on restores l2 to on (Jordan's last setting)")
-http("/phone/v1/toggles", APP, {"id": "l2", "on": False})
-http("/phone/v1/toggles", APP, {"id": "l1", "on": False})
-s_, r = http("/phone/v1/toggles", APP, {"id": "l1", "on": True})
+http("/phone/v1/settings/toggles", APP, {"id": "l2", "on": False})
+http("/phone/v1/settings/toggles", APP, {"id": "l1", "on": False})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l1", "on": True})
 ok(piece(r, "l2")["state"] == "off" and piece(r, "l2")["value"] is False,
    "l1 back on restores l2 to off when that's what Jordan last set")
 ok(piece(r, "l1")["would_also_turn_off"] == ["p1.5"], "with l2 off, turning l1 off would only take the phone dial")
 clear()
-s_, r = http("/phone/v1/toggles", APP, {"id": "l4.collect", "on": False})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l4.collect", "on": False})
 ok(piece(r, "l4.dials")["state"] == "off_by_parent" and piece(r, "l4.8")["state"] == "waiting"
    and piece(r, "l4.8")["why"].startswith("Waiting:"), "l4.collect off forces the dials off; the 4.8 tool waits (soft)")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l5", "on": False})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l5", "on": False})
 ok(piece(r, "l6.score")["state"] != "waiting" and tg.runs("l6.score"),
    "l5 off leaves Layer 6 scoring on and not waiting: it reads nothing from Layer 5 (D3, Dec 7)")
 ok(piece(r, "l6.score")["step"] == "6.3" and piece(r, "l6.score")["title"] == "Scoring hallucinations and rule-following",
@@ -381,14 +381,14 @@ ok(count("samples") == samples0 and count("reads") == reads0, "no body signal ro
 clear()
 
 # Words copy, Step 7 and Step 8, over real HTTP.
-ok(http("/phone/v1/trust", APP)[0] == 200, "the app has opened Layer 6 (sets up its tables)")
-http("/phone/v1/reading", APP)
-http("/phone/v1/style", APP)
+ok(http("/phone/v1/screens/trust", APP)[0] == 200, "the app has opened Layer 6 (sets up its tables)")
+http("/phone/v1/screens/reading", APP)
+http("/phone/v1/screens/style", APP)
 n_ms = int(time.time() * 1000)
 
 
 def words(mid, text="I'm so tired today, long shift", **extra):
-    return http("/phone/v1/trust/words", APP, dict({"message_id": mid, "text": text, "sent_at": n_ms}, **extra))
+    return http("/phone/v1/turn/words", APP, dict({"message_id": mid, "text": text, "sent_at": n_ms}, **extra))
 
 
 def reading_rows():
@@ -411,7 +411,7 @@ s_, r = words("off7")
 time.sleep(0.6)
 ok(s_ == 200 and reading_rows() == r0 and style_rows() == s0 and FLASH_CALLS["n"] == f0,
    "l7 off: Step 6 still answers 200; no reading_* row, no style_* row, no Flash call")
-ok(piece(http("/phone/v1/toggles", APP)[1], "l8")["state"] == "off_by_parent", "and GET shows Layer 8 off_by_parent")
+ok(piece(http("/phone/v1/screens/toggles", APP)[1], "l8")["state"] == "off_by_parent", "and GET shows Layer 8 off_by_parent")
 clear()
 
 tg.set_switch("l6.words", False, door="app_button")
@@ -427,8 +427,8 @@ r0, s0 = reading_rows(), style_rows()
 words("off8")
 ok(wait_for(lambda: reading_rows() == r0 + 1) and (time.sleep(0.4) or style_rows() == s0),
    "l8 off: reading_* rows written, no style_* rows")
-s_, r = http("/phone/v1/style", APP)
-ok(s_ == 200 and r["note"].startswith("Layer 8 is switched off"), "/phone/v1/style keeps answering, with a note")
+s_, r = http("/phone/v1/screens/style", APP)
+ok(s_ == 200 and r["note"].startswith("Layer 8 is switched off"), "/phone/v1/screens/style keeps answering, with a note")
 clear()
 
 tg.set_switch("l7.2", False, door="app_button")
@@ -466,19 +466,19 @@ ok(wait_for(lambda: reading_rows() == r0 + 1) and (time.sleep(0.3) or count("rea
 clear()
 
 # Layer 1 and Layer 2 switches on the emotion button.
-s_, r = http("/phone/v1/emotion", APP)
-ok(s_ == 200 and "note" not in r, "defaults: /phone/v1/emotion answers exactly as before (no note)")
+s_, r = http("/phone/v1/screens/emotion", APP)
+ok(s_ == 200 and "note" not in r, "defaults: /phone/v1/screens/emotion answers exactly as before (no note)")
 tg.set_switch("l1", False, door="app_button")
-s_, r = http("/phone/v1/emotion", APP, {"nudge": {"dv": 0.1}})
+s_, r = http("/phone/v1/settings/emotion", APP, {"nudge": {"dv": 0.1}})
 ok(s_ == 409 and r["code"] == "layer_off" and r["error"] == "Layer 1 is off", "l1 off: the dial's write refused")
-s_, r = http("/phone/v1/emotion", APP)
+s_, r = http("/phone/v1/screens/emotion", APP)
 ok(s_ == 200 and r["ok"] and r["note"].startswith("Layer 1 is off"), "l1 off: GET still answers and says off")
 clear()
 tg.set_switch("l2", False, door="app_button")
-ok(http("/phone/v1/emotion", APP, {"unlock": True})[0] == 200, "l2 off: unlock still answers (not a write)")
-s_, r = http("/phone/v1/emotion", APP, {"nudge": {"dv": 0.1}, "layer": "mood", "tag": "test"})
+ok(http("/phone/v1/settings/emotion", APP, {"unlock": True})[0] == 200, "l2 off: unlock still answers (not a write)")
+s_, r = http("/phone/v1/settings/emotion", APP, {"nudge": {"dv": 0.1}, "layer": "mood", "tag": "test"})
 ok(s_ == 409 and r["error"] == "Layer 2 is off", "l2 off: a mood write refused")
-s_, r = http("/phone/v1/emotion", APP, {"nudge": {"dv": 0.05}})
+s_, r = http("/phone/v1/settings/emotion", APP, {"nudge": {"dv": 0.05}})
 ok(s_ == 200 and r["ok"], "l2 off: Layer 1's own emotion dial still works")
 clear()
 
@@ -489,7 +489,7 @@ tg.set_switch("l2.8", True, door="app_button")
 ok(tg.runs("l2.8"), "env 1 and the switch on: runs")
 os.environ.pop("RIVIA_DRIFT_WEEKLY")
 ok(not tg.runs("l2.8") and piece(tg.view(), "l2.8")["state"] == "off_by_env", "env unset: off by env, whatever the switch")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l2.8", "on": True})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l2.8", "on": True})
 ok(s_ == 409 and r["code"] == "env_off" and "RIVIA_DRIFT_WEEKLY" in r["error"], "turning it on: 409 env_off")
 clear()
 src = open(os.path.join(HERE, "rivia_gcal.py")).read()
@@ -498,11 +498,11 @@ ok('toggles.runs("l2.8")' in src and "drift_weekly.enabled() and toggles.runs" i
 print("6. the minute loop is split from Layer 4")
 os.environ["RIVIA_BODY_COLLECTOR"] = "0"
 ok(collect.loop_enabled(), "RIVIA_BODY_COLLECTOR=0 with Steps 5 and 6 allowed: the loop still starts")
-s_, r = http("/phone/v1/toggles", APP)
+s_, r = http("/phone/v1/screens/toggles", APP)
 ok(piece(r, "l4.collect")["state"] == "off_by_env" and piece(r, "l4.collect")["why"].startswith("Off by env flag "
    "RIVIA_BODY_COLLECTOR") and piece(r, "l4.dials")["state"] == "off_by_parent" and piece(r, "l5")["state"] == "on",
    "GET: Layer 4 off by env, the dials off by parent, Layer 5 on")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l4.collect", "on": True})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l4.collect", "on": True})
 ok(s_ == 409 and r["code"] == "env_off", "turning Layer 4 on while its env flag is off: 409 env_off")
 ticks = {"n": 0}
 days0, samples0 = count("fake_progress_rows"), count("samples")
@@ -551,7 +551,7 @@ for k in ("RIVIA_BODY_COLLECTOR", "RIVIA_PLAN_SHADOW", "RIVIA_TRUST_SHADOW", "RI
 ok(collect.loop_enabled(), "env flags back to unset: the loop starts as today")
 
 print("7. the Flash switch writes through to Step 7's setting")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l7.1.flash", "on": False})
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l7.1.flash", "on": False})
 ok(s_ == 200 and piece(r, "l7.1.flash")["value"] is False and piece(r, "l7.1.flash")["state"] == "off",
    "7.1 off from the switches")
 ok(rset.effective()["values"]["facts.flash_on"] == 0, "Step 7's facts.flash_on is 0: one value, not two")
@@ -559,11 +559,11 @@ ok(not os.path.exists(tg.path()) or "l7.1.flash" not in json.load(open(tg.path()
    "the Flash value isn't copied into toggles.json")
 ok(piece(r, "l8")["state"] == "waiting", "Layer 8 waits (soft) while the Flash read is off")
 rset.save({"facts.flash_on": 1}, door="app_button")
-ok(piece(http("/phone/v1/toggles", APP)[1], "l7.1.flash")["value"] is True, "set back from Step 7's card: the switch follows")
+ok(piece(http("/phone/v1/screens/toggles", APP)[1], "l7.1.flash")["value"] is True, "set back from Step 7's card: the switch follows")
 clear()
 
 print("7b. Layer 3 (Step 3)")
-s_, r = http("/phone/v1/toggles", APP)
+s_, r = http("/phone/v1/screens/toggles", APP)
 l3 = piece(r, "l3")
 ok(l3["switchable"] and l3["value"] is True and l3["state"] == "on" and l3["step"] is None and l3["where"] == "tablet",
    "l3: a whole-layer tablet switch, on by default (as packaged)")
@@ -578,15 +578,15 @@ ok(all(p["state"] == "nothing_to_switch" and p["step"] for p in r["pieces"] if p
 ok([p["step"] for p in r["pieces"] if p["layer"] == 3] == [None] + ["3.%d" % i for i in range(1, 10)],
    "Layer 3 rows in step order 3.1 to 3.9")
 ok(l3["would_also_turn_off"] == ["l3.6"], "turning Layer 3 off would also turn off rewording")
-ok(http("/phone/v1/toggles", APP, {"id": "l3.8", "on": False})[1]["code"] == "not_switchable", "3.8 can't be switched")
-ok(http("/phone/v1/appraisal")[0] == 401 and http("/phone/v1/appraisal/reply", body={"message_id": "x", "text": "y"})[0] == 401,
-   "/phone/v1/appraisal and its reply copy: app token only")
-ok("switched_off" not in http("/phone/v1/appraisal", APP)[1], "defaults: the Layer 3 card has no switched-off note")
-s_, r = http("/phone/v1/toggles", APP, {"id": "l3", "on": False})
+ok(http("/phone/v1/settings/toggles", APP, {"id": "l3.8", "on": False})[1]["code"] == "not_switchable", "3.8 can't be switched")
+ok(http("/phone/v1/screens/appraisal")[0] == 401 and http("/phone/v1/turn/reply", body={"message_id": "x", "text": "y"})[0] == 401,
+   "/phone/v1/screens/appraisal and its reply copy: app token only")
+ok("switched_off" not in http("/phone/v1/screens/appraisal", APP)[1], "defaults: the Layer 3 card has no switched-off note")
+s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l3", "on": False})
 ok(piece(r, "l3.6")["state"] == "off_by_parent" and piece(r, "l3.6")["why"] == "Off because Layer 3: Reactions is off",
    "l3 off forces 3.6 off and says why")
-ok(http("/phone/v1/toggles", APP, {"id": "l3.6", "on": True})[1]["code"] == "parent_off", "3.6 on while l3 is off: 409")
-ok(http("/phone/v1/appraisal", APP)[1]["switched_off"].startswith("Layer 3 is switched off"), "the card says Layer 3 is off")
+ok(http("/phone/v1/settings/toggles", APP, {"id": "l3.6", "on": True})[1]["code"] == "parent_off", "3.6 on while l3 is off: 409")
+ok(http("/phone/v1/screens/appraisal", APP)[1]["switched_off"].startswith("Layer 3 is switched off"), "the card says Layer 3 is off")
 ok(not flash.events_on() and flash.body("hello")["system_instruction"] == flash.RATER_PLAIN
    and "events" not in flash.body("hello")["response_format"]["schema"]["properties"],
    "l3 off: Step 7's Flash call goes out without Step 3's event menu")
@@ -610,7 +610,7 @@ try:
         ok(row is not None, "reply copy kept (outcome %s)" % (row or {}).get("outcome"))
 finally:
     c.close()
-ok(http("/phone/v1/appraisal", APP)[1]["switched_off"].startswith("3.6 rewording is switched off"), "the card says so")
+ok(http("/phone/v1/screens/appraisal", APP)[1]["switched_off"].startswith("3.6 rewording is switched off"), "the card says so")
 clear()
 
 print("8. env flags and never a tool")

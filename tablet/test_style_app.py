@@ -1,6 +1,7 @@
-"""Emotion spec Step 8.11: the app's Layer 8 door (/phone/v1/style), over real HTTP through the bearer gate.
+"""Emotion spec Step 8.11: the app's Layer 8 door (/phone/v1/screens/style, /phone/v1/settings/style), over real HTTP
+through the bearer gate.
   1. GET: the card's data, even with nothing worked out yet (says why)
-  2. your words copy (Step 6's /phone/v1/trust/words) feeds Step 7 then Step 8: counts only, text dropped; Step 6's
+  2. your words copy (Step 6's /phone/v1/turn/words) feeds Step 7 then Step 8: counts only, text dropped; Step 6's
      answer is unchanged
   3. settings: set and reset; locked names refused; cursing can only be turned on from here
   4. app token only (no token 401, admin token 403); every method lands here; the MCP mount still works
@@ -109,18 +110,18 @@ def wait_for(fn, s=5.0):
 
 
 print("1. GET")
-st_, r = http("/phone/v1/style", APP)
+st_, r = http("/phone/v1/screens/style", APP)
 ok(st_ == 200 and r["ok"] and r["shadow"] and r["note"].startswith("nothing worked out yet"), "nothing yet: says why")
 ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["8.1", "8.2", "8.2b", "8.3", "8.4", "8.6", "8.7", "8.8"]
    and r["layers"][0]["layer"] == 8, "a small card of values per piece")
 ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems", "fixed_rules", "waits_on"},
-   "values in /phone/v1/reading's shape, plus the fixed rules and what it waits on")
+   "values in /phone/v1/screens/reading's shape, plus the fixed rules and what it waits on")
 
 print("2. your words copy feeds Step 7 then Step 8")
-ok(http("/phone/v1/trust", APP)[0] == 200, "the app has opened Layer 6 (sets up its tables)")
+ok(http("/phone/v1/screens/trust", APP)[0] == 200, "the app has opened Layer 6 (sets up its tables)")
 now_ms = int(time.time() * 1000)
-st_, r = http("/phone/v1/trust/words", APP, {"message_id": "w1", "text": "UGH THIS DAMN BUS, I'm so stressed secretword",
-                                        "sent_at": now_ms, "reply_at": now_ms - 90000})
+st_, r = http("/phone/v1/turn/words", APP, {"message_id": "w1", "text": "UGH THIS DAMN BUS, I'm so stressed secretword",
+                                            "sent_at": now_ms, "reply_at": now_ms - 90000})
 ok(st_ == 200 and r["ok"] and "counted" in r, "Step 6 answers as before (nothing to count in this one)")
 def style_done():
     rows, lines = stored()
@@ -135,25 +136,28 @@ ok("secretword" not in dump and "BUS" not in dump and "damn" not in dump, "your 
 line = json.loads(lines[0][0])
 ok(line["him"]["worked_up"] and "you said" in line["him"]["why"] and "no cursing" in line["line"],
    "you said you're stressed: worked up, she holds steady, no cursing")
-st_, r = http("/phone/v1/style", APP)
+st_, r = http("/phone/v1/screens/style", APP)
 ok(r["latest"]["style"] == "plain" and r["messages_14d"]["worked_up"] == 1 and r["energy"]["phase"] == "easing",
    "the card shows her would-be style and the steady-then-calmer plan")
 
 print("3. settings")
-st_, r = http("/phone/v1/style", APP, {"set": {"banter.on": 1}, "note": "trying banter"})
+st_, r = http("/phone/v1/settings/style", APP, {"set": {"banter.on": 1}, "note": "trying banter"})
 ok(st_ == 200 and r["edited"][0]["new"] == 1 and r["changed"], "you turn cursing on from the app")
-st_, r = http("/phone/v1/style", APP, {"set": {"pushback": 0}})
+st_, r = http("/phone/v1/settings/style", APP, {"set": {"pushback": 0}})
 ok(st_ == 400 and r["code"] == "locked", "pushback is locked")
-st_, r = http("/phone/v1/style", APP, {"set": {"match_energy": 1}})
+st_, r = http("/phone/v1/settings/style", APP, {"set": {"match_energy": 1}})
 ok(st_ == 400 and r["code"] == "locked", "matching your energy is locked")
-st_, r = http("/phone/v1/style", APP, {"reset": "all"})
+st_, r = http("/phone/v1/settings/style", APP, {"reset": "all"})
 ok(st_ == 200 and not os.path.exists(sset.path()), "reset all")
-ok(http("/phone/v1/style", APP, {"set": {"banter.on": 1}, "door": "rivia"})[0] == 400, "you can't send a door")
-ok(http("/phone/v1/style", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
+ok(http("/phone/v1/settings/style", APP, {"set": {"banter.on": 1}, "door": "rivia"})[0] == 400, "you can't send a door")
+ok(http("/phone/v1/settings/style", APP, raw=b"x" * 9000, method="POST")[0] == 413, "too big: 413")
 
 print("4. the gate")
-ok(http("/phone/v1/style")[0] == 401 and http("/phone/v1/style", ADMIN)[0] == 403, "no token 401, admin token 403")
-ok(http("/phone/v1/style", APP, method="DELETE")[0] == 405, "DELETE: 405")
+ok(http("/phone/v1/screens/style")[0] == 401 and http("/phone/v1/screens/style", ADMIN)[0] == 403,
+   "no token 401, admin token 403")
+ok(http("/phone/v1/settings/style")[0] == 401 and http("/phone/v1/settings/style", ADMIN)[0] == 403,
+   "settings: no token 401, admin token 403")
+ok(http("/phone/v1/screens/style", APP, method="DELETE")[0] == 405, "DELETE: 405")
 ok(http("/rivia/v1/mcp", APP, {"x": 1}) == (200, "mcp mount"), "/rivia/v1/mcp still reaches the MCP mount")
 
 print("5. never a tool")

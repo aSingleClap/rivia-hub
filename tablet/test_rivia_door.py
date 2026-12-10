@@ -330,7 +330,7 @@ async def run_http_checks():
             (t1, "app", "my_tools", "fixed.my_tools", 1, None, 11),
             (t2, "app", "app_ping", "route.ping", 1, None, 4),          # phone route: MUST NOT appear
             (t2, "app", "app_emotion", "route.emotion", 0, "http_400", 5),  # phone route: MUST NOT appear
-            (t2, "phone", "/phone/v1/trust", "route.trust", 1, None, 7),    # phone door: MUST NOT appear
+            (t2, "phone", "/phone/v1/screens/trust", "route.trust", 1, None, 7),  # phone door: MUST NOT appear
             (t2, "hub", "status", "fixed.status", 1, None, 9),              # hub door: MUST NOT appear
             (t2, "admin", "restart", "fixed.restart", 1, None, 9),          # admin door: MUST NOT appear
             (t3, "app", "check_myself", "fixed.check_myself", 1, None, 22),

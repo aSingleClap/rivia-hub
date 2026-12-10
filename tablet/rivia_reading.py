@@ -413,7 +413,7 @@ def resend_status(body, con=None):
 
 
 def take(body, con=None, now=None, tune=None, lex=None):
-    """The words copy from /phone/v1/trust/words (Step 6.3), read for Step 7. Stores the numbers, drops the text, logs the
+    """The words copy from /phone/v1/turn/words (Step 6.3), read for Step 7. Stores the numbers, drops the text, logs the
     read. Returns the stored row (no text) for the Flash read to fill in later. Never raises on bad input; returns
     None when there's nothing to read."""
     now = time.time() if now is None else now

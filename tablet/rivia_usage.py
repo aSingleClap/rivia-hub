@@ -1,11 +1,11 @@
 # rivia_usage.py: what Layer 5, section 5.5's graphs read (emotion spec, Step 5.5). DRAFT, Nov 23, not installed.
 #
-# 5.7 owns the route (GET /phone/v1/progress/usage, app token, read-only) and the app card. This file gives it one
+# 5.7 owns the route (GET /phone/v1/screens/progress/usage, app token, read-only) and the app card. This file gives it one
 # function, usage_view(), plus the small store of Gemini calls the tablet makes, so the per-model graphs have data.
 #
 # The phone talks to Gemini itself (every Rivia chat turn and Live). Since Nov 25 (Jordan: "I want the flash usage
 # tracked", no limit) the app reports each of those calls' token counts, never any words, to POST
-# /phone/v1/progress/usage; they land in phone_calls below, keyed by the app's own call id so a resend counts once.
+# /phone/v1/turn/usage; they land in phone_calls below, keyed by the app's own call id so a resend counts once.
 # load_calls() returns both tables, so the graphs, the gauges and any limit Jordan sets count the phone's calls too
 # (Google applies rate limits per project, not per API key).
 #
@@ -94,7 +94,7 @@ def _phone_call(raw, now):
 
 
 def record_phone_calls(con, calls, now):
-    """Store the calls the phone app reports (POST /phone/v1/progress/usage). All or nothing: one bad call saves none.
+    """Store the calls the phone app reports (POST /phone/v1/turn/usage). All or nothing: one bad call saves none.
     A call id already stored is skipped, so the app can resend safely. Calls older than KEEP_DAYS are skipped and
     old rows pruned. Returns {"added": n, "already": n, "too_old": n}."""
     _guard(con)
@@ -220,7 +220,7 @@ def build(goal_rows, calls, now, days=14):
 
 
 def usage_view(now=None, days=14, con=None):
-    """For 5.7's GET /phone/v1/progress/usage. Reads body.db (goal_log and model_calls); never writes it. Model limits
+    """For 5.7's GET /phone/v1/screens/progress/usage. Reads body.db (goal_log and model_calls); never writes it. Model limits
     and gauges aren't in here: 5.7's settings hold the limits, and rivia_model_limits.usage() gives the gauges."""
     import time
     now = time.time() if now is None else now

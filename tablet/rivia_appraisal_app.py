@@ -1,19 +1,20 @@
 # rivia_appraisal_app.py: the phone app's door for Step 3 (emotion spec, Step 3.9, Layer 3 "Reactions"), as plain HTTP
 # on the app door. DRAFT, Nov 24, not installed.
 #
-#   GET  /phone/v1/appraisal        Layer 3's card: her would-be mood (shadow) beside her real one, the last pushes and the
-#                              events behind them, how often each event came up, what was skipped and why, the latest
-#                              caution flags, the shadow rewording (outcomes, pass rate, the wait it would add, the last
-#                              few plain vs reworded for spot-checks), and every adjustable value by piece.
-#   POST /phone/v1/appraisal        {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:3.2" | path}
-#   POST /phone/v1/appraisal/reply  {"message_id", "text", "at" (ms), "tool_only"}: the app's copy of one finished typed
-#                              reply of hers, sent AFTER you've seen it. Answers at once; the shadow rewording runs in
-#                              the background. Kept on the tablet (Jordan: "Keep it all").
+#   GET  /phone/v1/screens/appraisal   Layer 3's card: her would-be mood (shadow) beside her real one, the last pushes
+#                              and the events behind them, how often each event came up, what was skipped and why, the
+#                              latest caution flags, the shadow rewording (outcomes, pass rate, the wait it would add,
+#                              the last few plain vs reworded for spot-checks), and every adjustable value by piece.
+#   POST /phone/v1/settings/appraisal  {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:3.2" | path}
+#   POST /phone/v1/turn/reply          {"message_id", "text", "at" (ms), "tool_only"}: the app's copy of one finished
+#                              typed reply of hers, sent AFTER you've seen it. Answers at once; the shadow rewording
+#                              runs in the background. Kept on the tablet (Jordan: "Keep it all").
 #                              Memory M2 (Dec 3): optional "chat_id"; when Layer 9 is on, the reply also goes to the
 #                              day log (rivia_memory, today.db) until the nightly dream.
 #
-# Same pattern as /phone/v1/style: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only app code holding the
-# app token reaches them; every settings write checks for the "app_button" door. Rivia can't touch any of it.
+# Same pattern as /phone/v1/screens/style: plain routes, never MCP tools, never in /rivia/v1/mcp's tools/list. Only app
+# code holding the app token reaches them; every settings write checks for the "app_button" door. Rivia can't touch any
+# of it.
 import json
 import sys
 import time
@@ -27,8 +28,9 @@ import rivia_appraisal as appraisal
 import rivia_appraisal_settings as asettings
 import rivia_expression as expression
 
-PATH = "/phone/v1/appraisal"
-REPLY_PATH = "/phone/v1/appraisal/reply"
+SCREEN_PATH = "/phone/v1/screens/appraisal"
+SETTINGS_PATH = "/phone/v1/settings/appraisal"
+REPLY_PATH = "/phone/v1/turn/reply"
 DOOR = "app_button"
 MAX_BODY = 8192
 REPLY_MAX_BODY = 16384
@@ -119,12 +121,19 @@ async def _body(request, limit=MAX_BODY):
         return None, _err(400, "bad_json", "body must be JSON")
 
 
-async def card(request: Request):
-    if request.method not in ("GET", "HEAD", "POST"):
-        return _err(405, "method_not_allowed", "use GET or POST")
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
     try:
-        if request.method in ("GET", "HEAD"):
-            return JSONResponse(view(now=time.time()))
+        return JSONResponse(view(now=time.time()))
+    except Exception as e:  # noqa: BLE001  (a broken file must not take the server down)
+        return _err(500, "internal", type(e).__name__)
+
+
+async def settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
         body, bad = await _body(request)
         if bad is not None:
             return bad
@@ -149,6 +158,8 @@ async def reply_copy(request: Request):
 
 
 def routes():
-    """What rivia_server hands build_app beside /phone/v1/style. Every method lands here (405 for the rest) so none falls
-    through to the MCP mounts."""
-    return [Route(PATH, card, methods=ALL_METHODS), Route(REPLY_PATH, reply_copy, methods=ALL_METHODS)]
+    """What rivia_server hands build_app beside /phone/v1/screens/style. Every method lands here (405 for the rest) so
+    none falls through to the MCP mounts."""
+    return [Route(SCREEN_PATH, screen, methods=ALL_METHODS),
+            Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
+            Route(REPLY_PATH, reply_copy, methods=ALL_METHODS)]

@@ -1,13 +1,13 @@
 # rivia_emotion_app.py: the phone app's manual-control button for Rivia's emotion state (emotion
 # spec, Step 1.5), as plain HTTP on the app door:
 #
-#   GET  /phone/v1/emotion   the state plus its current label (reads only)
-#   POST /phone/v1/emotion   {"set": {"v", "a", "d"}} or {"nudge": {"dv", "da", "dd"}}, optional "note"
-#   GET  /phone/v1/emotion/line   the injection line (Step 1.6, live since Nov 26) for the app to put in Gemini's
-#                       prompt: {"ok": true, "line": "mood: annoyance, intensity 2 of 4", "shadow": false}. "" when
-#                       she's neutral, Layer 1 is off, or anything fails. Each call logs one inject_log row.
-#                       ?after=<message_id> (Nov 28) first waits for the Flash read of that typed message, at most
-#                       rivia_line_wait.WAIT_S, and adds "read" (done, timeout, skipped) and "waited_ms".
+#   GET  /phone/v1/screens/emotion    the state plus its current label (reads only)
+#   POST /phone/v1/settings/emotion   {"set": {"v", "a", "d"}} or {"nudge": {"dv", "da", "dd"}}, optional "note"
+#   line_reply() / line_after()       the injection line half of GET /phone/v1/turn/context (rivia_turn_app) for
+#                                     Gemini's prompt: {"ok": true, "line": "mood: annoyance, intensity 2 of 4",
+#                                     "shadow": false}. "" when she's neutral, Layer 1 is off, or anything fails.
+#                                     Each call logs one inject_log row; with after=<message_id>, waits for the Flash
+#                                     read of that typed message, at most rivia_line_wait.WAIT_S.
 #
 # 2.4, what the dial moves: emotion freely; mood and baseline only while the lock is open (10 minutes
 # from an unlock press), and every mood or baseline change carries a tag, logged in change_log.tag and
@@ -23,8 +23,8 @@
 # Why a plain route and not an MCP tool: every tool on /rivia/v1/mcp is in that door's tools/list, which is
 # what the app hands Gemini (minus whatever the app's own filter hides). A route is never in tools/list,
 # so Gemini can't see it or call it, whatever the app's filter does. Only app code that knows the path
-# and holds the app token can reach it. The bearer gate (rivia_auth) already covers it: /phone/v1/emotion is
-# under /phone/, so it needs the app token; the admin token gets 403 and no token gets 401.
+# and holds the app token can reach it. The bearer gate (rivia_auth) already covers it: both routes sit
+# under /phone/, so they need the app token; the admin token gets 403 and no token gets 401.
 #
 # Rules: never register these functions with mcp.tool(), never add them to the tool table
 # (rivia_tools.ACTIONS), and keep this the only module that writes with door "app_button".
@@ -38,8 +38,9 @@ from starlette.routing import Route
 
 import rivia_emotion as emo
 
-PATH = "/phone/v1/emotion"
-LINE_PATH = "/phone/v1/emotion/line"
+SCREEN_PATH = "/phone/v1/screens/emotion"
+SETTINGS_PATH = "/phone/v1/settings/emotion"
+ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 DOOR = "app_button"
 CAUSE = "manual"
 MAX_BODY = 2048  # a set or nudge is under 200 bytes
@@ -236,16 +237,23 @@ def _layers_off():
     return None
 
 
-async def emotion(request: Request):
-    if request.method not in ("GET", "HEAD", "POST"):
-        return _err(405, "method_not_allowed", "use GET or POST")
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
     try:
-        if request.method in ("GET", "HEAD"):
-            reply = get_reply()
-            off = _layers_off()
-            if off:
-                reply["note"] = off
-            return JSONResponse(reply)
+        reply = get_reply()
+        off = _layers_off()
+        if off:
+            reply["note"] = off
+        return JSONResponse(reply)
+    except Exception as e:  # noqa: BLE001  (a broken emotion.db must not take the server down)
+        return _err(500, "internal", type(e).__name__)
+
+
+async def settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
         raw = await request.body()
         if len(raw) > MAX_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_BODY)
@@ -260,7 +268,8 @@ async def emotion(request: Request):
 
 
 def line_reply():
-    """GET /phone/v1/emotion/line's body. for_gemini() never raises and logs one row per call."""
+    """The mood/style/caution/permissions half of GET /phone/v1/turn/context. for_gemini() never raises and logs one
+    row per call."""
     import rivia_inject as inject
     out = {"ok": True, "line": inject.for_gemini(), "shadow": bool(inject.SHADOW)}
     # Layer 8 live (8.10, Dec 4): how she should sound for this reply, beside the mood. "" when off or nothing to add.
@@ -305,17 +314,7 @@ async def line_after(after=None):
     return reply
 
 
-async def line(request: Request):
-    if request.method not in ("GET", "HEAD"):
-        return _err(405, "method_not_allowed", "this is read-only; use GET")
-    try:
-        return JSONResponse(await line_after(request.query_params.get("after")))
-    except Exception as e:  # noqa: BLE001
-        return _err(500, "internal", type(e).__name__)
-
-
 def routes():
     """The routes rivia_auth.build_app puts ahead of the MCP mounts."""
     # Every method lands here (405 for the rest) so none falls through to the MCP mounts.
-    methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-    return [Route(PATH, emotion, methods=methods), Route(LINE_PATH, line, methods=methods)]
+    return [Route(SCREEN_PATH, screen, methods=ALL_METHODS), Route(SETTINGS_PATH, settings, methods=ALL_METHODS)]
