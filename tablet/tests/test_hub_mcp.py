@@ -29,7 +29,6 @@ os.environ.update(
     RIVIA_HOME=os.path.join(TMP, "rivia"),
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
-    RIVIA_MAILBOX_DB=os.path.join(TMP, "mailbox.db"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),

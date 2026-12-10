@@ -820,8 +820,9 @@ def upload_drive_file(path, *, name, file_id=None, token=None, parents=None, raw
 BACKUP_DBS = ("core", "emotion", "body", "auth")
 # Removed with Zones and scheduling (Dec 2026): never backed up again, even if a file is still around, and never sent
 # to the History Ledger as .bak copies (Jordan: no Ledger archive of scheduling or places data). Their last Drive
-# copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db) stay exactly as they are.
-RETIRED_DBS = ("places", "scheduler", "approvals")
+# copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db, rivia-mailbox.db) stay exactly as they are.
+# mailbox = the old bot door's ticket store, retired Dec 10 2026.
+RETIRED_DBS = ("places", "scheduler", "approvals", "mailbox")
 DRIVE_NAMES = {"core": "rivia-core.db",
                "emotion": "rivia-emotion.db", "body": "rivia-body.db", "auth": "rivia-auth.db",
                "code": "rivia-code.tar.gz", "secrets": "rivia-secrets.tar.gz", "logs": "rivia-logs.tar.gz",
@@ -1405,7 +1406,7 @@ def _drive_file_id(scon, name):
 
 def run_drive_backup(*, force=False, only=None, light=False):
     """Back up all of Rivia to Drive: every .db (core, emotion, body, auth and any other .db in ~/rivia, except
-    the retired places, scheduler and approvals DBs), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz,
+    the retired places, scheduler, approvals and mailbox DBs), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz,
     rivia-logs.tar.gz, rivia-app.tar.gz, the embedding model and RESTORE.md, each when it changed since its
     last upload. New files go into the "Rivia (Live) [Rivia-managed]" folder, and files made before it existed
     are moved there once. Before a Drive file is updated, its

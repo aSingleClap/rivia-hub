@@ -34,7 +34,7 @@ for d in (RIVIA, DOT, LOGS):
     os.makedirs(d, mode=0o700, exist_ok=True)
 os.environ.update(
     HOME=TMP, RIVIA_DIR=RIVIA, RIVIA_HOME=RIVIA, RIVIA_DOTDIR=DOT, RIVIA_DB=os.path.join(TMP, "auth.db"),
-    RIVIA_MAILBOX_DB=os.path.join(TMP, "mailbox.db"), RIVIA_ISSUER="https://mcp.rivia.observer",
+    RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32), RIVIA_PASS_HASH="x", RIVIA_TOTP_SECRET="MFRGGZDFMY",
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
 )
