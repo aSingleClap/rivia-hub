@@ -33,7 +33,7 @@ gl.DEFAULT_LIMITS["test_score"] = {"time_s": 300, "tokens": 20_000, "model_calls
 
 def _never_labels():
     # Read straight from the merged rivia_emotion.py: importing it needs the tablet's rivia_store.
-    tree = ast.parse(open(os.path.join(BASE, "rivia_emotion.py")).read())
+    tree = ast.parse(open(_paths.src("rivia_emotion.py")).read())
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "NEVER_LABELS" for t in node.targets):
             return ast.literal_eval(node.value)

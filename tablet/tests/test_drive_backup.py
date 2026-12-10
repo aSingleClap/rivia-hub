@@ -62,6 +62,13 @@ _w(os.path.join(RIVIA, "places.json.bak-old-1"), "{}\n")
 _w(os.path.join(RIVIA, "places.db.bak-old-1"), b"SQLite format 3\0places")
 _w(os.path.join(CODE, "rivia_sched.py.bak-old-1"), "old scheduling\n")
 _w(os.path.join(CODE, "rivia_planner_tests.py.bak-old-1"), "old planner tests\n")
+# Reorganize, step 2: the modules live in core/ doors/ body/ mind/ memory/ under the code folder.
+_w(os.path.join(CODE, "core", "rivia_store.py"), "STORE = 1\n")
+_w(os.path.join(CODE, "mind", "baseline.py"), "AXES = ()\n")
+_w(os.path.join(CODE, "memory", "README.md"), "memory\n")
+_w(os.path.join(CODE, "core", "rivia_store.py.bak-old-1"), "old store\n")
+_w(os.path.join(CODE, "mind", "rivia_planner.py.bak-old-1"), "old planner\n")  # retired code: never sent
+_w(os.path.join(CODE, "doors", "__pycache__", "rivia_admin.cpython-314.pyc"), b"\0pyc")
 _w(os.path.join(RIVIA, "logs", "server.log"), "INFO: started\n")
 _w(os.path.join(RIVIA, "g2audio", "big.apk"), b"apk")
 _w(os.path.join(RIVIA, "core.db.bak-old-1"), b"SQLite format 3\0old")
@@ -463,9 +470,25 @@ ok([c["from"] for c in fake.copies] == ["old-logs"] and all(c["parents"] == [led
    "the old rivia-logs.tar.gz is copied into the History Ledger before it is updated; nothing retired is")
 in_ledger = sorted(u["name"] for u in fake.uploads if u.get("parents") == [ledger_id])
 ok(in_ledger == sorted(["code rivia_server.py.bak-old-1", "code-tests test_x.py.bak-old-1", "data core.db.bak-old-1",
+                        "code-core rivia_store.py.bak-old-1",
                         "data trust_overrides.json.bak-old-1", "dotdir .env.bak-old-1", "shared rivia.bak-step1.tar.gz"]),
    "every .bak* copy (and the old rivia.bak-* folder) goes into the History Ledger once, except copies of the "
    "retired DBs, places.json and the removed scheduling code: %s" % in_ledger)
+_baks = {b[0]: b for b in g.bak_items()}
+ok("code-core/rivia_store.py.bak-old-1" in _baks
+   and _baks["code-core/rivia_store.py.bak-old-1"][2] == os.path.join(CODE, "core", "rivia_store.py.bak-old-1")
+   and _baks["code-core/rivia_store.py.bak-old-1"][3] is False,
+   "bak_items lists a .bak of a module in its folder (core/), labelled code-core")
+ok(not [k for k in _baks if "rivia_planner" in k or "rivia_sched" in k],
+   "a .bak of retired code in a module folder is still never listed")
+_saved_code_dir = os.environ.pop("RIVIA_CODE_DIR")
+try:
+    import rivia_paths as _rp
+    ok(g._code_dir() == _rp.CODE_ROOT and os.path.isfile(os.path.join(g._code_dir(), "rivia_server.py"))
+       and os.path.isdir(os.path.join(g._code_dir(), "core")),
+       "without RIVIA_CODE_DIR the code folder is the code root (rivia_server.py, core/ ...), not core/")
+finally:
+    os.environ["RIVIA_CODE_DIR"] = _saved_code_dir
 
 
 def tar_names(file_id):
@@ -485,6 +508,9 @@ ok({"app/app/src/Main.kt", "app/app/src/KeystoreCrypto.kt"} <= set(app_tar)
 ok({"MANIFEST.txt", "code/rivia_server.py", "code/tests/test_x.py", "code/docs/notes.md",
     "config/cloudflared-config.yml"} <= set(code_tar),
    "rivia-code.tar.gz has the code folder and cloudflared config.yml")
+ok({"code/core/rivia_store.py", "code/mind/baseline.py", "code/memory/README.md"} <= set(code_tar)
+   and code_tar["code/core/rivia_store.py"] == b"STORE = 1\n",
+   "rivia-code.tar.gz has the files in the module folders (core/, mind/, memory/) under code/<folder>/")
 ok(not [n for n in code_tar if "places.json" in n], "places.json (Zones, removed) is never archived")
 ok({"state/progress_overrides.json", "state/progress_edits.jsonl", "state/trust_unlocks.json",
     "state/trust_edits.jsonl"} <= set(code_tar) and "state/places.json" not in code_tar,

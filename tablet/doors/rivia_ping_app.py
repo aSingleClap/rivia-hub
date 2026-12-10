@@ -19,9 +19,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+import rivia_paths
+
 PATH = "/phone/v1/ping"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-COMMIT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "INSTALLED_COMMIT")
+# The deploy writes INSTALLED_COMMIT at the code folder's top (beside rivia_server.py), not in doors/.
+COMMIT_PATH = os.path.join(rivia_paths.CODE_ROOT, "INSTALLED_COMMIT")
 STARTED_AT = int(time.time() * 1000)
 _HEX = set("0123456789abcdefABCDEF")
 

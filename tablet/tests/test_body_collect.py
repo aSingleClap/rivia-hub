@@ -246,8 +246,8 @@ FORBIDDEN = {"rivia_google", "rivia_gcal", "rivia_auth", "rivia_applogin", "rivi
 # (rivia_body_shadow). It is never written: the audit above checks that body.db is the only file a tick writes,
 # with the shadow dials running. The check below makes sure the shadow module is the only way it comes in.
 probe = subprocess.run([sys.executable, "-I", "-c",
-                        "import sys; sys.path.insert(0, %r); import rivia_body_collect; "
-                        "print(' '.join(sorted(m for m in sys.modules if m.startswith('rivia'))))" % str(_paths.CODE)],
+                        "import sys; sys.path[:0] = %r; import rivia_body_collect; "
+                        "print(' '.join(sorted(m for m in sys.modules if m.startswith('rivia'))))" % _paths.code_dirs()],
                        capture_output=True, text=True, cwd=TMP, env=dict(os.environ))
 loaded = set(probe.stdout.split())
 ok(probe.returncode == 0 and loaded, "rivia_body_collect imports on its own (%s)" % (" ".join(sorted(loaded)) or probe.stderr[-200:]))

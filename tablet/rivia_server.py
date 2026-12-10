@@ -13,6 +13,10 @@
 # git tag oauth-bot-archive keeps it.
 #
 # Scheduling and places are deleted (refactor piece 2, Dec 6); the sign-in check and the Drive backup run without them.
+#
+# The modules live in core/, doors/, body/, mind/ and memory/ (reorganize, step 2); rivia_paths puts those
+# folders on sys.path first, so every `import rivia_x` below finds its module by name.
+import rivia_paths; rivia_paths.add()  # noqa: E702,I001  (must stay the first import)
 import asyncio
 import sys
 import traceback
