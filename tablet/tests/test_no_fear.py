@@ -9,8 +9,9 @@ holds: nothing in the code folder itself imports rivia_inject.
 """
 import itertools, math, os, sys, tempfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DRAFT = os.path.dirname(HERE)
+import _paths  # tests/_paths.py: the one place tests learn where the code is
+_paths.add_code_to_path()
+DRAFT = str(_paths.CODE)
 TMP = tempfile.mkdtemp()
 os.environ["RIVIA_DIR"] = os.path.join(TMP, "rivia")
 sys.path.insert(0, DRAFT)
