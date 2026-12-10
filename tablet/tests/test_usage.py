@@ -10,8 +10,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
-_paths.add_code_to_path()
-sys.path.insert(0, os.path.join(_paths.CODE, "..", "..", "step4", "4.9", "merged"))
+sys.path.insert(0, os.path.join(_paths.CODE, "..", "..", "step4", "4.9", "merged"))  # drafts fallback, behind CODE
+_paths.add_code_to_path()  # CODE goes to the front, as HERE did before the move
 
 import rivia_goal_limits as gl  # noqa: E402
 import rivia_model_limits as ml  # noqa: E402
@@ -169,7 +169,7 @@ saved = sys.path[:]
 sys.path[:] = [x for x in sys.path if "5.7" not in x]
 t, p = ml.current_table()
 # 5.7 copy: the settings file sits beside this test, so it is found; with nothing typed in, all read not set.
-_here_has_settings = os.path.exists(os.path.join(_paths.CODE, "rivia_progress_settings.py"))
+_here_has_settings = "rivia_progress_settings.py" in {os.path.basename(p) for p in _paths.code_files()}
 ok(t == ml.empty_table() and (p == [] if _here_has_settings else bool(p)),
    "9 nothing typed in yet: all not set" + ("" if _here_has_settings else ", and says why"))
 fake = types.ModuleType("rivia_progress_settings")

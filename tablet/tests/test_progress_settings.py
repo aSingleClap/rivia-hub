@@ -384,7 +384,8 @@ def imports(path):
 
 
 TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_gcal", "rivia_google", "rivia_store"}
-present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(_paths.CODE, m + ".py"))]
+present = [m for m in sorted(TOOL_MODULES)
+           if (m + ".py") in {os.path.basename(p) for p in _paths.code_files()}]  # code_files() raises under 50
 leaks = [m for m in present if imports(_paths.src(m + ".py"))[0] & {"rivia_progress_settings",
                                                                               "rivia_progress_app"}]
 ok(len(present) == len(TOOL_MODULES) and not leaks, "no tool-registering module imports the editor (%d checked)"

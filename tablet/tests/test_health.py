@@ -18,7 +18,7 @@ LOGS = os.path.join(RIVIA, "logs")
 os.makedirs(LOGS)
 os.makedirs(os.path.join(RIVIA, "state"))
 os.environ["RIVIA_DIR"] = RIVIA
-if not os.path.exists(os.path.join(_paths.CODE, "rivia_body_signals.py")):
+if "rivia_body_signals.py" not in {os.path.basename(p) for p in _paths.code_files()}:
     sys.path.insert(1, os.path.join(_paths.CODE, "..", "4.1"))
 
 import rivia_body_signals as body  # noqa: E402
@@ -314,7 +314,8 @@ health.status_summary = real_summary
 ok(crash["ok"] is True and crash["health"] == "none", "even if the summary crashed, check_myself is ok with 'none'")
 import inspect  # noqa: E402
 ok(not inspect.signature(registry.check_myself).parameters, "check_myself takes no arguments")
-ok(not os.path.exists(os.path.join(_paths.CODE, "rivia_health_tool.py")), "old rivia_health_tool.py is removed")
+ok("rivia_health_tool.py" not in {os.path.basename(p) for p in _paths.code_files()}
+   and not os.path.exists(os.path.join(_paths.CODE, "rivia_health_tool.py")), "old rivia_health_tool.py is removed")
 
 # ---------- 8. code rules ----------
 section("8. code rules")

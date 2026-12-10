@@ -204,10 +204,12 @@ ok(not re.search(r"(update|insert into|delete from|replace into) (state|change_l
 # insert, in a throwaway folder, to test the migration. test_decay.py (2.2) likewise: it sets stored rows
 # with chosen times by hand, in a throwaway folder, to test decay from known starting points (2.9 merge).
 code = _paths.code_files()  # raises if it finds fewer than 50 files
-others = [os.path.basename(p) for p in code if p.endswith((".py", ".patch"))
-          and os.path.basename(p) not in ("rivia_emotion.py", "test_changelog.py", "test_fade_log.py", "test_decay.py")]
-writers = [f for f in others if re.search(r"(update|insert into|delete from|replace into)\s+(state|change_log)\b",
-                                          open(_paths.src(f)).read(), re.I)]
+tests = sorted(str(_paths.TESTS / f) for f in os.listdir(_paths.TESTS) if f.startswith("test_") and f.endswith(".py"))
+ok(len(tests) >= 2, "the tests folder has its test files to scan (%d)" % len(tests))
+others = [p for p in code + tests
+          if os.path.basename(p) not in ("rivia_emotion.py", "test_changelog.py", "test_fade_log.py", "test_decay.py")]
+writers = [os.path.basename(p) for p in others
+           if re.search(r"(update|insert into|delete from|replace into)\s+(state|change_log)\b", open(p).read(), re.I)]
 ok(not writers, "no other Step 1 file writes the state or the log directly (checked %d files)" % len(others))
 
 print("PASS")

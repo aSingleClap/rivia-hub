@@ -229,7 +229,8 @@ ok(st_w == 400 and lw.is_done("m-4"), "a refused words copy is marked done too")
 # ── 3. never a tool ──
 print("3. never a tool")
 _paths.code_files()  # raises if it finds fewer than 50 files
-tool_modules = [m for m in ("rivia_tools.py", "rivia_server.py") if os.path.exists(os.path.join(_paths.CODE, m))]
+tool_modules = [m for m in ("rivia_tools.py", "rivia_server.py")
+                if m in {os.path.basename(p) for p in _paths.code_files()}]
 ok(len(tool_modules) == 2, "both rivia_tools.py and rivia_server.py are here to check (%d)" % len(tool_modules))
 imports = set()
 for f in tool_modules:

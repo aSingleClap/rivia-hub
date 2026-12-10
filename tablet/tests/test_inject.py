@@ -155,7 +155,7 @@ imports = {n.names[0].name if isinstance(n, ast.Import) else n.module
 ok(imports == {"rivia_emotion", "rivia_store", "rivia_time", "rivia_toggles"},
    "rivia_inject imports only the emotion state, helpers and the switches")
 code = _paths.code_files()  # raises if it finds fewer than 50 files
-others = [f for f in (os.path.basename(p) for p in code) if f.endswith((".py", ".patch")) and not f.startswith("test_")
+others = [f for f in (os.path.basename(p) for p in code) if f.endswith(".py") and not f.startswith("test_")
           and f != "rivia_inject.py"]
 users = [f for f in others if "rivia_inject" in open(_paths.src(f)).read()]
 ok(users == ["rivia_emotion_app.py"], "only the app route (rivia_emotion_app) uses rivia_inject: %s" % users)

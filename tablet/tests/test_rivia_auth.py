@@ -13,9 +13,6 @@ _paths.add_code_to_path()
 import jwt
 import rivia_auth as ra
 
-import _paths  # tests/_paths.py: the one place tests learn where the code is
-_paths.add_code_to_path()
-
 
 async def door(scope, receive, send):
     from starlette.responses import JSONResponse

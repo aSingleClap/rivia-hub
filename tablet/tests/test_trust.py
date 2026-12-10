@@ -87,7 +87,9 @@ try:
     ok(False, "emotion.db refused")
 except ValueError:
     ok(True, "emotion.db is refused")
-for f in glob.glob(os.path.join(_paths.CODE, "rivia_trust*.py")):   # rivia_predict.py went with scheduling (Dec 6)
+trust_files = [f for f in _paths.code_files() if os.path.basename(f).startswith("rivia_trust")]  # code_files() raises under 50
+ok(len(trust_files) >= 4, "the no-fear-words check found the trust files (%d, expected >= 4)" % len(trust_files))
+for f in trust_files:   # rivia_predict.py went with scheduling (Dec 6)
     s = open(f).read().lower()
     ok(not any(w in s for w in ("scared", "afraid", "fearful")), "%s: no fear words" % os.path.basename(f))
 

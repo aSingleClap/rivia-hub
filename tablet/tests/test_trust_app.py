@@ -198,9 +198,9 @@ ok(st == 200 and not r["kill"]["killed"], "and back")
 ok(http("/phone/v1/settings/trust/kill", APP, {"kill": "yes"})[0] == 400, "kill must be true or false")
 acts = http("/phone/v1/screens/trust", APP)[1]["actions"]
 ok({"killed", "unkilled"} <= {a["kind"] for a in acts}, "each is in the action log on the card")
-import glob as _glob  # noqa: E402
-_kill_users = sorted(os.path.basename(f) for f in _glob.glob(os.path.join(_paths.CODE, "rivia_*.py"))
-                     if "set_kill" in open(f).read())
+_code = _paths.code_files()  # raises if it finds fewer than 50 files
+_kill_users = sorted(os.path.basename(f) for f in _code
+                     if os.path.basename(f).startswith("rivia_") and "set_kill" in open(f).read())
 ok(_kill_users == ["rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.py"],
    "the off switch is reached only from the app route and the tablet terminal, no MCP door: %r" % _kill_users)
 
@@ -240,7 +240,8 @@ def imports(path):
 TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_gcal", "rivia_google", "rivia_store"}
 STEP6 = {"rivia_trust", "rivia_trust_app", "rivia_trust_settings", "rivia_trust_shadow",
          "rivia_satisfaction", "rivia_area_confidence"}
-present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(_paths.CODE, m + ".py"))]
+present = [m for m in sorted(TOOL_MODULES)
+           if (m + ".py") in {os.path.basename(p) for p in _paths.code_files()}]  # code_files() raises under 50
 leaks = [m for m in present if imports(_paths.src(m + ".py"))[0] & STEP6]
 ok(len(present) == len(TOOL_MODULES) and not leaks, "no tool module imports Step 6 (%d checked)" % len(present))
 for m in sorted(STEP6):

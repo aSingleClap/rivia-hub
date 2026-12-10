@@ -136,9 +136,10 @@ def imports(path):
     return found
 
 
-ok(not [m for m in DELETED if os.path.exists(os.path.join(_paths.CODE, m + ".py"))],
-   "scheduling, places, the settings store and the approval queue are deleted (install 5)")
 code = _paths.code_files()  # raises if it finds fewer than 50 files
+_code_names = {os.path.basename(p) for p in code}
+ok(not [m for m in DELETED if m + ".py" in _code_names or os.path.exists(os.path.join(_paths.CODE, m + ".py"))],
+   "scheduling, places, the settings store and the approval queue are deleted (install 5)")
 tests = sorted(str(_paths.TESTS / f_) for f_ in os.listdir(_paths.TESTS) if f_.startswith("test_") and f_.endswith(".py"))
 ok(len(tests) >= 2, "the tests folder has its test files to check (%d)" % len(tests))
 mods = sorted(code + tests)

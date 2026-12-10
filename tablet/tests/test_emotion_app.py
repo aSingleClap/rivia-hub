@@ -64,7 +64,8 @@ def imports(path):
     return out, tree
 
 
-present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(_paths.CODE, m + ".py"))]
+present = [m for m in sorted(TOOL_MODULES)
+           if (m + ".py") in {os.path.basename(p) for p in _paths.code_files()}]  # code_files() raises under 50
 ok(len(present) == len(TOOL_MODULES), "every tool-registering module is here to check (%d)" % len(present))
 leaks = [m for m in present if imports(_paths.src(m + ".py"))[0] & EMOTION_MODULES]
 ok(not leaks, "no tool-registering module imports the emotion code%s" % (": " + ", ".join(leaks) if leaks else ""))

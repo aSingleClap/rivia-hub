@@ -197,7 +197,8 @@ def imports(path):
 
 TOOL_MODULES = {"rivia_tools", "rivia_admin", "rivia_battery", "rivia_gcal", "rivia_google", "rivia_store"}
 STEP7 = {"rivia_reading", "rivia_reading_app", "rivia_reading_settings", "rivia_reading_flash"}
-present = [m for m in sorted(TOOL_MODULES) if os.path.exists(os.path.join(_paths.CODE, m + ".py"))]
+present = [m for m in sorted(TOOL_MODULES)
+           if (m + ".py") in {os.path.basename(p) for p in _paths.code_files()}]  # code_files() raises under 50
 leaks = [m for m in present if imports(_paths.src(m + ".py"))[0] & STEP7]
 ok(len(present) == len(TOOL_MODULES) and not leaks, "no tool module imports Step 7 (%d checked)" % len(present))
 for m in sorted(STEP7):
