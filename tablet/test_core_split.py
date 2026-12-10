@@ -163,8 +163,8 @@ ns = json.loads(r.stdout.strip().splitlines()[-1])
 ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling is gone")
 ok(set(ns["names"]) == {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"},
    "the app door has battery, the hub tools and health_status: %s" % ns["names"])
-ok(set(ns["admin"]) == {"hub_status", "list_tools", "list_calls", "restart_server"},
-   "the admin door has its four tools: %s" % ns["admin"])
+ok(set(ns["admin"]) == {"status", "doors", "calls", "restart"},
+   "the admin door has its four new tools (piece 8): %s" % ns["admin"])
 ok(ns["hs"].get("ok") is True and ns["hs"].get("scheduling") == "removed",
    "hub_status works and says scheduling is removed (refactor piece 2)")
 ok(not [f_ for f_ in ("scheduler.db", "places.db", "approvals.db")
@@ -232,8 +232,8 @@ ok(lt.get("ok") is True and "test_echo" in lt_names
    "list_tools (read only) round-trips, without the retired place tools")
 ok(hs.get("ok") is True and hs.get("scheduling") == "removed" and "selftest_ok" not in hs,
    "hub_status round-trips and says scheduling is removed (its planner selftest with it)")
-ok("restart_server" in admin_names and "restart_server" not in names, "restart_server stays on /hub/v1/mcp only")
-ADMIN_EXPECTED = {"hub_status", "list_calls", "list_tools", "restart_server"}
+ok("restart" in admin_names and "restart" not in names, "restart stays on /hub/v1/mcp only")
+ADMIN_EXPECTED = {"status", "doors", "calls", "restart"}
 ok(admin_names == ADMIN_EXPECTED, "tools/list on /hub/v1/mcp returns exactly the expected tools: %s" % sorted(admin_names))
 ok(not [n for n in names | admin_names if "emotion" in n or "line" in n or "inject" in n],
    "Layer 1 live (Nov 26) added no tool on either door: the line is the route GET /phone/v1/emotion/line")
