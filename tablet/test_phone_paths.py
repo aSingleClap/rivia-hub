@@ -439,7 +439,7 @@ try:
     # settings/trust/skill
     check_post_pair(
         "/phone/v1/trust/skill", "/phone/v1/settings/trust/skill",
-        {"skill": "tool:get_tablet_battery", "mode": 1, "note": "pp"},
+        {"skill": "tool:check_myself", "mode": 1, "note": "pp"},
     )
 
     # settings/trust/kill
@@ -739,7 +739,7 @@ try:
     all_mcp_names = set(app_tools) | set(hub_tools)
 
     # Exact MCP tool sets on both doors — neither includes any phone route
-    ok(set(app_tools) == {"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"},
+    ok(set(app_tools) == {"check_myself", "my_tools", "my_recent_tool_use"},
        "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -779,7 +779,7 @@ try:
         ok("tool" not in calls and not {m for m in mods if m.startswith(("fastmcp", "mcp", "rivia_tools"))},
            "%s registers no MCP tool and imports no MCP/tool module" % pm)
 
-    mcp_modules = ("rivia_tools", "rivia_admin", "rivia_battery", "rivia_health_tool")
+    mcp_modules = ("rivia_tools", "rivia_admin", "rivia_battery", "rivia_registry")
     for mm in mcp_modules:
         mods, _ = ast_imports_and_calls(mm)
         leaked = mods & set(phone_modules)

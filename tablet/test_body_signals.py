@@ -165,10 +165,14 @@ check("every body code is a real code in tablet/ (checked list)", b.CONNECTION_C
 con = sqlite3.connect(os.path.join(rivia, "core.db"))
 call(2, False, "unreadable", 5)         # a fixed tool couldn't read its source: hers
 call(3, False, "http_400", 4)           # a refused button press: not hers
+# check_myself lookups are left out of her body numbers (4.9 rule, piece 9)
+ts_chk = (now - timedelta(minutes=1)).replace(microsecond=0).isoformat()
+con.execute("insert into calls values(?,?,?,?,?,?,?)", (ts_chk, "app", "check_myself", "fixed.check_myself", 0, "internal", 1))
 con.commit()
 con.close()
 tc = b.tool_calls(3600, now, rivia)
-check("unreadable counts as hers, a refused press doesn't (3 of 7)", tc["tool_failure_rate"] == round(300 / 7, 2))
+check("unreadable counts as hers, a refused press doesn't, check_myself left out (3 of 7)",
+      tc["calls"] == 7 and tc["tool_failure_rate"] == round(300 / 7, 2))
 
 # ---- tunnel ----
 write(os.path.join(rivia, "tunnel.pid"), "777\n")

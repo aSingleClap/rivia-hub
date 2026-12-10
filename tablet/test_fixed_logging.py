@@ -143,29 +143,25 @@ def listed(door, token):
 
 
 app_tools = listed("rivia", APP)
-ok({"get_tablet_battery", "hub_status", "list_tools", "list_calls"} <= set(app_tools),
-   "the app door still lists the fixed tools")
-ok("limit" in json.dumps(app_tools["list_calls"].get("inputSchema", {})),
-   "list_calls keeps its limit argument through the wrapper")
-ok("NOT the phone" in (app_tools["get_tablet_battery"].get("description") or ""),
-   "get_tablet_battery keeps its description through the wrapper")
+ok(set(app_tools) == {"check_myself", "my_tools", "my_recent_tool_use"},
+   "the app door lists Rivia's three registry tools")
+ok("limit" in json.dumps(app_tools["my_recent_tool_use"].get("inputSchema", {})),
+   "my_recent_tool_use keeps its limit argument through the wrapper")
+ok("NOT the phone" in (app_tools["check_myself"].get("description") or ""),
+   "check_myself keeps its description through the wrapper")
 ok(not [n for n in app_tools if "emotion" in n], "still no emotion tool on the app door")
 
 seen = {}
-for name, args in (("get_tablet_battery", {}), ("hub_status", {}), ("list_tools", {}), ("list_calls", {"limit": 5})):
+for name, args in (("check_myself", {}), ("my_tools", {}), ("my_recent_tool_use", {"limit": 5})):
     st, body = call("rivia", APP, name, args)
     seen[name] = st
 ok(all(v == 200 for v in seen.values()), "each fixed tool answers on the app door")
 rows = tools.list_call_rows(limit=50)
 app_fixed = {r_["tool"] for r_ in rows if r_["door"] == "app" and r_["action"].startswith("fixed.")}
-ok({"get_tablet_battery", "hub_status", "list_tools", "list_calls"} <= app_fixed,
-   "every app-door fixed tool is in the call log")
-batt = [r_ for r_ in rows if r_["tool"] == "get_tablet_battery"][0]
-if os.path.exists("/sys/class/power_supply/battery/capacity"):
-    ok(batt["ok"] is True and batt["code"] is None, "battery call logged")
-else:
-    ok(batt["ok"] is False and batt["code"] == "unreadable",
-       "a battery the server can't read logs as a failure (no battery file on this machine)")
+ok({"check_myself", "my_tools", "my_recent_tool_use"} <= app_fixed,
+   "every Rivia-door tool is in the call log")
+chk = [r_ for r_ in rows if r_["tool"] == "check_myself"][0]
+ok(chk["ok"] is True and chk["code"] is None, "check_myself call logged as ok")
 
 n1 = before()
 hub_before = len(tools.list_hub_actions(limit=500))

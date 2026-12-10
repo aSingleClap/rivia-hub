@@ -1,10 +1,10 @@
 # rivia_server.py: RIVIA's MCP server on the tablet (core).
 #
 # Three doors behind the bearer gate (rivia_auth.py; refactor piece 4):
-#   /rivia/v1/mcp    Rivia's tools (app token: `rivia token`, or POST /phone/v1/login with Google):
-#               get_tablet_battery (rivia_battery), the read-only hub tools hub_status /
-#               list_tools / list_calls, health_status (switch 4.8), and the tool-table rows (none today:
-#               scheduling went in refactor piece 1, places in piece 2, Dec 6 "Get rid of zones").
+#   /rivia/v1/mcp    Rivia's tools (app token: `rivia token`, or POST /phone/v1/login with Google), registered
+#               from the single tool registry (rivia_registry.py; refactor piece 9): check_myself, my_tools,
+#               my_recent_tool_use, plus any enabled core.db tool rows (none today: scheduling went in piece 1,
+#               places in piece 2, Dec 6 "Get rid of zones").
 #   /hub/v1/mcp      the Server Hub (token from `rivia admin-token`): fixed admin tools, not rows: status,
 #               doors, calls and restart (refactor piece 8).
 #   /phone/v1/<route>  the phone app's plain HTTP routes (/phone/v1/emotion, /trust, /progress, ...): app token, not tools.
@@ -42,21 +42,12 @@ SCHEDULING = {"loaded": False, "error": "removed"}
 # Which parts loaded on this server instance (read by the hub's status and doors tools).
 _LOADED_PHONE_GROUPS: dict[str, bool] = {}
 _PHONE_ROUTES_CACHE: list = []
-_REGISTERED_RIVIA_TOOLS: set[str] = set()
 
 
 def rivia_tool_names():
-    """Sorted tool names registered on Rivia's door (/rivia/v1/mcp)."""
-    tm = getattr(app_mcp, "_tool_manager", None)
-    if tm is not None and isinstance(getattr(tm, "_tools", None), dict):
-        if tm._tools:
-            return sorted(tm._tools.keys())
-    lp = getattr(app_mcp, "_local_provider", None)
-    if lp is not None and isinstance(getattr(lp, "_components", None), dict):
-        names = [v.name for k, v in lp._components.items() if str(k).startswith("tool:") and getattr(v, "name", None)]
-        if names:
-            return sorted(names)
-    return sorted(_REGISTERED_RIVIA_TOOLS)
+    """Sorted tool names currently listed on Rivia's door (/rivia/v1/mcp), from the registry."""
+    import rivia_registry as registry
+    return registry.listed_names()
 
 
 def phone_route_entries():
@@ -84,22 +75,8 @@ def loaded_parts():
 def build_doors():
     """Register every tool on the two FastMCP apps. Returns None."""
     import rivia_admin
-    import rivia_battery
-    _REGISTERED_RIVIA_TOOLS.clear()
-    rivia_battery.install_on(app_mcp)
-    _REGISTERED_RIVIA_TOOLS.add("get_tablet_battery")
-    rivia_admin.install_read_only_on(app_mcp)
-    _REGISTERED_RIVIA_TOOLS.update(rivia_admin.READ_ONLY_APP_TOOLS)
-    tools.install_on(app_mcp, door="app")
-    for row in tools.load_rows(door="app", enabled_only=True):
-        if row["action"] in tools.ACTIONS:
-            _REGISTERED_RIVIA_TOOLS.add(row["name"])
-    # Step 4.8 (Jordan, Nov 22: "Let's keep it internal I still want to be able to check on the status of things if
-    # I ask her"): one read-only lookup of the collector's last saved reading. No arguments, no network call.
-    # Gemini sees it only once the app lets it through.
-    import rivia_health_tool
-    rivia_health_tool.install_on(app_mcp, log_fixed=tools.log_fixed)
-    _REGISTERED_RIVIA_TOOLS.add("health_status")
+    import rivia_registry as registry
+    registry.install_on(app_mcp, door="app")
     rivia_admin.install_on(admin_mcp)
 
 

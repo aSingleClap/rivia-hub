@@ -1,0 +1,546 @@
+# rivia_registry.py (core): the single registry for every tool on Rivia's door (/rivia/v1/mcp).
+#
+# Refactor piece 9 (Step 3c): one plain, readable list of every tool Rivia can call.
+# Rivia's door (/rivia/v1/mcp), rivia_skills.tool_names(), my_tools, the hub's doors tool,
+# GET /phone/v1/ping and SELF_FACTS all read this registry as the sole source of truth.
+# Future "apps" (tool folders with their own DB) plug into REGISTRY here.
+#
+# Rules:
+#   - Every tool on Rivia's door is read-only unless its entry explicitly has kind="acts".
+#   - Acting tools start at mode 1 ("when told, or asks first") and only Jordan can move them up.
+#   - No phone (/phone/ or app_*) or hub tool ever enters this registry or appears on Rivia's door.
+#   - Nothing here changes Rivia's mood, and no tool may.
+from dataclasses import dataclass
+import functools
+import hashlib
+import json
+import os
+import sqlite3
+from typing import Callable
+
+import rivia_store as store
+
+LABELS = ("Self", "Tablet")
+KINDS = ("reads", "acts")
+DEFAULT_ROW_BUDGET_S = 15
+
+# Names that must never appear on Rivia's door (hub tools and retired admin names).
+_FORBIDDEN_NAMES = frozenset({
+    "status",
+    "doors",
+    "calls",
+    "restart",
+    "restart_server",
+})
+
+
+@dataclass(frozen=True)
+class ToolEntry:
+    name: str
+    description: str
+    label: str
+    switch: str | None
+    kind: str
+    time_budget_s: int
+    fn: Callable | None
+    summary: str = ""
+    source: str = "builtin"
+    row: dict | None = None
+
+    @property
+    def skill_id(self) -> str:
+        return "tool:%s" % self.name
+
+
+def _is_forbidden_name(name: str) -> bool:
+    if not isinstance(name, str) or not name.strip():
+        return True
+    if name.startswith("app_") or name.startswith("/phone/") or "/phone/" in name:
+        return True
+    if name in _FORBIDDEN_NAMES:
+        return True
+    return False
+
+
+def _validate_entry(entry: ToolEntry) -> None:
+    if _is_forbidden_name(entry.name):
+        raise ValueError("tool name not allowed on Rivia's door: %r" % (entry.name,))
+    if entry.kind not in KINDS:
+        raise ValueError("invalid tool kind %r (expected 'reads' or 'acts')" % (entry.kind,))
+    if not isinstance(entry.time_budget_s, int) or isinstance(entry.time_budget_s, bool) or entry.time_budget_s < 1:
+        raise ValueError("time_budget_s must be a positive int, got %r" % (entry.time_budget_s,))
+
+
+# ---------- Her three built-in tools (read-only) ----------
+
+def check_myself() -> dict:
+    """Read-only. One 'how am I doing' check for Rivia: server uptime, recent errors, typical response time,
+    tablet temperature, memory, battery, last backup and last dream. Numbers, codes and dates only."""
+    import rivia_admin as admin
+    import rivia_battery as battery
+    import rivia_toggles as toggles
+
+    now = admin._now_dt()
+    errors = []
+
+    def _part(name, fn):
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            errors.append(name)
+            return None
+
+    uptime = _part("uptime", admin._uptime_status)
+    clock = _part("clock", admin._clock_status)
+    batt = _part("battery", admin._battery)
+    google_info = _part("google", admin._google_status)
+    last_backup = _part("last_backup", admin._backup_value)
+    last_dream = _part("last_dream", admin._dream_status)
+
+    health_on = True
+    try:
+        health_on = bool(toggles.runs("l4.8"))
+    except Exception:  # noqa: BLE001
+        health_on = True
+
+    if health_on:
+        health_data = _part("health", admin._health_status)
+        recent_errors = _part("recent_errors", admin._recent_errors_status)
+        restarts_today = _part("restarts_today", admin._restarts_today)
+        health_state = (health_data.get("reading") if isinstance(health_data, dict) else None) or "none"
+        reading_age_s = health_data.get("reading_age_s") if isinstance(health_data, dict) else None
+        response_ms = health_data.get("response_ms") if isinstance(health_data, dict) else None
+        temperature_c = health_data.get("temperature_c") if isinstance(health_data, dict) else None
+        memory_used_pct = health_data.get("memory_used_pct") if isinstance(health_data, dict) else None
+        storage_free_pct = health_data.get("storage_free_pct") if isinstance(health_data, dict) else None
+        tunnel = health_data.get("tunnel") if isinstance(health_data, dict) else None
+        tailscale = health_data.get("tailscale") if isinstance(health_data, dict) else None
+    else:
+        health_state = "switched_off"
+        reading_age_s = None
+        recent_errors = None
+        restarts_today = None
+        response_ms = None
+        temperature_c = None
+        memory_used_pct = None
+        storage_free_pct = None
+        tunnel = None
+        tailscale = None
+
+    return {
+        "ok": True,
+        "device": battery.DEVICE,
+        "time": now.strftime("%Y-%m-%d %H:%M"),
+        "tz": "America/New_York",
+        "clock_ok": clock.get("clock_ok") if isinstance(clock, dict) else None,
+        "uptime_s": uptime.get("uptime_s") if isinstance(uptime, dict) else None,
+        "started_at": uptime.get("started_at") if isinstance(uptime, dict) else None,
+        "health": health_state,
+        "reading_age_s": reading_age_s,
+        "restarts_today": restarts_today,
+        "recent_errors": recent_errors,
+        "response_ms": response_ms,
+        "temperature_c": temperature_c,
+        "memory_used_pct": memory_used_pct,
+        "storage_free_pct": storage_free_pct,
+        "tunnel": tunnel,
+        "tailscale": tailscale,
+        "battery": batt,
+        "google": google_info,
+        "last_backup": last_backup,
+        "last_dream": last_dream,
+        "errors": errors,
+    }
+
+
+def my_tools() -> dict:
+    """Read-only. What Rivia can do right now: each listed tool's name, description, label, kind and skill mode."""
+    import rivia_skills as skills
+
+    stored_modes = skills.read_modes()
+    items = []
+    for entry in listed_entries():
+        mode = stored_modes.get(entry.skill_id, 1)
+        items.append({
+            "name": entry.name,
+            "description": entry.description,
+            "label": entry.label,
+            "kind": entry.kind,
+            "mode": mode,
+            "mode_words": skills.MODES.get(mode, skills.MODES[1]),
+        })
+    return {"ok": True, "tools": items}
+
+
+def my_recent_tool_use(limit: int = 20) -> dict:
+    """Read-only. Rivia's own recent calls on Rivia's door, newest first (limit 1-100, default 20):
+    when, tool, ok, code, ms. Never includes hub or phone door calls."""
+    try:
+        limit_n = int(limit)
+    except (TypeError, ValueError):
+        limit_n = 20
+    if limit_n < 1:
+        limit_n = 1
+    if limit_n > 100:
+        limit_n = 100
+
+    path = store.db_path("core")
+    if not os.path.exists(path):
+        return {"ok": True, "calls": []}
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        try:
+            rows = con.execute(
+                "select ts, tool, action, ok, code, ms from calls "
+                "where door = 'app' "
+                "and tool not like 'app_%' "
+                "and tool not like '/phone/%' "
+                "and action not like 'route.%' "
+                "order by ts desc, rowid desc limit ?",
+                (limit_n,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {"ok": True, "calls": []}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {"ok": True, "calls": []}
+
+    out = []
+    for ts, tool, _action, ok_v, code, ms in rows:
+        if _is_forbidden_name(tool):
+            continue
+        out.append({
+            "when": ts,
+            "tool": tool,
+            "ok": bool(ok_v),
+            "code": code,
+            "ms": ms,
+        })
+    return {"ok": True, "calls": out}
+
+
+# ---------- The registry (single source of truth) ----------
+
+REGISTRY: list[ToolEntry] = [
+    ToolEntry(
+        name="check_myself",
+        description=(
+            "Read-only. One 'how am I doing' check for Rivia on Jordan's Galaxy Tab S7+ (NOT the phone he is "
+            "talking from): server uptime, recent errors, typical response time, tablet temperature, memory, "
+            "battery, last backup and last dream. Numbers, codes and dates only. Use when Jordan asks how she, "
+            "the server or the tablet (including the tablet's battery) is doing."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=10,
+        fn=check_myself,
+        summary="how you're doing",
+    ),
+    ToolEntry(
+        name="my_tools",
+        description=(
+            "Read-only. Lists every tool Rivia can use right now, with its description, label, whether it reads "
+            "or acts, and its skill mode (so she knows whether to ask first)."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_tools,
+        summary="what you can do",
+    ),
+    ToolEntry(
+        name="my_recent_tool_use",
+        description=(
+            "Read-only. Rivia's own recent tool calls on Rivia's door, newest first (limit 1 to 100, default 20): "
+            "when, tool, ok, code and ms."
+        ),
+        label="Tablet",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_recent_tool_use,
+        summary="whether your recent tool calls worked",
+    ),
+]
+
+
+def register(entry: ToolEntry) -> ToolEntry:
+    """Add a tool entry to the registry (the plug-in slot for future apps). Validates name, kind and budget."""
+    _validate_entry(entry)
+    for i, existing in enumerate(REGISTRY):
+        if existing.name == entry.name:
+            REGISTRY[i] = entry
+            return entry
+    REGISTRY.append(entry)
+    return entry
+
+
+def _core_row_entries(seen_names: set[str]) -> list[ToolEntry]:
+    """Adapter for enabled core.db tool rows on door='app' (none today). Read-only: never creates core.db."""
+    path = store.db_path("core")
+    if not os.path.exists(path):
+        return []
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        try:
+            has_table = con.execute(
+                "select 1 from sqlite_master where type='table' and name='tools'"
+            ).fetchone()
+            if not has_table:
+                return []
+            raw_rows = con.execute(
+                "select name, door, action, preset, description, model, enabled, updated "
+                "from tools where door = 'app' and enabled = 1 order by name"
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+
+    import rivia_tools as tools
+
+    out = []
+    for r in raw_rows:
+        row = {
+            "name": r[0],
+            "door": r[1],
+            "action": r[2],
+            "preset": r[3],
+            "description": r[4],
+            "model": bool(r[5]),
+            "enabled": bool(r[6]),
+            "updated": r[7],
+        }
+        name = row["name"]
+        if name in seen_names or _is_forbidden_name(name):
+            continue
+        action = row["action"]
+        in_actions = action in tools.ACTIONS
+        # Include rows offered to the model (model=1) or backed by a registered action in tools.ACTIONS.
+        if not row["model"] and not in_actions:
+            continue
+        info = tools.ACTIONS.get(action) or {}
+        raw_kind = info.get("kind")
+        kind = raw_kind if raw_kind in KINDS else "reads"
+        raw_budget = info.get("time_budget_s")
+        budget = raw_budget if isinstance(raw_budget, int) and not isinstance(raw_budget, bool) and raw_budget >= 1 else DEFAULT_ROW_BUDGET_S
+        sw = info.get("switch")
+        if sw is not None and not isinstance(sw, str):
+            sw = None
+        out.append(ToolEntry(
+            name=name,
+            description=str(row["description"] or ""),
+            label="Tablet",
+            switch=sw,
+            kind=kind,
+            time_budget_s=budget,
+            fn=None,
+            summary=str(row["description"] or name).strip().rstrip("."),
+            source="row",
+            row=row,
+        ))
+        seen_names.add(name)
+    return out
+
+
+def all_entries() -> list[ToolEntry]:
+    """Every registered tool entry on Rivia's door (built-ins + plugged-in apps + enabled core.db rows)."""
+    out = []
+    seen: set[str] = set()
+    for entry in REGISTRY:
+        if _is_forbidden_name(entry.name) or entry.name in seen:
+            continue
+        out.append(entry)
+        seen.add(entry.name)
+    out.extend(_core_row_entries(seen))
+    return out
+
+
+def is_listed(entry: ToolEntry) -> bool:
+    """True when entry should appear on Rivia's door right now (its switch is None or currently runs)."""
+    if entry.switch is None:
+        return True
+    try:
+        import rivia_toggles as toggles
+        return bool(toggles.runs(entry.switch))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def listed_entries() -> list[ToolEntry]:
+    """Every tool entry whose switch currently runs (in registry order)."""
+    return [e for e in all_entries() if is_listed(e)]
+
+
+def listed_names() -> list[str]:
+    """Sorted names of tools currently listed on Rivia's door."""
+    return sorted(e.name for e in listed_entries())
+
+
+def entry_by_name(name: str) -> ToolEntry | None:
+    """Look up a tool entry by name (whether its switch is currently on or off)."""
+    for e in all_entries():
+        if e.name == name:
+            return e
+    return None
+
+
+def tools_version() -> str:
+    """Short hash of the names, descriptions, labels, kinds and budgets of the tools listed right now.
+    Changes whenever a switch flips or the registry changes."""
+    payload = [
+        {
+            "name": e.name,
+            "description": e.description,
+            "label": e.label,
+            "kind": e.kind,
+            "time_budget_s": int(e.time_budget_s),
+        }
+        for e in sorted(listed_entries(), key=lambda x: x.name)
+    ]
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def tool_budgets() -> dict[str, int]:
+    """{tool_name: time_budget_s} for every tool currently listed on Rivia's door."""
+    return {e.name: int(e.time_budget_s) for e in sorted(listed_entries(), key=lambda x: x.name)}
+
+
+def _join_phrases(items: list[str]) -> str:
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def self_facts_tools_clause() -> str:
+    """Build the tool-listing sentence for rivia_memory_app.SELF_FACTS from the live registry."""
+    entries = listed_entries()
+    if not entries:
+        return "right now there are no tools switched on."
+    phrases = [
+        ("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+        for e in entries
+    ]
+    if all(e.kind == "reads" for e in entries):
+        return "right now they only read things: %s." % _join_phrases(phrases)
+    reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
+    acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "acts"]
+    parts = []
+    if reads:
+        parts.append("reading tools (%s)" % _join_phrases(reads))
+    if acts:
+        parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    return "right now you have %s." % " and ".join(parts)
+
+
+# ---------- FastMCP door wiring with per-call switch filtering ----------
+
+def _wrap_entry_fn(entry: ToolEntry, door: str):
+    """Wrap a built-in/app tool function with live switch checking and call logging."""
+    import rivia_tools as tools
+
+    fn = entry.fn
+
+    @functools.wraps(fn)
+    def guarded(*args, **kwargs):
+        live = entry_by_name(entry.name) or entry
+        if not is_listed(live):
+            return {"ok": False, "code": "switched_off"}
+        return fn(*args, **kwargs)
+
+    return tools.log_fixed(guarded, door=door, name=entry.name)
+
+
+def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
+    """Wrap a core.db row Tool with live switch checking and call logging."""
+    import rivia_tools as tools
+
+    logged = tools._wrap_logged(tool_obj, door, entry.name, entry.row["action"])
+    orig_run = logged.run
+
+    async def run(arguments):
+        live = entry_by_name(entry.name) or entry
+        if not is_listed(live):
+            payload = {"ok": False, "code": "switched_off"}
+            try:
+                tools.log_call(door, entry.name, entry.row["action"], False, "switched_off", 0)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from fastmcp.tools import ToolResult
+            except ImportError:
+                from fastmcp.tools.base import ToolResult
+            return ToolResult(content=json.dumps(payload), structured_content=payload)
+        return await orig_run(arguments)
+
+    logged.run = run
+    return logged
+
+
+def _make_switch_middleware():
+    from fastmcp.server.middleware import Middleware
+
+    class _RiviaDoorFilter(Middleware):
+        async def on_list_tools(self, context, call_next):
+            tools_list = await call_next(context)
+            allowed = set(listed_names())
+            return [t for t in tools_list if getattr(t, "name", None) in allowed]
+
+    return _RiviaDoorFilter()
+
+
+def _has_switch_middleware(mcp) -> bool:
+    for mw in getattr(mcp, "middleware", ()) or ():
+        if getattr(mw, "_rivia_door_filter", False):
+            return True
+    return False
+
+
+def _remove_existing_tools(mcp) -> None:
+    """Clear previously registered tools on mcp before rebuilding from the registry."""
+    lp = getattr(mcp, "_local_provider", None)
+    if lp is not None and isinstance(getattr(lp, "_components", None), dict):
+        for k in [k for k in list(lp._components.keys()) if str(k).startswith("tool:")]:
+            lp._components.pop(k, None)
+    tm = getattr(mcp, "_tool_manager", None)
+    if tm is not None and isinstance(getattr(tm, "_tools", None), dict):
+        tm._tools.clear()
+
+
+def install_on(mcp, door: str = "app") -> list[str]:
+    """Install every tool from the registry onto Rivia's FastMCP door with live switch filtering.
+    Also seeds core.db if any seed rows are registered (e.g. in tests)."""
+    import rivia_tools as tools
+
+    # Ensure seeded core.db rows (if any) exist before reading the registry's row adapter.
+    if tools.SEED:
+        con = tools.open_db()
+        con.close()
+
+    _remove_existing_tools(mcp)
+
+    registered = []
+    for entry in all_entries():
+        if entry.source == "row":
+            if not entry.row or entry.row.get("action") not in tools.ACTIONS:
+                continue
+            t = _wrap_row_tool(tools.tool_from_row(entry.row), entry, door)
+            mcp.add_tool(t)
+            registered.append(entry.name)
+        elif entry.fn is not None:
+            wrapped = _wrap_entry_fn(entry, door)
+            mcp.tool(name=entry.name, description=entry.description)(wrapped)
+            registered.append(entry.name)
+
+    if not _has_switch_middleware(mcp):
+        mw = _make_switch_middleware()
+        mw._rivia_door_filter = True
+        mcp.add_middleware(mw)
+
+    return registered
