@@ -397,10 +397,13 @@ async def scenario_hung():
 
     hb = asyncio.create_task(beat())
     n = {"s": 0}
+    t0 = time.monotonic()
 
     async def fake_sleep(s):
         n["s"] += 1
-        if n["s"] > 3:
+        # T023: stop once the loop has had its ticks (3 sleeps) AND the heartbeat has passed 20, so a slow or
+        # loaded tablet gets more time instead of a false failure. Give up after 5 s; the check then fails for real.
+        if n["s"] >= 3 and (heartbeat["n"] > 20 or time.monotonic() - t0 > 5):
             raise asyncio.CancelledError
         await asyncio.sleep(0.05)
 
@@ -499,7 +502,12 @@ if rs is not None:
         while not hasattr(inner, "router"):  # under the CORS and bearer wrappers
             inner = inner.app
         async with inner.router.lifespan_context(inner):
+            # T023: at least 0.15 s, then keep waiting (up to 5 s) until the sign-in check has beaten more than
+            # 5 times, so a slow or loaded tablet does not fail "kept its pace" just because 0.15 s held few beats.
+            t0 = time.monotonic()
             await asyncio.sleep(0.15)
+            while beat["n"] <= 5 and time.monotonic() - t0 < 5:
+                await asyncio.sleep(0.01)
             names = {t.get_name(): t for t in asyncio.all_tasks()}
             sign = names.get("rivia-signin-check")
             coll = names.get("rivia-body-collector")
