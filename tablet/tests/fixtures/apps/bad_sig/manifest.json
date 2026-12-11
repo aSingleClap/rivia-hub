@@ -1,0 +1,20 @@
+{
+  "name": "bad_sig",
+  "label": "Bad Signature",
+  "version": "0.1.0",
+  "description": "Test-only fixture app with a **kwargs tool signature.",
+  "switch_title": "Bad signature app",
+  "module": "bad_sig_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "bad_sig_call",
+      "fn": "call",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Must be refused because it accepts **kwargs.",
+      "summary": "bad signature"
+    }
+  ]
+}

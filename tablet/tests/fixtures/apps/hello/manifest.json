@@ -1,0 +1,28 @@
+{
+  "name": "hello",
+  "label": "Hello",
+  "version": "1.0.0",
+  "description": "Test-only greeting and mark-recording app.",
+  "switch_title": "Hello app",
+  "module": "hello_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "hello_greet",
+      "fn": "greet",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Read-only test tool returning a short greeting.",
+      "summary": "say hello"
+    },
+    {
+      "name": "hello_mark",
+      "fn": "mark",
+      "kind": "acts",
+      "time_budget_s": 8,
+      "description": "Acting test tool that writes a row to the hello app database.",
+      "summary": "write a hello mark"
+    }
+  ]
+}

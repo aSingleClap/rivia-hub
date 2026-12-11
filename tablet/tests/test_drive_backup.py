@@ -749,6 +749,193 @@ ok(fake.files["old-mailbox"] == mailbox_drive_before
 ok(g.state_meta_readonly("drive_file_id.mailbox") == "old-mailbox",
    "drive_file_id.mailbox stays in backup-state.db")
 
+# ── apps: per-app DBs, app .bak* copies, RETIRED_APPS, app code in code archive, private guards ──
+_w(os.path.join(CODE, "apps", "README.md"), "# apps\n")
+_w(os.path.join(CODE, "apps", "hello", "manifest.json"), '{"name":"hello"}\n')
+_w(os.path.join(CODE, "apps", "hello", "hello_app.py"), "def greet(): return {'ok': True}\n")
+_w(os.path.join(CODE, "apps", "hello", "hello_app.py.bak-20261210"), "old hello app\n")
+_w(os.path.join(CODE, "apps", "oldapp", "oldapp.py.bak-20261210"), "retired app code bak\n")
+_w(os.path.join(CODE, "apps", "Weird-App", "x.py.bak-20261210"), "odd app code bak\n")
+
+os.makedirs(os.path.join(RIVIA, "apps", "hello", "nested"), mode=0o700, exist_ok=True)
+os.makedirs(os.path.join(RIVIA, "apps", "oldapp"), mode=0o700, exist_ok=True)
+os.makedirs(os.path.join(RIVIA, "dream_archive"), mode=0o700, exist_ok=True)
+
+_hello_db = os.path.join(RIVIA, "apps", "hello", "hello.db")
+_c = _sq.connect(_hello_db)
+_c.execute("create table marks(x text)")
+_c.execute("insert into marks values ('first')")
+_c.commit()
+_c.close()
+
+# Nested DB inside an app subfolder must NOT be picked up (non-recursive).
+_nested_db = os.path.join(RIVIA, "apps", "hello", "nested", "deep.db")
+_c = _sq.connect(_nested_db)
+_c.execute("create table t(x)")
+_c.execute("insert into t values (1)")
+_c.commit()
+_c.close()
+
+_w(os.path.join(RIVIA, "apps", "hello", "hello.db.bak-20261210"), b"SQLite format 3\0hello-bak")
+
+# Retired app DB and .bak: never uploaded or sent to Ledger.
+_oldapp_db = os.path.join(RIVIA, "apps", "oldapp", "oldapp.db")
+_c = _sq.connect(_oldapp_db)
+_c.execute("create table t(x)")
+_c.execute("insert into t values (1)")
+_c.commit()
+_c.close()
+_w(os.path.join(RIVIA, "apps", "oldapp", "oldapp.db.bak-20261210"), b"SQLite format 3\0oldapp-bak")
+
+# Private day log and dream_archive: still never uploaded, archived or sent to Ledger.
+_today_db = os.path.join(RIVIA, "today.db")
+_c = _sq.connect(_today_db)
+_c.execute("create table events(x)")
+_c.execute("insert into events values ('private words')")
+_c.commit()
+_c.close()
+_w(os.path.join(RIVIA, "today.db.bak-20261210"), b"SQLite format 3\0today-bak")
+_w(os.path.join(RIVIA, "dream_archive", "2026-12-09.db"), b"SQLite format 3\0dream")
+
+_orig_retired_apps = g.RETIRED_APPS
+g.RETIRED_APPS = ("oldapp",)
+try:
+    _app_baks = {b[0]: b for b in g.bak_items()}
+    ok("app-hello/hello.db.bak-20261210" in _app_baks
+       and _app_baks["app-hello/hello.db.bak-20261210"][1] == "app-hello hello.db.bak-20261210",
+       "bak_items lists app .bak* copies with label 'app-<name>'")
+    ok("code-apps-hello/hello_app.py.bak-20261210" in _app_baks
+       and _app_baks["code-apps-hello/hello_app.py.bak-20261210"][1] == "code-apps-hello hello_app.py.bak-20261210",
+       "bak_items lists tablet/apps/<name>/ .bak* copies with label 'code-apps-<name>'")
+    ok(not [k for k in _app_baks if "oldapp" in k or "Weird-App" in k],
+       "bak_items excludes retired app and oddly named app .bak* copies")
+    ok(not [k for k in _app_baks if "today" in k or "dream_archive" in k],
+       "bak_items still excludes today.db and dream_archive")
+
+    _app_names = g._backup_names()
+    ok("app/hello/hello" in _app_names, "_backup_names includes ~/rivia/apps/hello/hello.db: %s" % _app_names)
+    ok(not [n for n in _app_names if "nested" in n or "deep" in n], "_backup_names is non-recursive inside app folders")
+    ok(not [n for n in _app_names if "oldapp" in n], "_backup_names excludes RETIRED_APPS")
+    ok(not [n for n in _app_names if "today" in n or "dream" in n], "_backup_names still excludes today.db")
+
+    n_app_up = len(fake.uploads)
+    app_run = g.run_drive_backup()
+    ok(app_run["ok"] is True and app_run["uploaded"] is True, "backup with app DB runs cleanly")
+    app_by_db = {f["db"]: f for f in app_run["files"]}
+    ok("app/hello/hello" in app_by_db and app_by_db["app/hello/hello"]["name"] == "rivia-app-hello-hello.db",
+       "app DB is uploaded as rivia-app-<name>-<db>.db: %s" % app_run["files"])
+    hello_fid = app_by_db["app/hello/hello"]["drive_file_id"]
+    ok(fake.files[hello_fid]["parents"] == [live_id], "app DB goes into the Live folder")
+    ok(any(l["name"] == "app-hello hello.db.bak-20261210" and l["kind"] == ".bak copy" for l in app_run["ledger"]),
+       "app .bak* copy goes to the History Ledger: %s" % app_run["ledger"])
+    ok(any(l["name"] == "code-apps-hello hello_app.py.bak-20261210" and l["kind"] == ".bak copy" for l in app_run["ledger"]),
+       "app code .bak* copy (code-apps-<name>) goes to the History Ledger: %s" % app_run["ledger"])
+    ok("code" in app_by_db, "code archive updated when tablet/apps/ code was added")
+    app_code_tar = tar_names(app_by_db["code"]["drive_file_id"])
+    ok({"code/apps/README.md", "code/apps/hello/manifest.json", "code/apps/hello/hello_app.py"} <= set(app_code_tar),
+       "tablet/apps/ code is included automatically in rivia-code.tar.gz")
+    restore_app = open(os.path.join(RIVIA, "backup", "RESTORE.md"), "rb").read()
+    ok(b"rivia-app-hello-hello.db" in restore_app and b"~/rivia/apps/<app>/<db>.db" in restore_app,
+       "RESTORE.md documents restoring app DBs and lists rivia-app-hello-hello.db")
+
+    # Never uploaded: retired app, today.db, dream_archive, retired DBs.
+    recent_names = [u["name"] for u in fake.uploads[n_app_up:]]
+    ok(not [n for n in recent_names if "oldapp" in n.lower() or "today" in n.lower()
+            or "dream" in n.lower() or "deep" in n.lower()],
+       "neither retired app, nested DB, today.db nor dream_archive was uploaded: %s" % recent_names)
+    ok(not [n for n in app_code_tar if "today" in n.lower() or "dream_archive" in n.lower()],
+       "today.db and dream_archive are not in the code archive")
+
+    # Second run with no changes: app DB is not re-uploaded.
+    n_app_quiet = len(fake.uploads)
+    app_quiet = g.run_drive_backup()
+    ok(app_quiet["ok"] is True and app_quiet["uploaded"] is False and len(fake.uploads) == n_app_quiet,
+       "unchanged app DB is not uploaded a second time")
+
+    # Change hello.db (and also change retired oldapp.db and today.db): only hello.db uploads, Ledger-first.
+    _c = _sq.connect(_hello_db)
+    _c.execute("insert into marks values ('second')")
+    _c.commit()
+    _c.close()
+    _c = _sq.connect(_oldapp_db)
+    _c.execute("insert into t values (2)")
+    _c.commit()
+    _c.close()
+    _c = _sq.connect(_today_db)
+    _c.execute("insert into events values ('more private words')")
+    _c.commit()
+    _c.close()
+
+    n_app_chg = len(fake.uploads)
+    n_app_cp = len(fake.copies)
+    app_chg = g.run_drive_backup()
+    ok(app_chg["ok"] is True and app_chg["uploaded"] is True
+       and [f["db"] for f in app_chg["files"]] == ["app/hello/hello"]
+       and app_chg["files"][0]["drive_file_id"] == hello_fid
+       and fake.uploads[-1]["method"] == "PATCH",
+       "changed app DB updates the same Drive file id via PATCH and ignores retired app / today.db")
+    ok(len(fake.copies) == n_app_cp + 1 and fake.copies[-1]["from"] == hello_fid
+       and fake.copies[-1]["parents"] == [ledger_id]
+       and fake.copies[-1]["name"].startswith("rivia-app-hello-hello.db ("),
+       "previous app DB version is copied to the History Ledger before PATCH")
+
+    # Force backup still excludes retired apps, today.db, dream_archive and RETIRED_DBS.
+    n_app_force = len(fake.uploads)
+    app_force = g.run_drive_backup(force=True)
+    force_dbs = {f["db"] for f in app_force["files"]}
+    ok(app_force["ok"] is True and "app/hello/hello" in force_dbs
+       and not [d for d in force_dbs if "oldapp" in d or "today" in d or d in g.RETIRED_DBS],
+       "force backup uploads hello app DB and still excludes retired apps, today.db and retired DBs")
+    ok(not [u for u in fake.uploads[n_app_force:] if "oldapp" in u["name"].lower()
+            or "today" in u["name"].lower() or "dream" in u["name"].lower()],
+       "force backup uploads nothing for retired apps, today.db or dream_archive")
+
+    # Round 2 (Item 2): corrupt app DB + oddly named app folder / DB / .bak are skipped while core & code upload.
+    _w(os.path.join(RIVIA, "apps", "corrupt_app", "corrupt_app.db"), b"not a valid sqlite database")
+    _w(os.path.join(RIVIA, "apps", "Weird-App", "weird.db"), b"SQLite format 3\0odd")
+    _w(os.path.join(RIVIA, "apps", "Weird-App", "weird.db.bak-20261210"), b"SQLite format 3\0odd-bak")
+    _w(os.path.join(RIVIA, "apps", "hello", "Bad-Name.db"), b"SQLite format 3\0odd-db")
+    _w(os.path.join(RIVIA, "apps", "hello", "Bad-Name.db.bak-20261210"), b"SQLite format 3\0odd-db-bak")
+    touch_db("core", 99)
+    _w(os.path.join(CODE, "apps", "hello", "hello_app.py"), "def greet(): return {'ok': True, 'v': 2}\n")
+
+    n_rob = len(fake.uploads)
+    rob = g.run_drive_backup()
+    rob_dbs = {f["db"] for f in rob["files"]}
+    ok(rob["ok"] is True and rob["uploaded"] is True and {"core", "code"} <= rob_dbs,
+       "backup still uploads core DB and code archive despite corrupt app DB and odd app folder: %s" % sorted(rob_dbs))
+    ok(any(s.get("key") == "app/corrupt_app/corrupt_app" and s.get("error") == "DatabaseError"
+           for s in rob.get("skipped") or []),
+       "corrupt app DB is recorded in out['skipped'] with key and exception type: %s" % rob.get("skipped"))
+    ok(rob.get("skipped_invalid", 0) >= 3,
+       "oddly named app folder, odd DB filename and odd .bak are silently skipped and counted: %r"
+       % rob.get("skipped_invalid"))
+    rob_names = [u["name"] for u in fake.uploads[n_rob:]]
+    ok(not [n for n in rob_names if "corrupt_app" in n or "Weird-App" in n or "Bad-Name" in n],
+       "nothing uploaded for corrupt app DB or oddly named app folders/files: %s" % rob_names)
+
+    # An upload failure on one app DB is also caught and recorded in skipped without stopping core.db.
+    _c = _sq.connect(_hello_db)
+    _c.execute("insert into marks values ('third')")
+    _c.commit()
+    _c.close()
+    touch_db("core", 100)
+    _orig_upload = g.upload_drive_file
+    def _flaky_upload(path, *, file_id=None, name=None, token=None, parents=None, mime=None):
+        if name == "rivia-app-hello-hello.db":
+            raise g.GcalError("drive_http", "simulated app db upload failure", step="drive")
+        return _orig_upload(path, file_id=file_id, name=name, token=token, parents=parents, mime=mime)
+    g.upload_drive_file = _flaky_upload
+    try:
+        up_rob = g.run_drive_backup()
+    finally:
+        g.upload_drive_file = _orig_upload
+    ok(up_rob["ok"] is True and "core" in {f["db"] for f in up_rob["files"]}
+       and any(s.get("key") == "app/hello/hello" and s.get("error") == "GcalError" for s in up_rob.get("skipped") or []),
+       "failed app DB upload is recorded in out['skipped'] while core DB still uploads: %s" % up_rob.get("skipped"))
+finally:
+    g.RETIRED_APPS = _orig_retired_apps
+
 # rivia.sh routes the command
 sh = open(_paths.rivia_sh()).read()
 ok("backup) sched_gcal" in sh, "rivia.sh has rivia sched backup")

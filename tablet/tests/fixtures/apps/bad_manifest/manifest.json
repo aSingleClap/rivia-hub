@@ -1,0 +1,20 @@
+{
+  "name": "bad_manifest",
+  "label": "Bad Manifest",
+  "version": "0.1.0",
+  "description": "Test-only fixture app with an invalid tool name.",
+  "switch_title": "Bad manifest app",
+  "module": "bad_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "bad_manifest_phone_peek",
+      "fn": "peek",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Tool name contains 'phone' and must fail manifest validation.",
+      "summary": "bad tool"
+    }
+  ]
+}

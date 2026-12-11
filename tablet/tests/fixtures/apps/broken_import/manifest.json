@@ -1,0 +1,20 @@
+{
+  "name": "broken_import",
+  "label": "Broken Import",
+  "version": "0.1.0",
+  "description": "Test-only fixture app whose module raises on import.",
+  "switch_title": "Broken import app",
+  "module": "broken_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "broken_import_check",
+      "fn": "check",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Never loads because the module fails on import.",
+      "summary": "broken check"
+    }
+  ]
+}
