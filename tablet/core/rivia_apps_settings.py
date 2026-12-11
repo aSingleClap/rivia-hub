@@ -13,6 +13,8 @@
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 
 VERSION = 1
@@ -22,6 +24,8 @@ WRITE_DOORS = ("app_button",)
 REMEMBER_VALUES = ("none", "note", "details")
 NOTE_MAX = 200
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
+
+_LOCK = threading.Lock()
 
 
 class AppSettingsError(Exception):
@@ -65,21 +69,28 @@ def _read_file():
 
 
 def _atomic_write(obj):
-    """Temp file in the same folder, fsync, os.replace, then fsync the folder."""
+    """Unique temp file in the same folder, fsync, os.replace, then fsync the folder."""
     folder = rivia_dir()
     os.makedirs(folder, exist_ok=True)
-    tmp = path() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, indent=2, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path())
+    fd, tmp = tempfile.mkstemp(prefix=".apps_settings.", suffix=".tmp", dir=folder)
     try:
-        fd = os.open(folder, os.O_RDONLY)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=2, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path())
+    except Exception:
         try:
-            os.fsync(fd)
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
         finally:
-            os.close(fd)
+            os.close(dfd)
     except OSError:
         pass
 
@@ -139,27 +150,28 @@ def set_remember(app_name, remember, *, door, default=None, note=None, now=None)
         raise AppSettingsError("bad_value", "remember must be one of: none, note, details", 400)
     clean_note = _clean_note(note)
 
-    apps_map, _problem, broken = _read_file()
-    existing = apps_map.get(app_name)
-    fallback = default if default in REMEMBER_VALUES else "none"
-    old = existing.get("remember") if isinstance(existing, dict) and existing.get("remember") in REMEMBER_VALUES else fallback
+    with _LOCK:
+        apps_map, _problem, broken = _read_file()
+        existing = apps_map.get(app_name)
+        fallback = default if default in REMEMBER_VALUES else "none"
+        old = existing.get("remember") if isinstance(existing, dict) and existing.get("remember") in REMEMBER_VALUES else fallback
 
-    if isinstance(existing, dict) and existing.get("remember") == remember and not broken:
-        return {"app": app_name, "remember": remember, "changes": []}
+        if isinstance(existing, dict) and existing.get("remember") == remember and not broken:
+            return {"app": app_name, "remember": remember, "changes": []}
 
-    new_entry = dict(existing) if isinstance(existing, dict) else {}
-    new_entry["remember"] = remember
-    apps_map[app_name] = new_entry
+        new_entry = dict(existing) if isinstance(existing, dict) else {}
+        new_entry["remember"] = remember
+        apps_map[app_name] = new_entry
 
-    _atomic_write({"version": VERSION, "apps": apps_map})
-    change = {"what": "%s.remember" % app_name, "old": old, "new": remember}
-    row = {
-        "at": int(now),
-        "who": door,
-        "action": "set",
-        "app": app_name,
-        "changes": [change],
-        "note": clean_note,
-    }
-    _append_log(row)
-    return {"app": app_name, "remember": remember, "changes": [change]}
+        _atomic_write({"version": VERSION, "apps": apps_map})
+        change = {"what": "%s.remember" % app_name, "old": old, "new": remember}
+        row = {
+            "at": int(now),
+            "who": door,
+            "action": "set",
+            "app": app_name,
+            "changes": [change],
+            "note": clean_note,
+        }
+        _append_log(row)
+        return {"app": app_name, "remember": remember, "changes": [change]}

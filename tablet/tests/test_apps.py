@@ -147,6 +147,11 @@ del m_nosum["tools"][1]["summary_fn"]
 expect_value_error(lambda: apps.validate_manifest(m_nosum, hello_dir),
                    "rejects acting tool without summary_fn", "summary_fn")
 
+m_drive = copy.deepcopy(valid_manifest)
+m_drive["google_scopes"] = ["https://www.googleapis.com/auth/drive.file"]
+expect_value_error(lambda: apps.validate_manifest(m_drive, hello_dir),
+                   "rejects /auth/drive scope in app manifest", "drive")
+
 m_scopes = copy.deepcopy(valid_manifest)
 m_scopes["google_scopes"] = ["https://www.googleapis.com/auth/calendar.events.readonly"]
 m_scopes["remember_default"] = "details"

@@ -315,42 +315,61 @@ ok(all(call(APP, m, p).status == 404 for m, p in (("GET", "/authorize"), ("POST"
    "the removed bot door and its OAuth endpoints answer 404")
 ok(gcal.login_scope() == gcal.SCOPE_ALL, "google-login still asks for the same scopes")
 
-# ── Apps part 2: per-app allowed scopes vs unknown scopes, scopes_complete unchanged ──
+# ── Apps part 2: per-app allowed scopes vs unexpected scopes, scopes_complete unchanged ──
 import rivia_apps as _apps  # noqa: E402
 import rivia_google as _google  # noqa: E402
 
-# Without hello loaded, hello.fake is unknown -> 403 bad_scope
+# Without hello loaded, extra scope is still accepted on phone login (never locks Jordan out) and logged as unexpected_scopes
+log_pos = len(LOG.getvalue())
 r_unk_noapp = login(code("helloscope"))
-ok(r_unk_noapp.status == 403 and r_unk_noapp.json()["code"] == "bad_scope",
-   "without app loaded, extra app scope is refused with 403 bad_scope")
+ok(r_unk_noapp.status == 200,
+   "without app loaded, extra scope is accepted on /phone/v1/login (never locks Jordan out)")
+SECRETS_SEEN.append(r_unk_noapp.json()["app_token"])
+log_chunk = LOG.getvalue()[log_pos:]
+ok("unexpected_scopes=" in log_chunk and "https://www.googleapis.com/auth/hello.fake" in log_chunk,
+   "unexpected scope name is recorded in the login log line")
 
-# Unknown scope outside allowed_scopes is always refused
+# Unknown scope outside allowed_scopes is accepted and logged in unexpected_scopes (never token values)
+log_pos2 = len(LOG.getvalue())
 r_evil = login(code("badscope"))
-ok(r_evil.status == 403 and r_evil.json()["code"] == "bad_scope",
-   "unknown scope outside allowed_scopes is refused with 403 bad_scope")
+ok(r_evil.status == 200,
+   "unexpected scope outside allowed_scopes is accepted on /phone/v1/login")
+SECRETS_SEEN.append(r_evil.json()["app_token"])
+log_chunk2 = LOG.getvalue()[log_pos2:]
+ok("unexpected_scopes=" in log_chunk2 and "https://www.googleapis.com/auth/gmail.readonly" in log_chunk2,
+   "unexpected gmail.readonly scope is recorded in the login log line")
 
-# Current phone APK legacy scope (calendar.app.created) still accepted on login
+# Current phone APK legacy scope (calendar.app.created) accepted without unexpected_scopes warning
+log_pos3 = len(LOG.getvalue())
 r_leg = login(code("legacyappcal"))
 ok(r_leg.status == 200, "legacy phone APK calendar.app.created scope still accepted on /phone/v1/login")
 SECRETS_SEEN.append(r_leg.json()["app_token"])
+ok("unexpected_scopes=" not in LOG.getvalue()[log_pos3:],
+   "legacy calendar.app.created is not flagged as unexpected")
 
-# With hello fixture loaded, REQUIRED + hello's scope is accepted and full scope string is saved
+# With hello fixture loaded, REQUIRED + hello's scope is expected (no unexpected_scopes) and full scope string is saved
 prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
 os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
 try:
     _apps.load_all()
     ok("https://www.googleapis.com/auth/hello.fake" in _google.allowed_scopes(),
        "allowed_scopes() includes loaded app manifest google_scopes")
+    log_pos4 = len(LOG.getvalue())
     r_hs = login(code("helloscope"))
     ok(r_hs.status == 200, "applogin accepts REQUIRED + loaded app's google_scopes")
     SECRETS_SEEN.append(r_hs.json()["app_token"])
+    ok("unexpected_scopes=" not in LOG.getvalue()[log_pos4:],
+       "declared app scope is not flagged in unexpected_scopes when app is loaded")
     saved_hs = json.loads(token_bytes())
     ok("https://www.googleapis.com/auth/hello.fake" in _google.scope_set(saved_hs["scope"]),
        "full granted scope string (including app scope) is saved to google_token.json")
-    # Unknown scope is STILL refused even when hello is loaded
+    # Unexpected scope is accepted and logged even when hello is loaded
+    log_pos5 = len(LOG.getvalue())
     r_evil2 = login(code("badscope"))
-    ok(r_evil2.status == 403 and r_evil2.json()["code"] == "bad_scope",
-       "unknown scope still refused with 403 bad_scope when hello is loaded")
+    ok(r_evil2.status == 200 and "unexpected_scopes=" in LOG.getvalue()[log_pos5:]
+       and "https://www.googleapis.com/auth/gmail.readonly" in LOG.getvalue()[log_pos5:],
+       "unexpected scope is accepted and logged when hello is loaded")
+    SECRETS_SEEN.append(r_evil2.json()["app_token"])
     # Missing REQUIRED is STILL refused
     r_few = login(code("fewscopes"))
     ok(r_few.status == 403 and r_few.json()["code"] == "missing_scopes",
@@ -365,6 +384,11 @@ finally:
     else:
         os.environ["RIVIA_APPS_DIR"] = prev_apps_dir
     _apps.load_all()
+
+# Re-check that none of the new login logs ever leaked any token, code, secret, or email
+final_text = LOG.getvalue()
+final_leaks = [s for s in SECRETS_SEEN + [EMAIL, EMAIL.upper(), MAIN_SECRET, WEB_SECRET] if s and s in final_text]
+ok(not final_leaks, "unexpected_scopes logging never leaks any code, token, secret or email")
 
 httpd.shutdown()
 print("\nAPP LOGIN PASS")

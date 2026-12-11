@@ -34,8 +34,8 @@ CODE_MAX_LEN = 2048
 # "If you don't have a web version of your app, you can specify an empty string").
 REDIRECT_URI = ""
 # Legacy scope still requested by the current Android APK (GoogleRiviaAuthHelper.kt) until the next app build
-# drops it; accepted on login so existing phones don't break, never added to google.allowed_scopes().
-LEGACY_PHONE_SCOPES = frozenset({"https://www.googleapis.com/auth/calendar.app.created"})
+# drops it; expected on login so existing phones don't log it as unexpected, never added to google.allowed_scopes().
+LEGACY_PHONE_SCOPES = google.LEGACY_PHONE_SCOPES
 
 _hits = deque()
 _hits_lock = threading.Lock()
@@ -158,10 +158,7 @@ def login(code, mint, now=None):
     granted_str = data.get("scope") or ""
     if google.missing_scopes(*google.REQUIRED_SCOPES, tokens={"scope": granted_str}):
         raise Refused(403, "missing_scopes")
-    granted = google.scope_set(granted_str)
-    allowed = google.allowed_scopes() | google.OIDC_SCOPES | LEGACY_PHONE_SCOPES
-    if granted - allowed:
-        raise Refused(403, "bad_scope")
+    unexpected = google.unexpected_scopes(tokens={"scope": granted_str})
     tokens = {
         "refresh_token": data["refresh_token"],
         "access_token": data["access_token"],
@@ -180,6 +177,8 @@ def login(code, mint, now=None):
         info = mint("app")
     except (Exception, SystemExit):  # noqa: BLE001
         raise Refused(500, "app_token_failed")
+    if unexpected:
+        _log("unexpected_scopes=%s" % json.dumps(unexpected))
     return {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
 
 

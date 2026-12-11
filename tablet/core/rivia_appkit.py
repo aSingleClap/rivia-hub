@@ -127,8 +127,9 @@ def google_request(
 ) -> tuple[int, dict | list | None]:
     """Authenticated Google API request for an app's declared scopes (never returns or logs a token).
 
-    URL must start with https://www.googleapis.com/. Scopes must be declared in the app's manifest
-    (or in REQUIRED_SCOPES). Never raises; returns (status, json_or_None).
+    URL must start with https://www.googleapis.com/ (never /drive/ or /upload/drive/).
+    Scopes must be declared in this app's manifest google_scopes, and app must match the
+    currently running app tool. Never raises; returns (status, json_or_None).
     """
     try:
         clean = _check_app_name(app)

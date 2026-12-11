@@ -277,6 +277,31 @@ try:
     ok("state/apps_settings.json" in arc_names and "state/apps_settings_edits.jsonl" in arc_names,
        "Drive code archive automatically includes state/apps_settings.json and state/apps_settings_edits.jsonl")
 
+    # Round 2 item 8: concurrent apps_settings writes guarded by Lock + unique temp files
+    conc_errs = []
+    bar_set = threading.Barrier(4)
+
+    def _writer_worker(idx):
+        try:
+            bar_set.wait(timeout=5)
+            vals = ("none", "note", "details")
+            for step in range(8):
+                apps_settings.set_remember("hello", vals[(idx + step) % 3], door="app_button",
+                                           default="none", now=FAKE_NOW[0] + step)
+        except Exception as exc:  # noqa: BLE001
+            conc_errs.append(exc)
+
+    w_threads = [threading.Thread(target=_writer_worker, args=(i,)) for i in range(4)]
+    for t in w_threads:
+        t.start()
+    for t in w_threads:
+        t.join(timeout=15)
+    leftover_tmps = [f for f in os.listdir(RIVIA_DIR) if ".apps_settings." in f and f.endswith(".tmp")]
+    conc_saved = json.load(open(apps_settings.path(), encoding="utf-8"))
+    ok(not conc_errs and not leftover_tmps and conc_saved["apps"].get("future_app") == {"remember": "details"}
+       and conc_saved["apps"].get("hello", {}).get("remember") in ("none", "note", "details"),
+       "concurrent apps_settings writes are lock-guarded with unique temp files and leave valid JSON")
+
     # =========================================================================
     print("2. Remember modes ('note', 'details', 'none') and l9 switch on hello_peek")
     # =========================================================================
@@ -347,10 +372,10 @@ try:
        "hello_mark mode 1 returns ok=True needs_confirm: %s" % m1)
     ok(hello_marks() == [], "hello_mark mode 1 did NOT write hello.db before Confirm")
 
-    # Check calls log recorded needs_confirm as ok=True (never a failure)
+    # Check calls log recorded needs_confirm as ok=True with code='needs_confirm' (Round 2 item 4)
     c_before = tools.list_call_rows(limit=10, door="app", tool="hello_mark")
-    ok(len(c_before) >= 1 and c_before[0]["ok"] is True and c_before[0]["code"] is None,
-       "needs_confirm call logged as ok=True so body signals/Layer 3 never treat it as failure")
+    ok(len(c_before) >= 1 and c_before[0]["ok"] is True and c_before[0]["code"] == "needs_confirm",
+       "needs_confirm call logged as ok=True with code='needs_confirm': %s" % (c_before[:1],))
 
     st_pnd, r_pnd = http(BASE, "/phone/v1/screens/apps/pending", APP_TOK)
     ok(st_pnd == 200 and r_pnd["ok"] is True and len(r_pnd["pending"]) == 1
@@ -381,6 +406,9 @@ try:
     ok(hello_marks() == ["dentist-tue"], "confirmed hello_mark wrote its row to hello.db")
     n_calls_after = len(tools.list_call_rows(limit=100, door="app", tool="hello_mark"))
     ok(n_calls_after == n_calls_before + 1, "confirmed action execution logged in core.db calls (door app)")
+    c_after_cf = tools.list_call_rows(limit=5, door="app", tool="hello_mark")
+    ok(c_after_cf and c_after_cf[0]["ok"] is True and c_after_cf[0]["code"] is None,
+       "real confirmed execution logs ok=True with code=None: %s" % (c_after_cf[:1],))
     tr_cf = tool_rows_today()
     ok(len(tr_cf) == 1 and "Added hello mark 'dentist-tue'." in tr_cf[0]["text"]
        and "Total marks: 1." in tr_cf[0]["text"],
@@ -434,13 +462,48 @@ try:
     ok(st_exp_d == 409 and r_exp_d["code"] == "expired",
        "confirm directly on overdue pending row marks expired and answers 409 expired")
 
-    # 3d. turn/context "actions" reports each decision exactly once; preview=1 does NOT consume
+    # 3d. Round 2 item 1: confirmed, declined, expired and failed rows wipe args_json to '{}' and keep compact result_json
+    m_fail = asyncio.run(call_rivia("hello_mark", {"note": "secret-fail-arg"}))
+    toggles.set_switch("app.hello", False, door="app_button", note="disable to trigger failed confirm")
+    st_fsw, r_fsw = http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                         {"id": m_fail["confirm_id"], "decision": "confirm"})
+    toggles.set_switch("app.hello", True, door="app_button", note="re-enable hello")
+    ok(st_fsw == 409 and r_fsw["code"] == "switched_off", "confirming while app off fails with 409 switched_off")
+
+    pcon_chk = apps._pending_open()
+    try:
+        decided_rows = {
+            r[0]: {"state": r[1], "args_json": r[2], "result_json": r[3], "summary": r[4]}
+            for r in pcon_chk.execute(
+                "select id, state, args_json, result_json, summary from app_pending where id in (?,?,?,?,?)",
+                (m1["confirm_id"], m2["confirm_id"], m3["confirm_id"], m4["confirm_id"], m_fail["confirm_id"]),
+            ).fetchall()
+        }
+    finally:
+        pcon_chk.close()
+    ok(len(decided_rows) == 5, "all 5 decided/expired rows exist in app_pending")
+    for pid_k, exp_state, exp_ok, exp_code in (
+        (m1["confirm_id"], "confirmed", True, None),
+        (m2["confirm_id"], "declined", False, "declined"),
+        (m3["confirm_id"], "expired", False, "expired"),
+        (m4["confirm_id"], "expired", False, "expired"),
+        (m_fail["confirm_id"], "failed", False, "switched_off"),
+    ):
+        row_d = decided_rows[pid_k]
+        res_d = json.loads(row_d["result_json"]) if row_d["result_json"] else None
+        ok(row_d["state"] == exp_state and row_d["args_json"] == "{}"
+           and res_d == {"ok": exp_ok, "code": exp_code}
+           and bool(row_d["summary"]),
+           "app_pending %s row wipes args_json and keeps compact result_json only: %s" % (exp_state, row_d))
+
+    # 3e. turn/context "actions" reports each decision exactly once; preview=1 does NOT consume
     st_pv, r_pv = http(BASE, "/phone/v1/turn/context?preview=1", APP_TOK)
     expected_actions = [
         {"summary": "Add hello mark 'dentist-tue'", "state": "confirmed"},
         {"summary": "Add hello mark 'skip-this'", "state": "declined"},
         {"summary": "Add hello mark 'too-late'", "state": "expired"},
         {"summary": "Add hello mark 'direct-expire'", "state": "expired"},
+        {"summary": "Add hello mark 'secret-fail-arg'", "state": "failed"},
     ]
     ok(st_pv == 200 and r_pv.get("actions") == expected_actions,
        "turn/context preview=1 returns all decided actions without consuming: %s" % r_pv.get("actions"))
@@ -451,7 +514,97 @@ try:
     ok(st_tc2 == 200 and r_tc2.get("actions") == [],
        "next turn/context returns empty actions (each decision reported once)")
 
-    # 3e. Mood safety & no registry tool mentions confirm/decline
+    # 3f. Round 2 item 2: stuck 'running' rows (>120 s) marked failed (interrupted), args wiped, reported once
+    stuck_t = FAKE_NOW[0]
+    p_stuck_1 = apps.create_pending("hello", "hello_mark", {"note": "secret-stuck-1"}, "Stuck run 1", now=stuck_t)
+    p_stuck_2 = apps.create_pending("hello", "hello_mark", {"note": "secret-stuck-2"}, "Stuck run 2", now=stuck_t)
+    p_fresh_run = apps.create_pending("hello", "hello_mark", {"note": "still-running"}, "Fresh run", now=stuck_t)
+    pcon_st = apps._pending_open()
+    try:
+        pcon_st.execute("update app_pending set state = 'running', started_at = ? where id in (?,?)",
+                        (stuck_t, p_stuck_1, p_stuck_2))
+        pcon_st.execute("update app_pending set state = 'running', started_at = ? where id = ?",
+                        (stuck_t + 100.0, p_fresh_run))
+    finally:
+        pcon_st.close()
+
+    # Advance 125 s: p_stuck_1 & p_stuck_2 are >120 s old, p_fresh_run is only 25 s old
+    FAKE_NOW[0] = stuck_t + 125.0
+    apps.list_pending()
+    pcon_st = apps._pending_open()
+    try:
+        st_rows = {
+            r[0]: (r[1], r[2], r[3])
+            for r in pcon_st.execute(
+                "select id, state, args_json, result_json from app_pending where id in (?,?,?)",
+                (p_stuck_1, p_stuck_2, p_fresh_run),
+            ).fetchall()
+        }
+    finally:
+        pcon_st.close()
+    ok(st_rows[p_stuck_1] == ("failed", "{}", '{"code": "interrupted", "ok": false}')
+       and st_rows[p_stuck_2] == ("failed", "{}", '{"code": "interrupted", "ok": false}')
+       and st_rows[p_fresh_run][0] == "running",
+       "stuck 'running' rows (>120 s) become failed/interrupted with args wiped while fresh running row stays running")
+    st_st_tc, r_st_tc = http(BASE, "/phone/v1/turn/context", APP_TOK)
+    ok(st_st_tc == 200 and r_st_tc.get("actions") == [
+        {"summary": "Stuck run 1", "state": "failed"},
+        {"summary": "Stuck run 2", "state": "failed"},
+    ], "stuck running rows reported once in turn/context actions: %s" % r_st_tc.get("actions"))
+    ok(http(BASE, "/phone/v1/turn/context", APP_TOK)[1].get("actions") == [],
+       "stuck running rows not reported a second time")
+
+    # Also verify recovery at load_all() for the remaining running row once >120 s passes
+    FAKE_NOW[0] = stuck_t + 250.0
+    apps.load_all()
+    pcon_st = apps._pending_open()
+    try:
+        r_ld = pcon_st.execute(
+            "select state, args_json, result_json from app_pending where id = ?", (p_fresh_run,)
+        ).fetchone()
+    finally:
+        pcon_st.close()
+    ok(r_ld == ("failed", "{}", '{"code": "interrupted", "ok": false}'),
+       "load_all() recovers stuck 'running' rows (>120 s) as failed/interrupted with args wiped")
+    http(BASE, "/phone/v1/turn/context", APP_TOK)
+
+    # 3g. Round 2 item 9: two concurrent confirms of the same id from two threads at once
+    m_race = asyncio.run(call_rivia("hello_mark", {"note": "race-once"}))
+    marks_before_race = list(hello_marks())
+    orig_mark_fn = apps._TOOL_RUNNERS["hello_mark"]["fn"]
+    race_calls = []
+
+    def slow_mark(note: str = "ping") -> dict:
+        race_calls.append(note)
+        time.sleep(0.15)
+        return orig_mark_fn(note=note)
+
+    apps._TOOL_RUNNERS["hello_mark"]["fn"] = slow_mark
+    race_barrier = threading.Barrier(2)
+    race_results = []
+
+    def confirm_worker():
+        race_barrier.wait(timeout=5)
+        race_results.append(http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                                 {"id": m_race["confirm_id"], "decision": "confirm"}))
+
+    try:
+        t_a = threading.Thread(target=confirm_worker)
+        t_b = threading.Thread(target=confirm_worker)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=15)
+        t_b.join(timeout=15)
+    finally:
+        apps._TOOL_RUNNERS["hello_mark"]["fn"] = orig_mark_fn
+
+    race_statuses = sorted(st for st, _ in race_results)
+    ok(race_statuses == [200, 409] and len(race_calls) == 1
+       and hello_marks() == marks_before_race + ["race-once"],
+       "two concurrent confirms on the same id: exactly one runs fn (200), other gets 409: %s" % (race_results,))
+    http(BASE, "/phone/v1/turn/context", APP_TOK)
+
+    # 3h. Mood safety & no registry tool mentions confirm/decline
     ok(emo.read() == mood_before, "Confirm/decline/expiry never touched Rivia's mood")
     bad_mentions = [
         e.name for e in reg.all_entries()
@@ -503,25 +656,46 @@ try:
         bcon.close()
 
     # =========================================================================
-    print("5. kit.google_request, hello_cloud, 401 refresh, URL guard, zero token leakage")
+    print("5. kit.google_request, ContextVar wrong_app, no Drive, no REQUIRED fallback, 401 refresh, 20s deadline")
     # =========================================================================
-    # 5a. Login trouble (missing token -> calendar_login_expired; corrupt token -> calendar_token)
+    # 5a. Round 2 item 6c: calling google_request outside a tool call or with mismatched app returns wrong_app
+    st_out, rep_out = appkit.google_request(
+        "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+    )
+    ok(st_out == 0 and isinstance(rep_out, dict) and rep_out.get("code") == "wrong_app",
+       "google_request outside any tool call is refused with wrong_app: %s" % (rep_out,))
+
+    cv_other = apps._CURRENT_APP.set("with_tests")
+    try:
+        st_mis, rep_mis = appkit.google_request(
+            "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+        )
+    finally:
+        apps._CURRENT_APP.reset(cv_other)
+    ok(st_mis == 0 and isinstance(rep_mis, dict) and rep_mis.get("code") == "wrong_app",
+       "google_request with app != current_app is refused with wrong_app: %s" % (rep_mis,))
+
+    # 5b. Login trouble (missing token -> calendar_login_expired; corrupt token -> calendar_token)
     if os.path.exists(TOKEN_FILE):
         os.remove(TOKEN_FILE)
-    st_notok, rep_notok = appkit.google_request(
-        "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
-    )
-    ok(st_notok == 0 and isinstance(rep_notok, dict) and rep_notok.get("code") == "calendar_login_expired",
-       "missing Google token returns calendar_login_expired without raising: %s" % (rep_notok,))
-    with open(TOKEN_FILE, "w", encoding="utf-8") as fh:
-        fh.write("{not valid json")
-    st_badtok, rep_badtok = appkit.google_request(
-        "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
-    )
-    ok(st_badtok == 0 and isinstance(rep_badtok, dict) and rep_badtok.get("code") == "calendar_token",
-       "corrupt Google token file returns calendar_token without raising: %s" % (rep_badtok,))
+    cv_hello = apps._CURRENT_APP.set("hello")
+    try:
+        st_notok, rep_notok = appkit.google_request(
+            "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+        )
+        ok(st_notok == 0 and isinstance(rep_notok, dict) and rep_notok.get("code") == "calendar_login_expired",
+           "missing Google token returns calendar_login_expired without raising: %s" % (rep_notok,))
+        with open(TOKEN_FILE, "w", encoding="utf-8") as fh:
+            fh.write("{not valid json")
+        st_badtok, rep_badtok = appkit.google_request(
+            "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+        )
+        ok(st_badtok == 0 and isinstance(rep_badtok, dict) and rep_badtok.get("code") == "calendar_token",
+           "corrupt Google token file returns calendar_token without raising: %s" % (rep_badtok,))
+    finally:
+        apps._CURRENT_APP.reset(cv_hello)
 
-    # 5b. Token with REQUIRED only (missing HELLO_SCOPE) -> needs_google_permission (ok=True to Gemini)
+    # 5c. Token with REQUIRED only (missing HELLO_SCOPE) -> needs_google_permission (ok=True, code='needs_google_permission')
     google.save_tokens({
         "refresh_token": FAKE_REFRESH,
         "access_token": FAKE_ACCESS,
@@ -529,9 +703,13 @@ try:
         "scope": google.SCOPE_ALL,
         "token_type": "Bearer",
     })
-    st_miss, rep_miss = appkit.google_request(
-        "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
-    )
+    cv_hello = apps._CURRENT_APP.set("hello")
+    try:
+        st_miss, rep_miss = appkit.google_request(
+            "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+        )
+    finally:
+        apps._CURRENT_APP.reset(cv_hello)
     ok(st_miss == 0 and rep_miss == {"ok": False, "code": "needs_google_permission", "scopes": [HELLO_SCOPE]},
        "google_request returns needs_google_permission when scope missing: %s" % (rep_miss,))
 
@@ -544,8 +722,8 @@ try:
         "say": apps.GOOGLE_PERM_SAY,
     }, "wrapper turns needs_google_permission into ok=True status reply for Gemini: %s" % cloud_miss)
     cloud_calls = tools.list_call_rows(limit=5, door="app", tool="hello_cloud")
-    ok(cloud_calls and cloud_calls[0]["ok"] is True and cloud_calls[0]["code"] is None,
-       "needs_google_permission logged as ok=True (not a failure)")
+    ok(cloud_calls and cloud_calls[0]["ok"] is True and cloud_calls[0]["code"] == "needs_google_permission",
+       "needs_google_permission logged as ok=True with code='needs_google_permission': %s" % (cloud_calls[:1],))
 
     # Verify GET /phone/v1/screens/apps shows hello.fake in google.missing
     st_scr0, scr0 = http(BASE, "/phone/v1/screens/apps", APP_TOK)
@@ -553,7 +731,7 @@ try:
     ok(st_scr0 == 200 and scr0_hello["google"] == {"needs": [HELLO_SCOPE], "missing": [HELLO_SCOPE]},
        "screens/apps reports hello.fake as missing when not granted: %s" % scr0_hello["google"])
 
-    # 5b. Grant HELLO_SCOPE and test fake HTTP, timeouts, 401 refresh once, and token scrubbing
+    # 5d. Grant HELLO_SCOPE and test fake HTTP, timeouts, Drive blocks, no REQUIRED fallback, 401 refresh, 20s deadline
     google.save_tokens({
         "refresh_token": FAKE_REFRESH,
         "access_token": FAKE_ACCESS,
@@ -577,6 +755,8 @@ try:
 
     api_seen = []
     orig_app_http = google.APP_HTTP
+    orig_app_mono = google.APP_MONO
+    orig_app_budget = google.APP_TOTAL_BUDGET_S
     try:
         def fake_api_ok(method, url, headers, data, connect_timeout, read_timeout):
             api_seen.append({
@@ -600,75 +780,162 @@ try:
            and FAKE_ACCESS not in err_cap.getvalue() and FAKE_REFRESH not in err_cap.getvalue(),
            "access/refresh tokens never appear in reply or logs even if server echoes them")
 
-        # 5c. Bad URLs & undeclared scopes refused without raising
-        for bad_url in (
-            "https://evil.example/v1/info",
-            "http://www.googleapis.com/hello/v1/info",
-            "https://www.googleapis.com.evil.com/hello/v1/info",
-            "https://www.googleapis.com@evil.com/hello/v1/info",
-            "https://www.googleapis.com/hello/v1/info\r\nX-Injected: 1",
-        ):
-            st_u, rep_u = appkit.google_request("hello", "GET", bad_url, scopes=[HELLO_SCOPE])
-            ok(st_u == 0 and isinstance(rep_u, dict) and rep_u.get("code") == "bad_url",
-               "refuses disallowed URL %r" % bad_url)
+        # Verify ContextVar is also set during a confirmed acting tool run
+        confirm_ctx_seen = []
+        orig_mark_fn2 = apps._TOOL_RUNNERS["hello_mark"]["fn"]
 
-        st_us, rep_us = appkit.google_request(
-            "hello", "GET", "https://www.googleapis.com/gmail/v1/users/me/messages",
-            scopes=["https://www.googleapis.com/auth/gmail.readonly"],
-        )
-        ok(st_us == 0 and isinstance(rep_us, dict) and rep_us.get("code") == "undeclared_scope",
-           "refuses scope not declared in app manifest: %s" % rep_us)
+        def mark_with_google(note: str = "ping") -> dict:
+            confirm_ctx_seen.append(apps.current_app())
+            st_g, dat_g = appkit.google_request("hello", "GET", "https://www.googleapis.com/hello/v1/info",
+                                                scopes=[HELLO_SCOPE])
+            confirm_ctx_seen.append((st_g, isinstance(dat_g, dict) and dat_g.get("value")))
+            return orig_mark_fn2(note=note)
 
-        # 5d. 401 refreshes ONCE and retries ONCE
-        TOKEN_HITS.clear()
-        calls_401 = []
+        apps._TOOL_RUNNERS["hello_mark"]["fn"] = mark_with_google
+        try:
+            m_cf_ctx = asyncio.run(call_rivia("hello_mark", {"note": "cf-google"}))
+            st_cf_g, _ = http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                              {"id": m_cf_ctx["confirm_id"], "decision": "confirm"})
+        finally:
+            apps._TOOL_RUNNERS["hello_mark"]["fn"] = orig_mark_fn2
+        ok(st_cf_g == 200 and confirm_ctx_seen == ["hello", (200, "sunny")] and apps.current_app() is None,
+           "confirmed acting run sets current_app ContextVar for google_request and resets afterward: %s" % (confirm_ctx_seen,))
+        http(BASE, "/phone/v1/turn/context", APP_TOK)
 
-        def fake_api_401_once(method, url, headers, data, connect_timeout, read_timeout):
-            calls_401.append(headers.get("Authorization"))
-            if len(calls_401) == 1:
+        # 5e. Bad URLs, Drive URLs (item 6a), undeclared scopes & no REQUIRED fallback (item 6b)
+        cv_hello = apps._CURRENT_APP.set("hello")
+        try:
+            for bad_url in (
+                "https://evil.example/v1/info",
+                "http://www.googleapis.com/hello/v1/info",
+                "https://www.googleapis.com.evil.com/hello/v1/info",
+                "https://www.googleapis.com@evil.com/hello/v1/info",
+                "https://www.googleapis.com/hello/v1/info\r\nX-Injected: 1",
+                "https://www.googleapis.com/drive/v3/files",
+                "https://www.googleapis.com/upload/drive/v3/files",
+                "https://www.googleapis.com/calendar/../drive/v3/files",
+                "https://www.googleapis.com/%64rive/v3/files",
+            ):
+                st_u, rep_u = appkit.google_request("hello", "GET", bad_url, scopes=[HELLO_SCOPE])
+                ok(st_u == 0 and isinstance(rep_u, dict) and rep_u.get("code") == "bad_url",
+                   "refuses disallowed/Drive URL %r" % bad_url)
+
+            # Undeclared scope AND REQUIRED scopes (calendar.events.readonly, drive.file) are refused when not in manifest
+            for bad_scope in (
+                "https://www.googleapis.com/auth/gmail.readonly",
+                google.SCOPE_READ,
+                google.SCOPE_DRIVE_FILE,
+            ):
+                st_us, rep_us = appkit.google_request(
+                    "hello", "GET", "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                    scopes=[bad_scope],
+                )
+                ok(st_us == 0 and isinstance(rep_us, dict) and rep_us.get("code") == "undeclared_scope",
+                   "refuses undeclared/REQUIRED/Drive scope %r: %s" % (bad_scope, rep_us))
+
+            # 5f. 401 refreshes ONCE and retries ONCE
+            TOKEN_HITS.clear()
+            calls_401 = []
+
+            def fake_api_401_once(method, url, headers, data, connect_timeout, read_timeout):
+                calls_401.append(headers.get("Authorization"))
+                if len(calls_401) == 1:
+                    return 401, {}, b'{"error": "unauthorized"}'
+                return 200, {}, b'{"refreshed": true}'
+
+            google.APP_HTTP = fake_api_401_once
+            st_rf, rep_rf = appkit.google_request(
+                "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+            )
+            ok(st_rf == 200 and rep_rf == {"refreshed": True} and len(TOKEN_HITS) == 1
+               and calls_401 == ["Bearer " + FAKE_ACCESS, "Bearer " + FAKE_ACCESS_2],
+               "401 refreshes once and retries once with new token")
+
+            # 5g. Second 401 after refresh stops (never loops) and returns 401 calendar_login_expired
+            TOKEN_HITS.clear()
+            calls_401_twice = []
+
+            def fake_api_401_always(method, url, headers, data, connect_timeout, read_timeout):
+                calls_401_twice.append(headers.get("Authorization"))
+                return 401, {}, b'{"error": "still unauthorized"}'
+
+            google.APP_HTTP = fake_api_401_always
+            st_rf2, rep_rf2 = appkit.google_request(
+                "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+            )
+            ok(st_rf2 == 401 and isinstance(rep_rf2, dict) and rep_rf2.get("code") == "calendar_login_expired"
+               and len(TOKEN_HITS) == 1 and len(calls_401_twice) == 2,
+               "persistent 401 refreshes at most once and returns 401 calendar_login_expired")
+
+            # 5h. Round 2 item 7: overall 20 s deadline across refresh + retry (tested with slow fake)
+            ok(google.APP_TOTAL_BUDGET_S == 20.0, "default APP_TOTAL_BUDGET_S is 20.0 s")
+            # Slow fake advancing fake monotonic clock past 20 s during first 401 + refresh
+            mono_t = [1000.0]
+            google.APP_MONO = lambda: mono_t[0]
+            slow_calls = []
+
+            def fake_api_slow_401(method, url, headers, data, connect_timeout, read_timeout):
+                slow_calls.append((connect_timeout, read_timeout))
+                mono_t[0] += 13.0
                 return 401, {}, b'{"error": "unauthorized"}'
-            return 200, {}, b'{"refreshed": true}'
 
-        google.APP_HTTP = fake_api_401_once
-        st_rf, rep_rf = appkit.google_request(
-            "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
-        )
-        ok(st_rf == 200 and rep_rf == {"refreshed": True} and len(TOKEN_HITS) == 1
-           and calls_401 == ["Bearer " + FAKE_ACCESS, "Bearer " + FAKE_ACCESS_2],
-           "401 refreshes once and retries once with new token")
+            orig_refresh = google.refresh_access
 
-        # 5e. Second 401 after refresh stops (never loops) and returns 401 calendar_login_expired
-        TOKEN_HITS.clear()
-        calls_401_twice = []
+            def fake_slow_refresh(tokens, **kw):
+                slow_calls.append(("refresh", kw.get("timeout")))
+                mono_t[0] += 9.0
+                return dict(tokens, access_token=FAKE_ACCESS_2, expiry=int(time.time()) + 3600)
 
-        def fake_api_401_always(method, url, headers, data, connect_timeout, read_timeout):
-            calls_401_twice.append(headers.get("Authorization"))
-            return 401, {}, b'{"error": "still unauthorized"}'
+            google.APP_HTTP = fake_api_slow_401
+            google.refresh_access = fake_slow_refresh
+            try:
+                st_to, rep_to = appkit.google_request(
+                    "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+                )
+            finally:
+                google.refresh_access = orig_refresh
+                google.APP_MONO = orig_app_mono
+            ok(st_to == 0 and isinstance(rep_to, dict) and rep_to.get("code") == "timeout"
+               and len(slow_calls) == 2 and slow_calls[1] == ("refresh", 7.0),
+               "overall 20s deadline clamps refresh timeout to remaining 7s and stops before retry: %s %s"
+               % (rep_to, slow_calls))
 
-        google.APP_HTTP = fake_api_401_always
-        st_rf2, rep_rf2 = appkit.google_request(
-            "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
-        )
-        ok(st_rf2 == 401 and isinstance(rep_rf2, dict) and rep_rf2.get("code") == "calendar_login_expired"
-           and len(TOKEN_HITS) == 1 and len(calls_401_twice) == 2,
-           "persistent 401 refreshes at most once and returns 401 calendar_login_expired")
+            # Also test real wall-clock slow sleep with tightened budget (0.2 s)
+            google.APP_TOTAL_BUDGET_S = 0.2
 
-        # 5f. Exhaustive check: NO public function in rivia_appkit returns a value containing any fake token
-        google.APP_HTTP = fake_api_ok
-        kit_outputs = [
-            appkit.app_dir("hello"),
-            appkit.switch_on("hello"),
-            str(appkit.now()),
-            appkit.today(),
-            appkit.ok(x=1),
-            appkit.fail("c", "m"),
-            appkit.google_request("hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]),
-        ]
-        all_kit_str = json.dumps(kit_outputs, default=str)
-        ok(all(tok not in all_kit_str for tok in (FAKE_ACCESS, FAKE_ACCESS_2, FAKE_REFRESH)),
-           "no kit function returns any value containing the fake access or refresh token")
+            def fake_api_real_sleep(method, url, headers, data, connect_timeout, read_timeout):
+                time.sleep(0.25)
+                return 401, {}, b'{"error": "unauthorized"}'
+
+            google.APP_HTTP = fake_api_real_sleep
+            TOKEN_HITS.clear()
+            st_to2, rep_to2 = appkit.google_request(
+                "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]
+            )
+            ok(st_to2 == 0 and isinstance(rep_to2, dict) and rep_to2.get("code") == "timeout" and len(TOKEN_HITS) == 0,
+               "slow fake exceeding overall budget skips refresh and returns timeout: %s" % (rep_to2,))
+            google.APP_TOTAL_BUDGET_S = orig_app_budget
+
+            # 5i. Exhaustive check: NO public function in rivia_appkit returns a value containing any fake token
+            google.APP_HTTP = fake_api_ok
+            kit_outputs = [
+                appkit.app_dir("hello"),
+                appkit.switch_on("hello"),
+                str(appkit.now()),
+                appkit.today(),
+                appkit.ok(x=1),
+                appkit.fail("c", "m"),
+                appkit.google_request("hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE]),
+            ]
+            all_kit_str = json.dumps(kit_outputs, default=str)
+            ok(all(tok not in all_kit_str for tok in (FAKE_ACCESS, FAKE_ACCESS_2, FAKE_REFRESH)),
+               "no kit function returns any value containing the fake access or refresh token")
+        finally:
+            apps._CURRENT_APP.reset(cv_hello)
     finally:
         google.APP_HTTP = orig_app_http
+        google.APP_MONO = orig_app_mono
+        google.APP_TOTAL_BUDGET_S = orig_app_budget
 
     # =========================================================================
     print("6. Dream rendering and context_view 'Earlier today' on real wrapper tool rows")
@@ -732,21 +999,51 @@ try:
     apps.load_all()
 
     # =========================================================================
-    print("8. app_pending retention cap (7 days and at most 200 rows)")
+    print("8. app_pending retention cap (7 days / 200 decided rows; never prunes pending or running)")
     # =========================================================================
     base_t = FAKE_NOW[0] + 10_000.0
-    # Seed an old row (> 7 days old) and 205 fresh rows
-    apps.create_pending("hello", "hello_mark", {"note": "ancient"}, "ancient", now=base_t - 8 * 86400)
-    for idx in range(205):
-        apps.create_pending("hello", "hello_mark", {"note": "n%d" % idx}, "s%d" % idx, now=base_t + idx)
     pcon = apps._pending_open()
     try:
-        cnt = pcon.execute("select count(*) from app_pending").fetchone()[0]
-        has_ancient = pcon.execute("select 1 from app_pending where summary = 'ancient'").fetchone()
+        pcon.execute("delete from app_pending")
+        # 1 old pending row (>7 days), 1 old running row (>7 days), 1 old decided row (>7 days), and 205 fresh decided rows
+        pcon.execute(
+            "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
+            "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("p_open_old", "hello", "hello_mark", '{"note":"keep"}', "open-old",
+             base_t - 8 * 86400, base_t + 600, "pending", None, None, None, None),
+        )
+        pcon.execute(
+            "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
+            "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("p_run_old", "hello", "hello_mark", '{"note":"keep"}', "run-old",
+             base_t - 8 * 86400, base_t + 600, "running", None, None, None, base_t),
+        )
+        pcon.execute(
+            "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
+            "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("p_dec_ancient", "hello", "hello_mark", "{}", "ancient-decided",
+             base_t - 8 * 86400, base_t - 8 * 86400 + 600, "confirmed", '{"code": null, "ok": true}',
+             base_t - 8 * 86400, base_t - 8 * 86400, None),
+        )
+        for idx in range(205):
+            pcon.execute(
+                "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
+                "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("p_dec_%03d" % idx, "hello", "hello_mark", "{}", "dec-%d" % idx,
+                 base_t + idx, base_t + idx + 600, "confirmed", '{"code": null, "ok": true}',
+                 base_t + idx, base_t + idx, None),
+            )
+        apps._prune_pending(pcon, base_t + 300)
+        dec_cnt = pcon.execute(
+            "select count(*) from app_pending where state in ('confirmed','declined','expired','failed')"
+        ).fetchone()[0]
+        has_open = pcon.execute("select 1 from app_pending where id = 'p_open_old'").fetchone()
+        has_run = pcon.execute("select 1 from app_pending where id = 'p_run_old'").fetchone()
+        has_ancient = pcon.execute("select 1 from app_pending where id = 'p_dec_ancient'").fetchone()
     finally:
         pcon.close()
-    ok(cnt == 200 and has_ancient is None,
-       "app_pending prunes rows older than 7 days and keeps at most 200 rows (count=%d)" % cnt)
+    ok(dec_cnt == 200 and has_open is not None and has_run is not None and has_ancient is None,
+       "prune keeps at most 200 decided rows (<7d) and NEVER deletes open pending or running rows (dec=%d)" % dec_cnt)
 
 finally:
     server.should_exit = True

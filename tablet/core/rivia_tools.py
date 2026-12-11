@@ -305,11 +305,15 @@ def log_fixed(fn, door, name=None):
             if isinstance(result, dict) and "ok" in result:
                 ok = bool(result.get("ok"))
                 err = result.get("error")
-                code = None if ok else (
-                    (err.get("code") if isinstance(err, dict) else None)
-                    or (result.get("code") if isinstance(result.get("code"), str) and result.get("code") else None)
-                    or "unreadable"
-                )
+                if ok:
+                    st = result.get("status")
+                    code = st if st in ("needs_confirm", "needs_google_permission") else None
+                else:
+                    code = (
+                        (err.get("code") if isinstance(err, dict) else None)
+                        or (result.get("code") if isinstance(result.get("code"), str) and result.get("code") else None)
+                        or "unreadable"
+                    )
             else:
                 ok, code = True, None
             return result

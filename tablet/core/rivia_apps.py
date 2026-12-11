@@ -14,6 +14,7 @@
 # Isolation rule: any broken app is skipped, cleaned up, logged once to stderr, and reported in loaded()
 # for the Server Hub. Nothing an app does can stop the server.
 import ast
+import contextvars
 import functools
 import importlib.util
 import inspect
@@ -37,9 +38,11 @@ MAX_BUDGET_S = 25
 PENDING_TTL_S = 10 * 60
 PENDING_KEEP_DAYS = 7
 PENDING_MAX_ROWS = 200
+RUNNING_STUCK_S = 120
 CONFIRM_DOOR = "app_button"
 CONFIRM_SAY = "Ask him to tap Confirm on the card in the chat; nothing has changed yet."
 GOOGLE_PERM_SAY = "Ask him to approve the Google permission when the app asks."
+_DECIDED_STATES_SQL = "('confirmed', 'declined', 'expired', 'failed')"
 
 PENDING_SCHEMA = """
 create table if not exists app_pending(
@@ -53,11 +56,15 @@ create table if not exists app_pending(
     state text not null,
     result_json text,
     decided_at real,
-    reported_at real
+    reported_at real,
+    started_at real
 );
 create index if not exists app_pending_state on app_pending(state, expires_at);
 create index if not exists app_pending_created on app_pending(created_at);
 """
+
+# Tracks which app is currently executing inside the loader wrapper or a confirmed run.
+_CURRENT_APP: contextvars.ContextVar[str | None] = contextvars.ContextVar("rivia_current_app", default=None)
 
 # Testable clock hook (tests may replace apps.NOW or pass now=... explicitly).
 NOW = time.time
@@ -180,6 +187,9 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
     scopes = manifest["google_scopes"]
     if not isinstance(scopes, list) or not all(isinstance(s, str) and s.strip() for s in scopes):
         raise ValueError("google_scopes must be a list of non-empty strings")
+    for s in scopes:
+        if "/auth/drive" in s.lower():
+            raise ValueError("google_scopes must not request Google Drive access (%r)" % (s,))
 
     module = manifest["module"]
     if not isinstance(module, str) or not module.strip() or not module.endswith(".py"):
@@ -569,6 +579,11 @@ def is_loaded(name: str) -> bool:
     return bool(rec and rec["ok"])
 
 
+def current_app() -> str | None:
+    """The app name currently executing inside a tool call or confirmed run, else None."""
+    return _CURRENT_APP.get()
+
+
 def app_label(name: str) -> str:
     rec = _app_record(name)
     if rec and rec.get("label"):
@@ -696,30 +711,90 @@ def _pending_open() -> sqlite3.Connection:
     cols = {r[1] for r in con.execute("pragma table_info(app_pending)").fetchall()}
     if "reported_at" not in cols:
         con.execute("alter table app_pending add column reported_at real")
+    if "started_at" not in cols:
+        con.execute("alter table app_pending add column started_at real")
     return con
 
 
+def _compact_result(state: str, result_obj: object) -> dict:
+    """Keep only {'ok': bool, 'code': str|None} in app_pending.result_json (never the full tool reply)."""
+    if isinstance(result_obj, dict):
+        st = result_obj.get("status")
+        if st in ("needs_google_permission", "needs_confirm"):
+            return {"ok": False, "code": str(st)}
+        ok_flag = bool(result_obj.get("ok")) if "ok" in result_obj else (state == "confirmed")
+        if ok_flag:
+            return {"ok": True, "code": None}
+        err = result_obj.get("error")
+        code = (
+            (err.get("code") if isinstance(err, dict) else None)
+            or (result_obj.get("code") if isinstance(result_obj.get("code"), str) and result_obj.get("code") else None)
+            or "tool_error"
+        )
+        return {"ok": False, "code": str(code)}
+    return {"ok": state == "confirmed", "code": None if state == "confirmed" else "tool_error"}
+
+
 def _prune_pending(con: sqlite3.Connection, now: float) -> None:
+    """Prune only decided rows by the 7-day / 200-row cap; never delete open ('pending') or 'running' rows."""
     cutoff = now - PENDING_KEEP_DAYS * 86400
-    con.execute("delete from app_pending where created_at < ?", (cutoff,))
     con.execute(
-        "delete from app_pending where rowid not in "
-        "(select rowid from app_pending order by created_at desc, rowid desc limit ?)",
+        "delete from app_pending where state in %s and created_at < ?" % _DECIDED_STATES_SQL,
+        (cutoff,),
+    )
+    con.execute(
+        "delete from app_pending where state in %s and rowid not in "
+        "(select rowid from app_pending where state in %s order by created_at desc, rowid desc limit ?)"
+        % (_DECIDED_STATES_SQL, _DECIDED_STATES_SQL),
         (PENDING_MAX_ROWS,),
     )
 
 
+def _fail_stuck_running_locked(con: sqlite3.Connection, now: float) -> int:
+    """Mark any row still 'running' after RUNNING_STUCK_S (120 s) as failed (interrupted) with args wiped."""
+    interrupted_json = json.dumps({"ok": False, "code": "interrupted"}, sort_keys=True)
+    cur = con.execute(
+        "update app_pending set state = 'failed', args_json = '{}', result_json = ?, decided_at = ? "
+        "where state = 'running' and coalesce(started_at, created_at) <= ?",
+        (interrupted_json, now, now - RUNNING_STUCK_S),
+    )
+    return int(cur.rowcount or 0)
+
+
+def _recover_stuck_pending(*, now=None) -> int:
+    """Sweep any stuck 'running' rows once at load without creating core.db if absent."""
+    if not _core_has_pending_table():
+        return 0
+    ts = _now(now)
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            n = _fail_stuck_running_locked(con, ts)
+            if n:
+                _prune_pending(con, ts)
+            con.execute("commit")
+            return n
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+
+
 def _expire_pending_locked(con: sqlite3.Connection, now: float) -> list[tuple[str, str, str]]:
-    """Mark overdue pending rows expired inside an active transaction. Returns [(app, tool, summary), ...]."""
+    """Mark overdue pending rows expired inside an active transaction (wiping args_json). Returns [(app, tool, summary), ...]."""
     rows = con.execute(
         "select id, app, tool, summary from app_pending where state = 'pending' and expires_at <= ?",
         (now,),
     ).fetchall()
     if not rows:
         return []
+    expired_json = json.dumps({"ok": False, "code": "expired"}, sort_keys=True)
     con.executemany(
-        "update app_pending set state = 'expired', decided_at = ? where id = ? and state = 'pending'",
-        [(now, r[0]) for r in rows],
+        "update app_pending set state = 'expired', args_json = '{}', result_json = ?, decided_at = ? "
+        "where id = ? and state = 'pending'",
+        [(expired_json, now, r[0]) for r in rows],
     )
     return [(r[1], r[2], r[3]) for r in rows]
 
@@ -747,8 +822,8 @@ def create_pending(app_name: str, tool_name: str, args_dict: dict, summary: str,
         try:
             con.execute(
                 "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
-                "result_json, decided_at, reported_at) values (?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, app_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending", None, None, None),
+                "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, app_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending", None, None, None, None),
             )
             _prune_pending(con, ts)
             con.execute("commit")
@@ -762,7 +837,7 @@ def create_pending(app_name: str, tool_name: str, args_dict: dict, summary: str,
 
 def list_pending(*, now=None) -> list[dict]:
     """Open pending actions [{id, app, label, tool, summary, created_at, expires_at}].
-    Marks overdue actions expired on read and logs them once."""
+    Marks overdue actions expired and stuck running actions failed on read."""
     if not _core_has_pending_table():
         return []
     ts = _now(now)
@@ -771,7 +846,10 @@ def list_pending(*, now=None) -> list[dict]:
     try:
         con.execute("begin immediate")
         try:
+            n_stuck = _fail_stuck_running_locked(con, ts)
             expired = _expire_pending_locked(con, ts)
+            if n_stuck or expired:
+                _prune_pending(con, ts)
             rows = con.execute(
                 "select id, app, tool, summary, created_at, expires_at "
                 "from app_pending where state = 'pending' order by created_at asc, rowid asc"
@@ -814,9 +892,8 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
         try:
             rows = con.execute(
                 "select summary, state from app_pending "
-                "where state in ('confirmed', 'declined', 'expired', 'failed') "
-                "and decided_at is not null and reported_at is null "
-                "order by decided_at asc, rowid asc"
+                "where state in %s and decided_at is not null and reported_at is null "
+                "order by decided_at asc, rowid asc" % _DECIDED_STATES_SQL
             ).fetchall()
         finally:
             con.close()
@@ -827,12 +904,14 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
     try:
         con.execute("begin immediate")
         try:
+            n_stuck = _fail_stuck_running_locked(con, ts)
             expired = _expire_pending_locked(con, ts)
+            if n_stuck or expired:
+                _prune_pending(con, ts)
             rows = con.execute(
                 "select id, summary, state from app_pending "
-                "where state in ('confirmed', 'declined', 'expired', 'failed') "
-                "and decided_at is not null and reported_at is null "
-                "order by decided_at asc, rowid asc"
+                "where state in %s and decided_at is not null and reported_at is null "
+                "order by decided_at asc, rowid asc" % _DECIDED_STATES_SQL
             ).fetchall()
             if rows:
                 con.executemany(
@@ -863,7 +942,11 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
     remember_default = runner["remember_default"]
     fn = runner["fn"]
 
-    result = fn(*args, **kwargs)
+    cv_tok = _CURRENT_APP.set(app_name)
+    try:
+        result = fn(*args, **kwargs)
+    finally:
+        _CURRENT_APP.reset(cv_tok)
     if not isinstance(result, dict):
         if fallback_note:
             _write_tool_log(
@@ -979,42 +1062,64 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
     try:
         con.execute("begin immediate")
         try:
+            n_stuck = _fail_stuck_running_locked(con, ts)
             row = con.execute(
                 "select app, tool, args_json, summary, expires_at, state from app_pending where id = ?",
                 (pid,),
             ).fetchone()
             if row is None:
-                con.execute("rollback")
+                if n_stuck:
+                    _prune_pending(con, ts)
+                    con.execute("commit")
+                else:
+                    con.execute("rollback")
                 return 404, {"ok": False, "code": "not_found", "error": "no such pending action"}
             app_name, tool_name, args_json, summary, expires_at, state = row
             if state == "expired":
-                con.execute("rollback")
+                if n_stuck:
+                    _prune_pending(con, ts)
+                    con.execute("commit")
+                else:
+                    con.execute("rollback")
                 return 409, {"ok": False, "code": "expired", "error": "action has expired"}
             if state != "pending":
-                con.execute("rollback")
+                if n_stuck:
+                    _prune_pending(con, ts)
+                    con.execute("commit")
+                else:
+                    con.execute("rollback")
                 return 409, {"ok": False, "code": "already_decided", "error": "action already %s" % state}
             if expires_at <= ts:
+                expired_json = json.dumps({"ok": False, "code": "expired"}, sort_keys=True)
                 con.execute(
-                    "update app_pending set state = 'expired', decided_at = ? where id = ? and state = 'pending'",
-                    (ts, pid),
+                    "update app_pending set state = 'expired', args_json = '{}', result_json = ?, decided_at = ? "
+                    "where id = ? and state = 'pending'",
+                    (expired_json, ts, pid),
                 )
+                _prune_pending(con, ts)
                 con.execute("commit")
                 expired_now = True
             elif decision == "decline":
+                declined_json = json.dumps({"ok": False, "code": "declined"}, sort_keys=True)
                 con.execute(
-                    "update app_pending set state = 'declined', decided_at = ? where id = ? and state = 'pending'",
-                    (ts, pid),
+                    "update app_pending set state = 'declined', args_json = '{}', result_json = ?, decided_at = ? "
+                    "where id = ? and state = 'pending'",
+                    (declined_json, ts, pid),
                 )
                 _prune_pending(con, ts)
                 con.execute("commit")
                 expired_now = False
             else:
                 # Claim the row atomically before running the tool outside the write lock.
-                con.execute(
-                    "update app_pending set state = 'running' where id = ? and state = 'pending'",
-                    (pid,),
-                )
+                claimed = con.execute(
+                    "update app_pending set state = 'running', started_at = ? where id = ? and state = 'pending'",
+                    (ts, pid),
+                ).rowcount
+                if n_stuck:
+                    _prune_pending(con, ts)
                 con.execute("commit")
+                if claimed != 1:
+                    return 409, {"ok": False, "code": "already_decided", "error": "action already in progress"}
                 expired_now = False
         except Exception:
             con.execute("rollback")
@@ -1094,16 +1199,14 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
 
 
 def _finalize_pending(pid: str, state: str, result_obj: object, ts: float) -> None:
-    try:
-        res_json = json.dumps(result_obj, sort_keys=True, default=str)
-    except Exception:  # noqa: BLE001
-        res_json = json.dumps({"ok": state == "confirmed"})
+    """Record a terminal state with args_json wiped to '{}' and compact result_json ({ok, code})."""
+    res_json = json.dumps(_compact_result(state, result_obj), sort_keys=True)
     con = _pending_open()
     try:
         con.execute("begin immediate")
         try:
             con.execute(
-                "update app_pending set state = ?, result_json = ?, decided_at = ? where id = ?",
+                "update app_pending set state = ?, args_json = '{}', result_json = ?, decided_at = ? where id = ?",
                 (state, res_json, ts, pid),
             )
             _prune_pending(con, ts)
@@ -1244,6 +1347,10 @@ def _load_one(folder_name: str, folder: str) -> dict:
 def load_all() -> list[dict]:
     """Discover, validate and load every app under apps_dir(). Never raises."""
     _cleanup_all_apps()
+    try:
+        _recover_stuck_pending()
+    except Exception:  # noqa: BLE001
+        pass
     if not apps_enabled():
         return []
     root = apps_dir()
