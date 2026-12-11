@@ -41,6 +41,8 @@ DOT = os.path.join(TMP, "dot")
 os.makedirs(DOT, mode=0o700)
 RIVIA_DIR = os.path.join(TMP, "rivia")
 os.makedirs(RIVIA_DIR, exist_ok=True)
+EMPTY_APPS = os.path.join(TMP, "empty_apps")
+os.makedirs(EMPTY_APPS, exist_ok=True)
 os.environ.update(
     RIVIA_DIR=RIVIA_DIR,
     RIVIA_HOME=RIVIA_DIR,
@@ -54,6 +56,7 @@ os.environ.update(
     RIVIA_NRC_LEXICON=os.path.join(TMP, "none.txt"),
     RIVIA_BODY_COLLECTOR="0",
     RIVIA_DREAM="0",
+    RIVIA_APPS_DIR=EMPTY_APPS,
 )
 for _k in ("RIVIA_TRUST_KILL", "RIVIA_MEMORY_LOG", "GEMINI_API_KEY", "RIVIA_LOGIN_EMAIL"):
     os.environ.pop(_k, None)

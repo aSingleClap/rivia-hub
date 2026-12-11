@@ -232,6 +232,28 @@ m_badscopes = copy.deepcopy(valid_manifest)
 m_badscopes["google_scopes"] = "not-a-list"
 expect_value_error(lambda: apps.validate_manifest(m_badscopes, hello_dir), "rejects non-list google_scopes", "google_scopes")
 
+m_ns_ok = copy.deepcopy(valid_manifest)
+m_ns_ok["tools"][0]["needs_scopes"] = ["https://www.googleapis.com/auth/hello.fake"]
+norm_ns = apps.validate_manifest(m_ns_ok, hello_dir)
+ok(norm_ns["tools"][0]["needs_scopes"] == ["https://www.googleapis.com/auth/hello.fake"]
+   and norm_ns["tools"][1]["needs_scopes"] == [],
+   "validate_manifest accepts optional per-tool needs_scopes subset and defaults missing needs_scopes to []")
+
+m_ns_notlist = copy.deepcopy(valid_manifest)
+m_ns_notlist["tools"][0]["needs_scopes"] = "https://www.googleapis.com/auth/hello.fake"
+expect_value_error(lambda: apps.validate_manifest(m_ns_notlist, hello_dir),
+                   "rejects non-list tool needs_scopes", "needs_scopes")
+
+m_ns_empty = copy.deepcopy(valid_manifest)
+m_ns_empty["tools"][0]["needs_scopes"] = [""]
+expect_value_error(lambda: apps.validate_manifest(m_ns_empty, hello_dir),
+                   "rejects empty string in tool needs_scopes", "needs_scopes")
+
+m_ns_undecl = copy.deepcopy(valid_manifest)
+m_ns_undecl["tools"][0]["needs_scopes"] = ["https://www.googleapis.com/auth/calendar.events.owned"]
+expect_value_error(lambda: apps.validate_manifest(m_ns_undecl, hello_dir),
+                   "rejects tool needs_scopes outside manifest google_scopes", "google_scopes")
+
 
 # =============================================================================
 print("3. AST import guard (app modules + app tests + tripwires)")
@@ -707,7 +729,30 @@ if os.path.isfile(hub_html):
        and "st.parts.apps" in html_src,
        "public/index.html renders the Status view Apps section from st.parts.apps")
 
-# Automatically run every tablet/apps/<name>/tests/test_*.py via subprocess (none yet).
+# Load real tablet/apps/ cleanly and verify calendar loads off by default without changing Rivia's door.
+os.environ["RIVIA_APPS_DIR"] = real_apps_dir
+try:
+    real_loaded = {a["name"]: a for a in apps.load_all()}
+    ok(bool(real_loaded) and all(a["ok"] is True for a in real_loaded.values()),
+       "every real app under tablet/apps/ loads cleanly: %s" % sorted(real_loaded))
+    ok("calendar" in real_loaded
+       and real_loaded["calendar"]["ok"] is True
+       and real_loaded["calendar"]["switch"] is False
+       and real_loaded["calendar"]["tools"] == [
+           "calendar_list_events",
+           "calendar_find_free_time",
+           "calendar_add_event",
+           "calendar_change_event",
+           "calendar_delete_event",
+       ],
+       "real calendar app loads with switch off and all 5 tools: %s" % real_loaded.get("calendar"))
+    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use"},
+       "with real apps installed and switched off (default), Rivia's door still lists only the 3 built-ins")
+finally:
+    os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
+    apps.load_all()
+
+# Automatically run every tablet/apps/<name>/tests/test_*.py via subprocess.
 app_test_files = []
 if os.path.isdir(real_apps_dir):
     for app_name in sorted(os.listdir(real_apps_dir)):
@@ -719,7 +764,8 @@ if os.path.isdir(real_apps_dir):
 for tp in app_test_files:
     r = subprocess.run([sys.executable, tp], capture_output=True, text=True, timeout=120)
     ok(r.returncode == 0, "app test %s passes (%s)" % (os.path.relpath(tp, real_apps_dir), (r.stderr or r.stdout)[-300:]))
-ok(True, "checked tablet/apps/<name>/tests/test_*.py (%d app test file(s))" % len(app_test_files))
+ok(bool(app_test_files) and any("calendar" in p for p in app_test_files),
+   "discovered and ran tablet/apps/<name>/tests/test_*.py (%d app test file(s))" % len(app_test_files))
 
 
 print("\n%d checks, %d failed" % (CHECKS, FAILED))

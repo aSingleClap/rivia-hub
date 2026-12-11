@@ -524,13 +524,26 @@ def _app_err(code, msg):
     return 0, {"ok": False, "code": code, "error": {"code": code, "msg": msg}}
 
 
-def app_api_request(app_name, method, url, *, params=None, body=None, scopes):
+APP_MIN_TIMEOUT_S = 1.0
+
+
+def clamp_app_timeout(timeout_s=None):
+    """Overall deadline in seconds for one app request: default and max APP_TOTAL_BUDGET_S, min APP_MIN_TIMEOUT_S."""
+    cap = float(APP_TOTAL_BUDGET_S)
+    if timeout_s is None or isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+        return cap
+    if timeout_s != timeout_s:  # NaN
+        return cap
+    return max(min(APP_MIN_TIMEOUT_S, cap), min(float(timeout_s), cap))
+
+
+def app_api_request(app_name, method, url, *, params=None, body=None, scopes, timeout_s=None):
     """Make an authenticated Google API call on behalf of the currently executing loaded app.
 
     - must be called inside a loaded app tool call (or confirmed run) matching app_name
     - url must start with https://www.googleapis.com/ and never target /drive/ or /upload/drive/
     - scopes must be a subset of that app's manifest google_scopes (never /auth/drive)
-    - enforces an overall 20 s deadline across refresh and 401 retry
+    - enforces an overall deadline across refresh and 401 retry: 20 s by default, or timeout_s (clamped to 1..20 s)
     - fetches/refreshes tokens internally (one refresh on 401), never returns or logs a token
     - never raises; returns (status, json_or_None)
     """
@@ -585,7 +598,7 @@ def app_api_request(app_name, method, url, *, params=None, body=None, scopes):
             except (TypeError, ValueError):
                 return _app_err("bad_body", "body must be JSON-serializable")
 
-        deadline = APP_MONO() + float(APP_TOTAL_BUDGET_S)
+        deadline = APP_MONO() + clamp_app_timeout(timeout_s)
 
         def _remaining():
             return deadline - APP_MONO()

@@ -92,7 +92,7 @@ TOOL_KEYS = frozenset({
     "description",
     "summary",
 })
-OPTIONAL_TOOL_KEYS = frozenset({"summary_fn"})
+OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes"})
 
 # Cached per-app load results and tool runner records from the most recent load_all() run.
 _APPS: list[dict] = []
@@ -187,9 +187,14 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
     scopes = manifest["google_scopes"]
     if not isinstance(scopes, list) or not all(isinstance(s, str) and s.strip() for s in scopes):
         raise ValueError("google_scopes must be a list of non-empty strings")
+    norm_app_scopes: list[str] = []
     for s in scopes:
-        if "/auth/drive" in s.lower():
+        cs = s.strip()
+        if "/auth/drive" in cs.lower():
             raise ValueError("google_scopes must not request Google Drive access (%r)" % (s,))
+        if cs not in norm_app_scopes:
+            norm_app_scopes.append(cs)
+    app_scope_set = set(norm_app_scopes)
 
     module = manifest["module"]
     if not isinstance(module, str) or not module.strip() or not module.endswith(".py"):
@@ -276,6 +281,20 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
         if not isinstance(summary, str):
             raise ValueError("tool %r summary must be a string" % (tname,))
 
+        raw_needs = t.get("needs_scopes")
+        norm_needs: list[str] = []
+        if raw_needs is not None:
+            if not isinstance(raw_needs, list) or not all(isinstance(s, str) and s.strip() for s in raw_needs):
+                raise ValueError("tool %r needs_scopes must be a list of non-empty strings" % (tname,))
+            for s in raw_needs:
+                cs = s.strip()
+                if cs not in app_scope_set:
+                    raise ValueError(
+                        "tool %r needs_scopes %r must be a subset of manifest google_scopes" % (tname, cs)
+                    )
+                if cs not in norm_needs:
+                    norm_needs.append(cs)
+
         norm_tools.append({
             "name": tname,
             "fn": fn_name,
@@ -284,6 +303,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
             "description": desc.strip(),
             "summary": summary.strip(),
             "summary_fn": sfn_name,
+            "needs_scopes": norm_needs,
         })
 
     return {
@@ -294,7 +314,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
         "switch_title": manifest["switch_title"].strip(),
         "module": module,
         "remember_default": remember,
-        "google_scopes": [s.strip() for s in scopes],
+        "google_scopes": norm_app_scopes,
         "tools": norm_tools,
     }
 
@@ -931,6 +951,24 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
 
 # ---------- The single wrapper path for every app tool ----------
 
+def _missing_scopes_reply(app_name: str, needs_scopes) -> dict | None:
+    """If any per-tool needs_scopes are not granted, return the ok=True needs_google_permission reply."""
+    if not needs_scopes:
+        return None
+    import rivia_google as google
+
+    miss = google.missing_scopes(*needs_scopes)
+    if miss:
+        return {
+            "ok": True,
+            "status": "needs_google_permission",
+            "app": app_name,
+            "scopes": miss,
+            "say": GOOGLE_PERM_SAY,
+        }
+    return None
+
+
 def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: str | None = None, now=None):
     """Run the underlying app tool fn, convert needs_google_permission replies, pop 'log' and write the day-log row.
 
@@ -941,6 +979,10 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
     tool_name = runner["tool"]
     remember_default = runner["remember_default"]
     fn = runner["fn"]
+
+    miss_reply = _missing_scopes_reply(app_name, runner.get("needs_scopes"))
+    if miss_reply is not None:
+        return miss_reply, None
 
     cv_tok = _CURRENT_APP.set(app_name)
     try:
@@ -1010,21 +1052,28 @@ def _make_tool_wrapper(runner: dict):
     kind = runner["kind"]
     app_name = runner["app"]
     tool_name = runner["tool"]
-    summary_fn = runner["summary_fn"]
     fallback_summary = runner["summary"]
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        live = _TOOL_RUNNERS.get(tool_name) or runner
+        miss_reply = _missing_scopes_reply(app_name, live.get("needs_scopes"))
+        if miss_reply is not None:
+            return miss_reply
         if kind == "acts" and _tool_mode(tool_name) == 1:
-            bound = fn_sig.bind(*args, **kwargs)
+            bound = live["fn_sig"].bind(*args, **kwargs)
             bound.apply_defaults()
+            summary_fn = live["summary_fn"]
+            cv_tok = _CURRENT_APP.set(app_name)
             try:
                 summary_text = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
             except Exception:  # noqa: BLE001
                 return {"ok": False, "code": "summary_failed",
                         "error": {"code": "summary_failed", "msg": "Could not build confirmation summary."}}
+            finally:
+                _CURRENT_APP.reset(cv_tok)
             if not summary_text:
-                summary_text = fallback_summary or tool_name
+                summary_text = live.get("summary") or fallback_summary or tool_name
             try:
                 args_dict = dict(bound.arguments)
                 pid = create_pending(app_name, tool_name, args_dict, summary_text)
@@ -1038,7 +1087,7 @@ def _make_tool_wrapper(runner: dict):
                 "summary": summary_text,
                 "say": CONFIRM_SAY,
             }
-        reply, _note = _run_tool_body(runner, args, kwargs)
+        reply, _note = _run_tool_body(live, args, kwargs)
         return reply
 
     return wrapper
@@ -1174,9 +1223,15 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             finalized = True
             return 200, {"ok": True, "state": "failed", "result_summary": "Failed (%s)" % type(e).__name__}
 
+        extra_reply = {}
         if isinstance(res, dict) and res.get("status") == "needs_google_permission":
             final_state = "failed"
             result_summary = "Needs Google permission."
+            scopes = res.get("scopes")
+            extra_reply = {
+                "status": "needs_google_permission",
+                "scopes": list(scopes) if isinstance(scopes, (list, tuple)) else [],
+            }
         elif isinstance(res, dict) and res.get("ok") is False:
             final_state = "failed"
             err = res.get("error")
@@ -1192,7 +1247,9 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
 
         _finalize_pending(pid, final_state, res, ts)
         finalized = True
-        return 200, {"ok": True, "state": final_state, "result_summary": result_summary}
+        out_reply = {"ok": True, "state": final_state, "result_summary": result_summary}
+        out_reply.update(extra_reply)
+        return 200, out_reply
     finally:
         if not finalized:
             _finalize_pending(pid, "failed", {"ok": False, "code": "aborted"}, ts)
@@ -1285,6 +1342,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 "fn": fn,
                 "fn_sig": fn_sig,
                 "summary_fn": sfn,
+                "needs_scopes": list(t.get("needs_scopes") or ()),
             }
             wrapped = _make_tool_wrapper(runner)
             resolved.append((t, wrapped, runner))

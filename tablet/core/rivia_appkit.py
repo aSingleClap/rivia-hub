@@ -124,15 +124,17 @@ def google_request(
     params: dict | None = None,
     body: dict | list | None = None,
     scopes: list[str] | tuple[str, ...],
+    timeout_s: float | None = None,
 ) -> tuple[int, dict | list | None]:
     """Authenticated Google API request for an app's declared scopes (never returns or logs a token).
 
     URL must start with https://www.googleapis.com/ (never /drive/ or /upload/drive/).
     Scopes must be declared in this app's manifest google_scopes, and app must match the
     currently running app tool. Never raises; returns (status, json_or_None).
+    timeout_s is the overall deadline for this one request (default and max 20 s, min 1 s; clamped).
     """
     try:
         clean = _check_app_name(app)
     except ValueError:
         return 0, fail("bad_app", "invalid app name")
-    return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes)
+    return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
