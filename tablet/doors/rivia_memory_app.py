@@ -150,7 +150,7 @@ def context_view(after=None, now=None, record=True):
                                  (after,)).fetchone()
                 his = r[0] if r else ""
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
-                     if h["kind"] in ("message", "reply")] if his else []
+                     if h["kind"] in ("message", "reply", "tool")] if his else []
         finally:
             tcon.close()
         mcon = memory.memory_open()
@@ -222,7 +222,8 @@ def context_view(after=None, now=None, record=True):
             t = [h for h in today if " ".join(h["text"].split()) != his_now][:TODAY_HITS_MAX]
             if t:
                 parts.append("Earlier today (word for word):\n" + "\n".join(
-                    "- %s: %s" % ("He said" if h["kind"] == "message" else "You said", _cut(h["text"])) for h in t))
+                    "- %s: %s" % ("He said" if h["kind"] == "message" else ("You did" if h["kind"] == "tool" else "You said"),
+                                  _cut(h["text"])) for h in t))
                 out["counts"]["today"] = len(t)
         if q:
             parts.append("Something you've been wanting to ask him. Only if he's just chatting and it fits; otherwise "

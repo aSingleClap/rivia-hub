@@ -1,29 +1,73 @@
-# rivia_apps.py (core): plug-and-play app discovery, validation, import guard and loader.
+# rivia_apps.py (core): plug-and-play app discovery, validation, import guard, loader,
+# tool wrapper (remember/day-log, acting-tool Confirm flow, Google permission replies),
+# pending action store (core.db app_pending), and Apps screen view.
 #
 # Each app lives in tablet/apps/<name>/ (or $RIVIA_APPS_DIR/<name>/) with a manifest.json and its own
 # Python module. load_all() runs from rivia_server.build_doors() before rivia_registry.install_on():
-#   1. Validates manifest.json (strict keys, app name, module path, tool names, budgets, kinds).
+#   1. Validates manifest.json (strict keys, app name, module path, tool names, budgets, kinds, summary_fn).
 #   2. Parses every .py in the app folder with ast and refuses any disallowed import BEFORE executing.
 #   3. Loads the module via importlib.util.spec_from_file_location under "rivia_app_<name>" (never sys.path).
-#   4. Registers the app's off-by-default switch ("app.<name>", layer 10) and each tool in rivia_registry.
+#   4. Wraps every tool in one loader-made wrapper (functools.wraps, plain sync, same signature) and
+#      dry-runs FastMCP registration before touching the registry or toggles.
+#   5. Registers the app's off-by-default switch ("app.<name>", layer 10) and each tool in rivia_registry.
 #
 # Isolation rule: any broken app is skipped, cleaned up, logged once to stderr, and reported in loaded()
 # for the Server Hub. Nothing an app does can stop the server.
 import ast
+import contextvars
+import functools
 import importlib.util
 import inspect
 import json
 import os
 import re
+import secrets
+import sqlite3
 import sys
+import time
 
 import rivia_paths
+import rivia_store as store
 
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
 TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{3,64}$")
 REMEMBER_DEFAULTS = ("details", "note", "none")
 MIN_BUDGET_S = 1
 MAX_BUDGET_S = 25
+
+PENDING_TTL_S = 10 * 60
+PENDING_KEEP_DAYS = 7
+PENDING_MAX_ROWS = 200
+RUNNING_STUCK_S = 120
+CONFIRM_DOOR = "app_button"
+CONFIRM_SAY = "Ask him to tap Confirm on the card in the chat; nothing has changed yet."
+GOOGLE_PERM_SAY = "Ask him to approve the Google permission when the app asks."
+_DECIDED_STATES_SQL = "('confirmed', 'declined', 'expired', 'failed')"
+
+PENDING_SCHEMA = """
+create table if not exists app_pending(
+    id text primary key,
+    app text not null,
+    tool text not null,
+    args_json text not null,
+    summary text not null,
+    created_at real not null,
+    expires_at real not null,
+    state text not null,
+    result_json text,
+    decided_at real,
+    reported_at real,
+    started_at real
+);
+create index if not exists app_pending_state on app_pending(state, expires_at);
+create index if not exists app_pending_created on app_pending(created_at);
+"""
+
+# Tracks which app is currently executing inside the loader wrapper or a confirmed run.
+_CURRENT_APP: contextvars.ContextVar[str | None] = contextvars.ContextVar("rivia_current_app", default=None)
+
+# Testable clock hook (tests may replace apps.NOW or pass now=... explicitly).
+NOW = time.time
 
 # Review tripwire for apps that arrive through reviewed PRs, not a security sandbox.
 _TRIPWIRE_CALLS = frozenset({"__import__", "exec", "eval", "compile"})
@@ -48,9 +92,15 @@ TOOL_KEYS = frozenset({
     "description",
     "summary",
 })
+OPTIONAL_TOOL_KEYS = frozenset({"summary_fn"})
 
-# Cached per-app load results from the most recent load_all() run.
+# Cached per-app load results and tool runner records from the most recent load_all() run.
 _APPS: list[dict] = []
+_TOOL_RUNNERS: dict[str, dict] = {}
+
+
+def _now(now=None) -> float:
+    return float(NOW()) if now is None else float(now)
 
 
 def apps_enabled() -> bool:
@@ -137,6 +187,9 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
     scopes = manifest["google_scopes"]
     if not isinstance(scopes, list) or not all(isinstance(s, str) and s.strip() for s in scopes):
         raise ValueError("google_scopes must be a list of non-empty strings")
+    for s in scopes:
+        if "/auth/drive" in s.lower():
+            raise ValueError("google_scopes must not request Google Drive access (%r)" % (s,))
 
     module = manifest["module"]
     if not isinstance(module, str) or not module.strip() or not module.endswith(".py"):
@@ -169,7 +222,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
         tmissing = sorted(TOOL_KEYS - tkeys)
         if tmissing:
             raise ValueError("tool #%d missing key(s): %s" % (idx, ", ".join(tmissing)))
-        tunknown = sorted(tkeys - TOOL_KEYS)
+        tunknown = sorted(tkeys - (TOOL_KEYS | OPTIONAL_TOOL_KEYS))
         if tunknown:
             raise ValueError("tool #%d has unknown key(s): %s" % (idx, ", ".join(tunknown)))
 
@@ -200,6 +253,14 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
         if kind not in registry.KINDS:
             raise ValueError("tool %r has invalid kind %r (expected one of %s)" % (tname, kind, ", ".join(registry.KINDS)))
 
+        sfn_name = t.get("summary_fn")
+        if kind == "acts":
+            if not isinstance(sfn_name, str) or not sfn_name.isidentifier():
+                raise ValueError("acting tool %r must declare a valid 'summary_fn'" % (tname,))
+        elif sfn_name is not None:
+            if not isinstance(sfn_name, str) or not sfn_name.isidentifier():
+                raise ValueError("tool %r has invalid summary_fn %r" % (tname, sfn_name))
+
         budget = t["time_budget_s"]
         if not isinstance(budget, int) or isinstance(budget, bool) or not (MIN_BUDGET_S <= budget <= MAX_BUDGET_S):
             raise ValueError(
@@ -222,6 +283,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
             "time_budget_s": budget,
             "description": desc.strip(),
             "summary": summary.strip(),
+            "summary_fn": sfn_name,
         })
 
     return {
@@ -232,7 +294,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
         "switch_title": manifest["switch_title"].strip(),
         "module": module,
         "remember_default": remember,
-        "google_scopes": list(scopes),
+        "google_scopes": [s.strip() for s in scopes],
         "tools": norm_tools,
     }
 
@@ -361,22 +423,25 @@ def check_app_imports(app_folder: str) -> None:
 
 
 def _cleanup_app(name: str) -> None:
-    """Remove any registry tools, layer-10 switch, and loaded sys.modules entry for one app."""
+    """Remove any registry tools, layer-10 switch, runners, and loaded sys.modules entry for one app."""
     import rivia_registry as registry
     import rivia_toggles as toggles
 
     source_tag = "app:%s" % name
     registry.REGISTRY[:] = [e for e in registry.REGISTRY if e.source != source_tag]
+    for tname in [k for k, v in list(_TOOL_RUNNERS.items()) if v.get("app") == name]:
+        _TOOL_RUNNERS.pop(tname, None)
     toggles.remove_app_switch(name)
     sys.modules.pop("rivia_app_%s" % name, None)
 
 
 def _cleanup_all_apps() -> None:
-    """Remove all previously loaded app tools, switches and modules before a fresh load_all()."""
+    """Remove all previously loaded app tools, switches, runners and modules before a fresh load_all()."""
     import rivia_registry as registry
     import rivia_toggles as toggles
 
     registry.REGISTRY[:] = [e for e in registry.REGISTRY if not e.source.startswith("app:")]
+    _TOOL_RUNNERS.clear()
     app_ids = [p["id"] for p in toggles.P if p["layer"] == 10 and p["id"].startswith("app.")]
     for pid in app_ids:
         toggles.remove_app_switch(pid[len("app."):])
@@ -420,18 +485,23 @@ def record_loader_failure(exc: BaseException) -> None:
         _cleanup_all_apps()
     except Exception:  # noqa: BLE001
         _APPS.clear()
+        _TOOL_RUNNERS.clear()
     _APPS[:] = [{
         "name": "*",
         "label": "Apps loader",
         "version": None,
+        "description": "",
         "ok": False,
         "error": _short_error(exc),
         "tools": [],
+        "tool_defs": [],
+        "google_scopes": [],
+        "remember_default": "none",
     }]
 
 
-def _validate_tool_fn(tname: str, fn: object) -> None:
-    """Part 1 supports plain sync tool functions without *args or **kwargs."""
+def _validate_tool_fn(tname: str, fn: object) -> inspect.Signature:
+    """Apps support plain sync functions without *args or **kwargs."""
     if not callable(fn):
         raise ValueError("tool %r is not callable" % tname)
     if (
@@ -446,6 +516,42 @@ def _validate_tool_fn(tname: str, fn: object) -> None:
             raise ValueError("tool %r must not accept *args" % tname)
         if param.kind == inspect.Parameter.VAR_KEYWORD:
             raise ValueError("tool %r must not accept **kwargs" % tname)
+    return sig
+
+
+def _validate_summary_fn(tname: str, sfn_name: str, fn_sig: inspect.Signature, sfn: object) -> inspect.Signature:
+    """Verify an acting tool's summary_fn exists, is plain sync, matches fn's signature, and binds cleanly."""
+    if not callable(sfn):
+        raise ValueError("summary_fn %r for acting tool %r is not callable" % (sfn_name, tname))
+    if (
+        inspect.iscoroutinefunction(sfn)
+        or inspect.isasyncgenfunction(sfn)
+        or inspect.iscoroutinefunction(getattr(sfn, "__call__", None))
+    ):
+        raise ValueError("summary_fn %r for acting tool %r must be a plain sync function" % (sfn_name, tname))
+    sfn_sig = inspect.signature(sfn)
+    for param in sfn_sig.parameters.values():
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            raise ValueError("summary_fn %r for acting tool %r must not accept *args or **kwargs" % (sfn_name, tname))
+
+    fn_params = [(p.name, p.kind, p.default is not inspect.Parameter.empty) for p in fn_sig.parameters.values()]
+    sfn_params = [(p.name, p.kind, p.default is not inspect.Parameter.empty) for p in sfn_sig.parameters.values()]
+    if fn_params != sfn_params:
+        raise ValueError("summary_fn %r signature does not match acting tool %r" % (sfn_name, tname))
+
+    # Dry-run binding with all parameters (positional for POSITIONAL_ONLY, keyword for the rest).
+    pos_dummy = []
+    kw_dummy = {}
+    for p in fn_sig.parameters.values():
+        if p.kind == inspect.Parameter.POSITIONAL_ONLY:
+            pos_dummy.append(None)
+        else:
+            kw_dummy[p.name] = None
+    try:
+        sfn_sig.bind(*pos_dummy, **kw_dummy)
+    except TypeError as e:
+        raise ValueError("summary_fn %r failed signature dry-run for tool %r: %s" % (sfn_name, tname, e)) from e
+    return sfn_sig
 
 
 def _dry_run_fastmcp(resolved: list[tuple[dict, object]]) -> None:
@@ -459,12 +565,668 @@ def _dry_run_fastmcp(resolved: list[tuple[dict, object]]) -> None:
         dry.tool(name=t["name"], description=t["description"])(fn)
 
 
+# ---------- Read-only app metadata lookups ----------
+
+def _app_record(name: str) -> dict | None:
+    for rec in _APPS:
+        if rec["name"] == name:
+            return rec
+    return None
+
+
+def is_loaded(name: str) -> bool:
+    rec = _app_record(name)
+    return bool(rec and rec["ok"])
+
+
+def current_app() -> str | None:
+    """The app name currently executing inside a tool call or confirmed run, else None."""
+    return _CURRENT_APP.get()
+
+
+def app_label(name: str) -> str:
+    rec = _app_record(name)
+    if rec and rec.get("label"):
+        return rec["label"]
+    if isinstance(name, str) and name.strip():
+        return name.strip().replace("_", " ").title()
+    return "App"
+
+
+def app_remember_default(name: str) -> str:
+    rec = _app_record(name)
+    if rec and rec.get("remember_default") in REMEMBER_DEFAULTS:
+        return rec["remember_default"]
+    return "none"
+
+
+def declared_google_scopes() -> set[str]:
+    """Union of manifest google_scopes across every loaded (ok=True) app."""
+    out: set[str] = set()
+    for rec in _APPS:
+        if rec.get("ok"):
+            for s in rec.get("google_scopes") or ():
+                if isinstance(s, str) and s.strip():
+                    out.add(s.strip())
+    return out
+
+
+def app_google_scopes(name: str) -> list[str] | None:
+    """Manifest google_scopes for a loaded app, or None if the app is not loaded."""
+    rec = _app_record(name)
+    if not rec or not rec.get("ok"):
+        return None
+    return list(rec.get("google_scopes") or ())
+
+
+def _tool_mode(tool_name: str) -> int:
+    """Read-only lookup of stored skill mode for 'tool:<name>' in rivia_skills (default 1)."""
+    try:
+        import rivia_skills as skills
+        sid = "tool:%s" % tool_name
+        if skills.hard(sid):
+            return 1
+        m = skills.read_modes().get(sid, 1)
+        return int(m) if isinstance(m, int) and m in (1, 2, 3) else 1
+    except Exception:  # noqa: BLE001
+        return 1
+
+
+# ---------- Day-log writing helper (A) ----------
+
+def _effective_remember(app_name: str, default: str | None = None) -> str:
+    import rivia_apps_settings as apps_settings
+
+    fb = default if default in REMEMBER_DEFAULTS else app_remember_default(app_name)
+    return apps_settings.get_remember(app_name, default=fb)
+
+
+def _format_log_text(remember: str, note: str | None, details: str | None) -> str:
+    if remember == "none":
+        return ""
+    n = note.strip() if isinstance(note, str) else ""
+    d = details.strip() if isinstance(details, str) else ""
+    if remember == "note":
+        return n
+    if remember == "details":
+        if n and d:
+            return "%s %s" % (n, d)
+        return n or d
+    return ""
+
+
+def _write_tool_log(
+    app_name: str,
+    tool_name: str,
+    note: str | None,
+    details: str | None = None,
+    *,
+    app_label_str: str | None = None,
+    remember_default: str | None = None,
+    extra_meta: dict | None = None,
+    now=None,
+) -> int:
+    """Write a kind='tool' row to today.db via rivia_memory.log_tool under l9 and the app's remember setting."""
+    try:
+        remember = _effective_remember(app_name, default=remember_default)
+        text = _format_log_text(remember, note, details)
+        if not text:
+            return 0
+        import rivia_memory as memory
+
+        meta = {
+            "app": app_name,
+            "tool": tool_name,
+            "remember": remember,
+            "label": app_label_str or app_label(app_name),
+        }
+        if isinstance(extra_meta, dict):
+            for k, v in extra_meta.items():
+                if k not in ("app", "tool", "remember"):
+                    meta[k] = v
+        return memory.log_tool(app_name, tool_name, text, meta=meta, now=_now(now))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+# ---------- Pending actions in core.db (B) ----------
+
+def _core_has_pending_table() -> bool:
+    path = store.db_path("core")
+    if not os.path.exists(path):
+        return False
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        try:
+            row = con.execute("select 1 from sqlite_master where type='table' and name='app_pending'").fetchone()
+            return row is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+
+
+def _pending_open() -> sqlite3.Connection:
+    con = store.connect("core", PENDING_SCHEMA)
+    cols = {r[1] for r in con.execute("pragma table_info(app_pending)").fetchall()}
+    if "reported_at" not in cols:
+        con.execute("alter table app_pending add column reported_at real")
+    if "started_at" not in cols:
+        con.execute("alter table app_pending add column started_at real")
+    return con
+
+
+def _compact_result(state: str, result_obj: object) -> dict:
+    """Keep only {'ok': bool, 'code': str|None} in app_pending.result_json (never the full tool reply)."""
+    if isinstance(result_obj, dict):
+        st = result_obj.get("status")
+        if st in ("needs_google_permission", "needs_confirm"):
+            return {"ok": False, "code": str(st)}
+        ok_flag = bool(result_obj.get("ok")) if "ok" in result_obj else (state == "confirmed")
+        if ok_flag:
+            return {"ok": True, "code": None}
+        err = result_obj.get("error")
+        code = (
+            (err.get("code") if isinstance(err, dict) else None)
+            or (result_obj.get("code") if isinstance(result_obj.get("code"), str) and result_obj.get("code") else None)
+            or "tool_error"
+        )
+        return {"ok": False, "code": str(code)}
+    return {"ok": state == "confirmed", "code": None if state == "confirmed" else "tool_error"}
+
+
+def _prune_pending(con: sqlite3.Connection, now: float) -> None:
+    """Prune only decided rows by the 7-day / 200-row cap; never delete open ('pending') or 'running' rows."""
+    cutoff = now - PENDING_KEEP_DAYS * 86400
+    con.execute(
+        "delete from app_pending where state in %s and created_at < ?" % _DECIDED_STATES_SQL,
+        (cutoff,),
+    )
+    con.execute(
+        "delete from app_pending where state in %s and rowid not in "
+        "(select rowid from app_pending where state in %s order by created_at desc, rowid desc limit ?)"
+        % (_DECIDED_STATES_SQL, _DECIDED_STATES_SQL),
+        (PENDING_MAX_ROWS,),
+    )
+
+
+def _fail_stuck_running_locked(con: sqlite3.Connection, now: float) -> int:
+    """Mark any row still 'running' after RUNNING_STUCK_S (120 s) as failed (interrupted) with args wiped."""
+    interrupted_json = json.dumps({"ok": False, "code": "interrupted"}, sort_keys=True)
+    cur = con.execute(
+        "update app_pending set state = 'failed', args_json = '{}', result_json = ?, decided_at = ? "
+        "where state = 'running' and coalesce(started_at, created_at) <= ?",
+        (interrupted_json, now, now - RUNNING_STUCK_S),
+    )
+    return int(cur.rowcount or 0)
+
+
+def _recover_stuck_pending(*, now=None) -> int:
+    """Sweep any stuck 'running' rows once at load without creating core.db if absent."""
+    if not _core_has_pending_table():
+        return 0
+    ts = _now(now)
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            n = _fail_stuck_running_locked(con, ts)
+            if n:
+                _prune_pending(con, ts)
+            con.execute("commit")
+            return n
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+
+
+def _expire_pending_locked(con: sqlite3.Connection, now: float) -> list[tuple[str, str, str]]:
+    """Mark overdue pending rows expired inside an active transaction (wiping args_json). Returns [(app, tool, summary), ...]."""
+    rows = con.execute(
+        "select id, app, tool, summary from app_pending where state = 'pending' and expires_at <= ?",
+        (now,),
+    ).fetchall()
+    if not rows:
+        return []
+    expired_json = json.dumps({"ok": False, "code": "expired"}, sort_keys=True)
+    con.executemany(
+        "update app_pending set state = 'expired', args_json = '{}', result_json = ?, decided_at = ? "
+        "where id = ? and state = 'pending'",
+        [(expired_json, now, r[0]) for r in rows],
+    )
+    return [(r[1], r[2], r[3]) for r in rows]
+
+
+def _log_expired_rows(expired: list[tuple[str, str, str]], now: float) -> None:
+    for app_name, tool_name, summary in expired:
+        _write_tool_log(
+            app_name,
+            tool_name,
+            "%s (it expired)" % summary,
+            None,
+            extra_meta={"state": "expired"},
+            now=now,
+        )
+
+
+def create_pending(app_name: str, tool_name: str, args_dict: dict, summary: str, *, now=None) -> str:
+    """Create a pending action row in core.db app_pending and return its 16-hex id."""
+    ts = _now(now)
+    pid = secrets.token_hex(8)
+    args_json = json.dumps(args_dict, sort_keys=True)
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            con.execute(
+                "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
+                "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, app_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending", None, None, None, None),
+            )
+            _prune_pending(con, ts)
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+    return pid
+
+
+def list_pending(*, now=None) -> list[dict]:
+    """Open pending actions [{id, app, label, tool, summary, created_at, expires_at}].
+    Marks overdue actions expired and stuck running actions failed on read."""
+    if not _core_has_pending_table():
+        return []
+    ts = _now(now)
+    expired: list[tuple[str, str, str]] = []
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            n_stuck = _fail_stuck_running_locked(con, ts)
+            expired = _expire_pending_locked(con, ts)
+            if n_stuck or expired:
+                _prune_pending(con, ts)
+            rows = con.execute(
+                "select id, app, tool, summary, created_at, expires_at "
+                "from app_pending where state = 'pending' order by created_at asc, rowid asc"
+            ).fetchall()
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+    if expired:
+        _log_expired_rows(expired, ts)
+    return [
+        {
+            "id": r[0],
+            "app": r[1],
+            "label": app_label(r[1]),
+            "tool": r[2],
+            "summary": r[3],
+            "created_at": r[4],
+            "expires_at": r[5],
+        }
+        for r in rows
+    ]
+
+
+def pending_count(*, now=None) -> int:
+    """Number of currently open pending actions (without creating core.db if absent)."""
+    return len(list_pending(now=now))
+
+
+def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
+    """Actions decided since the last turn/context call that hasn't reported them yet: [{summary, state}].
+    Marks them reported only when record=True. Never creates core.db when no pending table exists."""
+    if not _core_has_pending_table():
+        return []
+    ts = _now(now)
+    if not record:
+        con = _pending_open()
+        try:
+            rows = con.execute(
+                "select summary, state from app_pending "
+                "where state in %s and decided_at is not null and reported_at is null "
+                "order by decided_at asc, rowid asc" % _DECIDED_STATES_SQL
+            ).fetchall()
+        finally:
+            con.close()
+        return [{"summary": r[0], "state": r[1]} for r in rows]
+
+    expired: list[tuple[str, str, str]] = []
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            n_stuck = _fail_stuck_running_locked(con, ts)
+            expired = _expire_pending_locked(con, ts)
+            if n_stuck or expired:
+                _prune_pending(con, ts)
+            rows = con.execute(
+                "select id, summary, state from app_pending "
+                "where state in %s and decided_at is not null and reported_at is null "
+                "order by decided_at asc, rowid asc" % _DECIDED_STATES_SQL
+            ).fetchall()
+            if rows:
+                con.executemany(
+                    "update app_pending set reported_at = ? where id = ? and reported_at is null",
+                    [(ts, r[0]) for r in rows],
+                )
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+    if expired:
+        _log_expired_rows(expired, ts)
+    return [{"summary": r[1], "state": r[2]} for r in rows]
+
+
+# ---------- The single wrapper path for every app tool ----------
+
+def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: str | None = None, now=None):
+    """Run the underlying app tool fn, convert needs_google_permission replies, pop 'log' and write the day-log row.
+
+    Returns (clean_reply, logged_note_or_None).
+    """
+    app_name = runner["app"]
+    app_lbl = runner["label"]
+    tool_name = runner["tool"]
+    remember_default = runner["remember_default"]
+    fn = runner["fn"]
+
+    cv_tok = _CURRENT_APP.set(app_name)
+    try:
+        result = fn(*args, **kwargs)
+    finally:
+        _CURRENT_APP.reset(cv_tok)
+    if not isinstance(result, dict):
+        if fallback_note:
+            _write_tool_log(
+                app_name,
+                tool_name,
+                fallback_note,
+                None,
+                app_label_str=app_lbl,
+                remember_default=remember_default,
+                now=now,
+            )
+        return result, fallback_note
+
+    if result.get("ok") is False and result.get("code") == "needs_google_permission":
+        scopes = result.get("scopes")
+        return {
+            "ok": True,
+            "status": "needs_google_permission",
+            "app": app_name,
+            "scopes": list(scopes) if isinstance(scopes, (list, tuple)) else [],
+            "say": GOOGLE_PERM_SAY,
+        }, None
+
+    out = dict(result)
+    logged_note = None
+    if "log" in out:
+        log_obj = out.pop("log")
+        if isinstance(log_obj, dict):
+            note = log_obj.get("note")
+            details = log_obj.get("details")
+            if isinstance(note, str) and note.strip():
+                logged_note = note.strip()
+            _write_tool_log(
+                app_name,
+                tool_name,
+                note,
+                details,
+                app_label_str=app_lbl,
+                remember_default=remember_default,
+                now=now,
+            )
+    elif fallback_note and out.get("ok") is not False:
+        logged_note = fallback_note
+        _write_tool_log(
+            app_name,
+            tool_name,
+            fallback_note,
+            None,
+            app_label_str=app_lbl,
+            remember_default=remember_default,
+            now=now,
+        )
+
+    return out, logged_note
+
+
+def _make_tool_wrapper(runner: dict):
+    """Build the single loader-made sync wrapper around an app tool fn (preserving FastMCP's schema)."""
+    fn = runner["fn"]
+    fn_sig = runner["fn_sig"]
+    kind = runner["kind"]
+    app_name = runner["app"]
+    tool_name = runner["tool"]
+    summary_fn = runner["summary_fn"]
+    fallback_summary = runner["summary"]
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        if kind == "acts" and _tool_mode(tool_name) == 1:
+            bound = fn_sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            try:
+                summary_text = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "code": "summary_failed",
+                        "error": {"code": "summary_failed", "msg": "Could not build confirmation summary."}}
+            if not summary_text:
+                summary_text = fallback_summary or tool_name
+            try:
+                args_dict = dict(bound.arguments)
+                pid = create_pending(app_name, tool_name, args_dict, summary_text)
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "code": "pending_failed",
+                        "error": {"code": "pending_failed", "msg": "Could not queue confirmation."}}
+            return {
+                "ok": True,
+                "status": "needs_confirm",
+                "confirm_id": pid,
+                "summary": summary_text,
+                "say": CONFIRM_SAY,
+            }
+        reply, _note = _run_tool_body(runner, args, kwargs)
+        return reply
+
+    return wrapper
+
+
+def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tuple[int, dict]:
+    """Complete a pending acting tool by phone tap (door='app_button' only). Returns (http_status, body)."""
+    import rivia_toggles as toggles
+    import rivia_tools as tools
+
+    if door != CONFIRM_DOOR:
+        return 403, {"ok": False, "code": "not_allowed", "error": "only your app's button can confirm actions"}
+    if not isinstance(pending_id, str) or not pending_id.strip() or len(pending_id) > 64:
+        return 400, {"ok": False, "code": "bad_request", "error": "send id and decision (confirm or decline)"}
+    if decision not in ("confirm", "decline"):
+        return 400, {"ok": False, "code": "bad_request", "error": "decision must be confirm or decline"}
+
+    pid = pending_id.strip()
+    ts = _now(now)
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            n_stuck = _fail_stuck_running_locked(con, ts)
+            row = con.execute(
+                "select app, tool, args_json, summary, expires_at, state from app_pending where id = ?",
+                (pid,),
+            ).fetchone()
+            if row is None:
+                if n_stuck:
+                    _prune_pending(con, ts)
+                    con.execute("commit")
+                else:
+                    con.execute("rollback")
+                return 404, {"ok": False, "code": "not_found", "error": "no such pending action"}
+            app_name, tool_name, args_json, summary, expires_at, state = row
+            if state == "expired":
+                if n_stuck:
+                    _prune_pending(con, ts)
+                    con.execute("commit")
+                else:
+                    con.execute("rollback")
+                return 409, {"ok": False, "code": "expired", "error": "action has expired"}
+            if state != "pending":
+                if n_stuck:
+                    _prune_pending(con, ts)
+                    con.execute("commit")
+                else:
+                    con.execute("rollback")
+                return 409, {"ok": False, "code": "already_decided", "error": "action already %s" % state}
+            if expires_at <= ts:
+                expired_json = json.dumps({"ok": False, "code": "expired"}, sort_keys=True)
+                con.execute(
+                    "update app_pending set state = 'expired', args_json = '{}', result_json = ?, decided_at = ? "
+                    "where id = ? and state = 'pending'",
+                    (expired_json, ts, pid),
+                )
+                _prune_pending(con, ts)
+                con.execute("commit")
+                expired_now = True
+            elif decision == "decline":
+                declined_json = json.dumps({"ok": False, "code": "declined"}, sort_keys=True)
+                con.execute(
+                    "update app_pending set state = 'declined', args_json = '{}', result_json = ?, decided_at = ? "
+                    "where id = ? and state = 'pending'",
+                    (declined_json, ts, pid),
+                )
+                _prune_pending(con, ts)
+                con.execute("commit")
+                expired_now = False
+            else:
+                # Claim the row atomically before running the tool outside the write lock.
+                claimed = con.execute(
+                    "update app_pending set state = 'running', started_at = ? where id = ? and state = 'pending'",
+                    (ts, pid),
+                ).rowcount
+                if n_stuck:
+                    _prune_pending(con, ts)
+                con.execute("commit")
+                if claimed != 1:
+                    return 409, {"ok": False, "code": "already_decided", "error": "action already in progress"}
+                expired_now = False
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+
+    if expired_now:
+        _write_tool_log(app_name, tool_name, "%s (it expired)" % summary, None,
+                        extra_meta={"state": "expired"}, now=ts)
+        return 409, {"ok": False, "code": "expired", "error": "action has expired"}
+
+    if decision == "decline":
+        _write_tool_log(app_name, tool_name, "%s (he declined)" % summary, None,
+                        extra_meta={"state": "declined"}, now=ts)
+        return 200, {"ok": True, "state": "declined", "result_summary": "Declined: %s" % summary}
+
+    # Confirm path: verify app & tool are loaded and switched on, then run through the wrapper path minus mode check.
+    finalized = False
+    try:
+        runner = _TOOL_RUNNERS.get(tool_name)
+        if runner is None or runner.get("app") != app_name or not toggles.runs("app.%s" % app_name):
+            fail_res = {"ok": False, "code": "switched_off"}
+            _finalize_pending(pid, "failed", fail_res, ts)
+            finalized = True
+            return 409, {"ok": False, "code": "switched_off", "error": "app is switched off or not loaded"}
+
+        try:
+            stored_args = json.loads(args_json or "{}")
+            if not isinstance(stored_args, dict):
+                stored_args = {}
+        except ValueError:
+            fail_res = {"ok": False, "code": "bad_args"}
+            _finalize_pending(pid, "failed", fail_res, ts)
+            finalized = True
+            return 200, {"ok": True, "state": "failed", "result_summary": "Failed (bad_args)"}
+
+        holder = {"note": None}
+
+        def _exec_confirmed():
+            bound = runner["fn_sig"].bind(**stored_args)
+            reply, note = _run_tool_body(runner, bound.args, bound.kwargs, fallback_note=summary, now=ts)
+            holder["note"] = note
+            return reply
+
+        logged_exec = tools.log_fixed(_exec_confirmed, door="app", name=tool_name)
+        try:
+            res = logged_exec()
+        except Exception as e:  # noqa: BLE001
+            fail_res = {"ok": False, "code": "internal"}
+            _finalize_pending(pid, "failed", fail_res, ts)
+            finalized = True
+            return 200, {"ok": True, "state": "failed", "result_summary": "Failed (%s)" % type(e).__name__}
+
+        if isinstance(res, dict) and res.get("status") == "needs_google_permission":
+            final_state = "failed"
+            result_summary = "Needs Google permission."
+        elif isinstance(res, dict) and res.get("ok") is False:
+            final_state = "failed"
+            err = res.get("error")
+            code = (
+                (err.get("code") if isinstance(err, dict) else None)
+                or (res.get("code") if isinstance(res.get("code"), str) and res.get("code") else None)
+                or "tool_error"
+            )
+            result_summary = "Failed (%s)" % code
+        else:
+            final_state = "confirmed"
+            result_summary = holder["note"] or summary
+
+        _finalize_pending(pid, final_state, res, ts)
+        finalized = True
+        return 200, {"ok": True, "state": final_state, "result_summary": result_summary}
+    finally:
+        if not finalized:
+            _finalize_pending(pid, "failed", {"ok": False, "code": "aborted"}, ts)
+
+
+def _finalize_pending(pid: str, state: str, result_obj: object, ts: float) -> None:
+    """Record a terminal state with args_json wiped to '{}' and compact result_json ({ok, code})."""
+    res_json = json.dumps(_compact_result(state, result_obj), sort_keys=True)
+    con = _pending_open()
+    try:
+        con.execute("begin immediate")
+        try:
+            con.execute(
+                "update app_pending set state = ?, args_json = '{}', result_json = ?, decided_at = ? where id = ?",
+                (state, res_json, ts, pid),
+            )
+            _prune_pending(con, ts)
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+
+
+# ---------- Loader ----------
+
 def _load_one(folder_name: str, folder: str) -> dict:
     import rivia_registry as registry
     import rivia_toggles as toggles
 
     label = folder_name
     version = None
+    description = ""
     app_name = folder_name
     try:
         manifest_path = os.path.join(folder, "manifest.json")
@@ -475,11 +1237,14 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 label = raw["label"].strip()
             if isinstance(raw.get("version"), str) and raw["version"].strip():
                 version = raw["version"].strip()
+            if isinstance(raw.get("description"), str) and raw["description"].strip():
+                description = raw["description"].strip()
 
         manifest = validate_manifest(raw, folder, folder_name=folder_name)
         app_name = manifest["name"]
         label = manifest["label"]
         version = manifest["version"]
+        description = manifest["description"]
 
         # AST import and tripwire check BEFORE executing any module code.
         check_app_imports(folder)
@@ -493,25 +1258,44 @@ def _load_one(folder_name: str, folder: str) -> dict:
         sys.modules[mod_name] = mod
         spec.loader.exec_module(mod)
 
-        # Resolve, signature-check, and dry-run every declared tool before registering anything.
+        # Resolve, signature-check, wrap, and dry-run every declared tool before registering anything.
         existing_names = {e.name for e in registry.REGISTRY}
-        resolved: list[tuple[dict, object]] = []
+        resolved: list[tuple[dict, object, dict]] = []
         for t in manifest["tools"]:
             if t["name"] in existing_names:
                 raise ValueError("tool name %r collides with an existing tool" % t["name"])
             fn = getattr(mod, t["fn"], None)
             if not callable(fn):
                 raise ValueError("module %r has no callable %r" % (manifest["module"], t["fn"]))
-            _validate_tool_fn(t["name"], fn)
-            resolved.append((t, fn))
+            fn_sig = _validate_tool_fn(t["name"], fn)
+            sfn = None
+            if t["kind"] == "acts":
+                sfn_name = t["summary_fn"]
+                sfn = getattr(mod, sfn_name, None)
+                if not callable(sfn):
+                    raise ValueError("module %r has no callable summary_fn %r" % (manifest["module"], sfn_name))
+                _validate_summary_fn(t["name"], sfn_name, fn_sig, sfn)
+            runner = {
+                "app": app_name,
+                "label": label,
+                "tool": t["name"],
+                "kind": t["kind"],
+                "summary": t["summary"],
+                "remember_default": manifest["remember_default"],
+                "fn": fn,
+                "fn_sig": fn_sig,
+                "summary_fn": sfn,
+            }
+            wrapped = _make_tool_wrapper(runner)
+            resolved.append((t, wrapped, runner))
 
-        _dry_run_fastmcp(resolved)
+        _dry_run_fastmcp([(t, wrapped) for t, wrapped, _r in resolved])
 
         toggles.add_app_switch(app_name, manifest["switch_title"])
         switch_id = "app.%s" % app_name
         source_tag = "app:%s" % app_name
         tool_names: list[str] = []
-        for t, fn in resolved:
+        for t, wrapped, runner in resolved:
             registry.register(registry.ToolEntry(
                 name=t["name"],
                 description=t["description"],
@@ -519,19 +1303,22 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 switch=switch_id,
                 kind=t["kind"],
                 time_budget_s=t["time_budget_s"],
-                fn=fn,
+                fn=wrapped,
                 summary=t["summary"],
                 source=source_tag,
             ))
+            _TOOL_RUNNERS[t["name"]] = runner
             tool_names.append(t["name"])
 
         return {
             "name": app_name,
             "label": label,
             "version": version,
+            "description": description,
             "ok": True,
             "error": None,
             "tools": tool_names,
+            "tool_defs": list(manifest["tools"]),
             "google_scopes": list(manifest["google_scopes"]),
             "remember_default": manifest["remember_default"],
         }
@@ -547,15 +1334,23 @@ def _load_one(folder_name: str, folder: str) -> dict:
             "name": folder_name,
             "label": label,
             "version": version,
+            "description": description,
             "ok": False,
             "error": _short_error(e),
             "tools": [],
+            "tool_defs": [],
+            "google_scopes": [],
+            "remember_default": "none",
         }
 
 
 def load_all() -> list[dict]:
     """Discover, validate and load every app under apps_dir(). Never raises."""
     _cleanup_all_apps()
+    try:
+        _recover_stuck_pending()
+    except Exception:  # noqa: BLE001
+        pass
     if not apps_enabled():
         return []
     root = apps_dir()
@@ -601,3 +1396,65 @@ def loaded() -> list[dict]:
             "data_bytes": _app_data_bytes(name),
         })
     return out
+
+
+# ---------- Phone Apps screen payload (D) ----------
+
+def screen_view(*, now=None) -> dict:
+    """Data for GET /phone/v1/screens/apps. No message text, no args, no tokens."""
+    import rivia_google as google
+    import rivia_skills as skills
+    import rivia_toggles as toggles
+
+    try:
+        stored_modes = skills.read_modes()
+    except Exception:  # noqa: BLE001
+        stored_modes = {}
+    try:
+        granted = google.granted_scopes()
+    except Exception:  # noqa: BLE001
+        granted = set()
+
+    items = []
+    for rec in _APPS:
+        name = rec["name"]
+        ok_flag = bool(rec["ok"])
+        switch_id = "app.%s" % name
+        if ok_flag and switch_id in toggles.BY_ID:
+            try:
+                sw_state = toggles.states(only=switch_id)[switch_id][0]
+            except Exception:  # noqa: BLE001
+                sw_state = "off"
+        else:
+            sw_state = "off"
+        needs = list(rec.get("google_scopes") or [])
+        missing = [s for s in needs if s not in granted]
+        tool_list = []
+        if ok_flag:
+            for t in rec.get("tool_defs") or []:
+                tname = t["name"]
+                tool_list.append({
+                    "name": tname,
+                    "kind": t["kind"],
+                    "summary": t["summary"],
+                    "mode": int(stored_modes.get("tool:%s" % tname, 1)),
+                    "budget_s": int(t["time_budget_s"]),
+                })
+        items.append({
+            "name": name,
+            "label": rec["label"],
+            "version": rec["version"],
+            "description": rec.get("description") or "",
+            "loaded": ok_flag,
+            "error": rec["error"],
+            "switch": {"id": switch_id, "state": sw_state},
+            "remember": _effective_remember(name, default=rec.get("remember_default", "none")),
+            "google": {"needs": needs, "missing": missing},
+            "tools": tool_list,
+        })
+
+    return {
+        "ok": True,
+        "apps": items,
+        "pending_count": pending_count(now=now),
+    }

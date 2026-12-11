@@ -502,6 +502,62 @@ finally:
 ok(out_w["ok"] and out_w["scope"] == g.SCOPE_ALL, "google-login with an old --write flag requests the same two scopes")
 ok(out_p["ok"] and out_p["scope"] == g.SCOPE_ALL, "google-login without flags requests the two scopes")
 
+# Apps part 2: google_login accepts REQUIRED + loaded app scopes, refuses unknown scopes & missing REQUIRED
+import rivia_apps as _apps  # noqa: E402
+err_missing = None
+try:
+    g.google_login(open_browser=False, timeout=1, stdin=io.StringIO(""), scope=g.SCOPE_READ)
+except g.GcalError as e:
+    err_missing = e
+ok(err_missing is not None and err_missing.code == "missing_scopes",
+   "google_login refuses a scope missing REQUIRED_SCOPES")
+
+err_unk = None
+try:
+    g.google_login(open_browser=False, timeout=1, stdin=io.StringIO(""),
+                   scope=g.SCOPE_ALL + " https://www.googleapis.com/auth/gmail.readonly")
+except g.GcalError as e:
+    err_unk = e
+ok(err_unk is not None and err_unk.code == "bad_scope",
+   "google_login refuses an unknown scope outside allowed_scopes()")
+
+prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
+os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
+try:
+    _apps.load_all()
+    extra_scope = g.SCOPE_ALL + " https://www.googleapis.com/auth/hello.fake"
+    login_out.clear(); login_err.clear(); held.clear(); auth_held.clear(); pkce_held.clear()
+
+    def run_login_extra():
+        try:
+            login_out["r"] = g.google_login(open_browser=False, timeout=10, stdin=io.StringIO(""), scope=extra_scope)
+        except Exception as e:  # noqa: BLE001
+            login_err["e"] = e
+
+    th_e = threading.Thread(target=run_login_extra, daemon=True)
+    th_e.start()
+    for _ in range(50):
+        if held.get("redirect") and auth_held.get("state") and pkce_held.get("verifier"):
+            break
+        time.sleep(0.05)
+    code_e = "code-extra-1"
+    fake.codes[code_e] = {
+        "verifier": pkce_held["verifier"],
+        "redirect_uri": held["redirect"],
+        "refresh": "refresh-extra",
+        "access": "access-extra",
+    }
+    urllib.request.urlopen(held["redirect"] + "?code=%s&state=%s" % (code_e, auth_held["state"]), timeout=5).read()
+    th_e.join(timeout=5)
+    ok("r" in login_out and login_out["r"]["ok"] is True,
+       "google_login accepts REQUIRED + loaded app's google_scopes (%s)" % login_err)
+finally:
+    if prev_apps_dir is None:
+        os.environ.pop("RIVIA_APPS_DIR", None)
+    else:
+        os.environ["RIVIA_APPS_DIR"] = prev_apps_dir
+    _apps.load_all()
+
 # CLI: events tomorrow via main(), mocked now by patching datetime? cmd path uses resolve_day(now=None).
 # Instead call main after seeding events and a valid token with a real "tomorrow"
 # relative to America/New_York. Just check the CLI wiring for a bad command and for

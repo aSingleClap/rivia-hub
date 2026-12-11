@@ -6,6 +6,7 @@
 #   - read-only check of its own switch ("app.<name>")
 #   - New York time helpers (rivia_time)
 #   - standard ok/fail tool reply builders
+#   - authenticated Google API calls for declared scopes (apps never see a token)
 #
 # Safety boundary: this module binds only the specific functions it uses (never whole Rivia
 # modules) and exposes no state writes outside ~/rivia/apps/<name>/, no switch writes, no
@@ -29,6 +30,7 @@ from os.path import (
 from re import IGNORECASE as _IGNORECASE, compile as _re_compile
 from sqlite3 import Connection as _Connection, connect as _sqlite_connect
 
+from rivia_google import app_api_request as _google_api_request
 from rivia_time import day_key as _day_key, dt as _dt, now_s as _now_s
 from rivia_toggles import runs as _runs
 
@@ -114,34 +116,23 @@ def fail(code: str, msg: str) -> dict:
     return {"ok": False, "code": c, "error": {"code": c, "msg": m}}
 
 
-# ---------- Part 2 stubs (documented, not yet implemented) ----------
+def google_request(
+    app: str,
+    method: str,
+    url: str,
+    *,
+    params: dict | None = None,
+    body: dict | list | None = None,
+    scopes: list[str] | tuple[str, ...],
+) -> tuple[int, dict | list | None]:
+    """Authenticated Google API request for an app's declared scopes (never returns or logs a token).
 
-def google_token(name: str, scopes: list[str] | tuple[str, ...]) -> str:
-    """TODO (Apps part 2): Return a short-lived Google OAuth access token for an app's declared scopes.
-
-    Part 2 will verify that `name` declared each requested scope in its manifest's `google_scopes`
-    and that Jordan has granted those scopes, returning only an access token (never token files or
-    refresh tokens). Not implemented in part 1.
+    URL must start with https://www.googleapis.com/ (never /drive/ or /upload/drive/).
+    Scopes must be declared in this app's manifest google_scopes, and app must match the
+    currently running app tool. Never raises; returns (status, json_or_None).
     """
-    _check_app_name(name)
-    raise NotImplementedError("rivia_appkit.google_token is planned for Apps part 2")
-
-
-def log_use(name: str, tool: str, summary: str, *, details: dict | None = None) -> None:
-    """TODO (Apps part 2): Record a tool-use row in the day log under the l9 switch and app remember setting.
-
-    Part 2 will honor the l9 Day Log switch and the app's `remember_default` ('details' | 'note' | 'none')
-    before writing a day-log tool row. Not implemented in part 1.
-    """
-    _check_app_name(name)
-    raise NotImplementedError("rivia_appkit.log_use is planned for Apps part 2")
-
-
-def request_confirm(name: str, action: str, summary: str, *, details: dict | None = None) -> dict:
-    """TODO (Apps part 2): Ask Jordan to confirm an acting tool's action before it runs.
-
-    Part 2 will surface a confirmation prompt on the phone and return Jordan's decision.
-    Not implemented in part 1.
-    """
-    _check_app_name(name)
-    raise NotImplementedError("rivia_appkit.request_confirm is planned for Apps part 2")
+    try:
+        clean = _check_app_name(app)
+    except ValueError:
+        return 0, fail("bad_app", "invalid app name")
+    return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes)

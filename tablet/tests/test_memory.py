@@ -302,4 +302,39 @@ ptext, _dropped = dream.prompt_text({"events": [{"id": 7, "at": NOW_MS / 1000.0,
 ok("Jordan sent a photo" in ptext and "Rivia" not in ptext.split("[7]")[1].split("\n")[0].replace("her reply", ""),
    "the dream reads it as his photo, not her line")
 
+# 12. Apps part 2: log_tool, TOOL_MAX, l9 switch, and Earlier today recall
+tool_secret = "private tool summary about the orthodontist appointment"
+ok(memory.TOOL_MAX == 2000, "TOOL_MAX is 2000")
+n_tool = memory.log_tool("hello", "hello_peek", "Checked hello dentist notes for Thursday.",
+                         meta={"remember": "note", "label": "Hello"}, now=NOW_MS / 1000.0 + 120)
+ok(n_tool == 1, "log_tool writes one kind='tool' row when l9 is on")
+tool_rows = [x for x in rows() if x["kind"] == "tool"]
+ok(len(tool_rows) == 1 and tool_rows[0]["text"] == "Checked hello dentist notes for Thursday."
+   and json.loads(tool_rows[0]["meta"]) == {"app": "hello", "tool": "hello_peek", "remember": "note", "label": "Hello"},
+   "tool row carries text and app/tool/remember/label meta")
+long_tool = "Z" * 2500
+ok(memory.log_tool("hello", "hello_peek", long_tool, meta={"remember": "details"}, now=NOW_MS / 1000.0 + 121) == 1,
+   "log_tool truncates text at TOOL_MAX")
+ok(len([x for x in rows() if x["kind"] == "tool"][-1]["text"]) == memory.TOOL_MAX, "tool text capped at TOOL_MAX")
+
+_tg.set_switch("l9", False, door="app_button", note="test tool row off")
+ok(memory.log_tool("hello", "hello_peek", "should not log when off", now=NOW_MS / 1000.0 + 122) == 0,
+   "log_tool writes nothing when l9 is off")
+_tg.set_switch("l9", True, door="app_button", note="test tool row back on")
+
+err_tool = io.StringIO()
+real_open_t = memory.today_open
+memory.today_open = lambda: (_ for _ in ()).throw(OSError("disk error: " + tool_secret))
+with contextlib.redirect_stderr(err_tool):
+    n_err = memory.log_tool("hello", "hello_peek", tool_secret)
+memory.today_open = real_open_t
+ok(n_err == 0 and tool_secret not in err_tool.getvalue() and "OSError" in err_tool.getvalue(),
+   "log_tool never raises and never prints tool text")
+
+# context_view 'Earlier today' includes kind='tool' rows
+words(message_id="m-dentist-q", text="Did you check my dentist notes?", sent_at=NOW_MS + 130_000)
+ctx_tool = mapp.context_view("m-dentist-q", now=NOW_MS / 1000.0 + 131, record=False)
+ok("Earlier today" in ctx_tool["text"] and "Checked hello dentist notes for Thursday." in ctx_tool["text"],
+   "context_view Earlier today includes matching kind='tool' rows")
+
 print("test_memory: %d checks passed" % COUNT["n"])

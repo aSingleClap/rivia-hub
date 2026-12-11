@@ -220,13 +220,19 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 new + 3 stay paths
-    expected_new_paths = set(PR_A_ROUTE_MAP.values()) | pp.STAY_PATHS
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 4 apps new + 3 stay paths
+    apps_new_paths = {
+        "/phone/v1/screens/apps",
+        "/phone/v1/screens/apps/pending",
+        "/phone/v1/settings/apps",
+        "/phone/v1/settings/apps/confirm",
+    }
+    expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 30,
-       "ROUTE_MAP has 30 unique entries (27 new + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 34,
+       "ROUTE_MAP has 34 unique entries (27 + 4 apps + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
-       "ROUTE_MAP paths equal new paths + stay paths (zero old paths)")
+       "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -427,6 +433,41 @@ try:
        "POST /phone/v1/settings/reading/pattern -> 200")
     tested_new.add("/phone/v1/settings/reading/pattern")
 
+    # 3b-apps. Apps part 2 routes (GET screens/apps, GET screens/apps/pending, POST settings/apps, POST settings/apps/confirm)
+    st_as, r_as = http(BASE, "/phone/v1/screens/apps", APP)
+    st_ash, _ = http(BASE, "/phone/v1/screens/apps", APP, method="HEAD")
+    ok(st_as == 200 and r_as == {"ok": True, "apps": [], "pending_count": 0} and st_ash == 200,
+       "GET & HEAD /phone/v1/screens/apps -> 200 empty apps list")
+    tested_new.add("/phone/v1/screens/apps")
+
+    st_apnd, r_apnd = http(BASE, "/phone/v1/screens/apps/pending", APP)
+    st_apndh, _ = http(BASE, "/phone/v1/screens/apps/pending", APP, method="HEAD")
+    ok(st_apnd == 200 and r_apnd == {"ok": True, "pending": []} and st_apndh == 200,
+       "GET & HEAD /phone/v1/screens/apps/pending -> 200 empty pending list")
+    tested_new.add("/phone/v1/screens/apps/pending")
+
+    import rivia_apps as _apps  # noqa: E402
+    _prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
+    os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
+    try:
+        _apps.load_all()
+        st_aset, r_aset = http(BASE, "/phone/v1/settings/apps", APP, {"app": "hello", "remember": "note"})
+        ok(st_aset == 200 and r_aset["ok"] is True and r_aset["remember"] == "note",
+           "POST /phone/v1/settings/apps -> 200")
+        tested_new.add("/phone/v1/settings/apps")
+
+        _pid_pp = _apps.create_pending("hello", "hello_mark", {"note": "pp"}, "Add hello mark 'pp'")
+        st_acnf, r_acnf = http(BASE, "/phone/v1/settings/apps/confirm", APP, {"id": _pid_pp, "decision": "decline"})
+        ok(st_acnf == 200 and r_acnf["ok"] is True and r_acnf["state"] == "declined",
+           "POST /phone/v1/settings/apps/confirm -> 200")
+        tested_new.add("/phone/v1/settings/apps/confirm")
+    finally:
+        if _prev_apps_dir is None:
+            os.environ.pop("RIVIA_APPS_DIR", None)
+        else:
+            os.environ["RIVIA_APPS_DIR"] = _prev_apps_dir
+        _apps.load_all()
+
     # 3c. Stay paths (ping, turn/context, login)
     ok(http(BASE, "/phone/v1/ping", APP)[0] == 200, "GET /phone/v1/ping -> 200")
     ok(http(BASE, "/phone/v1/turn/context", APP)[0] == 200, "GET /phone/v1/turn/context -> 200")
@@ -497,6 +538,10 @@ try:
         ("POST", "/phone/v1/settings/memory/question", {"id": 999999, "action": "drop"}, None, 404),
         ("POST", "/phone/v1/settings/reading", {"neither": 1}, None, 400),
         ("POST", "/phone/v1/settings/reading/pattern", {"id": 999999, "confirm": True}, None, 404),
+        ("POST", "/phone/v1/settings/apps", {"app": "nope", "remember": "note"}, None, 404),
+        ("POST", "/phone/v1/settings/apps", {"app": "hello", "remember": "invalid"}, None, 400),
+        ("POST", "/phone/v1/settings/apps/confirm", {"id": "0000000000000000", "decision": "confirm"}, None, 404),
+        ("POST", "/phone/v1/settings/apps/confirm", {"id": "abc", "decision": "maybe"}, None, 400),
         ("GET", "/phone/v1/screens/progress/usage?days=abc", None, None, 400),
         ("POST", "/phone/v1/ping", {}, None, 405),
         ("POST", "/phone/v1/turn/context", {}, None, 405),
@@ -516,6 +561,8 @@ try:
         ("POST", "/phone/v1/turn/usage", APP),
         ("POST", "/phone/v1/settings/toggles", APP),
         ("POST", "/phone/v1/settings/memory/item", APP),
+        ("POST", "/phone/v1/settings/apps", APP),
+        ("POST", "/phone/v1/settings/apps/confirm", APP),
         ("POST", "/phone/v1/login", None),
         ("GET", "/phone/v1/screens/emotion", APP),
     ):
