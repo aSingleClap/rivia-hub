@@ -24,6 +24,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
 import time
 
 import rivia_paths
@@ -36,6 +37,8 @@ MIN_BUDGET_S = 1
 MAX_BUDGET_S = 25
 
 PENDING_TTL_S = 10 * 60
+TAINT_TTL_S = 10 * 60
+TAINT_SUMMARY_PREFIX = "(after reading email) "
 PENDING_KEEP_DAYS = 7
 PENDING_MAX_ROWS = 200
 RUNNING_STUCK_S = 120
@@ -92,11 +95,41 @@ TOOL_KEYS = frozenset({
     "description",
     "summary",
 })
-OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes"})
+OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes", "untrusted_output"})
 
 # Cached per-app load results and tool runner records from the most recent load_all() run.
 _APPS: list[dict] = []
 _TOOL_RUNNERS: dict[str, dict] = {}
+
+# Process-wide in-memory taint timestamp after an untrusted_output tool returns ok.
+_TAINT_LOCK = threading.Lock()
+_TAINT_AT: float | None = None
+
+
+def record_taint(*, now=None) -> float:
+    """Record a process-wide taint time after an untrusted_output tool returns ok."""
+    global _TAINT_AT
+    ts = _now(now)
+    with _TAINT_LOCK:
+        if _TAINT_AT is None or ts > _TAINT_AT:
+            _TAINT_AT = ts
+        return _TAINT_AT
+
+
+def clear_taint() -> None:
+    """Clear the in-memory taint timestamp."""
+    global _TAINT_AT
+    with _TAINT_LOCK:
+        _TAINT_AT = None
+
+
+def is_tainted(*, now=None) -> bool:
+    """True while within TAINT_TTL_S (10 min) of an untrusted_output tool returning ok."""
+    with _TAINT_LOCK:
+        taint_at = _TAINT_AT
+    if taint_at is None:
+        return False
+    return _now(now) < (taint_at + TAINT_TTL_S)
 
 
 def _now(now=None) -> float:
@@ -295,6 +328,14 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
                 if cs not in norm_needs:
                     norm_needs.append(cs)
 
+        if "untrusted_output" in t:
+            raw_untrusted = t["untrusted_output"]
+            if not isinstance(raw_untrusted, bool):
+                raise ValueError("tool %r untrusted_output must be a bool" % (tname,))
+            untrusted_output = raw_untrusted
+        else:
+            untrusted_output = False
+
         norm_tools.append({
             "name": tname,
             "fn": fn_name,
@@ -304,6 +345,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
             "summary": summary.strip(),
             "summary_fn": sfn_name,
             "needs_scopes": norm_needs,
+            "untrusted_output": untrusted_output,
         })
 
     return {
@@ -468,6 +510,7 @@ def _cleanup_all_apps() -> None:
     for mod_name in [m for m in list(sys.modules) if m.startswith("rivia_app_")]:
         sys.modules.pop(mod_name, None)
     _APPS.clear()
+    clear_taint()
 
 
 def _app_data_bytes(name: str) -> int:
@@ -1060,6 +1103,9 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
             now=now,
         )
 
+    if runner.get("untrusted_output") and out.get("ok") is True and out.get("status") not in ("needs_confirm", "needs_google_permission"):
+        record_taint(now=now)
+
     return out, logged_note
 
 
@@ -1080,7 +1126,8 @@ def _make_tool_wrapper(runner: dict):
         miss_reply = _missing_scopes_reply(app_name, live.get("needs_scopes"))
         if miss_reply is not None:
             return miss_reply
-        if kind == "acts" and _tool_mode(tool_name) == 1:
+        tainted = is_tainted() if kind == "acts" else False
+        if kind == "acts" and (tainted or _tool_mode(tool_name) == 1):
             bound = live["fn_sig"].bind(*args, **kwargs)
             bound.apply_defaults()
             summary_fn = live["summary_fn"]
@@ -1094,6 +1141,8 @@ def _make_tool_wrapper(runner: dict):
                 _CURRENT_APP.reset(cv_tok)
             if not summary_text:
                 summary_text = live.get("summary") or fallback_summary or tool_name
+            if tainted and not summary_text.startswith(TAINT_SUMMARY_PREFIX):
+                summary_text = TAINT_SUMMARY_PREFIX + summary_text
             try:
                 args_dict = dict(bound.arguments)
                 pid = create_pending(app_name, tool_name, args_dict, summary_text)
@@ -1367,6 +1416,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 "fn_sig": fn_sig,
                 "summary_fn": sfn,
                 "needs_scopes": list(t.get("needs_scopes") or ()),
+                "untrusted_output": bool(t.get("untrusted_output", False)),
             }
             wrapped = _make_tool_wrapper(runner)
             resolved.append((t, wrapped, runner))
@@ -1469,6 +1519,10 @@ def loaded() -> list[dict]:
         name = rec["name"]
         ok_flag = bool(rec["ok"])
         sw_on = bool(toggles.runs("app.%s" % name)) if ok_flag else False
+        tool_untrusted = (
+            {t["name"]: bool(t.get("untrusted_output", False)) for t in (rec.get("tool_defs") or [])}
+            if ok_flag else {}
+        )
         out.append({
             "name": name,
             "label": rec["label"],
@@ -1477,6 +1531,7 @@ def loaded() -> list[dict]:
             "error": rec["error"],
             "switch": sw_on,
             "tools": list(rec["tools"]),
+            "untrusted_output": tool_untrusted,
             "data_bytes": _app_data_bytes(name),
         })
     return out
@@ -1528,6 +1583,7 @@ def screen_view(*, now=None) -> dict:
                     "mode": mode,
                     "locked": locked,
                     "budget_s": int(t["time_budget_s"]),
+                    "untrusted_output": bool(t.get("untrusted_output", False)),
                 })
         items.append({
             "name": name,
