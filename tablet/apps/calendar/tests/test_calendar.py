@@ -118,7 +118,7 @@ try:
     # =========================================================================
     manifest_raw = json.load(open(os.path.join(APP_DIR, "manifest.json"), encoding="utf-8"))
     norm = apps.validate_manifest(manifest_raw, APP_DIR)
-    ok(norm["name"] == "calendar" and norm["label"] == "Calendar" and norm["version"] == "1.0.0"
+    ok(norm["name"] == "calendar" and norm["label"] == "Calendar" and norm["version"] == "1.1.0"
        and norm["switch_title"] == "Calendar app" and norm["remember_default"] == "details"
        and norm["google_scopes"] == [SCOPE_READ, SCOPE_WRITE],
        "manifest passes validate_manifest with expected metadata and scopes")
@@ -204,24 +204,26 @@ try:
         }
 
     FAKE.handler = _list_handler
-    res_list = cal.list_events("2026-12-12")
+    res_list = cal.list_events("2026-12-12", calendar="main")
     ok(len(FAKE.calls) == 1 and FAKE.calls[0]["method"] == "GET"
        and FAKE.calls[0]["url"] == EVENTS_URL
        and FAKE.calls[0]["scopes"] == [SCOPE_READ]
+       and FAKE.calls[0]["timeout_s"] == 6
        and FAKE.calls[0]["params"]["singleEvents"] == "true"
        and FAKE.calls[0]["params"]["orderBy"] == "startTime"
        and FAKE.calls[0]["params"]["maxResults"] == "100"
        and FAKE.calls[0]["params"]["timeMin"] == "2026-12-12T00:00:00-05:00"
        and FAKE.calls[0]["params"]["timeMax"] == "2026-12-13T00:00:00-05:00",
-       "list_events calls primary/events with NY offsets, singleEvents, orderBy, maxResults=100, read scope")
+       "list_events(calendar='main') calls primary/events with NY offsets, singleEvents, orderBy, maxResults=100, timeout_s=6, read scope")
     ok(res_list["ok"] is True and res_list["count"] == 3
-       and all(set(e.keys()) == {"id", "title", "start", "end", "all_day", "location"} for e in res_list["events"])
+       and all(set(e.keys()) == {"id", "title", "start", "end", "all_day", "location", "calendar", "calendar_label"} for e in res_list["events"])
+       and all(e["calendar"] == "main" and e["calendar_label"] == "Main" for e in res_list["events"])
        and "PRIVATE SECRET NOTES" not in json.dumps(res_list)
        and "Bring insurance" not in json.dumps(res_list)
        and "htmlLink" not in json.dumps(res_list),
-       "list_events normalizes events cleanly and drops cancelled items, descriptions, and raw Google JSON")
-    ok(res_list["log"]["note"] == "Checked the calendar for Sat Dec 12."
-       and res_list["log"]["details"] == "3 events: 9:00 AM Standup; 3:00 PM Dentist (Main St); All day Holiday",
+       "list_events normalizes events cleanly with calendar labels and drops cancelled items, descriptions, and raw Google JSON")
+    ok(res_list["log"]["note"] == "Checked the Main calendar for Sat Dec 12."
+       and res_list["log"]["details"] == "3 events: All day Holiday [Main]; 9:00 AM Standup [Main]; 3:00 PM Dentist (Main St) [Main]",
        "list_events single-day log note and details match spec: %s" % res_list["log"])
 
     # Multi-day range (Dec 12-14)
@@ -283,11 +285,11 @@ try:
     # =========================================================================
     print("4. calendar_add_event: timed + default 1h, all-day, sendUpdates=none, no attendees, summary & log")
     # =========================================================================
-    ok(cal.add_event_summary("Dentist", "2026-12-15T15:00") == "Add 'Dentist' on Tue Dec 15, 3:00-4:00 PM",
+    ok(cal.add_event_summary("Dentist", "2026-12-15T15:00") == "Add 'Dentist' to Main on Tue Dec 15, 3:00-4:00 PM",
        "add_event_summary timed default 1h matches exact spec: %r" % cal.add_event_summary("Dentist", "2026-12-15T15:00"))
-    ok(cal.add_event_summary("Vacation", "2026-12-20") == "Add 'Vacation' on Sun Dec 20 (all day)",
+    ok(cal.add_event_summary("Vacation", "2026-12-20") == "Add 'Vacation' to Main on Sun Dec 20 (all day)",
        "add_event_summary all-day matches spec: %r" % cal.add_event_summary("Vacation", "2026-12-20"))
-    ok(cal.add_event_summary("", "bad-date") == "Add an event to calendar",
+    ok(cal.add_event_summary("", "bad-date") == "Add an event to Main",
        "add_event_summary handles bad input cleanly without raising")
 
     FAKE.calls.clear()
@@ -315,9 +317,10 @@ try:
        and FAKE.calls[0]["body"]["description"] == "Private tooth note",
        "add_event sends POST with sendUpdates=none, NY offset, default +1h end, write scope, no attendees")
     ok(res_add["ok"] is True and res_add["event"]["id"] == "new-evt-1"
+       and res_add["event"]["calendar"] == "main" and res_add["event"]["calendar_label"] == "Main"
        and "Private tooth note" not in json.dumps(res_add)
-       and res_add["log"]["note"] == "Added an event on Tue Dec 15."
-       and res_add["log"]["details"] == "'Dentist' 3:00-4:00 PM, Main St",
+       and res_add["log"]["note"] == "Added an event to Main on Tue Dec 15."
+       and res_add["log"]["details"] == "'Dentist' 3:00-4:00 PM, Main St [Main]",
        "add_event reply/log hide notes and format note/details cleanly: %s" % res_add["log"])
 
     # All-day add (end defaults to same day -> Google exclusive end is next day)
@@ -326,8 +329,8 @@ try:
     ok(res_add_ad["ok"] is True
        and FAKE.calls[0]["body"]["start"] == {"date": "2026-12-20"}
        and FAKE.calls[0]["body"]["end"] == {"date": "2026-12-21"}
-       and res_add_ad["log"]["note"] == "Added an event on Sun Dec 20."
-       and res_add_ad["log"]["details"] == "'Vacation' all day",
+       and res_add_ad["log"]["note"] == "Added an event to Main on Sun Dec 20."
+       and res_add_ad["log"]["details"] == "'Vacation' all day [Main]",
        "add_event all-day uses date field with exclusive +1d Google end: %s" % FAKE.calls[0]["body"])
 
     # =========================================================================
@@ -371,7 +374,7 @@ try:
     FAKE.handler = _event_crud_handler
 
     sum_move = cal.change_event_summary("ev-dentist", start="2026-12-16T10:00", end="2026-12-16T11:00")
-    ok(sum_move == "Move 'Dentist' (Tue Dec 15) to Wed Dec 16, 10:00-11:00 AM",
+    ok(sum_move == "Move 'Dentist' on Main (Tue Dec 15) to Wed Dec 16, 10:00-11:00 AM",
        "change_event_summary move matches exact spec: %r" % sum_move)
 
     sum_rep = cal.change_event_summary("ev-rep_20261215", start="2026-12-16T10:00", end="2026-12-16T10:30")
@@ -393,26 +396,27 @@ try:
        and patch_calls[0]["body"] == {"location": "Oak Ave"}
        and "attendees" not in patch_calls[0]["body"],
        "change_event PATCH sends only given fields with sendUpdates=none and no attendees: %s" % patch_calls)
-    ok(res_chg_loc["ok"] is True and res_chg_loc["log"]["note"] == "Changed an event on Tue Dec 15."
-       and "Main St" in res_chg_loc["log"]["details"] and "Oak Ave" in res_chg_loc["log"]["details"],
-       "change_event log shows old to new: %s" % res_chg_loc["log"])
+    ok(res_chg_loc["ok"] is True and res_chg_loc["log"]["note"] == "Changed an event in Main on Tue Dec 15."
+       and "Main St" in res_chg_loc["log"]["details"] and "Oak Ave" in res_chg_loc["log"]["details"]
+       and "[Main]" in res_chg_loc["log"]["details"],
+       "change_event log shows old to new with calendar label: %s" % res_chg_loc["log"])
 
     # PATCH moving repeating occurrence
     FAKE.calls.clear()
     res_chg_rep = cal.change_event("ev-rep_20261215", start="2026-12-16T10:00", end="2026-12-16T10:30")
     ok(res_chg_rep["ok"] is True and res_chg_rep["single_occurrence"] is True
        and "this occurrence only" in res_chg_rep["log"]["details"]
-       and res_chg_rep["log"]["note"] == "Changed an event on Wed Dec 16.",
+       and res_chg_rep["log"]["note"] == "Changed an event in Main on Wed Dec 16.",
        "change_event on repeating occurrence notes single occurrence: %s" % res_chg_rep["log"])
 
     # =========================================================================
     print("6. calendar_delete_event: summary, DELETE with sendUpdates=none, log, HARD_WORDS cap")
     # =========================================================================
     sum_del = cal.delete_event_summary("ev-dentist")
-    ok(sum_del == "Delete 'Dentist' on Tue Dec 15, 3:00 PM",
+    ok(sum_del == "Delete 'Dentist' from Main on Tue Dec 15, 3:00 PM",
        "delete_event_summary matches exact spec: %r" % sum_del)
     sum_del_miss = cal.delete_event_summary("does-not-exist")
-    ok(sum_del_miss == "Delete a calendar event",
+    ok(sum_del_miss == "Delete an event from Main",
        "delete_event_summary on bad id returns plain sentence without raising: %r" % sum_del_miss)
 
     FAKE.calls.clear()
@@ -424,8 +428,9 @@ try:
        and del_calls[0]["scopes"] == [SCOPE_WRITE],
        "delete_event sends DELETE with sendUpdates=none and write scope")
     ok(res_del["ok"] is True and res_del["deleted"] is True
-       and res_del["log"]["note"] == "Deleted an event on Tue Dec 15."
-       and res_del["log"]["details"] == "'Dentist' 3:00 PM",
+       and res_del["calendar"] == "main" and res_del["calendar_label"] == "Main"
+       and res_del["log"]["note"] == "Deleted an event from Main on Tue Dec 15."
+       and res_del["log"]["details"] == "'Dentist' 3:00 PM [Main]",
        "delete_event log note and details match spec: %s" % res_del["log"])
 
     # HARD_WORDS read-only check: calendar_delete_event stays capped at mode 1 even if body.db has mode=2
@@ -568,7 +573,7 @@ try:
     r_conf = add_wrapped(title="Dentist", start="2026-12-15T15:00", location="Main St")
     ok(r_conf.get("ok") is True and r_conf.get("status") == "needs_confirm"
        and isinstance(r_conf.get("confirm_id"), str) and len(r_conf["confirm_id"]) == 16
-       and r_conf.get("summary") == "Add 'Dentist' on Tue Dec 15, 3:00-4:00 PM (Main St)"
+       and r_conf.get("summary") == "Add 'Dentist' to Main on Tue Dec 15, 3:00-4:00 PM (Main St)"
        and len(FAKE.calls) == 0,
        "calendar_add_event at mode 1 returns needs_confirm and makes no write call: %s" % r_conf)
 
@@ -612,7 +617,7 @@ try:
     FAKE.calls.clear()
     r_chg_cf = chg_wrapped(event_id="ev-dentist", start="2026-12-16T10:00", end="2026-12-16T11:00")
     ok(r_chg_cf.get("status") == "needs_confirm"
-       and r_chg_cf.get("summary") == "Move 'Dentist' (Tue Dec 15) to Wed Dec 16, 10:00-11:00 AM"
+       and r_chg_cf.get("summary") == "Move 'Dentist' on Main (Tue Dec 15) to Wed Dec 16, 10:00-11:00 AM"
        and all(c["method"] == "GET" for c in FAKE.calls),
        "change_event wrapper reads event for Confirm summary and makes no write before Confirm: %s" % r_chg_cf)
     st_chg_ok, rep_chg_ok = apps.decide_pending(r_chg_cf["confirm_id"], "confirm", door="app_button")
@@ -623,7 +628,7 @@ try:
     FAKE.calls.clear()
     r_del_cf = del_wrapped(event_id="ev-dentist")
     ok(r_del_cf.get("status") == "needs_confirm"
-       and r_del_cf.get("summary") == "Delete 'Dentist' on Tue Dec 15, 3:00 PM"
+       and r_del_cf.get("summary") == "Delete 'Dentist' from Main on Tue Dec 15, 3:00 PM"
        and all(c["method"] == "GET" for c in FAKE.calls),
        "delete_event wrapper reads event for Confirm summary and makes no DELETE before Confirm: %s" % r_del_cf)
     st_del_ok, rep_del_ok = apps.decide_pending(r_del_cf["confirm_id"], "confirm", door="app_button")
@@ -793,7 +798,7 @@ try:
        and r_free_d["free"] == [{"start": "09:00", "end": "18:00", "minutes": 540}],
        "a transparent-only day and a self-declined-only day both stay fully free")
     # list_events still shows them (only free-time ignores them)
-    r_list_t = cal.list_events("2026-12-15")
+    r_list_t = cal.list_events("2026-12-15", calendar="main")
     ok(r_list_t["ok"] is True and r_list_t["count"] == 1, "list_events still lists a self-declined event")
 
     # 9h. event ids with ?, % and # are percent-encoded in the URL path (no query or fragment is smuggled in)
@@ -842,6 +847,377 @@ try:
     descr = {t["name"]: t["description"] for t in manifest_raw["tools"]}
     ok("last day, inclusive" in descr["calendar_add_event"] and "last day, inclusive" in descr["calendar_change_event"],
        "add/change tool descriptions say that for all-day events end is the last day, inclusive")
+
+    # =========================================================================
+    print("10. Calendar 1.1: config file, 3-calendar merge/sort/cap, free time, Rivia CRUD, holidays write guard, timeouts")
+    # =========================================================================
+    CAL_CFG_PATH = os.path.join(kit.app_dir("calendar"), "calendars.json")
+    RIVIA_TEST_ID = "rivia-test-cal-123@group.calendar.google.com"
+    RIVIA_ENC_ID = urllib.parse.quote(RIVIA_TEST_ID, safe="")
+    RIVIA_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/%s/events" % RIVIA_ENC_ID
+    HOLIDAYS_ID = "en.usa#holiday@group.v.calendar.google.com"
+    HOLIDAYS_ENC_ID = urllib.parse.quote(HOLIDAYS_ID, safe="")
+    HOLIDAYS_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/%s/events" % HOLIDAYS_ENC_ID
+
+    # 10a. Config missing, broken, and bad ids: Rivia is simply not offered, Main & Holidays still work
+    if os.path.exists(CAL_CFG_PATH):
+        os.remove(CAL_CFG_PATH)
+    ok(list(cal._calendars().keys()) == ["main", "holidays"],
+       "missing calendars.json offers only main and holidays: %s" % list(cal._calendars().keys()))
+
+    FAKE.calls.clear()
+    r_miss_riv = cal.list_events("2026-12-17", calendar="rivia")
+    r_add_miss_riv = cal.add_event("Gym", "2026-12-17T18:00", calendar="rivia")
+    ok(r_miss_riv["ok"] is False and r_miss_riv["code"] == "bad_input"
+       and r_add_miss_riv["ok"] is False and r_add_miss_riv["code"] == "bad_input"
+       and r_add_miss_riv["msg"] == "She can't add to Rivia."
+       and len(FAKE.calls) == 0,
+       "when Rivia config is missing, calendar='rivia' gives bad_input with zero Google calls")
+
+    # Broken JSON
+    with open(CAL_CFG_PATH, "w", encoding="utf-8") as fh:
+        fh.write("{not valid json")
+    ok(list(cal._calendars().keys()) == ["main", "holidays"],
+       "broken JSON calendars.json falls back cleanly to main and holidays")
+
+    # Non-dict JSON
+    with open(CAL_CFG_PATH, "w", encoding="utf-8") as fh:
+        json.dump(["not", "a", "dict"], fh)
+    ok(list(cal._calendars().keys()) == ["main", "holidays"],
+       "non-object calendars.json falls back cleanly to main and holidays")
+
+    # Bad Rivia ids (wrong suffix, bare suffix, /, ?, #, whitespace)
+    for bad_id in (
+        "personal@gmail.com",
+        "@group.calendar.google.com",
+        "bad/path@group.calendar.google.com",
+        "bad?query@group.calendar.google.com",
+        "bad#frag@group.calendar.google.com",
+        "bad space@group.calendar.google.com",
+        "",
+        12345,
+    ):
+        with open(CAL_CFG_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"rivia": {"id": bad_id, "label": "Rivia"}}, fh)
+        ok(list(cal._calendars().keys()) == ["main", "holidays"],
+           "bad Rivia calendar id %r is ignored" % (bad_id,))
+
+    # Valid config present
+    with open(CAL_CFG_PATH, "w", encoding="utf-8") as fh:
+        json.dump({"rivia": {"id": RIVIA_TEST_ID, "label": "Rivia"}}, fh)
+    cals_loaded = cal._calendars()
+    ok(list(cals_loaded.keys()) == ["main", "rivia", "holidays"]
+       and cals_loaded["rivia"]["id"] == RIVIA_TEST_ID
+       and cals_loaded["rivia"]["label"] == "Rivia"
+       and cals_loaded["rivia"]["write"] is True
+       and cals_loaded["rivia"]["free_time"] is True
+       and cals_loaded["holidays"]["write"] is False
+       and cals_loaded["holidays"]["free_time"] is False,
+       "valid calendars.json offers main, rivia (write+free_time), and holidays (read-only)")
+
+    # 10b. "all" merges all three calendars, sorts by start across TZ/all-day, labels events, enforces 100 cap and timeout_s=6
+    def _three_cal_list_handler(rec):
+        if rec["url"] == EVENTS_URL:
+            return 200, {
+                "items": [
+                    {
+                        "id": "m-late",
+                        "summary": "Dinner",
+                        "start": {"dateTime": "2026-12-17T19:00:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T20:00:00-05:00"},
+                    },
+                    {
+                        "id": "m-early",
+                        "summary": "Standup",
+                        "start": {"dateTime": "2026-12-17T14:00:00Z"},  # 9:00 AM NY
+                        "end": {"dateTime": "2026-12-17T14:30:00Z"},
+                    },
+                ]
+            }
+        if rec["url"] == RIVIA_EVENTS_URL:
+            return 200, {
+                "items": [
+                    {
+                        "id": "r-mid",
+                        "summary": "Gym",
+                        "location": "East Club",
+                        "start": {"dateTime": "2026-12-17T18:00:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T19:00:00-05:00"},
+                    },
+                    {
+                        "id": "r-morn",
+                        "summary": "Study block",
+                        "start": {"dateTime": "2026-12-17T10:00:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T11:00:00-05:00"},
+                    },
+                ]
+            }
+        if rec["url"] == HOLIDAYS_EVENTS_URL:
+            return 200, {
+                "items": [
+                    {
+                        "id": "h-day",
+                        "summary": "Wright Brothers Day",
+                        "start": {"date": "2026-12-17"},
+                        "end": {"date": "2026-12-18"},
+                    }
+                ]
+            }
+        return 404, {}
+
+    FAKE.handler = _three_cal_list_handler
+    FAKE.calls.clear()
+    res_all = cal.list_events("2026-12-17")
+    ok(len(FAKE.calls) == 3
+       and [c["url"] for c in FAKE.calls] == [EVENTS_URL, RIVIA_EVENTS_URL, HOLIDAYS_EVENTS_URL]
+       and all(c["timeout_s"] == 6 and c["scopes"] == [SCOPE_READ] for c in FAKE.calls)
+       and all("#" not in c["url"] and "?" not in c["url"] for c in FAKE.calls),
+       "list_events(calendar='all') calls Main, encoded Rivia, and encoded US Holidays with timeout_s=6")
+    ok(res_all["ok"] is True and res_all["count"] == 5
+       and [(e["id"], e["calendar"], e["calendar_label"]) for e in res_all["events"]] == [
+           ("h-day", "holidays", "US Holidays"),
+           ("m-early", "main", "Main"),
+           ("r-morn", "rivia", "Rivia"),
+           ("r-mid", "rivia", "Rivia"),
+           ("m-late", "main", "Main"),
+       ],
+       "list_events('all') merges and sorts all three calendars chronologically with labels: %s" % res_all["events"])
+    ok("[US Holidays]" in res_all["log"]["details"]
+       and "[Main]" in res_all["log"]["details"]
+       and "[Rivia]" in res_all["log"]["details"],
+       "list_events('all') log details include all three calendar labels: %s" % res_all["log"])
+
+    # Single-calendar reads for rivia and holidays, plus unknown calendar
+    FAKE.calls.clear()
+    res_only_riv = cal.list_events("2026-12-17", calendar="rivia")
+    ok(len(FAKE.calls) == 1 and FAKE.calls[0]["url"] == RIVIA_EVENTS_URL
+       and res_only_riv["ok"] is True and res_only_riv["count"] == 2
+       and all(e["calendar"] == "rivia" and e["calendar_label"] == "Rivia" for e in res_only_riv["events"])
+       and "Rivia" in res_only_riv["log"]["note"],
+       "list_events(calendar='rivia') reads only Rivia calendar")
+
+    FAKE.calls.clear()
+    res_only_hol = cal.list_events("2026-12-17", calendar="holidays")
+    ok(len(FAKE.calls) == 1 and FAKE.calls[0]["url"] == HOLIDAYS_EVENTS_URL
+       and res_only_hol["ok"] is True and res_only_hol["count"] == 1
+       and res_only_hol["events"][0]["calendar"] == "holidays"
+       and res_only_hol["events"][0]["calendar_label"] == "US Holidays",
+       "list_events(calendar='holidays') reads only US Holidays calendar")
+
+    FAKE.calls.clear()
+    res_unk_list = cal.list_events("2026-12-17", calendar="family")
+    ok(res_unk_list["ok"] is False and res_unk_list["code"] == "bad_input" and len(FAKE.calls) == 0,
+       "list_events with unknown calendar returns bad_input with zero calls")
+
+    # Merged 100-event cap across three calendars (50 + 50 + 20 -> 100)
+    def _cap_three_handler(rec):
+        if rec["url"] == EVENTS_URL:
+            tag, n = "m", 50
+        elif rec["url"] == RIVIA_EVENTS_URL:
+            tag, n = "r", 50
+        else:
+            tag, n = "h", 20
+        return 200, {
+            "items": [
+                {
+                    "id": "%s-%d" % (tag, i),
+                    "summary": "%s %d" % (tag, i),
+                    "start": {"dateTime": "2026-12-17T09:00:00-05:00"},
+                    "end": {"dateTime": "2026-12-17T09:15:00-05:00"},
+                }
+                for i in range(n)
+            ]
+        }
+
+    FAKE.handler = _cap_three_handler
+    res_cap3 = cal.list_events("2026-12-17")
+    ok(res_cap3["ok"] is True and res_cap3["count"] == 100 and len(res_cap3["events"]) == 100,
+       "list_events('all') keeps the 100-event cap on the merged total")
+
+    # 10c. find_free_time includes Main and Rivia, ignores US Holidays, respects transparent/declined on Rivia, timeout_s=6
+    def _free_multi_handler(rec):
+        if rec["url"] == EVENTS_URL:
+            return 200, {
+                "items": [
+                    {
+                        "id": "m-busy",
+                        "summary": "Class",
+                        "start": {"dateTime": "2026-12-17T10:00:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T12:00:00-05:00"},
+                    }
+                ]
+            }
+        if rec["url"] == RIVIA_EVENTS_URL:
+            return 200, {
+                "items": [
+                    {
+                        "id": "r-busy",
+                        "summary": "Rivia reminder block",
+                        "start": {"dateTime": "2026-12-17T14:00:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T15:30:00-05:00"},
+                    },
+                    {
+                        "id": "r-trans",
+                        "summary": "Transparent on Rivia",
+                        "transparency": "transparent",
+                        "start": {"dateTime": "2026-12-17T12:00:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T14:00:00-05:00"},
+                    },
+                    {
+                        "id": "r-dec",
+                        "summary": "Declined on Rivia",
+                        "attendees": [{"self": True, "responseStatus": "declined"}],
+                        "start": {"dateTime": "2026-12-17T15:30:00-05:00"},
+                        "end": {"dateTime": "2026-12-17T18:00:00-05:00"},
+                    },
+                ]
+            }
+        raise AssertionError("find_free_time must not call %s" % rec["url"])
+
+    FAKE.handler = _free_multi_handler
+    FAKE.calls.clear()
+    res_free_multi = cal.find_free_time("2026-12-17", start_hour=9, end_hour=18, min_minutes=30)
+    ok(len(FAKE.calls) == 2
+       and [c["url"] for c in FAKE.calls] == [EVENTS_URL, RIVIA_EVENTS_URL]
+       and all(c["timeout_s"] == 6 for c in FAKE.calls)
+       and HOLIDAYS_EVENTS_URL not in [c["url"] for c in FAKE.calls],
+       "find_free_time calls Main and Rivia (timeout_s=6) and ignores US Holidays")
+    ok(res_free_multi["ok"] is True and res_free_multi["free"] == [
+        {"start": "09:00", "end": "10:00", "minutes": 60},
+        {"start": "12:00", "end": "14:00", "minutes": 120},
+        {"start": "15:30", "end": "18:00", "minutes": 150},
+    ], "find_free_time merges Main + Rivia busy blocks and respects transparent/declined on Rivia: %s" % res_free_multi["free"])
+
+    # 10d. add_event on Rivia (encoded URL, summary, log) and bad_input on holidays/unknown (no Google call)
+    ok(cal.add_event_summary("Gym", "2026-12-17T18:00", calendar="rivia")
+       == "Add 'Gym' to Rivia on Thu Dec 17, 6:00-7:00 PM",
+       "add_event_summary on Rivia matches exact spec: %r" % cal.add_event_summary("Gym", "2026-12-17T18:00", calendar="rivia"))
+
+    FAKE.handler = _add_handler
+    FAKE.calls.clear()
+    res_add_riv = cal.add_event("Gym", "2026-12-17T18:00", calendar="rivia")
+    ok(len(FAKE.calls) == 1 and FAKE.calls[0]["method"] == "POST"
+       and FAKE.calls[0]["url"] == RIVIA_EVENTS_URL
+       and FAKE.calls[0]["params"] == {"sendUpdates": "none"}
+       and FAKE.calls[0]["scopes"] == [SCOPE_WRITE]
+       and res_add_riv["ok"] is True
+       and res_add_riv["event"]["calendar"] == "rivia"
+       and res_add_riv["event"]["calendar_label"] == "Rivia"
+       and res_add_riv["log"]["note"] == "Added an event to Rivia on Thu Dec 17."
+       and res_add_riv["log"]["details"] == "'Gym' 6:00-7:00 PM [Rivia]",
+       "add_event to Rivia uses percent-encoded URL, sendUpdates=none, and names Rivia in log: %s" % res_add_riv)
+
+    FAKE.calls.clear()
+    res_add_hol = cal.add_event("Gym", "2026-12-17T18:00", calendar="holidays")
+    res_add_fam = cal.add_event("Gym", "2026-12-17T18:00", calendar="family")
+    ok(res_add_hol["ok"] is False and res_add_hol["code"] == "bad_input"
+       and res_add_hol["msg"] == "She can't add to US Holidays."
+       and res_add_fam["ok"] is False and res_add_fam["code"] == "bad_input"
+       and res_add_fam["msg"] == "She can't add to family."
+       and len(FAKE.calls) == 0,
+       "add_event to holidays or unknown calendar returns bad_input with 'She can't add to <label>.' and zero Google calls")
+
+    # 10e. change_event and delete_event on Rivia (encoded URL, summaries, logs, timeouts) and holidays/unknown guard
+    RIVIA_EVENTS = {
+        "ev-gym": {
+            "id": "ev-gym",
+            "summary": "Gym",
+            "location": "East Club",
+            "start": {"dateTime": "2026-12-17T18:00:00-05:00"},
+            "end": {"dateTime": "2026-12-17T19:00:00-05:00"},
+        }
+    }
+
+    def _rivia_crud_handler(rec):
+        if not rec["url"].startswith(RIVIA_EVENTS_URL + "/"):
+            return 404, {}
+        eid = urllib.parse.unquote(rec["url"].rsplit("/", 1)[-1])
+        if eid not in RIVIA_EVENTS:
+            return 404, {}
+        if rec["method"] == "GET":
+            return 200, dict(RIVIA_EVENTS[eid])
+        if rec["method"] == "PATCH":
+            upd = dict(RIVIA_EVENTS[eid])
+            upd.update(rec["body"])
+            return 200, upd
+        if rec["method"] == "DELETE":
+            return 204, None
+        return 405, {}
+
+    FAKE.handler = _rivia_crud_handler
+    FAKE.calls.clear()
+    sum_chg_riv = cal.change_event_summary("ev-gym", start="2026-12-18T18:00", end="2026-12-18T19:00", calendar="rivia")
+    ok(sum_chg_riv == "Move 'Gym' on Rivia (Thu Dec 17) to Fri Dec 18, 6:00-7:00 PM"
+       and len(FAKE.calls) == 1 and FAKE.calls[0]["url"] == RIVIA_EVENTS_URL + "/ev-gym"
+       and FAKE.calls[0]["timeout_s"] == 8,
+       "change_event_summary on Rivia reads Rivia encoded URL and names Rivia: %r" % sum_chg_riv)
+
+    FAKE.calls.clear()
+    res_chg_riv = cal.change_event("ev-gym", location="West Club", calendar="rivia")
+    ok(res_chg_riv["ok"] is True
+       and [(c["method"], c["url"], c["timeout_s"]) for c in FAKE.calls] == [
+           ("GET", RIVIA_EVENTS_URL + "/ev-gym", 8),
+           ("PATCH", RIVIA_EVENTS_URL + "/ev-gym", 11),
+       ]
+       and FAKE.calls[1]["params"] == {"sendUpdates": "none"}
+       and res_chg_riv["event"]["calendar"] == "rivia"
+       and res_chg_riv["event"]["calendar_label"] == "Rivia"
+       and res_chg_riv["log"]["note"] == "Changed an event in Rivia on Thu Dec 17."
+       and "[Rivia]" in res_chg_riv["log"]["details"],
+       "change_event on Rivia uses encoded URL, timeouts 8/11, sendUpdates=none, and names Rivia in log: %s" % res_chg_riv)
+
+    FAKE.calls.clear()
+    sum_del_riv = cal.delete_event_summary("ev-gym", calendar="rivia")
+    ok(sum_del_riv == "Delete 'Gym' from Rivia on Thu Dec 17, 6:00 PM"
+       and len(FAKE.calls) == 1 and FAKE.calls[0]["url"] == RIVIA_EVENTS_URL + "/ev-gym"
+       and FAKE.calls[0]["timeout_s"] == 8,
+       "delete_event_summary on Rivia reads Rivia encoded URL and names Rivia: %r" % sum_del_riv)
+
+    FAKE.calls.clear()
+    res_del_riv = cal.delete_event("ev-gym", calendar="rivia")
+    ok(res_del_riv["ok"] is True and res_del_riv["deleted"] is True
+       and [(c["method"], c["url"], c["timeout_s"]) for c in FAKE.calls] == [
+           ("GET", RIVIA_EVENTS_URL + "/ev-gym", 8),
+           ("DELETE", RIVIA_EVENTS_URL + "/ev-gym", 11),
+       ]
+       and FAKE.calls[1]["params"] == {"sendUpdates": "none"}
+       and res_del_riv["calendar"] == "rivia"
+       and res_del_riv["calendar_label"] == "Rivia"
+       and res_del_riv["log"]["note"] == "Deleted an event from Rivia on Thu Dec 17."
+       and res_del_riv["log"]["details"] == "'Gym' 6:00 PM [Rivia]",
+       "delete_event on Rivia uses encoded URL, timeouts 8/11, sendUpdates=none, and names Rivia in log: %s" % res_del_riv)
+
+    # Change/delete on holidays or unknown calendar: bad_input and zero calls (including summaries)
+    FAKE.calls.clear()
+    r_chg_hol = cal.change_event("ev-gym", title="Nope", calendar="holidays")
+    r_del_hol = cal.delete_event("ev-gym", calendar="holidays")
+    r_chg_unk = cal.change_event("ev-gym", title="Nope", calendar="family")
+    r_del_unk = cal.delete_event("ev-gym", calendar="family")
+    s_chg_hol = cal.change_event_summary("ev-gym", title="Nope", calendar="holidays")
+    s_del_hol = cal.delete_event_summary("ev-gym", calendar="holidays")
+    ok(r_chg_hol["ok"] is False and r_chg_hol["code"] == "bad_input" and "US Holidays" in r_chg_hol["msg"]
+       and r_del_hol["ok"] is False and r_del_hol["code"] == "bad_input" and "US Holidays" in r_del_hol["msg"]
+       and r_chg_unk["ok"] is False and r_chg_unk["code"] == "bad_input" and "family" in r_chg_unk["msg"]
+       and r_del_unk["ok"] is False and r_del_unk["code"] == "bad_input" and "family" in r_del_unk["msg"]
+       and "US Holidays" in s_chg_hol and "US Holidays" in s_del_hol
+       and len(FAKE.calls) == 0,
+       "change/delete on holidays or unknown calendar return bad_input with zero Google calls")
+
+    # 10f. Wrapper Confirm flow for Rivia add_event
+    write_fake_scopes([SCOPE_READ, SCOPE_DRIVE, SCOPE_WRITE])
+    FAKE.handler = _add_handler
+    FAKE.calls.clear()
+    r_riv_cf = add_wrapped(title="Gym", start="2026-12-17T18:00", calendar="rivia")
+    ok(r_riv_cf.get("status") == "needs_confirm"
+       and r_riv_cf.get("summary") == "Add 'Gym' to Rivia on Thu Dec 17, 6:00-7:00 PM"
+       and len(FAKE.calls) == 0,
+       "wrapped calendar_add_event on Rivia returns needs_confirm naming Rivia with zero calls: %s" % r_riv_cf)
+    st_riv_cf, rep_riv_cf = apps.decide_pending(r_riv_cf["confirm_id"], "confirm", door="app_button")
+    ok(st_riv_cf == 200 and rep_riv_cf.get("state") == "confirmed"
+       and len(FAKE.calls) == 1 and FAKE.calls[0]["method"] == "POST"
+       and FAKE.calls[0]["url"] == RIVIA_EVENTS_URL
+       and FAKE.calls[0]["params"] == {"sendUpdates": "none"},
+       "confirming wrapped Rivia add_event POSTs once to Rivia's encoded URL: %s" % rep_riv_cf)
 
 
 finally:

@@ -1,8 +1,8 @@
 {
   "name": "calendar",
   "label": "Calendar",
-  "version": "1.0.0",
-  "description": "Reads your Google Calendar and adds, changes or deletes events when you confirm.",
+  "version": "1.1.0",
+  "description": "Reads your Main, Rivia, and US Holidays Google Calendars and adds, changes or deletes events on Main or Rivia when you confirm.",
   "switch_title": "Calendar app",
   "module": "calendar_app.py",
   "remember_default": "details",
@@ -19,7 +19,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.readonly"
       ],
-      "description": "Read-only. Lists events on Jordan's primary Google Calendar from start_date to end_date inclusive (YYYY-MM-DD, up to 14 days and 100 events).",
+      "description": "Read-only. Lists events from start_date to end_date inclusive (YYYY-MM-DD, up to 14 days and 100 events). calendar is 'all' (default), 'main', 'rivia', or 'holidays'.",
       "summary": "read calendar events"
     },
     {
@@ -30,7 +30,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.readonly"
       ],
-      "description": "Read-only. Finds free time gaps on Jordan's primary Google Calendar for a date (YYYY-MM-DD) between start_hour and end_hour, at least min_minutes long.",
+      "description": "Read-only. Finds free time gaps for a date (YYYY-MM-DD) between start_hour and end_hour, at least min_minutes long, across Main and Rivia calendars (ignoring US Holidays).",
       "summary": "find free time on the calendar"
     },
     {
@@ -42,7 +42,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.owned"
       ],
-      "description": "Adds an event to Jordan's primary Google Calendar. Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day. For all-day events, end is the last day, inclusive.",
+      "description": "Adds an event to calendar ('main' default, or 'rivia'). Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day. For all-day events, end is the last day, inclusive.",
       "summary": "add a calendar event"
     },
     {
@@ -54,7 +54,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.owned"
       ],
-      "description": "Changes only the given fields (title, start, end, location) of an event on Jordan's primary Google Calendar. For a repeating event, only that single occurrence changes. For all-day events, end is the last day, inclusive.",
+      "description": "Changes only the given fields (title, start, end, location) of an event on calendar ('main' default, or 'rivia'). For a repeating event, only that single occurrence changes. For all-day events, end is the last day, inclusive.",
       "summary": "change a calendar event"
     },
     {
@@ -66,7 +66,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.owned"
       ],
-      "description": "Deletes an event from Jordan's primary Google Calendar by event_id. Always asks Jordan first.",
+      "description": "Deletes an event from calendar ('main' default, or 'rivia') by event_id. Always asks Jordan first.",
       "summary": "delete a calendar event"
     }
   ]
