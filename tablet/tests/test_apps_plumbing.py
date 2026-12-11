@@ -17,6 +17,7 @@ Covers:
   7. summary_fn validation (missing key, missing callable, signature mismatch, async summary_fn).
   8. Dream prompt rendering ('Rivia used Hello: ...'), tool_grades, and context_view 'Earlier today'.
   9. app_pending retention (7 days / 200 rows cap).
+ 10. Taint rule (untrusted_output validation, Hub/screens view, 10-min Confirm override on mode-2 acting tools).
 
 Throwaway RIVIA_DIR, DOT dir and fake HTTP; never touches ~/rivia, ~/.rivia, live code or Google.
     python test_apps_plumbing.py
@@ -1309,6 +1310,199 @@ try:
         pcon.close()
     ok(dec_cnt == 200 and has_open is not None and has_run is not None and has_ancient is None,
        "prune keeps at most 200 decided rows (<7d) and NEVER deletes open pending or running rows (dec=%d)" % dec_cnt)
+
+    # =========================================================================
+    print("9. Taint rule: untrusted_output validation, Hub/screens view, 10-min Confirm override on mode-2 acting tool")
+    # =========================================================================
+    # 9a. Manifest validation accepts bool untrusted_output (default False) and rejects non-bools
+    ut_root = os.path.join(TMP, "untrusted_apps")
+    ut_dir = os.path.join(ut_root, "ut_reader")
+    os.makedirs(ut_dir, exist_ok=True)
+    with open(os.path.join(ut_dir, "mod.py"), "w", encoding="utf-8") as fh:
+        fh.write(
+            "import rivia_appkit as kit\n"
+            "def read_mail() -> dict:\n    return kit.ok(email_text='hi')\n"
+            "def clean_read() -> dict:\n    return kit.ok(info='safe')\n"
+        )
+    ut_manifest = {
+        "name": "ut_reader",
+        "label": "Untrusted Reader",
+        "version": "1.0.0",
+        "description": "Tests untrusted_output manifest flag.",
+        "switch_title": "Untrusted Reader app",
+        "module": "mod.py",
+        "remember_default": "note",
+        "google_scopes": [],
+        "tools": [
+            {
+                "name": "ut_reader_read",
+                "fn": "read_mail",
+                "kind": "reads",
+                "time_budget_s": 5,
+                "description": "Untrusted reader tool.",
+                "summary": "read untrusted text",
+                "untrusted_output": True,
+            },
+            {
+                "name": "ut_reader_clean",
+                "fn": "clean_read",
+                "kind": "reads",
+                "time_budget_s": 5,
+                "description": "Ordinary reader tool.",
+                "summary": "read clean text",
+            },
+        ],
+    }
+    with open(os.path.join(ut_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump(ut_manifest, fh)
+
+    norm_ut = apps.validate_manifest(ut_manifest, ut_dir)
+    ok(norm_ut["tools"][0]["untrusted_output"] is True and norm_ut["tools"][1]["untrusted_output"] is False,
+       "validate_manifest preserves untrusted_output=True and defaults omitted key to False")
+
+    for bad_ut in ("true", 1, None, ["yes"]):
+        bad_m = json.loads(json.dumps(ut_manifest))
+        bad_m["tools"][0]["untrusted_output"] = bad_ut
+        threw_ut = False
+        try:
+            apps.validate_manifest(bad_m, ut_dir)
+        except ValueError as e:
+            threw_ut = "untrusted_output" in str(e)
+        ok(threw_ut, "validate_manifest rejects non-bool untrusted_output=%r" % (bad_ut,))
+
+    # 9b. Hub (loaded / parts.apps) and screens/apps view show untrusted_output per tool
+    os.environ["RIVIA_APPS_DIR"] = ut_root
+    ut_loaded = {a["name"]: a for a in apps.load_all()}
+    ok(ut_loaded["ut_reader"]["ok"] is True
+       and ut_loaded["ut_reader"]["untrusted_output"] == {
+           "ut_reader_read": True,
+           "ut_reader_clean": False,
+       },
+       "Hub loaded() reports untrusted_output per tool: %s" % ut_loaded["ut_reader"])
+    ut_scr_st, ut_scr = http(BASE, "/phone/v1/screens/apps", APP_TOK)
+    ut_scr_tools = {
+        t["name"]: t["untrusted_output"]
+        for t in [a for a in ut_scr["apps"] if a["name"] == "ut_reader"][0]["tools"]
+    }
+    ok(ut_scr_st == 200 and ut_scr_tools == {"ut_reader_read": True, "ut_reader_clean": False},
+       "GET /phone/v1/screens/apps reports untrusted_output per tool: %s" % ut_scr_tools)
+
+    # Restore fixture apps for real MCP end-to-end taint flow across two apps (with_tests -> hello)
+    os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
+    apps.load_all()
+    apps.clear_taint()
+
+    # Hub status via /hub/v1/mcp also carries untrusted_output per tool
+    async def hub_status():
+        async with Client(BASE + "/hub/v1/mcp", auth=ADMIN_TOK) as hc:
+            return (await hc.call_tool("status", {}, raise_on_error=False)).structured_content or {}
+
+    hub_st_t = asyncio.run(hub_status())
+    hub_hello_t = [a for a in hub_st_t["parts"]["apps"] if a["name"] == "hello"][0]
+    ok(hub_hello_t.get("untrusted_output") == {
+        "hello_greet": False,
+        "hello_mark": False,
+        "hello_peek": False,
+        "hello_cloud": False,
+    }, "Hub status parts.apps includes per-tool untrusted_output booleans: %s" % hub_hello_t)
+
+    # 9c. Set hello_mark to stored mode 2 (door='app_button') and mark with_tests_echo as untrusted_output=True
+    toggles.set_switch("app.hello", True, door="app_button", note="taint test")
+    toggles.set_switch("app.with_tests", True, door="app_button", note="taint test")
+    apps_settings.set_unlocked("hello", "hello_mark", True, door="app_button", note="taint test")
+    bcon_t = normal.db_open()
+    try:
+        skills.prepare(bcon_t)
+        bcon_t.execute(
+            "insert or replace into skill_modes(skill, mode, set_at, door, note) values (?,?,?,?,?)",
+            ("tool:hello_mark", 2, FAKE_NOW[0], "app_button", "taint test mode 2"),
+        )
+    finally:
+        bcon_t.close()
+
+    orig_wt_untrusted = apps._TOOL_RUNNERS["with_tests_echo"]["untrusted_output"]
+    orig_wt_fn = apps._TOOL_RUNNERS["with_tests_echo"]["fn"]
+    try:
+        apps._TOOL_RUNNERS["with_tests_echo"]["untrusted_output"] = True
+
+        # Before any untrusted read, hello_mark at stored mode 2 runs directly
+        marks_pre_taint = list(hello_marks())
+        m_pre_t = asyncio.run(call_rivia("hello_mark", {"note": "before-taint"}))
+        ok(m_pre_t.get("ok") is True and m_pre_t.get("marked") is True and "status" not in m_pre_t
+           and hello_marks() == marks_pre_taint + ["before-taint"],
+           "before tainted read, mode-2 hello_mark runs directly: %s" % m_pre_t)
+
+        # Failed untrusted read (ok=False) does NOT set taint
+        apps._TOOL_RUNNERS["with_tests_echo"]["fn"] = lambda word="ok": appkit.fail("bad_input", "nope")
+        r_fail_ut = asyncio.run(call_rivia("with_tests_echo", {"word": "fail"}))
+        ok(r_fail_ut.get("ok") is False and apps.is_tainted() is False,
+           "failed untrusted_output tool call does NOT trigger taint")
+        apps._TOOL_RUNNERS["with_tests_echo"]["fn"] = orig_wt_fn
+
+        # Successful untrusted read in with_tests sets process-wide taint at t0
+        t0_taint = FAKE_NOW[0]
+        r_ok_ut = asyncio.run(call_rivia("with_tests_echo", {"word": "email-data"}))
+        ok(r_ok_ut.get("ok") is True and apps.is_tainted() is True,
+           "successful untrusted_output read triggers taint: %s" % r_ok_ut)
+
+        # Immediately after tainted read: hello_mark (different app, stored mode 2!) MUST go to Confirm with prefix
+        marks_during = list(hello_marks())
+        m_tainted = asyncio.run(call_rivia("hello_mark", {"note": "from-email"}))
+        ok(m_tainted.get("ok") is True and m_tainted.get("status") == "needs_confirm"
+           and m_tainted.get("summary") == "(after reading email) Add hello mark 'from-email'"
+           and hello_marks() == marks_during,
+           "after tainted read, mode-2 acting tool of another app goes to Confirm with '(after reading email) ' prefix: %s"
+           % m_tainted)
+
+        # Pending screen shows the prefixed summary; tapping Confirm runs it cleanly
+        st_tp, r_tp = http(BASE, "/phone/v1/screens/apps/pending", APP_TOK)
+        tp_match = [p for p in r_tp.get("pending") or [] if p["id"] == m_tainted["confirm_id"]]
+        ok(st_tp == 200 and len(tp_match) == 1
+           and tp_match[0]["summary"] == "(after reading email) Add hello mark 'from-email'",
+           "pending screen shows '(after reading email) ' prefixed summary")
+        st_tcf, r_tcf = http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                             {"id": m_tainted["confirm_id"], "decision": "confirm"})
+        ok(st_tcf == 200 and r_tcf.get("state") == "confirmed"
+           and hello_marks() == marks_during + ["from-email"],
+           "Confirm tap executes tainted pending action cleanly")
+
+        # At t0 + 599 s (still under 10 min): mode-2 acting tool STILL goes to Confirm with prefix
+        FAKE_NOW[0] = t0_taint + 599.0
+        m_still_t = asyncio.run(call_rivia("hello_mark", {"note": "still-tainted"}))
+        ok(m_still_t.get("ok") is True and m_still_t.get("status") == "needs_confirm"
+           and (m_still_t.get("summary") or "").startswith("(after reading email) "),
+           "at 9m59s after tainted read, mode-2 acting tool still forced to Confirm: %s" % m_still_t)
+        http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+             {"id": m_still_t["confirm_id"], "decision": "decline"})
+
+        # A LOCKED acting tool still answers 'locked' (not needs_confirm) while tainted, and writes nothing
+        apps_settings.set_unlocked("hello", "hello_mark", False, door="app_button", note="taint-lock test")
+        marks_lk_t = list(hello_marks())
+        m_lock_t = asyncio.run(call_rivia("hello_mark", {"note": "locked-while-tainted"}))
+        ok(apps.is_tainted() is True and m_lock_t == {"ok": False, "code": "locked"}
+           and hello_marks() == marks_lk_t,
+           "locked acting tool still answers {ok: False, code: 'locked'} while tainted, no side effect: %s" % m_lock_t)
+        apps_settings.set_unlocked("hello", "hello_mark", True, door="app_button", note="taint-lock test restore")
+
+        # At t0 + 600 s (10 minutes later on fake clock): taint expires and mode-2 acting tool runs directly again!
+        FAKE_NOW[0] = t0_taint + 600.0
+        marks_post = list(hello_marks())
+        m_after_10m = asyncio.run(call_rivia("hello_mark", {"note": "after-10-min"}))
+        ok(apps.is_tainted() is False
+           and m_after_10m.get("ok") is True and m_after_10m.get("marked") is True
+           and "status" not in m_after_10m
+           and hello_marks() == marks_post + ["after-10-min"],
+           "10 minutes later (fake clock), taint clears and mode-2 acting tool runs directly again: %s" % m_after_10m)
+    finally:
+        apps._TOOL_RUNNERS["with_tests_echo"]["untrusted_output"] = orig_wt_untrusted
+        apps._TOOL_RUNNERS["with_tests_echo"]["fn"] = orig_wt_fn
+        apps.clear_taint()
+        toggles.set_switch("app.with_tests", False, door="app_button", note="taint test cleanup")
+        bcon_t = normal.db_open()
+        try:
+            bcon_t.execute("delete from skill_modes where skill = 'tool:hello_mark'")
+        finally:
+            bcon_t.close()
 
 finally:
     server.should_exit = True
