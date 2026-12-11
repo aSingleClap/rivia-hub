@@ -1,10 +1,11 @@
-# rivia_apps_settings.py (core): per-app remember setting stored outside app folders.
+# rivia_apps_settings.py (core): per-app remember and acting-tool unlock settings stored outside app folders.
 #
-#   ~/rivia/apps_settings.json        {"version": 1, "apps": {"<name>": {"remember": "none"|"note"|"details"}}}
+#   ~/rivia/apps_settings.json        {"version": 1, "apps": {"<name>": {"remember": "none"|"note"|"details", "unlocked": [...]}}}
 #   ~/rivia/apps_settings_edits.jsonl one JSON line per change: who, app, old, new, when, optional note
 #
 # Rules:
-#   - Default for an app is its manifest's remember_default ("none" | "note" | "details").
+#   - Default for an app's remember is its manifest's remember_default ("none" | "note" | "details").
+#   - Default for an app's unlocked list is empty ([]), so every acting tool starts locked until a level-up.
 #   - Writes only with door "app_button", atomically (temp file, fsync, os.replace, dir fsync).
 #   - Unknown app names in apps_settings.json are preserved untouched on every read and write
 #     (same reset-trap protection as rivia_toggles).
@@ -24,6 +25,7 @@ WRITE_DOORS = ("app_button",)
 REMEMBER_VALUES = ("none", "note", "details")
 NOTE_MAX = 200
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
+TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{3,64}$")
 
 _LOCK = threading.Lock()
 
@@ -175,3 +177,76 @@ def set_remember(app_name, remember, *, door, default=None, note=None, now=None)
         }
         _append_log(row)
         return {"app": app_name, "remember": remember, "changes": [change]}
+
+
+def _clean_unlocked(raw):
+    if not isinstance(raw, list):
+        return []
+    return sorted({t for t in raw if isinstance(t, str) and TOOL_NAME_RE.match(t)})
+
+
+def get_unlocked(app_name):
+    """Sorted list of unlocked acting tool names for app_name (default empty). Never raises."""
+    try:
+        if not isinstance(app_name, str) or not app_name:
+            return []
+        apps_map, _problem, _broken = _read_file()
+        entry = apps_map.get(app_name)
+        if isinstance(entry, dict):
+            return _clean_unlocked(entry.get("unlocked"))
+        return []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def is_unlocked(app_name, tool_name):
+    """True only when tool_name is listed as unlocked for app_name. Fail-closed; never raises."""
+    try:
+        if not isinstance(app_name, str) or not app_name or not isinstance(tool_name, str) or not tool_name:
+            return False
+        return tool_name in get_unlocked(app_name)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def set_unlocked(app_name, tool_name, unlocked, *, door, note=None, now=None):
+    """Unlock or lock one acting tool for app_name. Only door 'app_button' may write.
+    Preserves unknown app entries and other per-app fields in apps_settings.json."""
+    now = time.time() if now is None else now
+    if door not in WRITE_DOORS:
+        raise AppSettingsError("not_allowed", "only your app's button can change app settings", 403)
+    if not isinstance(app_name, str) or not APP_NAME_RE.match(app_name):
+        raise AppSettingsError("bad_request", "send a valid app name", 400)
+    if not isinstance(tool_name, str) or not TOOL_NAME_RE.match(tool_name):
+        raise AppSettingsError("bad_request", "send a valid tool name", 400)
+    if not isinstance(unlocked, bool):
+        raise AppSettingsError("bad_value", "unlocked must be true or false", 400)
+    clean_note = _clean_note(note)
+
+    with _LOCK:
+        apps_map, _problem, broken = _read_file()
+        existing = apps_map.get(app_name)
+        cur = _clean_unlocked(existing.get("unlocked")) if isinstance(existing, dict) else []
+        was_unlocked = tool_name in cur
+
+        if was_unlocked == unlocked and not broken:
+            return {"app": app_name, "tool": tool_name, "unlocked": unlocked, "changes": []}
+
+        new_list = sorted(set(cur) | {tool_name}) if unlocked else sorted(set(cur) - {tool_name})
+        new_entry = dict(existing) if isinstance(existing, dict) else {}
+        new_entry["unlocked"] = new_list
+        apps_map[app_name] = new_entry
+
+        _atomic_write({"version": VERSION, "apps": apps_map})
+        change = {"what": "%s.%s.unlocked" % (app_name, tool_name), "old": was_unlocked, "new": unlocked}
+        row = {
+            "at": int(now),
+            "who": door,
+            "action": "unlock" if unlocked else "lock",
+            "app": app_name,
+            "tool": tool_name,
+            "changes": [change],
+            "note": clean_note,
+        }
+        _append_log(row)
+        return {"app": app_name, "tool": tool_name, "unlocked": unlocked, "changes": [change]}

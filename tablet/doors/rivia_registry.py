@@ -46,6 +46,7 @@ class ToolEntry:
     summary: str = ""
     source: str = "builtin"
     row: dict | None = None
+    gate: Callable[[], bool] | None = None
 
     @property
     def skill_id(self) -> str:
@@ -69,6 +70,8 @@ def _validate_entry(entry: ToolEntry) -> None:
         raise ValueError("invalid tool kind %r (expected 'reads' or 'acts')" % (entry.kind,))
     if not isinstance(entry.time_budget_s, int) or isinstance(entry.time_budget_s, bool) or entry.time_budget_s < 1:
         raise ValueError("time_budget_s must be a positive int, got %r" % (entry.time_budget_s,))
+    if entry.gate is not None and not callable(entry.gate):
+        raise ValueError("gate must be callable or None, got %r" % (entry.gate,))
 
 
 # ---------- Her three built-in tools (read-only) ----------
@@ -359,8 +362,7 @@ def all_entries() -> list[ToolEntry]:
     return out
 
 
-def is_listed(entry: ToolEntry) -> bool:
-    """True when entry should appear on Rivia's door right now (its switch is None or currently runs)."""
+def _switch_runs(entry: ToolEntry) -> bool:
     if entry.switch is None:
         return True
     try:
@@ -368,6 +370,20 @@ def is_listed(entry: ToolEntry) -> bool:
         return bool(toggles.runs(entry.switch))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _gate_open(entry: ToolEntry) -> bool:
+    if entry.gate is None:
+        return True
+    try:
+        return bool(entry.gate())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def is_listed(entry: ToolEntry) -> bool:
+    """True when entry should appear on Rivia's door right now (its switch runs and optional gate is open)."""
+    return _switch_runs(entry) and _gate_open(entry)
 
 
 def listed_entries() -> list[ToolEntry]:
@@ -442,7 +458,7 @@ def self_facts_tools_clause() -> str:
 # ---------- FastMCP door wiring with per-call switch filtering ----------
 
 def _wrap_entry_fn(entry: ToolEntry, door: str):
-    """Wrap a built-in/app tool function with live switch checking and call logging."""
+    """Wrap a built-in/app tool function with live switch/gate checking and call logging."""
     import rivia_tools as tools
 
     fn = entry.fn
@@ -450,15 +466,17 @@ def _wrap_entry_fn(entry: ToolEntry, door: str):
     @functools.wraps(fn)
     def guarded(*args, **kwargs):
         live = entry_by_name(entry.name) or entry
-        if not is_listed(live):
+        if not _switch_runs(live):
             return {"ok": False, "code": "switched_off"}
+        if not _gate_open(live):
+            return {"ok": False, "code": "locked"}
         return fn(*args, **kwargs)
 
     return tools.log_fixed(guarded, door=door, name=entry.name)
 
 
 def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
-    """Wrap a core.db row Tool with live switch checking and call logging."""
+    """Wrap a core.db row Tool with live switch/gate checking and call logging."""
     import rivia_tools as tools
 
     logged = tools._wrap_logged(tool_obj, door, entry.name, entry.row["action"])
@@ -466,10 +484,12 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
 
     async def run(arguments):
         live = entry_by_name(entry.name) or entry
-        if not is_listed(live):
-            payload = {"ok": False, "code": "switched_off"}
+        sw_ok = _switch_runs(live)
+        if not sw_ok or not _gate_open(live):
+            code = "switched_off" if not sw_ok else "locked"
+            payload = {"ok": False, "code": code}
             try:
-                tools.log_call(door, entry.name, entry.row["action"], False, "switched_off", 0)
+                tools.log_call(door, entry.name, entry.row["action"], False, code, 0)
             except Exception:  # noqa: BLE001
                 pass
             try:

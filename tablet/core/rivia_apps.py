@@ -639,6 +639,24 @@ def app_google_scopes(name: str) -> list[str] | None:
     return list(rec.get("google_scopes") or ())
 
 
+def app_tool_kind(app_name: str, tool_name: str) -> str | None:
+    """Return 'reads' or 'acts' for a tool belonging to a loaded app, else None."""
+    rec = _app_record(app_name)
+    if not rec or not rec.get("ok"):
+        return None
+    for t in rec.get("tool_defs") or ():
+        if t.get("name") == tool_name:
+            return t.get("kind")
+    return None
+
+
+def is_tool_unlocked(app_name: str, tool_name: str) -> bool:
+    """True when an acting tool is unlocked in apps_settings.json. Fail-closed."""
+    import rivia_apps_settings as apps_settings
+
+    return apps_settings.is_unlocked(app_name, tool_name)
+
+
 def _tool_mode(tool_name: str) -> int:
     """Read-only lookup of stored skill mode for 'tool:<name>' in rivia_skills (default 1)."""
     try:
@@ -1057,6 +1075,8 @@ def _make_tool_wrapper(runner: dict):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         live = _TOOL_RUNNERS.get(tool_name) or runner
+        if kind == "acts" and not is_tool_unlocked(app_name, tool_name):
+            return {"ok": False, "code": "locked"}
         miss_reply = _missing_scopes_reply(app_name, live.get("needs_scopes"))
         if miss_reply is not None:
             return miss_reply
@@ -1195,6 +1215,10 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             _finalize_pending(pid, "failed", fail_res, ts)
             finalized = True
             return 409, {"ok": False, "code": "switched_off", "error": "app is switched off or not loaded"}
+        if runner.get("kind") == "acts" and not is_tool_unlocked(app_name, tool_name):
+            _finalize_pending(pid, "expired", {"ok": False, "code": "locked"}, ts)
+            finalized = True
+            return 409, {"ok": False, "code": "locked", "error": "tool is locked until a level-up"}
 
         try:
             stored_args = json.loads(args_json or "{}")
@@ -1354,6 +1378,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
         source_tag = "app:%s" % app_name
         tool_names: list[str] = []
         for t, wrapped, runner in resolved:
+            gate = functools.partial(is_tool_unlocked, app_name, t["name"]) if t["kind"] == "acts" else None
             registry.register(registry.ToolEntry(
                 name=t["name"],
                 description=t["description"],
@@ -1364,6 +1389,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 fn=wrapped,
                 summary=t["summary"],
                 source=source_tag,
+                gate=gate,
             ))
             _TOOL_RUNNERS[t["name"]] = runner
             tool_names.append(t["name"])
@@ -1460,6 +1486,7 @@ def loaded() -> list[dict]:
 
 def screen_view(*, now=None) -> dict:
     """Data for GET /phone/v1/screens/apps. No message text, no args, no tokens."""
+    import rivia_apps_settings as apps_settings
     import rivia_google as google
     import rivia_skills as skills
     import rivia_toggles as toggles
@@ -1487,15 +1514,19 @@ def screen_view(*, now=None) -> dict:
             sw_state = "off"
         needs = list(rec.get("google_scopes") or [])
         missing = [s for s in needs if s not in granted]
+        unlocked_set = set(apps_settings.get_unlocked(name)) if ok_flag else set()
         tool_list = []
         if ok_flag:
             for t in rec.get("tool_defs") or []:
                 tname = t["name"]
+                locked = t["kind"] == "acts" and tname not in unlocked_set
+                mode = 0 if locked else int(stored_modes.get("tool:%s" % tname, 1))
                 tool_list.append({
                     "name": tname,
                     "kind": t["kind"],
                     "summary": t["summary"],
-                    "mode": int(stored_modes.get("tool:%s" % tname, 1)),
+                    "mode": mode,
+                    "locked": locked,
                     "budget_s": int(t["time_budget_s"]),
                 })
         items.append({

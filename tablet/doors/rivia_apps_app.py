@@ -2,7 +2,7 @@
 #
 #   GET  /phone/v1/screens/apps            installed/loaded apps, switch state, remember mode, Google scopes, tools, pending_count
 #   GET  /phone/v1/screens/apps/pending    open acting-tool confirmations (expired ones marked expired on read)
-#   POST /phone/v1/settings/apps           {"app", "remember"} (and optional "note") — sets per-app remember setting
+#   POST /phone/v1/settings/apps           {"app", "remember"} or {"app", "tool", "unlocked"} (optional "note")
 #   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool
 #
 # Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
@@ -31,33 +31,78 @@ def _err(status, code, msg):
 
 
 def handle_settings(body):
-    """Set one app's remember setting (parsed body). Returns (status, reply)."""
-    if (
-        not isinstance(body, dict)
-        or set(body) - {"app", "remember", "note"}
-        or "app" not in body
-        or "remember" not in body
-    ):
-        return 400, {"ok": False, "code": "bad_request", "error": "send app and remember (none, note, or details)"}
-    app_name = body["app"]
-    remember = body["remember"]
-    if not isinstance(app_name, str) or not apps_settings.APP_NAME_RE.match(app_name):
-        return 400, {"ok": False, "code": "bad_request", "error": "send a valid app name"}
-    if not isinstance(remember, str) or remember not in apps_settings.REMEMBER_VALUES:
-        return 400, {"ok": False, "code": "bad_value", "error": "remember must be one of: none, note, details"}
-    if not apps.is_loaded(app_name):
-        return 404, {"ok": False, "code": "unknown_app", "error": "no loaded app called %s" % app_name}
-    try:
-        res = apps_settings.set_remember(
-            app_name,
-            remember,
-            door=DOOR,
-            default=apps.app_remember_default(app_name),
-            note=body.get("note"),
-        )
-    except apps_settings.AppSettingsError as e:
-        return e.status, {"ok": False, "code": e.code, "error": str(e)}
-    return 200, {"ok": True, "app": res["app"], "remember": res["remember"], "changes": res["changes"]}
+    """Set one app's remember setting or unlock/lock an acting tool (parsed body). Returns (status, reply)."""
+    if not isinstance(body, dict) or "app" not in body:
+        return 400, {
+            "ok": False,
+            "code": "bad_request",
+            "error": "send app and either remember (none, note, or details) or tool + unlocked (true or false)",
+        }
+    keys = set(body)
+    is_remember = "remember" in body and "tool" not in body and "unlocked" not in body
+    is_unlock = "tool" in body and "unlocked" in body and "remember" not in body
+
+    if is_remember and not (keys - {"app", "remember", "note"}):
+        app_name = body["app"]
+        remember = body["remember"]
+        if not isinstance(app_name, str) or not apps_settings.APP_NAME_RE.match(app_name):
+            return 400, {"ok": False, "code": "bad_request", "error": "send a valid app name"}
+        if not isinstance(remember, str) or remember not in apps_settings.REMEMBER_VALUES:
+            return 400, {"ok": False, "code": "bad_value", "error": "remember must be one of: none, note, details"}
+        if not apps.is_loaded(app_name):
+            return 404, {"ok": False, "code": "unknown_app", "error": "no loaded app called %s" % app_name}
+        try:
+            res = apps_settings.set_remember(
+                app_name,
+                remember,
+                door=DOOR,
+                default=apps.app_remember_default(app_name),
+                note=body.get("note"),
+            )
+        except apps_settings.AppSettingsError as e:
+            return e.status, {"ok": False, "code": e.code, "error": str(e)}
+        return 200, {"ok": True, "app": res["app"], "remember": res["remember"], "changes": res["changes"]}
+
+    if is_unlock and not (keys - {"app", "tool", "unlocked", "note"}):
+        app_name = body["app"]
+        tool_name = body["tool"]
+        unlocked = body["unlocked"]
+        if not isinstance(app_name, str) or not apps_settings.APP_NAME_RE.match(app_name):
+            return 400, {"ok": False, "code": "bad_request", "error": "send a valid app name"}
+        if not isinstance(tool_name, str) or not apps_settings.TOOL_NAME_RE.match(tool_name):
+            return 400, {"ok": False, "code": "bad_request", "error": "send a valid tool name"}
+        if not isinstance(unlocked, bool):
+            return 400, {"ok": False, "code": "bad_value", "error": "unlocked must be true or false"}
+        if not apps.is_loaded(app_name):
+            return 404, {"ok": False, "code": "unknown_app", "error": "no loaded app called %s" % app_name}
+        kind = apps.app_tool_kind(app_name, tool_name)
+        if kind is None:
+            return 404, {"ok": False, "code": "unknown_tool", "error": "app %s has no tool called %s" % (app_name, tool_name)}
+        if kind != "acts":
+            return 400, {"ok": False, "code": "not_acting_tool", "error": "%s is a read-only tool and is not lockable" % tool_name}
+        try:
+            res = apps_settings.set_unlocked(
+                app_name,
+                tool_name,
+                unlocked,
+                door=DOOR,
+                note=body.get("note"),
+            )
+        except apps_settings.AppSettingsError as e:
+            return e.status, {"ok": False, "code": e.code, "error": str(e)}
+        return 200, {
+            "ok": True,
+            "app": res["app"],
+            "tool": res["tool"],
+            "unlocked": res["unlocked"],
+            "changes": res["changes"],
+        }
+
+    return 400, {
+        "ok": False,
+        "code": "bad_request",
+        "error": "send app and either remember (none, note, or details) or tool + unlocked (true or false)",
+    }
 
 
 def handle_confirm(body):
