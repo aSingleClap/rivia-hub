@@ -1,0 +1,849 @@
+"""Calendar app: read events and free time, and add, change or delete events on Jordan's primary Google Calendar."""
+import re
+import urllib.parse
+from datetime import date as Date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import rivia_appkit as kit
+
+APP_NAME = "calendar"
+TZ = ZoneInfo("America/New_York")
+SCOPE_READ = "https://www.googleapis.com/auth/calendar.events.readonly"
+SCOPE_WRITE = "https://www.googleapis.com/auth/calendar.events.owned"
+EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+MAX_DAYS = 14
+MAX_EVENTS = 100
+
+_DATE_PAT = r"^\d{4}-\d{2}-\d{2}$"
+_DT_PAT = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$"
+
+
+def _fail(code: str, msg: str) -> dict:
+    rep = kit.fail(code, msg)
+    rep["msg"] = rep["error"]["msg"]
+    return rep
+
+
+def _parse_date(raw) -> Date | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not re.match(_DATE_PAT, s):
+        return None
+    try:
+        return Date.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _parse_when(raw) -> tuple[str, Date | datetime] | None:
+    """Parse 'YYYY-MM-DD' as ('date', Date) or 'YYYY-MM-DDTHH:MM[:SS]' as ('dt', aware NY datetime)."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if re.match(_DATE_PAT, s):
+        try:
+            return "date", Date.fromisoformat(s)
+        except ValueError:
+            return None
+    if re.match(_DT_PAT, s):
+        try:
+            return "dt", datetime.fromisoformat(s).replace(tzinfo=TZ)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_rfc3339(raw: str) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=TZ)
+    return dt.astimezone(TZ)
+
+
+def _clean_event_id(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    eid = raw.strip()
+    if not eid or "/" in eid or "\\" in eid or ".." in eid:
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in eid):
+        return None
+    return eid
+
+
+def _event_url(event_id: str) -> str:
+    return "%s/%s" % (EVENTS_URL, urllib.parse.quote(event_id, safe=""))
+
+
+def _fmt_day(d: Date) -> str:
+    return "%s %s %d" % (d.strftime("%a"), d.strftime("%b"), d.day)
+
+
+def _fmt_day_range(d1: Date, d2: Date) -> str:
+    if d1 == d2:
+        return _fmt_day(d1)
+    if d1.year == d2.year and d1.month == d2.month:
+        return "%s %d-%d" % (d1.strftime("%b"), d1.day, d2.day)
+    return "%s %d-%s %d" % (d1.strftime("%b"), d1.day, d2.strftime("%b"), d2.day)
+
+
+def _fmt_time(dt: datetime) -> str:
+    local = dt.astimezone(TZ)
+    h12 = local.hour % 12 or 12
+    ampm = "AM" if local.hour < 12 else "PM"
+    return "%d:%02d %s" % (h12, local.minute, ampm)
+
+
+def _fmt_time_range(dt_start: datetime, dt_end: datetime) -> str:
+    s = dt_start.astimezone(TZ)
+    e = dt_end.astimezone(TZ)
+    if s.date() == e.date():
+        ampm_s = "AM" if s.hour < 12 else "PM"
+        ampm_e = "AM" if e.hour < 12 else "PM"
+        if ampm_s == ampm_e:
+            h1 = s.hour % 12 or 12
+            h2 = e.hour % 12 or 12
+            return "%d:%02d-%d:%02d %s" % (h1, s.minute, h2, e.minute, ampm_s)
+        return "%s-%s" % (_fmt_time(s), _fmt_time(e))
+    return "%s %s - %s %s" % (_fmt_day(s.date()), _fmt_time(s), _fmt_day(e.date()), _fmt_time(e))
+
+
+def _norm_event(item) -> dict | None:
+    """Normalize a Google Calendar event to {id, title, start, end, all_day, location}. None if cancelled/unusable."""
+    if not isinstance(item, dict):
+        return None
+    if (item.get("status") or "").lower() == "cancelled":
+        return None
+    start = item.get("start") or {}
+    end = item.get("end") or {}
+    if not isinstance(start, dict) or not isinstance(end, dict):
+        return None
+    eid = str(item.get("id") or "")
+    title = str(item.get("summary") or item.get("title") or "")
+    location = str(item.get("location") or "")
+    if "date" in start and "dateTime" not in start:
+        s_date = start.get("date")
+        if not isinstance(s_date, str) or not s_date.strip():
+            return None
+        e_date = end.get("date")
+        if not isinstance(e_date, str) or not e_date.strip():
+            e_date = s_date
+        return {
+            "id": eid,
+            "title": title,
+            "start": s_date,
+            "end": e_date,
+            "all_day": True,
+            "location": location,
+        }
+    dt_s = start.get("dateTime")
+    dt_e = end.get("dateTime")
+    if not isinstance(dt_s, str) or not dt_s or not isinstance(dt_e, str) or not dt_e:
+        return None
+    return {
+        "id": eid,
+        "title": title,
+        "start": dt_s,
+        "end": dt_e,
+        "all_day": False,
+        "location": location,
+    }
+
+
+def _all_day_inclusive_end(start_d: Date, gcal_end_d: Date | None) -> Date:
+    """Convert Google's exclusive all-day end date back to an inclusive end date."""
+    if gcal_end_d is None or gcal_end_d <= start_d:
+        return start_d
+    return gcal_end_d - timedelta(days=1)
+
+
+def _event_day(ev: dict) -> Date:
+    if ev.get("all_day"):
+        d = _parse_date(ev.get("start"))
+        if d is not None:
+            return d
+    else:
+        dt = _parse_rfc3339(ev.get("start") or "")
+        if dt is not None:
+            return dt.date()
+    return _parse_date(kit.today()) or kit.now().date()
+
+
+def _event_day_label(ev: dict) -> str:
+    return _fmt_day(_event_day(ev))
+
+
+def _event_start_time_label(ev: dict) -> str:
+    if ev.get("all_day"):
+        return "all day"
+    dt = _parse_rfc3339(ev.get("start") or "")
+    return _fmt_time(dt) if dt is not None else ""
+
+
+def _event_when_label(ev: dict) -> str:
+    if ev.get("all_day"):
+        d1 = _parse_date(ev.get("start"))
+        d2_raw = _parse_date(ev.get("end"))
+        if d1 is not None:
+            d2 = _all_day_inclusive_end(d1, d2_raw)
+            if d2 == d1:
+                return "%s (all day)" % _fmt_day(d1)
+            return "%s (all day)" % _fmt_day_range(d1, d2)
+        return "all day"
+    s = _parse_rfc3339(ev.get("start") or "")
+    e = _parse_rfc3339(ev.get("end") or "")
+    if s is not None and e is not None:
+        if s.date() == e.date():
+            return "%s, %s" % (_fmt_day(s.date()), _fmt_time_range(s, e))
+        return _fmt_time_range(s, e)
+    if s is not None:
+        return "%s, %s" % (_fmt_day(s.date()), _fmt_time(s))
+    return ""
+
+
+def _event_brief(ev: dict) -> str:
+    title = ev.get("title") or "Untitled event"
+    when = _event_when_label(ev)
+    loc = (ev.get("location") or "").strip()
+    base = "'%s' %s" % (title, when) if when else "'%s'" % title
+    if loc:
+        return "%s, %s" % (base, loc)
+    return base
+
+
+def _check_google_response(status: int, data, *, for_event: bool = False) -> dict | None:
+    """Return an error dict if a Google call failed, else None."""
+    if status == 0:
+        if isinstance(data, dict) and data.get("ok") is False:
+            return data
+        return _fail("calendar_http", "Google Calendar request failed.")
+    if status == 401 and isinstance(data, dict) and data.get("ok") is False and data.get("code"):
+        return data
+    if status == 404 and for_event:
+        return _fail("not_found", "Event not found.")
+    if not (200 <= status < 300):
+        return _fail("calendar_http", "Google Calendar returned HTTP %d." % status)
+    return None
+
+
+def _fetch_events_window(d1: Date, d2: Date) -> tuple[list[dict] | None, dict | None]:
+    time_min = datetime(d1.year, d1.month, d1.day, 0, 0, 0, tzinfo=TZ).isoformat()
+    d_next = d2 + timedelta(days=1)
+    time_max = datetime(d_next.year, d_next.month, d_next.day, 0, 0, 0, tzinfo=TZ).isoformat()
+    status, data = kit.google_request(
+        APP_NAME,
+        "GET",
+        EVENTS_URL,
+        params={
+            "timeMin": time_min,
+            "timeMax": time_max,
+            "singleEvents": "true",
+            "orderBy": "startTime",
+            "maxResults": str(MAX_EVENTS),
+        },
+        scopes=[SCOPE_READ],
+    )
+    err = _check_google_response(status, data, for_event=False)
+    if err is not None:
+        return None, err
+    items = data.get("items") if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        items = []
+    events: list[dict] = []
+    for item in items:
+        ev = _norm_event(item)
+        if ev is not None:
+            events.append(ev)
+            if len(events) >= MAX_EVENTS:
+                break
+    return events, None
+
+
+def _fetch_event(event_id: str) -> tuple[dict | None, dict | None, dict | None]:
+    """Fetch one event by id. Returns (raw_item, norm_event, error_dict)."""
+    status, data = kit.google_request(
+        APP_NAME,
+        "GET",
+        _event_url(event_id),
+        scopes=[SCOPE_READ],
+    )
+    err = _check_google_response(status, data, for_event=True)
+    if err is not None:
+        return None, None, err
+    if not isinstance(data, dict):
+        return None, None, _fail("calendar_http", "Unexpected Google Calendar response.")
+    ev = _norm_event(data)
+    if ev is None:
+        return None, None, _fail("not_found", "Event not found.")
+    return data, ev, None
+
+
+def _fetch_event_for_summary(event_id: str) -> tuple[dict | None, dict | None]:
+    """Read-only lookup for Confirm summaries; never raises."""
+    eid = _clean_event_id(event_id)
+    if eid is None:
+        return None, None
+    try:
+        raw, ev, err = _fetch_event(eid)
+        if err is not None:
+            return None, None
+        return raw, ev
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _format_list_details(events: list[dict]) -> str:
+    n = len(events)
+    head = "1 event" if n == 1 else "%d events" % n
+    if not events:
+        return head
+    parts = []
+    for ev in events:
+        title = ev["title"] or "Untitled"
+        if ev["all_day"]:
+            entry = "All day %s" % title
+        else:
+            t_lbl = _event_start_time_label(ev)
+            entry = "%s %s" % (t_lbl, title) if t_lbl else title
+        loc = (ev.get("location") or "").strip()
+        if loc:
+            entry = "%s (%s)" % (entry, loc)
+        parts.append(entry)
+    return "%s: %s" % (head, "; ".join(parts))
+
+
+# ---------- Tools ----------
+
+def list_events(start_date: str, end_date: str = "") -> dict:
+    """List events on Jordan's primary calendar from start_date to end_date inclusive (at most 14 days, 100 events)."""
+    d1 = _parse_date(start_date)
+    if d1 is None:
+        return _fail("bad_input", "start_date must be YYYY-MM-DD.")
+    if isinstance(end_date, str) and not end_date.strip():
+        d2 = d1
+    else:
+        d2 = _parse_date(end_date)
+        if d2 is None:
+            return _fail("bad_input", "end_date must be YYYY-MM-DD.")
+    if d2 < d1:
+        return _fail("bad_input", "end_date cannot be before start_date.")
+    if (d2 - d1).days + 1 > MAX_DAYS:
+        return _fail("bad_input", "Date range cannot exceed %d days." % MAX_DAYS)
+
+    events, err = _fetch_events_window(d1, d2)
+    if err is not None:
+        return err
+
+    return kit.ok(
+        start_date=d1.isoformat(),
+        end_date=d2.isoformat(),
+        count=len(events),
+        events=events,
+        log={
+            "note": "Checked the calendar for %s." % _fmt_day_range(d1, d2),
+            "details": _format_list_details(events),
+        },
+    )
+
+
+def find_free_time(date: str, start_hour: int = 9, end_hour: int = 18, min_minutes: int = 30) -> dict:
+    """Find free gaps on Jordan's primary calendar for one day between start_hour and end_hour."""
+    d = _parse_date(date)
+    if d is None:
+        return _fail("bad_input", "date must be YYYY-MM-DD.")
+    if not isinstance(start_hour, int) or isinstance(start_hour, bool) or not (0 <= start_hour <= 23):
+        return _fail("bad_input", "start_hour must be an integer from 0 to 23.")
+    if not isinstance(end_hour, int) or isinstance(end_hour, bool) or not (1 <= end_hour <= 24):
+        return _fail("bad_input", "end_hour must be an integer from 1 to 24.")
+    if end_hour <= start_hour:
+        return _fail("bad_input", "end_hour must be after start_hour.")
+    if not isinstance(min_minutes, int) or isinstance(min_minutes, bool) or not (1 <= min_minutes <= 1440):
+        return _fail("bad_input", "min_minutes must be an integer from 1 to 1440.")
+
+    events, err = _fetch_events_window(d, d)
+    if err is not None:
+        return err
+
+    day_start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=TZ)
+    win_start = day_start + timedelta(hours=start_hour)
+    win_end = day_start + timedelta(hours=end_hour)
+
+    busy: list[tuple[datetime, datetime]] = []
+    for ev in events:
+        if ev["all_day"]:
+            continue
+        ev_s = _parse_rfc3339(ev["start"])
+        ev_e = _parse_rfc3339(ev["end"])
+        if ev_s is None or ev_e is None:
+            continue
+        bs = max(ev_s, win_start)
+        be = min(ev_e, win_end)
+        if be > bs:
+            busy.append((bs, be))
+
+    busy.sort()
+    merged: list[tuple[datetime, datetime]] = []
+    for bs, be in busy:
+        if merged and bs <= merged[-1][1]:
+            if be > merged[-1][1]:
+                merged[-1] = (merged[-1][0], be)
+        else:
+            merged.append((bs, be))
+
+    gap_dts: list[tuple[datetime, datetime]] = []
+    cursor = win_start
+    min_delta = timedelta(minutes=min_minutes)
+    for bs, be in merged:
+        if bs - cursor >= min_delta:
+            gap_dts.append((cursor, bs))
+        if be > cursor:
+            cursor = be
+    if win_end - cursor >= min_delta:
+        gap_dts.append((cursor, win_end))
+
+    gaps = [
+        {
+            "start": gs.strftime("%H:%M"),
+            "end": ge.strftime("%H:%M"),
+            "minutes": int((ge - gs).total_seconds() // 60),
+        }
+        for gs, ge in gap_dts
+    ]
+    if gap_dts:
+        details = "; ".join(_fmt_time_range(gs, ge) for gs, ge in gap_dts)
+    else:
+        details = "No free gaps of at least %d min." % min_minutes
+
+    return kit.ok(
+        date=d.isoformat(),
+        start_hour=start_hour,
+        end_hour=end_hour,
+        min_minutes=min_minutes,
+        free=gaps,
+        log={
+            "note": "Looked for free time on %s." % _fmt_day(d),
+            "details": details,
+        },
+    )
+
+
+def _validate_add_inputs(title: str, start: str, end: str, location: str, notes: str):
+    clean_title = title.strip() if isinstance(title, str) else ""
+    if not clean_title:
+        return None, _fail("bad_input", "Event title cannot be empty.")
+    parsed_s = _parse_when(start)
+    if parsed_s is None:
+        return None, _fail("bad_input", "start must be YYYY-MM-DDTHH:MM or YYYY-MM-DD.")
+    kind_s, val_s = parsed_s
+    if isinstance(end, str) and not end.strip():
+        kind_e = kind_s
+        val_e = val_s if kind_s == "date" else (val_s + timedelta(hours=1))
+    else:
+        parsed_e = _parse_when(end)
+        if parsed_e is None:
+            return None, _fail("bad_input", "end must be YYYY-MM-DDTHH:MM or YYYY-MM-DD.")
+        kind_e, val_e = parsed_e
+        if kind_e != kind_s:
+            return None, _fail("bad_input", "start and end must both be dates or both be date-times.")
+        if kind_s == "date" and val_e < val_s:
+            return None, _fail("bad_input", "end cannot be before start.")
+        if kind_s == "dt" and val_e <= val_s:
+            return None, _fail("bad_input", "end must be after start.")
+    clean_loc = location.strip() if isinstance(location, str) else ""
+    clean_notes = notes.strip() if isinstance(notes, str) else ""
+    return {
+        "title": clean_title,
+        "kind": kind_s,
+        "start": val_s,
+        "end": val_e,
+        "location": clean_loc,
+        "notes": clean_notes,
+    }, None
+
+
+def add_event_summary(title: str, start: str, end: str = "", location: str = "", notes: str = "") -> str:
+    """Plain Confirm summary for calendar_add_event; never raises."""
+    try:
+        parsed, err = _validate_add_inputs(title, start, end, location, notes)
+        if err is not None or parsed is None:
+            clean_title = title.strip() if isinstance(title, str) else ""
+            if clean_title:
+                return "Add '%s' to calendar" % clean_title
+            return "Add an event to calendar"
+        t = parsed["title"]
+        loc_part = (" (%s)" % parsed["location"]) if parsed["location"] else ""
+        if parsed["kind"] == "date":
+            d1, d2 = parsed["start"], parsed["end"]
+            day_str = _fmt_day(d1) if d1 == d2 else _fmt_day_range(d1, d2)
+            return "Add '%s' on %s (all day)%s" % (t, day_str, loc_part)
+        s_dt, e_dt = parsed["start"], parsed["end"]
+        if s_dt.date() == e_dt.date():
+            return "Add '%s' on %s, %s%s" % (t, _fmt_day(s_dt.date()), _fmt_time_range(s_dt, e_dt), loc_part)
+        return "Add '%s' (%s)%s" % (t, _fmt_time_range(s_dt, e_dt), loc_part)
+    except Exception:  # noqa: BLE001
+        return "Add an event to calendar"
+
+
+def add_event(title: str, start: str, end: str = "", location: str = "", notes: str = "") -> dict:
+    """Create an event on Jordan's primary calendar (no attendees, sendUpdates=none)."""
+    parsed, err = _validate_add_inputs(title, start, end, location, notes)
+    if err is not None:
+        return err
+
+    if parsed["kind"] == "date":
+        d1, d2 = parsed["start"], parsed["end"]
+        gcal_end = d2 + timedelta(days=1)
+        body = {
+            "summary": parsed["title"],
+            "start": {"date": d1.isoformat()},
+            "end": {"date": gcal_end.isoformat()},
+        }
+        day_lbl = _fmt_day(d1)
+        range_str = "all day" if d1 == d2 else "all day (%s)" % _fmt_day_range(d1, d2)
+    else:
+        s_dt, e_dt = parsed["start"], parsed["end"]
+        body = {
+            "summary": parsed["title"],
+            "start": {"dateTime": s_dt.isoformat()},
+            "end": {"dateTime": e_dt.isoformat()},
+        }
+        day_lbl = _fmt_day(s_dt.date())
+        range_str = _fmt_time_range(s_dt, e_dt)
+
+    if parsed["location"]:
+        body["location"] = parsed["location"]
+    if parsed["notes"]:
+        body["description"] = parsed["notes"]
+
+    status, data = kit.google_request(
+        APP_NAME,
+        "POST",
+        EVENTS_URL,
+        params={"sendUpdates": "none"},
+        body=body,
+        scopes=[SCOPE_WRITE],
+    )
+    req_err = _check_google_response(status, data, for_event=False)
+    if req_err is not None:
+        return req_err
+
+    ev = _norm_event(data) if isinstance(data, dict) else None
+    if ev is None:
+        ev = {
+            "id": str(data.get("id") or "") if isinstance(data, dict) else "",
+            "title": parsed["title"],
+            "start": body["start"].get("date") or body["start"].get("dateTime"),
+            "end": body["end"].get("date") or body["end"].get("dateTime"),
+            "all_day": parsed["kind"] == "date",
+            "location": parsed["location"],
+        }
+
+    loc_suffix = (", %s" % parsed["location"]) if parsed["location"] else ""
+    return kit.ok(
+        event=ev,
+        log={
+            "note": "Added an event on %s." % day_lbl,
+            "details": "'%s' %s%s" % (parsed["title"], range_str, loc_suffix),
+        },
+    )
+
+
+def _compute_new_when_for_change(old_ev: dict | None, start_raw: str, end_raw: str):
+    """Compute (patch_start, patch_end, display_str, error_dict) for calendar_change_event."""
+    has_start = isinstance(start_raw, str) and bool(start_raw.strip())
+    has_end = isinstance(end_raw, str) and bool(end_raw.strip())
+    if not has_start and not has_end:
+        return None, None, "", None
+
+    parsed_s = _parse_when(start_raw) if has_start else None
+    if has_start and parsed_s is None:
+        return None, None, "", _fail("bad_input", "start must be YYYY-MM-DDTHH:MM or YYYY-MM-DD.")
+    parsed_e = _parse_when(end_raw) if has_end else None
+    if has_end and parsed_e is None:
+        return None, None, "", _fail("bad_input", "end must be YYYY-MM-DDTHH:MM or YYYY-MM-DD.")
+
+    if has_start and has_end:
+        kind_s, val_s = parsed_s
+        kind_e, val_e = parsed_e
+        if kind_s != kind_e:
+            return None, None, "", _fail("bad_input", "start and end must both be dates or both be date-times.")
+        if kind_s == "date":
+            if val_e < val_s:
+                return None, None, "", _fail("bad_input", "end cannot be before start.")
+            ps = {"date": val_s.isoformat()}
+            pe = {"date": (val_e + timedelta(days=1)).isoformat()}
+            disp = "%s (all day)" % (_fmt_day(val_s) if val_s == val_e else _fmt_day_range(val_s, val_e))
+            return ps, pe, disp, None
+        if val_e <= val_s:
+            return None, None, "", _fail("bad_input", "end must be after start.")
+        ps = {"dateTime": val_s.isoformat()}
+        pe = {"dateTime": val_e.isoformat()}
+        disp = (
+            "%s, %s" % (_fmt_day(val_s.date()), _fmt_time_range(val_s, val_e))
+            if val_s.date() == val_e.date()
+            else _fmt_time_range(val_s, val_e)
+        )
+        return ps, pe, disp, None
+
+    if has_start:
+        kind_s, val_s = parsed_s
+        if kind_s == "date":
+            span_days = 1
+            if old_ev and old_ev.get("all_day"):
+                od1 = _parse_date(old_ev.get("start"))
+                od2 = _parse_date(old_ev.get("end"))
+                if od1 is not None and od2 is not None and od2 > od1:
+                    span_days = (od2 - od1).days
+            val_e = val_s + timedelta(days=span_days - 1)
+            ps = {"date": val_s.isoformat()}
+            pe = {"date": (val_s + timedelta(days=span_days)).isoformat()}
+            disp = "%s (all day)" % (_fmt_day(val_s) if val_s == val_e else _fmt_day_range(val_s, val_e))
+            return ps, pe, disp, None
+        dur = timedelta(hours=1)
+        if old_ev and not old_ev.get("all_day"):
+            os_dt = _parse_rfc3339(old_ev.get("start") or "")
+            oe_dt = _parse_rfc3339(old_ev.get("end") or "")
+            if os_dt is not None and oe_dt is not None and oe_dt > os_dt:
+                dur = oe_dt - os_dt
+        val_e = val_s + dur
+        ps = {"dateTime": val_s.isoformat()}
+        pe = {"dateTime": val_e.isoformat()}
+        disp = (
+            "%s, %s" % (_fmt_day(val_s.date()), _fmt_time_range(val_s, val_e))
+            if val_s.date() == val_e.date()
+            else _fmt_time_range(val_s, val_e)
+        )
+        return ps, pe, disp, None
+
+    # Only end was given
+    kind_e, val_e = parsed_e
+    if kind_e == "date":
+        if old_ev is not None:
+            if not old_ev.get("all_day"):
+                return None, None, "", _fail("bad_input", "end format must match the event's start format.")
+            od1 = _parse_date(old_ev.get("start"))
+            if od1 is not None and val_e < od1:
+                return None, None, "", _fail("bad_input", "end cannot be before start.")
+            disp = "%s (all day)" % (_fmt_day(od1) if od1 == val_e else _fmt_day_range(od1, val_e)) if od1 else _fmt_day(val_e)
+        else:
+            disp = "end %s (all day)" % _fmt_day(val_e)
+        return None, {"date": (val_e + timedelta(days=1)).isoformat()}, disp, None
+
+    if old_ev is not None:
+        if old_ev.get("all_day"):
+            return None, None, "", _fail("bad_input", "end format must match the event's start format.")
+        os_dt = _parse_rfc3339(old_ev.get("start") or "")
+        if os_dt is not None:
+            if val_e <= os_dt:
+                return None, None, "", _fail("bad_input", "end must be after start.")
+            disp = (
+                "%s, %s" % (_fmt_day(os_dt.date()), _fmt_time_range(os_dt, val_e))
+                if os_dt.date() == val_e.date()
+                else _fmt_time_range(os_dt, val_e)
+            )
+        else:
+            disp = "%s, %s" % (_fmt_day(val_e.date()), _fmt_time(val_e))
+    else:
+        disp = "end %s, %s" % (_fmt_day(val_e.date()), _fmt_time(val_e))
+    return None, {"dateTime": val_e.isoformat()}, disp, None
+
+
+def change_event_summary(
+    event_id: str,
+    title: str = "",
+    start: str = "",
+    end: str = "",
+    location: str = "",
+) -> str:
+    """Plain Confirm summary for calendar_change_event (reads current event first); never raises."""
+    try:
+        raw, old_ev = _fetch_event_for_summary(event_id)
+        is_recurring = bool(raw and raw.get("recurringEventId"))
+        occ_suffix = " (this occurrence only)" if is_recurring else ""
+
+        clean_title = title.strip() if isinstance(title, str) else ""
+        clean_loc = location.strip() if isinstance(location, str) else ""
+        has_time = (isinstance(start, str) and bool(start.strip())) or (isinstance(end, str) and bool(end.strip()))
+
+        when_disp = ""
+        if has_time:
+            _ps, _pe, disp, w_err = _compute_new_when_for_change(old_ev, start, end)
+            if w_err is None and disp:
+                when_disp = disp
+            elif isinstance(start, str) and start.strip():
+                when_disp = start.strip()
+            elif isinstance(end, str) and end.strip():
+                when_disp = end.strip()
+
+        if old_ev is not None:
+            cur_title = old_ev["title"] or "Untitled event"
+            cur_day = _event_day_label(old_ev)
+            if has_time and when_disp and not clean_title and not clean_loc:
+                return "Move '%s' (%s) to %s%s" % (cur_title, cur_day, when_disp, occ_suffix)
+            parts = []
+            if clean_title:
+                parts.append("rename to '%s'" % clean_title)
+            if has_time and when_disp:
+                parts.append("move to %s" % when_disp)
+            if clean_loc:
+                parts.append("location '%s'" % clean_loc)
+            if parts:
+                return "Change '%s' (%s): %s%s" % (cur_title, cur_day, "; ".join(parts), occ_suffix)
+            return "Change '%s' (%s)%s" % (cur_title, cur_day, occ_suffix)
+
+        parts = []
+        if clean_title:
+            parts.append("title '%s'" % clean_title)
+        if has_time and when_disp:
+            parts.append("time %s" % when_disp)
+        if clean_loc:
+            parts.append("location '%s'" % clean_loc)
+        if parts:
+            return "Change calendar event: %s" % "; ".join(parts)
+        return "Change a calendar event"
+    except Exception:  # noqa: BLE001
+        return "Change a calendar event"
+
+
+def change_event(
+    event_id: str,
+    title: str = "",
+    start: str = "",
+    end: str = "",
+    location: str = "",
+) -> dict:
+    """PATCH only the given fields of an event on Jordan's primary calendar (sendUpdates=none)."""
+    eid = _clean_event_id(event_id)
+    if eid is None:
+        return _fail("bad_input", "Invalid event_id.")
+
+    clean_title = title.strip() if isinstance(title, str) else ""
+    clean_loc = location.strip() if isinstance(location, str) else ""
+    has_start = isinstance(start, str) and bool(start.strip())
+    has_end = isinstance(end, str) and bool(end.strip())
+
+    if not (clean_title or clean_loc or has_start or has_end):
+        return _fail("bad_input", "Provide at least one field to change (title, start, end, or location).")
+
+    # Pre-validate provided time syntax before touching Google.
+    if has_start or has_end:
+        _ps0, _pe0, _d0, pre_err = _compute_new_when_for_change(None, start, end)
+        if pre_err is not None:
+            return pre_err
+
+    raw_old, old_ev, fetch_err = _fetch_event(eid)
+    if fetch_err is not None:
+        return fetch_err
+    is_recurring = bool(raw_old and raw_old.get("recurringEventId"))
+
+    patch_body: dict = {}
+    if clean_title:
+        patch_body["summary"] = clean_title
+    if clean_loc:
+        patch_body["location"] = clean_loc
+    if has_start or has_end:
+        ps, pe, _disp, w_err = _compute_new_when_for_change(old_ev, start, end)
+        if w_err is not None:
+            return w_err
+        if ps is not None:
+            patch_body["start"] = ps
+        if pe is not None:
+            patch_body["end"] = pe
+
+    status, data = kit.google_request(
+        APP_NAME,
+        "PATCH",
+        _event_url(eid),
+        params={"sendUpdates": "none"},
+        body=patch_body,
+        scopes=[SCOPE_WRITE],
+    )
+    req_err = _check_google_response(status, data, for_event=True)
+    if req_err is not None:
+        return req_err
+
+    new_ev = _norm_event(data) if isinstance(data, dict) else None
+    if new_ev is None:
+        new_ev = dict(old_ev)
+        if clean_title:
+            new_ev["title"] = clean_title
+        if clean_loc:
+            new_ev["location"] = clean_loc
+        if "start" in patch_body:
+            new_ev["all_day"] = "date" in patch_body["start"]
+            new_ev["start"] = patch_body["start"].get("date") or patch_body["start"].get("dateTime")
+        if "end" in patch_body:
+            new_ev["end"] = patch_body["end"].get("date") or patch_body["end"].get("dateTime")
+
+    occ_suffix = " (this occurrence only)" if is_recurring else ""
+    return kit.ok(
+        event=new_ev,
+        single_occurrence=is_recurring,
+        log={
+            "note": "Changed an event on %s." % _event_day_label(new_ev),
+            "details": "%s -> %s%s" % (_event_brief(old_ev), _event_brief(new_ev), occ_suffix),
+        },
+    )
+
+
+def delete_event_summary(event_id: str) -> str:
+    """Plain Confirm summary for calendar_delete_event (reads current event first); never raises."""
+    try:
+        raw, ev = _fetch_event_for_summary(event_id)
+        if ev is None:
+            return "Delete a calendar event"
+        title = ev["title"] or "Untitled event"
+        is_recurring = bool(raw and raw.get("recurringEventId"))
+        occ_suffix = " (this occurrence only)" if is_recurring else ""
+        if ev["all_day"]:
+            return "Delete '%s' on %s (all day)%s" % (title, _event_day_label(ev), occ_suffix)
+        return "Delete '%s' on %s, %s%s" % (title, _event_day_label(ev), _event_start_time_label(ev), occ_suffix)
+    except Exception:  # noqa: BLE001
+        return "Delete a calendar event"
+
+
+def delete_event(event_id: str) -> dict:
+    """Delete an event from Jordan's primary calendar by event_id (sendUpdates=none)."""
+    eid = _clean_event_id(event_id)
+    if eid is None:
+        return _fail("bad_input", "Invalid event_id.")
+
+    raw_old, old_ev, fetch_err = _fetch_event(eid)
+    if fetch_err is not None:
+        return fetch_err
+    is_recurring = bool(raw_old and raw_old.get("recurringEventId"))
+
+    status, data = kit.google_request(
+        APP_NAME,
+        "DELETE",
+        _event_url(eid),
+        params={"sendUpdates": "none"},
+        scopes=[SCOPE_WRITE],
+    )
+    req_err = _check_google_response(status, data, for_event=True)
+    if req_err is not None:
+        return req_err
+
+    title = old_ev["title"] or "Untitled event"
+    time_lbl = _event_start_time_label(old_ev)
+    occ_suffix = " (this occurrence only)" if is_recurring else ""
+    return kit.ok(
+        deleted=True,
+        event_id=eid,
+        title=old_ev["title"],
+        start=old_ev["start"],
+        single_occurrence=is_recurring,
+        log={
+            "note": "Deleted an event on %s." % _event_day_label(old_ev),
+            "details": "'%s' %s%s" % (title, time_lbl, occ_suffix),
+        },
+    )

@@ -802,6 +802,109 @@ try:
            "confirmed acting run sets current_app ContextVar for google_request and resets afterward: %s" % (confirm_ctx_seen,))
         http(BASE, "/phone/v1/turn/context", APP_TOK)
 
+        # Verify ContextVar is ALSO set during summary_fn (mode 1) so summary_fn can call kit.google_request (fake HTTP)
+        summary_ctx_seen = []
+        orig_mark_sfn = apps._TOOL_RUNNERS["hello_mark"]["summary_fn"]
+
+        def summary_with_google(note: str = "ping") -> str:
+            summary_ctx_seen.append(apps.current_app())
+            st_s, dat_s = appkit.google_request("hello", "GET", "https://www.googleapis.com/hello/v1/info",
+                                                scopes=[HELLO_SCOPE])
+            summary_ctx_seen.append((st_s, isinstance(dat_s, dict) and dat_s.get("value")))
+            val = dat_s.get("value") if isinstance(dat_s, dict) else "?"
+            return "Add hello mark '%s' (%s)" % (note, val)
+
+        apps._TOOL_RUNNERS["hello_mark"]["summary_fn"] = summary_with_google
+        try:
+            m_sum_ctx = asyncio.run(call_rivia("hello_mark", {"note": "sum-google"}))
+            http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                 {"id": m_sum_ctx["confirm_id"], "decision": "decline"})
+        finally:
+            apps._TOOL_RUNNERS["hello_mark"]["summary_fn"] = orig_mark_sfn
+        ok(m_sum_ctx.get("ok") is True and m_sum_ctx.get("status") == "needs_confirm"
+           and m_sum_ctx.get("summary") == "Add hello mark 'sum-google' (sunny)"
+           and summary_ctx_seen == ["hello", (200, "sunny")] and apps.current_app() is None,
+           "summary_fn sets current_app ContextVar so kit.google_request is NOT refused as wrong_app: %s %s"
+           % (summary_ctx_seen, m_sum_ctx))
+        http(BASE, "/phone/v1/turn/context", APP_TOK)
+
+        # Verify per-tool needs_scopes:
+        #   - mode 1 + missing scope -> needs_google_permission and NO pending row
+        #   - mode 1 + granted scope -> needs_confirm (1 pending row)
+        #   - decide_pending when scope revoked in between -> returns status='needs_google_permission' + scopes
+        orig_mark_ns = list(apps._TOOL_RUNNERS["hello_mark"].get("needs_scopes") or ())
+        orig_mark_sfn2 = apps._TOOL_RUNNERS["hello_mark"]["summary_fn"]
+        sfn_calls = []
+
+        def tracked_mark_summary(note: str = "ping") -> str:
+            sfn_calls.append(note)
+            return orig_mark_sfn2(note=note)
+
+        apps._TOOL_RUNNERS["hello_mark"]["needs_scopes"] = [HELLO_SCOPE]
+        apps._TOOL_RUNNERS["hello_mark"]["summary_fn"] = tracked_mark_summary
+        try:
+            # Missing scope: REQUIRED only (no HELLO_SCOPE)
+            google.save_tokens({
+                "refresh_token": FAKE_REFRESH,
+                "access_token": FAKE_ACCESS,
+                "expiry": int(time.time()) + 3600,
+                "scope": google.SCOPE_ALL,
+                "token_type": "Bearer",
+            })
+            pnd_before = len(apps.list_pending())
+            m_miss_pre = asyncio.run(call_rivia("hello_mark", {"note": "no-scope-yet"}))
+            pnd_after = len(apps.list_pending())
+            ok(m_miss_pre == {
+                "ok": True,
+                "status": "needs_google_permission",
+                "app": "hello",
+                "scopes": [HELLO_SCOPE],
+                "say": apps.GOOGLE_PERM_SAY,
+            } and pnd_after == pnd_before and not sfn_calls,
+               "mode 1 + missing needs_scopes gives needs_google_permission and creates NO pending row: %s"
+               % (m_miss_pre,))
+
+            # Granted scope: returns needs_confirm and creates 1 pending row
+            google.save_tokens({
+                "refresh_token": FAKE_REFRESH,
+                "access_token": FAKE_ACCESS,
+                "expiry": int(time.time()) + 3600,
+                "scope": google.SCOPE_ALL + " " + HELLO_SCOPE,
+                "token_type": "Bearer",
+            })
+            m_grant_pre = asyncio.run(call_rivia("hello_mark", {"note": "has-scope-now"}))
+            ok(m_grant_pre.get("ok") is True and m_grant_pre.get("status") == "needs_confirm"
+               and isinstance(m_grant_pre.get("confirm_id"), str) and sfn_calls == ["has-scope-now"],
+               "mode 1 + granted needs_scopes gives needs_confirm: %s" % (m_grant_pre,))
+
+            # Revoke scope between needs_confirm and decide_pending -> confirm returns status + scopes
+            google.save_tokens({
+                "refresh_token": FAKE_REFRESH,
+                "access_token": FAKE_ACCESS,
+                "expiry": int(time.time()) + 3600,
+                "scope": google.SCOPE_ALL,
+                "token_type": "Bearer",
+            })
+            marks_before_rev = list(hello_marks())
+            st_rev, rep_rev = http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                                   {"id": m_grant_pre["confirm_id"], "decision": "confirm"})
+            ok(st_rev == 200 and rep_rev.get("ok") is True and rep_rev.get("state") == "failed"
+               and rep_rev.get("status") == "needs_google_permission"
+               and rep_rev.get("scopes") == [HELLO_SCOPE]
+               and hello_marks() == marks_before_rev,
+               "decide_pending hitting a missing scope returns status + scopes without running fn: %s" % (rep_rev,))
+        finally:
+            apps._TOOL_RUNNERS["hello_mark"]["needs_scopes"] = orig_mark_ns
+            apps._TOOL_RUNNERS["hello_mark"]["summary_fn"] = orig_mark_sfn2
+            google.save_tokens({
+                "refresh_token": FAKE_REFRESH,
+                "access_token": FAKE_ACCESS,
+                "expiry": int(time.time()) + 3600,
+                "scope": google.SCOPE_ALL + " " + HELLO_SCOPE,
+                "token_type": "Bearer",
+            })
+        http(BASE, "/phone/v1/turn/context", APP_TOK)
+
         # 5e. Bad URLs, Drive URLs (item 6a), undeclared scopes & no REQUIRED fallback (item 6b)
         cv_hello = apps._CURRENT_APP.set("hello")
         try:

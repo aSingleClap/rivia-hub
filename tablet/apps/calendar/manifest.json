@@ -1,0 +1,73 @@
+{
+  "name": "calendar",
+  "label": "Calendar",
+  "version": "1.0.0",
+  "description": "Reads your Google Calendar and adds, changes or deletes events when you confirm.",
+  "switch_title": "Calendar app",
+  "module": "calendar_app.py",
+  "remember_default": "details",
+  "google_scopes": [
+    "https://www.googleapis.com/auth/calendar.events.readonly",
+    "https://www.googleapis.com/auth/calendar.events.owned"
+  ],
+  "tools": [
+    {
+      "name": "calendar_list_events",
+      "fn": "list_events",
+      "kind": "reads",
+      "time_budget_s": 15,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.readonly"
+      ],
+      "description": "Read-only. Lists events on Jordan's primary Google Calendar from start_date to end_date inclusive (YYYY-MM-DD, up to 14 days and 100 events).",
+      "summary": "read calendar events"
+    },
+    {
+      "name": "calendar_find_free_time",
+      "fn": "find_free_time",
+      "kind": "reads",
+      "time_budget_s": 15,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.readonly"
+      ],
+      "description": "Read-only. Finds free time gaps on Jordan's primary Google Calendar for a date (YYYY-MM-DD) between start_hour and end_hour, at least min_minutes long.",
+      "summary": "find free time on the calendar"
+    },
+    {
+      "name": "calendar_add_event",
+      "fn": "add_event",
+      "summary_fn": "add_event_summary",
+      "kind": "acts",
+      "time_budget_s": 20,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.owned"
+      ],
+      "description": "Adds an event to Jordan's primary Google Calendar. Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day.",
+      "summary": "add a calendar event"
+    },
+    {
+      "name": "calendar_change_event",
+      "fn": "change_event",
+      "summary_fn": "change_event_summary",
+      "kind": "acts",
+      "time_budget_s": 20,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.owned"
+      ],
+      "description": "Changes only the given fields (title, start, end, location) of an event on Jordan's primary Google Calendar. For a repeating event, only that single occurrence changes.",
+      "summary": "change a calendar event"
+    },
+    {
+      "name": "calendar_delete_event",
+      "fn": "delete_event",
+      "summary_fn": "delete_event_summary",
+      "kind": "acts",
+      "time_budget_s": 20,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.owned"
+      ],
+      "description": "Deletes an event from Jordan's primary Google Calendar by event_id. Always asks Jordan first.",
+      "summary": "delete a calendar event"
+    }
+  ]
+}
