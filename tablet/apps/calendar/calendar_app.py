@@ -13,6 +13,8 @@ SCOPE_WRITE = "https://www.googleapis.com/auth/calendar.events.owned"
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 MAX_DAYS = 14
 MAX_EVENTS = 100
+GET_TIMEOUT_S = 8      # change/delete make two Google calls (GET then write): 8 s + 11 s stays under 20 s
+WRITE_TIMEOUT_S = 11
 
 _DATE_PAT = r"^\d{4}-\d{2}-\d{2}$"
 _DT_PAT = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$"
@@ -235,7 +237,21 @@ def _check_google_response(status: int, data, *, for_event: bool = False) -> dic
     return None
 
 
-def _fetch_events_window(d1: Date, d2: Date) -> tuple[list[dict] | None, dict | None]:
+def _is_free_item(item) -> bool:
+    """True when a raw Google event should not block time: marked transparent, or Jordan declined it."""
+    if not isinstance(item, dict):
+        return False
+    if str(item.get("transparency") or "").lower() == "transparent":
+        return True
+    attendees = item.get("attendees")
+    if isinstance(attendees, list):
+        for a in attendees:
+            if isinstance(a, dict) and a.get("self") is True and str(a.get("responseStatus") or "").lower() == "declined":
+                return True
+    return False
+
+
+def _fetch_events_window(d1: Date, d2: Date, *, skip_free: bool = False) -> tuple[list[dict] | None, dict | None]:
     time_min = datetime(d1.year, d1.month, d1.day, 0, 0, 0, tzinfo=TZ).isoformat()
     d_next = d2 + timedelta(days=1)
     time_max = datetime(d_next.year, d_next.month, d_next.day, 0, 0, 0, tzinfo=TZ).isoformat()
@@ -260,6 +276,8 @@ def _fetch_events_window(d1: Date, d2: Date) -> tuple[list[dict] | None, dict | 
         items = []
     events: list[dict] = []
     for item in items:
+        if skip_free and _is_free_item(item):
+            continue
         ev = _norm_event(item)
         if ev is not None:
             events.append(ev)
@@ -275,6 +293,7 @@ def _fetch_event(event_id: str) -> tuple[dict | None, dict | None, dict | None]:
         "GET",
         _event_url(event_id),
         scopes=[SCOPE_READ],
+        timeout_s=GET_TIMEOUT_S,
     )
     err = _check_google_response(status, data, for_event=True)
     if err is not None:
@@ -369,7 +388,7 @@ def find_free_time(date: str, start_hour: int = 9, end_hour: int = 18, min_minut
     if not isinstance(min_minutes, int) or isinstance(min_minutes, bool) or not (1 <= min_minutes <= 1440):
         return _fail("bad_input", "min_minutes must be an integer from 1 to 1440.")
 
-    events, err = _fetch_events_window(d, d)
+    events, err = _fetch_events_window(d, d, skip_free=True)
     if err is not None:
         return err
 
@@ -754,6 +773,17 @@ def change_event(
         ps, pe, _disp, w_err = _compute_new_when_for_change(old_ev, start, end)
         if w_err is not None:
             return w_err
+        if ps is not None and old_ev is not None:
+            # Turning a timed event all-day (or the other way): send the other key as null so Google drops it.
+            switch_to_date = "date" in ps and not old_ev.get("all_day")
+            switch_to_timed = "dateTime" in ps and bool(old_ev.get("all_day"))
+            if switch_to_date or switch_to_timed:
+                stale = "dateTime" if switch_to_date else "date"
+                ps = dict(ps)
+                ps[stale] = None
+                if pe is not None:
+                    pe = dict(pe)
+                    pe[stale] = None
         if ps is not None:
             patch_body["start"] = ps
         if pe is not None:
@@ -766,6 +796,7 @@ def change_event(
         params={"sendUpdates": "none"},
         body=patch_body,
         scopes=[SCOPE_WRITE],
+        timeout_s=WRITE_TIMEOUT_S,
     )
     req_err = _check_google_response(status, data, for_event=True)
     if req_err is not None:
@@ -779,7 +810,7 @@ def change_event(
         if clean_loc:
             new_ev["location"] = clean_loc
         if "start" in patch_body:
-            new_ev["all_day"] = "date" in patch_body["start"]
+            new_ev["all_day"] = patch_body["start"].get("date") is not None
             new_ev["start"] = patch_body["start"].get("date") or patch_body["start"].get("dateTime")
         if "end" in patch_body:
             new_ev["end"] = patch_body["end"].get("date") or patch_body["end"].get("dateTime")
@@ -828,6 +859,7 @@ def delete_event(event_id: str) -> dict:
         _event_url(eid),
         params={"sendUpdates": "none"},
         scopes=[SCOPE_WRITE],
+        timeout_s=WRITE_TIMEOUT_S,
     )
     req_err = _check_google_response(status, data, for_event=True)
     if req_err is not None:

@@ -1019,6 +1019,39 @@ try:
                "slow fake exceeding overall budget skips refresh and returns timeout: %s" % (rep_to2,))
             google.APP_TOTAL_BUDGET_S = orig_app_budget
 
+            # 5h2. Calendar round 2: optional per-request timeout_s (default and max 20 s, min 1 s)
+            ok(google.clamp_app_timeout(None) == 20.0 and google.clamp_app_timeout(8) == 8.0
+               and google.clamp_app_timeout(11) == 11.0 and google.clamp_app_timeout(500) == 20.0
+               and google.clamp_app_timeout(0) == 1.0 and google.clamp_app_timeout(-3) == 1.0
+               and google.clamp_app_timeout("x") == 20.0 and google.clamp_app_timeout(True) == 20.0
+               and google.clamp_app_timeout(float("nan")) == 20.0,
+               "timeout_s is clamped to 1..20 s with a 20 s default")
+            mono_t2 = [2000.0]
+            google.APP_MONO = lambda: mono_t2[0]
+            to_calls = []
+
+            def fake_api_401_2s(method, url, headers, data, connect_timeout, read_timeout):
+                to_calls.append((connect_timeout, read_timeout))
+                mono_t2[0] += 2.0
+                return 401, {}, b'{"error": "unauthorized"}'
+
+            def fake_refresh_2s(tokens, **kw):
+                to_calls.append(("refresh", kw.get("timeout")))
+                mono_t2[0] += 2.0
+                return dict(tokens, access_token=FAKE_ACCESS_2, expiry=int(time.time()) + 3600)
+
+            google.APP_HTTP = fake_api_401_2s
+            google.refresh_access = fake_refresh_2s
+            try:
+                st_t3, rep_t3 = appkit.google_request(
+                    "hello", "GET", "https://www.googleapis.com/hello/v1/info", scopes=[HELLO_SCOPE], timeout_s=3)
+            finally:
+                google.refresh_access = orig_refresh
+                google.APP_MONO = orig_app_mono
+            ok(st_t3 == 0 and isinstance(rep_t3, dict) and rep_t3.get("code") == "timeout"
+               and to_calls[0][0] <= 3 and to_calls[1] == ("refresh", 1.0) and len(to_calls) == 2,
+               "timeout_s=3 is the overall deadline: refresh gets the 1.0 s left and no retry follows: %s" % to_calls)
+
             # 5i. Exhaustive check: NO public function in rivia_appkit returns a value containing any fake token
             google.APP_HTTP = fake_api_ok
             kit_outputs = [

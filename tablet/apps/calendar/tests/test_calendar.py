@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import urllib.parse
 
 APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TABLET_DIR = os.path.abspath(os.path.join(APP_DIR, "..", ".."))
@@ -90,8 +91,9 @@ class FakeGoogle:
         self.calls = []
         self.handler = None
 
-    def __call__(self, app, method, url, *, params=None, body=None, scopes=()):
+    def __call__(self, app, method, url, *, params=None, body=None, scopes=(), timeout_s=None):
         rec = {
+            "timeout_s": timeout_s,
             "app": app,
             "method": method,
             "url": url,
@@ -632,6 +634,169 @@ try:
     r_busy = cal.find_free_time("2026-12-15")
     ok(r_busy["ok"] is True and r_busy["free"] == [] and "No free gaps" in r_busy["log"]["details"],
        "find_free_time reports empty list and plain details when fully booked: %s" % r_busy["log"])
+
+    # =========================================================================
+    print("9. Round 2: type-switching PATCH, time budget values, free-time exclusions, id encoding, 500 on write, all-day/time-only")
+    # =========================================================================
+    # The tests below call the module functions directly, so the Confirm mode doesn't matter; make the wrapper run too.
+    CRUD2 = {
+        "ev-timed": {
+            "id": "ev-timed", "summary": "Dentist",
+            "start": {"dateTime": "2026-12-15T15:00:00-05:00"}, "end": {"dateTime": "2026-12-15T16:00:00-05:00"},
+        },
+        "ev-day": {
+            "id": "ev-day", "summary": "Trip",
+            "start": {"date": "2026-12-15"}, "end": {"date": "2026-12-17"},
+        },
+    }
+
+    def _crud2(rec):
+        eid = urllib.parse.unquote(rec["url"].rsplit("/", 1)[-1])
+        if rec["method"] == "GET":
+            return (200, dict(CRUD2[eid])) if eid in CRUD2 else (404, {})
+        if rec["method"] == "PATCH":
+            upd = dict(CRUD2[eid])
+            upd.update({k: v for k, v in rec["body"].items()})
+            # emulate Google: null removes the key
+            for k in ("start", "end"):
+                if k in upd and isinstance(upd[k], dict):
+                    upd[k] = {kk: vv for kk, vv in upd[k].items() if vv is not None}
+            return 200, upd
+        return 204, None
+
+    FAKE.handler = _crud2
+
+    # 9a. timed -> all-day: the dateTime key goes out as null
+    FAKE.calls.clear()
+    r_t2d = cal.change_event("ev-timed", start="2026-12-16", end="2026-12-17")
+    p_t2d = [c for c in FAKE.calls if c["method"] == "PATCH"][0]["body"]
+    ok(p_t2d["start"] == {"date": "2026-12-16", "dateTime": None}
+       and p_t2d["end"] == {"date": "2026-12-18", "dateTime": None}
+       and r_t2d["ok"] is True and r_t2d["event"]["all_day"] is True,
+       "timed -> all-day PATCH carries dateTime: null on start and end: %s" % p_t2d)
+
+    # 9b. all-day -> timed: the date key goes out as null
+    FAKE.calls.clear()
+    r_d2t = cal.change_event("ev-day", start="2026-12-16T10:00", end="2026-12-16T11:00")
+    p_d2t = [c for c in FAKE.calls if c["method"] == "PATCH"][0]["body"]
+    ok(p_d2t["start"] == {"dateTime": "2026-12-16T10:00:00-05:00", "date": None}
+       and p_d2t["end"] == {"dateTime": "2026-12-16T11:00:00-05:00", "date": None}
+       and r_d2t["ok"] is True and r_d2t["event"]["all_day"] is False,
+       "all-day -> timed PATCH carries date: null on start and end: %s" % p_d2t)
+
+    # 9c. start-only switch, both directions
+    FAKE.calls.clear()
+    cal.change_event("ev-timed", start="2026-12-16")
+    p_t2d_s = [c for c in FAKE.calls if c["method"] == "PATCH"][0]["body"]
+    FAKE.calls.clear()
+    cal.change_event("ev-day", start="2026-12-16T09:00")
+    p_d2t_s = [c for c in FAKE.calls if c["method"] == "PATCH"][0]["body"]
+    ok(p_t2d_s["start"].get("dateTime", 1) is None and p_t2d_s["end"].get("dateTime", 1) is None
+       and p_d2t_s["start"].get("date", 1) is None and p_d2t_s["end"].get("date", 1) is None,
+       "start-only type switch also sends the other key as null (both directions)")
+
+    # 9d. same-type edits send no null keys: time-only PATCH and all-day PATCH
+    FAKE.calls.clear()
+    cal.change_event("ev-timed", start="2026-12-16T10:00")
+    p_time = [c for c in FAKE.calls if c["method"] == "PATCH"][0]["body"]
+    FAKE.calls.clear()
+    cal.change_event("ev-day", start="2026-12-20", end="2026-12-21")
+    p_allday = [c for c in FAKE.calls if c["method"] == "PATCH"][0]["body"]
+    ok(p_time == {"start": {"dateTime": "2026-12-16T10:00:00-05:00"}, "end": {"dateTime": "2026-12-16T11:00:00-05:00"}},
+       "time-only PATCH keeps the 1h duration and sends no null keys: %s" % p_time)
+    ok(p_allday == {"start": {"date": "2026-12-20"}, "end": {"date": "2026-12-22"}},
+       "all-day PATCH sends date keys only (end inclusive -> exclusive): %s" % p_allday)
+
+    # 9e. time budget: GET 8 s, PATCH/DELETE 11 s (pair stays under the declared 20 s)
+    FAKE.calls.clear()
+    cal.change_event("ev-timed", title="Dentist 2")
+    cal.delete_event("ev-timed")
+    tb = [(c["method"], c["timeout_s"]) for c in FAKE.calls]
+    ok(tb == [("GET", 8), ("PATCH", 11), ("GET", 8), ("DELETE", 11)] and 8 + 11 < 20,
+       "change/delete pass timeout_s=8 for the GET and 11 for the write: %s" % tb)
+
+    # 9g. find_free_time ignores transparent events and events Jordan declined; others still block
+    def _free_handler(rec):
+        return 200, {"items": [
+            {"id": "t", "summary": "FYI block", "transparency": "transparent",
+             "start": {"dateTime": "2026-12-15T09:00:00-05:00"}, "end": {"dateTime": "2026-12-15T12:00:00-05:00"}},
+            {"id": "d", "summary": "Declined meeting",
+             "attendees": [{"email": "a@example.com"}, {"email": "me@example.com", "self": True, "responseStatus": "declined"}],
+             "start": {"dateTime": "2026-12-15T12:00:00-05:00"}, "end": {"dateTime": "2026-12-15T14:00:00-05:00"}},
+            {"id": "o", "summary": "Other declined (not me)",
+             "attendees": [{"email": "a@example.com", "responseStatus": "declined"},
+                           {"email": "me@example.com", "self": True, "responseStatus": "accepted"}],
+             "start": {"dateTime": "2026-12-15T14:00:00-05:00"}, "end": {"dateTime": "2026-12-15T15:00:00-05:00"}},
+        ]}
+
+    FAKE.handler = _free_handler
+    r_free = cal.find_free_time("2026-12-15", start_hour=9, end_hour=18, min_minutes=30)
+    ok(r_free["ok"] is True
+       and r_free["free"] == [{"start": "09:00", "end": "14:00", "minutes": 300},
+                              {"start": "15:00", "end": "18:00", "minutes": 180}],
+       "transparent and self-declined events don't block time; accepted ones do: %s" % r_free["free"])
+    FAKE.handler = lambda rec: (200, {"items": [
+        {"id": "t", "summary": "FYI", "transparency": "transparent",
+         "start": {"dateTime": "2026-12-15T09:00:00-05:00"}, "end": {"dateTime": "2026-12-15T18:00:00-05:00"}}]})
+    r_free_t = cal.find_free_time("2026-12-15")
+    FAKE.handler = lambda rec: (200, {"items": [
+        {"id": "d", "summary": "Declined", "attendees": [{"self": True, "responseStatus": "declined"}],
+         "start": {"dateTime": "2026-12-15T09:00:00-05:00"}, "end": {"dateTime": "2026-12-15T18:00:00-05:00"}}]})
+    r_free_d = cal.find_free_time("2026-12-15")
+    ok(r_free_t["free"] == [{"start": "09:00", "end": "18:00", "minutes": 540}]
+       and r_free_d["free"] == [{"start": "09:00", "end": "18:00", "minutes": 540}],
+       "a transparent-only day and a self-declined-only day both stay fully free")
+    # list_events still shows them (only free-time ignores them)
+    r_list_t = cal.list_events("2026-12-15")
+    ok(r_list_t["ok"] is True and r_list_t["count"] == 1, "list_events still lists a self-declined event")
+
+    # 9h. event ids with ?, % and # are percent-encoded in the URL path (no query or fragment is smuggled in)
+    FAKE.handler = lambda rec: (404, {}) if rec["method"] == "GET" else (204, None)
+    for eid in ("a?b", "a%b", "a#b", "x?y=1#z%41"):
+        FAKE.calls.clear()
+        cal.change_event(eid, title="X")
+        cal.delete_event(eid)
+        urls = [c["url"] for c in FAKE.calls]
+        enc = urllib.parse.quote(eid, safe="")
+        ok(urls and all(u == EVENTS_URL + "/" + enc for u in urls)
+           and all("?" not in u and "#" not in u and u.count("%") >= 1 for u in urls)
+           and all(c["params"] in (None, {"sendUpdates": "none"}) for c in FAKE.calls),
+           "event id %r is percent-encoded in the URL path and no query is changed: %s" % (eid, urls))
+
+    # 9i. a 500 on a write gives calendar_http and comes through the wrapper unchanged
+    def _write_500(rec):
+        if rec["method"] == "GET":
+            return 200, dict(CRUD2["ev-timed"])
+        return 500, {"error": {"message": "secret raw google failure"}}
+
+    FAKE.handler = _write_500
+    for label, fn_call in (
+        ("add", lambda: cal.add_event("Dentist", "2026-12-15T15:00")),
+        ("change", lambda: cal.change_event("ev-timed", title="Z")),
+        ("delete", lambda: cal.delete_event("ev-timed")),
+    ):
+        r500 = fn_call()
+        ok(r500.get("ok") is False and r500.get("code") == "calendar_http"
+           and "secret raw google failure" not in json.dumps(r500),
+           "500 on %s write gives code calendar_http without raw Google text: %s" % (label, r500))
+    write_fake_scopes([SCOPE_READ, SCOPE_WRITE])
+    orig_tool_mode = apps._tool_mode
+    apps._tool_mode = lambda name: 2   # skip Confirm so the wrapper runs the tool directly (test-only)
+    try:
+        FAKE.calls.clear()
+        r_wrap500 = reg.entry_by_name("calendar_add_event").fn(title="Dentist", start="2026-12-15T15:00")
+    finally:
+        apps._tool_mode = orig_tool_mode
+    ok(r_wrap500.get("ok") is False and r_wrap500.get("code") == "calendar_http"
+       and "status" not in r_wrap500 and "log" not in r_wrap500
+       and [c["method"] for c in FAKE.calls] == ["POST"],
+       "500 on a write through the wrapper (mode 2) comes through unchanged as calendar_http: %s" % r_wrap500)
+
+    # 9j. manifest descriptions say all-day end is inclusive
+    descr = {t["name"]: t["description"] for t in manifest_raw["tools"]}
+    ok("last day, inclusive" in descr["calendar_add_event"] and "last day, inclusive" in descr["calendar_change_event"],
+       "add/change tool descriptions say that for all-day events end is the last day, inclusive")
+
 
 finally:
     kit.google_request = ORIG_GOOGLE_REQUEST

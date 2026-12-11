@@ -42,7 +42,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.owned"
       ],
-      "description": "Adds an event to Jordan's primary Google Calendar. Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day.",
+      "description": "Adds an event to Jordan's primary Google Calendar. Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day. For all-day events, end is the last day, inclusive.",
       "summary": "add a calendar event"
     },
     {
@@ -54,7 +54,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.owned"
       ],
-      "description": "Changes only the given fields (title, start, end, location) of an event on Jordan's primary Google Calendar. For a repeating event, only that single occurrence changes.",
+      "description": "Changes only the given fields (title, start, end, location) of an event on Jordan's primary Google Calendar. For a repeating event, only that single occurrence changes. For all-day events, end is the last day, inclusive.",
       "summary": "change a calendar event"
     },
     {
