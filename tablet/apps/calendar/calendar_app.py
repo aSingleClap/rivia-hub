@@ -1,4 +1,6 @@
-"""Calendar app: read events and free time, and add, change or delete events on Jordan's primary Google Calendar."""
+"""Calendar app: read Main, Rivia, and US Holidays calendars, find free time, and add, change or delete events."""
+import json
+import os
 import re
 import urllib.parse
 from datetime import date as Date, datetime, timedelta
@@ -10,9 +12,20 @@ APP_NAME = "calendar"
 TZ = ZoneInfo("America/New_York")
 SCOPE_READ = "https://www.googleapis.com/auth/calendar.events.readonly"
 SCOPE_WRITE = "https://www.googleapis.com/auth/calendar.events.owned"
+CALENDARS_URL = "https://www.googleapis.com/calendar/v3/calendars"
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+CALENDARS_CONFIG_FILE = "calendars.json"
+RIVIA_CAL_SUFFIX = "@group.calendar.google.com"
+_BUILTIN_MAIN = {"id": "primary", "label": "Main", "write": True, "free_time": True}
+_BUILTIN_HOLIDAYS = {
+    "id": "en.usa#holiday@group.v.calendar.google.com",
+    "label": "US Holidays",
+    "write": False,
+    "free_time": False,
+}
 MAX_DAYS = 14
 MAX_EVENTS = 100
+LIST_TIMEOUT_S = 6     # multi-calendar list/free-time reads: 6 s per call keeps the 15 s budget
 GET_TIMEOUT_S = 8      # change/delete make two Google calls (GET then write): 8 s + 11 s stays under 20 s
 WRITE_TIMEOUT_S = 11
 
@@ -82,8 +95,96 @@ def _clean_event_id(raw) -> str | None:
     return eid
 
 
-def _event_url(event_id: str) -> str:
-    return "%s/%s" % (EVENTS_URL, urllib.parse.quote(event_id, safe=""))
+def _valid_rivia_cal_id(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cid = raw.strip()
+    if not cid or not cid.endswith(RIVIA_CAL_SUFFIX) or len(cid) <= len(RIVIA_CAL_SUFFIX):
+        return None
+    if any(ch in cid for ch in ("/", "?", "#", "\\")):
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in cid):
+        return None
+    return cid
+
+
+def _load_rivia_calendar() -> dict | None:
+    try:
+        cfg_path = os.path.join(kit.app_dir(APP_NAME), CALENDARS_CONFIG_FILE)
+        if not os.path.isfile(cfg_path):
+            return None
+        with open(cfg_path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    entry = raw.get("rivia")
+    if not isinstance(entry, dict):
+        return None
+    cid = _valid_rivia_cal_id(entry.get("id"))
+    if cid is None:
+        return None
+    raw_label = entry.get("label")
+    label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else "Rivia"
+    return {"id": cid, "label": label, "write": True, "free_time": True}
+
+
+def _calendars() -> dict[str, dict]:
+    cals: dict[str, dict] = {"main": dict(_BUILTIN_MAIN)}
+    rivia_cal = _load_rivia_calendar()
+    if rivia_cal is not None:
+        cals["rivia"] = rivia_cal
+    cals["holidays"] = dict(_BUILTIN_HOLIDAYS)
+    return cals
+
+
+def _events_url(cal_id: str) -> str:
+    return "%s/%s/events" % (CALENDARS_URL, urllib.parse.quote(cal_id, safe=""))
+
+
+def _event_url(cal_id: str, event_id: str) -> str:
+    return "%s/%s" % (_events_url(cal_id), urllib.parse.quote(event_id, safe=""))
+
+
+def _resolve_list_calendars(calendar: str) -> tuple[list[tuple[str, dict]] | None, str | None, dict | None]:
+    cals = _calendars()
+    if not isinstance(calendar, str):
+        allowed = ", ".join(["all"] + list(cals.keys()))
+        return None, None, _fail("bad_input", "calendar must be one of: %s." % allowed)
+    key = calendar.strip().lower()
+    if key == "all":
+        return list(cals.items()), "all", None
+    if key in cals:
+        return [(key, cals[key])], key, None
+    allowed = ", ".join(["all"] + list(cals.keys()))
+    return None, None, _fail("bad_input", "Unknown calendar %r. Choose from: %s." % (calendar, allowed))
+
+
+def _resolve_write_calendar(calendar: str, action: str = "add to") -> tuple[str | None, dict | None, dict | None]:
+    cals = _calendars()
+    if not isinstance(calendar, str) or not calendar.strip():
+        return None, None, _fail("bad_input", "She can't %s that calendar." % action)
+    key = calendar.strip().lower()
+    if key in cals:
+        cal_cfg = cals[key]
+        if cal_cfg.get("write"):
+            return key, cal_cfg, None
+        return None, None, _fail("bad_input", "She can't %s %s." % (action, cal_cfg["label"]))
+    label = "Rivia" if key == "rivia" else calendar.strip()
+    return None, None, _fail("bad_input", "She can't %s %s." % (action, label))
+
+
+def _cal_label_for_summary(calendar: str) -> str:
+    cals = _calendars()
+    if isinstance(calendar, str) and calendar.strip():
+        key = calendar.strip().lower()
+        if key in cals:
+            return cals[key]["label"]
+        if key == "rivia":
+            return "Rivia"
+        return calendar.strip()
+    return cals["main"]["label"]
 
 
 def _fmt_day(d: Date) -> str:
@@ -251,14 +352,33 @@ def _is_free_item(item) -> bool:
     return False
 
 
-def _fetch_events_window(d1: Date, d2: Date, *, skip_free: bool = False) -> tuple[list[dict] | None, dict | None]:
+def _event_sort_key(ev: dict) -> tuple[datetime, int, str]:
+    if ev.get("all_day"):
+        d = _parse_date(ev.get("start"))
+        if d is not None:
+            return datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=TZ), 0, str(ev.get("title") or "")
+    else:
+        dt = _parse_rfc3339(ev.get("start") or "")
+        if dt is not None:
+            return dt.astimezone(TZ), 1, str(ev.get("title") or "")
+    return datetime.max.replace(tzinfo=TZ), 2, str(ev.get("start") or "")
+
+
+def _fetch_events_window(
+    cal_key: str,
+    cal_cfg: dict,
+    d1: Date,
+    d2: Date,
+    *,
+    skip_free: bool = False,
+) -> tuple[list[dict] | None, dict | None]:
     time_min = datetime(d1.year, d1.month, d1.day, 0, 0, 0, tzinfo=TZ).isoformat()
     d_next = d2 + timedelta(days=1)
     time_max = datetime(d_next.year, d_next.month, d_next.day, 0, 0, 0, tzinfo=TZ).isoformat()
     status, data = kit.google_request(
         APP_NAME,
         "GET",
-        EVENTS_URL,
+        _events_url(cal_cfg["id"]),
         params={
             "timeMin": time_min,
             "timeMax": time_max,
@@ -267,6 +387,7 @@ def _fetch_events_window(d1: Date, d2: Date, *, skip_free: bool = False) -> tupl
             "maxResults": str(MAX_EVENTS),
         },
         scopes=[SCOPE_READ],
+        timeout_s=LIST_TIMEOUT_S,
     )
     err = _check_google_response(status, data, for_event=False)
     if err is not None:
@@ -280,18 +401,20 @@ def _fetch_events_window(d1: Date, d2: Date, *, skip_free: bool = False) -> tupl
             continue
         ev = _norm_event(item)
         if ev is not None:
+            ev["calendar"] = cal_key
+            ev["calendar_label"] = cal_cfg["label"]
             events.append(ev)
             if len(events) >= MAX_EVENTS:
                 break
     return events, None
 
 
-def _fetch_event(event_id: str) -> tuple[dict | None, dict | None, dict | None]:
+def _fetch_event(cal_id: str, event_id: str) -> tuple[dict | None, dict | None, dict | None]:
     """Fetch one event by id. Returns (raw_item, norm_event, error_dict)."""
     status, data = kit.google_request(
         APP_NAME,
         "GET",
-        _event_url(event_id),
+        _event_url(cal_id, event_id),
         scopes=[SCOPE_READ],
         timeout_s=GET_TIMEOUT_S,
     )
@@ -306,13 +429,16 @@ def _fetch_event(event_id: str) -> tuple[dict | None, dict | None, dict | None]:
     return data, ev, None
 
 
-def _fetch_event_for_summary(event_id: str) -> tuple[dict | None, dict | None]:
+def _fetch_event_for_summary(calendar: str, event_id: str) -> tuple[dict | None, dict | None]:
     """Read-only lookup for Confirm summaries; never raises."""
     eid = _clean_event_id(event_id)
     if eid is None:
         return None, None
+    _cal_key, cal_cfg, cal_err = _resolve_write_calendar(calendar)
+    if cal_err is not None or cal_cfg is None:
+        return None, None
     try:
-        raw, ev, err = _fetch_event(eid)
+        raw, ev, err = _fetch_event(cal_cfg["id"], eid)
         if err is not None:
             return None, None
         return raw, ev
@@ -336,14 +462,17 @@ def _format_list_details(events: list[dict]) -> str:
         loc = (ev.get("location") or "").strip()
         if loc:
             entry = "%s (%s)" % (entry, loc)
+        cal_lbl = (ev.get("calendar_label") or "").strip()
+        if cal_lbl:
+            entry = "%s [%s]" % (entry, cal_lbl)
         parts.append(entry)
     return "%s: %s" % (head, "; ".join(parts))
 
 
 # ---------- Tools ----------
 
-def list_events(start_date: str, end_date: str = "") -> dict:
-    """List events on Jordan's primary calendar from start_date to end_date inclusive (at most 14 days, 100 events)."""
+def list_events(start_date: str, end_date: str = "", calendar: str = "all") -> dict:
+    """List events from start_date to end_date inclusive across one or all calendars (at most 14 days, 100 events)."""
     d1 = _parse_date(start_date)
     if d1 is None:
         return _fail("bad_input", "start_date must be YYYY-MM-DD.")
@@ -358,24 +487,40 @@ def list_events(start_date: str, end_date: str = "") -> dict:
     if (d2 - d1).days + 1 > MAX_DAYS:
         return _fail("bad_input", "Date range cannot exceed %d days." % MAX_DAYS)
 
-    events, err = _fetch_events_window(d1, d2)
-    if err is not None:
-        return err
+    targets, cal_key, cal_err = _resolve_list_calendars(calendar)
+    if cal_err is not None or targets is None or cal_key is None:
+        return cal_err
+
+    merged: list[dict] = []
+    for key, cal_cfg in targets:
+        chunk, err = _fetch_events_window(key, cal_cfg, d1, d2)
+        if err is not None:
+            return err
+        merged.extend(chunk)
+
+    merged.sort(key=_event_sort_key)
+    events = merged[:MAX_EVENTS]
+
+    if cal_key == "all":
+        note = "Checked the calendar for %s." % _fmt_day_range(d1, d2)
+    else:
+        note = "Checked the %s calendar for %s." % (targets[0][1]["label"], _fmt_day_range(d1, d2))
 
     return kit.ok(
         start_date=d1.isoformat(),
         end_date=d2.isoformat(),
+        calendar=cal_key,
         count=len(events),
         events=events,
         log={
-            "note": "Checked the calendar for %s." % _fmt_day_range(d1, d2),
+            "note": note,
             "details": _format_list_details(events),
         },
     )
 
 
 def find_free_time(date: str, start_hour: int = 9, end_hour: int = 18, min_minutes: int = 30) -> dict:
-    """Find free gaps on Jordan's primary calendar for one day between start_hour and end_hour."""
+    """Find free gaps across Main and Rivia calendars for one day between start_hour and end_hour."""
     d = _parse_date(date)
     if d is None:
         return _fail("bad_input", "date must be YYYY-MM-DD.")
@@ -388,9 +533,14 @@ def find_free_time(date: str, start_hour: int = 9, end_hour: int = 18, min_minut
     if not isinstance(min_minutes, int) or isinstance(min_minutes, bool) or not (1 <= min_minutes <= 1440):
         return _fail("bad_input", "min_minutes must be an integer from 1 to 1440.")
 
-    events, err = _fetch_events_window(d, d, skip_free=True)
-    if err is not None:
-        return err
+    events: list[dict] = []
+    for key, cal_cfg in _calendars().items():
+        if not cal_cfg.get("free_time"):
+            continue
+        chunk, err = _fetch_events_window(key, cal_cfg, d, d, skip_free=True)
+        if err is not None:
+            return err
+        events.extend(chunk)
 
     day_start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=TZ)
     win_start = day_start + timedelta(hours=start_hour)
@@ -489,31 +639,50 @@ def _validate_add_inputs(title: str, start: str, end: str, location: str, notes:
     }, None
 
 
-def add_event_summary(title: str, start: str, end: str = "", location: str = "", notes: str = "") -> str:
+def add_event_summary(
+    title: str,
+    start: str,
+    end: str = "",
+    location: str = "",
+    notes: str = "",
+    calendar: str = "main",
+) -> str:
     """Plain Confirm summary for calendar_add_event; never raises."""
     try:
+        cal_lbl = _cal_label_for_summary(calendar)
         parsed, err = _validate_add_inputs(title, start, end, location, notes)
         if err is not None or parsed is None:
             clean_title = title.strip() if isinstance(title, str) else ""
             if clean_title:
-                return "Add '%s' to calendar" % clean_title
-            return "Add an event to calendar"
+                return "Add '%s' to %s" % (clean_title, cal_lbl)
+            return "Add an event to %s" % cal_lbl
         t = parsed["title"]
         loc_part = (" (%s)" % parsed["location"]) if parsed["location"] else ""
         if parsed["kind"] == "date":
             d1, d2 = parsed["start"], parsed["end"]
             day_str = _fmt_day(d1) if d1 == d2 else _fmt_day_range(d1, d2)
-            return "Add '%s' on %s (all day)%s" % (t, day_str, loc_part)
+            return "Add '%s' to %s on %s (all day)%s" % (t, cal_lbl, day_str, loc_part)
         s_dt, e_dt = parsed["start"], parsed["end"]
         if s_dt.date() == e_dt.date():
-            return "Add '%s' on %s, %s%s" % (t, _fmt_day(s_dt.date()), _fmt_time_range(s_dt, e_dt), loc_part)
-        return "Add '%s' (%s)%s" % (t, _fmt_time_range(s_dt, e_dt), loc_part)
+            return "Add '%s' to %s on %s, %s%s" % (t, cal_lbl, _fmt_day(s_dt.date()), _fmt_time_range(s_dt, e_dt), loc_part)
+        return "Add '%s' to %s (%s)%s" % (t, cal_lbl, _fmt_time_range(s_dt, e_dt), loc_part)
     except Exception:  # noqa: BLE001
         return "Add an event to calendar"
 
 
-def add_event(title: str, start: str, end: str = "", location: str = "", notes: str = "") -> dict:
-    """Create an event on Jordan's primary calendar (no attendees, sendUpdates=none)."""
+def add_event(
+    title: str,
+    start: str,
+    end: str = "",
+    location: str = "",
+    notes: str = "",
+    calendar: str = "main",
+) -> dict:
+    """Create an event on Main or Rivia calendar (no attendees, sendUpdates=none)."""
+    cal_key, cal_cfg, cal_err = _resolve_write_calendar(calendar, "add to")
+    if cal_err is not None or cal_cfg is None or cal_key is None:
+        return cal_err
+
     parsed, err = _validate_add_inputs(title, start, end, location, notes)
     if err is not None:
         return err
@@ -546,7 +715,7 @@ def add_event(title: str, start: str, end: str = "", location: str = "", notes: 
     status, data = kit.google_request(
         APP_NAME,
         "POST",
-        EVENTS_URL,
+        _events_url(cal_cfg["id"]),
         params={"sendUpdates": "none"},
         body=body,
         scopes=[SCOPE_WRITE],
@@ -565,13 +734,16 @@ def add_event(title: str, start: str, end: str = "", location: str = "", notes: 
             "all_day": parsed["kind"] == "date",
             "location": parsed["location"],
         }
+    cal_label = cal_cfg["label"]
+    ev["calendar"] = cal_key
+    ev["calendar_label"] = cal_label
 
     loc_suffix = (", %s" % parsed["location"]) if parsed["location"] else ""
     return kit.ok(
         event=ev,
         log={
-            "note": "Added an event on %s." % day_lbl,
-            "details": "'%s' %s%s" % (parsed["title"], range_str, loc_suffix),
+            "note": "Added an event to %s on %s." % (cal_label, day_lbl),
+            "details": "'%s' %s%s [%s]" % (parsed["title"], range_str, loc_suffix, cal_label),
         },
     )
 
@@ -682,10 +854,12 @@ def change_event_summary(
     start: str = "",
     end: str = "",
     location: str = "",
+    calendar: str = "main",
 ) -> str:
     """Plain Confirm summary for calendar_change_event (reads current event first); never raises."""
     try:
-        raw, old_ev = _fetch_event_for_summary(event_id)
+        cal_lbl = _cal_label_for_summary(calendar)
+        raw, old_ev = _fetch_event_for_summary(calendar, event_id)
         is_recurring = bool(raw and raw.get("recurringEventId"))
         occ_suffix = " (this occurrence only)" if is_recurring else ""
 
@@ -707,7 +881,7 @@ def change_event_summary(
             cur_title = old_ev["title"] or "Untitled event"
             cur_day = _event_day_label(old_ev)
             if has_time and when_disp and not clean_title and not clean_loc:
-                return "Move '%s' (%s) to %s%s" % (cur_title, cur_day, when_disp, occ_suffix)
+                return "Move '%s' on %s (%s) to %s%s" % (cur_title, cal_lbl, cur_day, when_disp, occ_suffix)
             parts = []
             if clean_title:
                 parts.append("rename to '%s'" % clean_title)
@@ -716,8 +890,8 @@ def change_event_summary(
             if clean_loc:
                 parts.append("location '%s'" % clean_loc)
             if parts:
-                return "Change '%s' (%s): %s%s" % (cur_title, cur_day, "; ".join(parts), occ_suffix)
-            return "Change '%s' (%s)%s" % (cur_title, cur_day, occ_suffix)
+                return "Change '%s' on %s (%s): %s%s" % (cur_title, cal_lbl, cur_day, "; ".join(parts), occ_suffix)
+            return "Change '%s' on %s (%s)%s" % (cur_title, cal_lbl, cur_day, occ_suffix)
 
         parts = []
         if clean_title:
@@ -727,8 +901,8 @@ def change_event_summary(
         if clean_loc:
             parts.append("location '%s'" % clean_loc)
         if parts:
-            return "Change calendar event: %s" % "; ".join(parts)
-        return "Change a calendar event"
+            return "Change event on %s: %s" % (cal_lbl, "; ".join(parts))
+        return "Change an event on %s" % cal_lbl
     except Exception:  # noqa: BLE001
         return "Change a calendar event"
 
@@ -739,8 +913,13 @@ def change_event(
     start: str = "",
     end: str = "",
     location: str = "",
+    calendar: str = "main",
 ) -> dict:
-    """PATCH only the given fields of an event on Jordan's primary calendar (sendUpdates=none)."""
+    """PATCH only the given fields of an event on Main or Rivia calendar (sendUpdates=none)."""
+    cal_key, cal_cfg, cal_err = _resolve_write_calendar(calendar, "change events on")
+    if cal_err is not None or cal_cfg is None or cal_key is None:
+        return cal_err
+
     eid = _clean_event_id(event_id)
     if eid is None:
         return _fail("bad_input", "Invalid event_id.")
@@ -759,7 +938,10 @@ def change_event(
         if pre_err is not None:
             return pre_err
 
-    raw_old, old_ev, fetch_err = _fetch_event(eid)
+    cal_id = cal_cfg["id"]
+    cal_label = cal_cfg["label"]
+
+    raw_old, old_ev, fetch_err = _fetch_event(cal_id, eid)
     if fetch_err is not None:
         return fetch_err
     is_recurring = bool(raw_old and raw_old.get("recurringEventId"))
@@ -792,7 +974,7 @@ def change_event(
     status, data = kit.google_request(
         APP_NAME,
         "PATCH",
-        _event_url(eid),
+        _event_url(cal_id, eid),
         params={"sendUpdates": "none"},
         body=patch_body,
         scopes=[SCOPE_WRITE],
@@ -814,41 +996,51 @@ def change_event(
             new_ev["start"] = patch_body["start"].get("date") or patch_body["start"].get("dateTime")
         if "end" in patch_body:
             new_ev["end"] = patch_body["end"].get("date") or patch_body["end"].get("dateTime")
+    new_ev["calendar"] = cal_key
+    new_ev["calendar_label"] = cal_label
 
     occ_suffix = " (this occurrence only)" if is_recurring else ""
     return kit.ok(
         event=new_ev,
         single_occurrence=is_recurring,
         log={
-            "note": "Changed an event on %s." % _event_day_label(new_ev),
-            "details": "%s -> %s%s" % (_event_brief(old_ev), _event_brief(new_ev), occ_suffix),
+            "note": "Changed an event in %s on %s." % (cal_label, _event_day_label(new_ev)),
+            "details": "%s -> %s%s [%s]" % (_event_brief(old_ev), _event_brief(new_ev), occ_suffix, cal_label),
         },
     )
 
 
-def delete_event_summary(event_id: str) -> str:
+def delete_event_summary(event_id: str, calendar: str = "main") -> str:
     """Plain Confirm summary for calendar_delete_event (reads current event first); never raises."""
     try:
-        raw, ev = _fetch_event_for_summary(event_id)
+        cal_lbl = _cal_label_for_summary(calendar)
+        raw, ev = _fetch_event_for_summary(calendar, event_id)
         if ev is None:
-            return "Delete a calendar event"
+            return "Delete an event from %s" % cal_lbl
         title = ev["title"] or "Untitled event"
         is_recurring = bool(raw and raw.get("recurringEventId"))
         occ_suffix = " (this occurrence only)" if is_recurring else ""
         if ev["all_day"]:
-            return "Delete '%s' on %s (all day)%s" % (title, _event_day_label(ev), occ_suffix)
-        return "Delete '%s' on %s, %s%s" % (title, _event_day_label(ev), _event_start_time_label(ev), occ_suffix)
+            return "Delete '%s' from %s on %s (all day)%s" % (title, cal_lbl, _event_day_label(ev), occ_suffix)
+        return "Delete '%s' from %s on %s, %s%s" % (title, cal_lbl, _event_day_label(ev), _event_start_time_label(ev), occ_suffix)
     except Exception:  # noqa: BLE001
         return "Delete a calendar event"
 
 
-def delete_event(event_id: str) -> dict:
-    """Delete an event from Jordan's primary calendar by event_id (sendUpdates=none)."""
+def delete_event(event_id: str, calendar: str = "main") -> dict:
+    """Delete an event from Main or Rivia calendar by event_id (sendUpdates=none)."""
+    cal_key, cal_cfg, cal_err = _resolve_write_calendar(calendar, "delete from")
+    if cal_err is not None or cal_cfg is None or cal_key is None:
+        return cal_err
+
     eid = _clean_event_id(event_id)
     if eid is None:
         return _fail("bad_input", "Invalid event_id.")
 
-    raw_old, old_ev, fetch_err = _fetch_event(eid)
+    cal_id = cal_cfg["id"]
+    cal_label = cal_cfg["label"]
+
+    raw_old, old_ev, fetch_err = _fetch_event(cal_id, eid)
     if fetch_err is not None:
         return fetch_err
     is_recurring = bool(raw_old and raw_old.get("recurringEventId"))
@@ -856,7 +1048,7 @@ def delete_event(event_id: str) -> dict:
     status, data = kit.google_request(
         APP_NAME,
         "DELETE",
-        _event_url(eid),
+        _event_url(cal_id, eid),
         params={"sendUpdates": "none"},
         scopes=[SCOPE_WRITE],
         timeout_s=WRITE_TIMEOUT_S,
@@ -871,11 +1063,13 @@ def delete_event(event_id: str) -> dict:
     return kit.ok(
         deleted=True,
         event_id=eid,
+        calendar=cal_key,
+        calendar_label=cal_label,
         title=old_ev["title"],
         start=old_ev["start"],
         single_occurrence=is_recurring,
         log={
-            "note": "Deleted an event on %s." % _event_day_label(old_ev),
-            "details": "'%s' %s%s" % (title, time_lbl, occ_suffix),
+            "note": "Deleted an event from %s on %s." % (cal_label, _event_day_label(old_ev)),
+            "details": "'%s' %s%s [%s]" % (title, time_lbl, occ_suffix, cal_label),
         },
     )
