@@ -1475,6 +1475,15 @@ try:
         http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
              {"id": m_still_t["confirm_id"], "decision": "decline"})
 
+        # A LOCKED acting tool still answers 'locked' (not needs_confirm) while tainted, and writes nothing
+        apps_settings.set_unlocked("hello", "hello_mark", False, door="app_button", note="taint-lock test")
+        marks_lk_t = list(hello_marks())
+        m_lock_t = asyncio.run(call_rivia("hello_mark", {"note": "locked-while-tainted"}))
+        ok(apps.is_tainted() is True and m_lock_t == {"ok": False, "code": "locked"}
+           and hello_marks() == marks_lk_t,
+           "locked acting tool still answers {ok: False, code: 'locked'} while tainted, no side effect: %s" % m_lock_t)
+        apps_settings.set_unlocked("hello", "hello_mark", True, door="app_button", note="taint-lock test restore")
+
         # At t0 + 600 s (10 minutes later on fake clock): taint expires and mode-2 acting tool runs directly again!
         FAKE_NOW[0] = t0_taint + 600.0
         marks_post = list(hello_marks())

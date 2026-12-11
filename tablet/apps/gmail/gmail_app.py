@@ -22,6 +22,9 @@ MIN_HOURS = 1
 MAX_HOURS = 168
 MAX_FETCH = 40
 MAX_CANDIDATES = 15
+MAX_ALERTS = 10
+MAX_LOG_NAME = 40
+MAX_LOG_SUBJECT = 60
 MAX_SEARCH_QUERY = 200
 MIN_SEARCH_RESULTS = 1
 MAX_SEARCH_RESULTS = 10
@@ -67,11 +70,17 @@ SECURITY_SUBJECT_PHRASES = (
     "unusual activity",
     "password",
     "verify your",
+    "verification",
     "fraud",
 )
 
 _DIGIT_RUN_PAT = r"\d{4,}"
 _EMAIL_ADDR_PAT = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+
+_JOINED_DIGITS_PAT = r"\d+(?:[ \-]\d+)*"
+_DATE_ISO_PAT = r"\d{4}-\d{1,2}-\d{1,2}"
+_DATE_DMY_PAT = r"\d{1,2}-\d{1,2}-\d{4}"
+_CODE_WORD_PAT = r"\b(security code|passcode|verification|code|pin|otp)\b([^\d]{0,20}?)(\d{4,5})(?!\d)"
 
 TRIAGE_RULES = (
     "Triage rules: (1) Raise an email only if it changes what he will do next, reaches him in time to act, "
@@ -86,6 +95,35 @@ TRIAGE_RULES = (
 )
 
 
+def _mask_joined_digits(match) -> str:
+    chunk = match.group(0)
+    digits = re.sub(r"\D", "", chunk)
+    if re.fullmatch(_DATE_ISO_PAT, chunk) or re.fullmatch(_DATE_DMY_PAT, chunk):
+        return chunk
+    if len(digits) >= 8:
+        return "####"
+    return re.sub(r"\d{6,}", "####", chunk)
+
+
+def mask_secrets(text) -> str:
+    """Mask verification codes and account/card numbers as ####.
+
+    Masks (a) any run of 6+ digits, where space- or dash-separated groups count as one run when they
+    hold 8+ digits together (ISO and day-month-year dates are left alone), and (b) a 4-5 digit run that
+    follows code/pin/passcode/otp/verification/security code within 20 characters. Years, times, amounts
+    and other short numbers stay readable.
+    """
+    if not isinstance(text, str) or not text:
+        return "" if not isinstance(text, str) else text
+    out = re.sub(_CODE_WORD_PAT, lambda m: "%s%s####" % (m.group(1), m.group(2)), text, flags=re.IGNORECASE)
+    return re.sub(_JOINED_DIGITS_PAT, _mask_joined_digits, out)
+
+
+def _log_text(text, cap: int) -> str:
+    """Scrub for the day log (no addresses, no 4+ digit runs), mask secrets, then cap the length."""
+    return mask_secrets(_scrub_log(text))[:cap]
+
+
 def _fail(code: str, msg: str) -> dict:
     rep = kit.fail(code, msg)
     rep["msg"] = rep["error"]["msg"]
@@ -96,7 +134,7 @@ def _clean_message_id(raw) -> str | None:
     if not isinstance(raw, str):
         return None
     mid = raw.strip()
-    if not mid or len(mid) > 128 or "/" in mid or "\\" in mid or ".." in mid:
+    if not mid or mid in (".", "..") or len(mid) > 128 or "/" in mid or "\\" in mid or ".." in mid:
         return None
     if any(ch.isspace() or ord(ch) < 32 for ch in mid):
         return None
@@ -277,7 +315,7 @@ def _build_candidate(msg: dict, hmap: dict[str, list[str]], from_name: str, from
         "message_id": str(msg.get("id") or ""),
         "from_name": from_name,
         "from_domain": from_domain,
-        "subject": subject,
+        "subject": mask_secrets(subject),
         "date": date_ny,
         "is_important": "IMPORTANT" in labels,
         "to_many": _is_to_many(hmap),
@@ -415,7 +453,7 @@ def _extract_body_and_attachments(payload) -> tuple[str, list[str]]:
     else:
         body_text = ""
 
-    return body_text[:MAX_BODY_CHARS], attachments
+    return mask_secrets(body_text)[:MAX_BODY_CHARS], attachments
 
 
 def _fetch_message_metadata(message_id: str, timeout_s: float) -> tuple[dict | None, dict | None, bool]:
@@ -485,10 +523,13 @@ def check_important(hours: int = 24) -> dict:
     candidates: list[dict] = []
     alerts: list[dict] = []
     fetched = 0
+    more_skipped = 0
+    truncated = len(msg_ids) >= MAX_FETCH
 
     for mid in msg_ids:
         remaining = deadline - time.monotonic()
         if remaining < 1.0:
+            truncated = True
             break
         msg, m_err, skipped = _fetch_message_metadata(mid, min(META_TIMEOUT_S, remaining))
         if skipped:
@@ -507,11 +548,12 @@ def check_important(hours: int = 24) -> dict:
         date_ny = _format_date_ny(hmap, msg)
 
         if _is_security_alert(from_domain, subject):
-            alerts.append({
-                "from": _format_alert_from(from_name, from_domain),
-                "subject": re.sub(_DIGIT_RUN_PAT, "####", subject),
-                "date": date_ny,
-            })
+            if len(alerts) < MAX_ALERTS:
+                alerts.append({
+                    "from": _format_alert_from(from_name, from_domain),
+                    "subject": mask_secrets(re.sub(_DIGIT_RUN_PAT, "####", subject)),
+                    "date": date_ny,
+                })
             continue
 
         if "CATEGORY_UPDATES" in labels:
@@ -521,6 +563,8 @@ def check_important(hours: int = 24) -> dict:
 
         if len(candidates) < MAX_CANDIDATES:
             candidates.append(_build_candidate(msg, hmap, from_name, from_domain, subject, date_ny, labels))
+        else:
+            more_skipped += 1
 
     n_cand = len(candidates)
     n_alerts = len(alerts)
@@ -532,7 +576,11 @@ def check_important(hours: int = 24) -> dict:
         alert_suffix = ""
     log_note = "Checked your email: %d worth your attention%s" % (n_cand, alert_suffix)
     detail_lines = [
-        "%s (%s): %s" % (_scrub_log(c["from_name"]), _scrub_log(c["from_domain"]), _scrub_log(c["subject"]))
+        "%s (%s): %s" % (
+            _log_text(c["from_name"], MAX_LOG_NAME),
+            _log_text(c["from_domain"], 60),
+            _log_text(c["subject"], MAX_LOG_SUBJECT),
+        )
         for c in candidates
     ]
     log_details = "\n".join(detail_lines)
@@ -546,6 +594,8 @@ def check_important(hours: int = 24) -> dict:
         count=n_cand,
         candidates=candidates,
         alerts=alerts,
+        truncated=truncated,
+        more_skipped=more_skipped,
         log={
             "note": log_note,
             "details": log_details,
@@ -580,8 +630,8 @@ def read_email(message_id: str) -> dict:
     to_many = _is_to_many(hmap)
     body_text, attachments = _extract_body_and_attachments(data.get("payload"))
 
-    log_note = "Read an email from %s" % _scrub_log(from_name)
-    log_details = _scrub_log(subject) if subject else "(no subject)"
+    log_note = "Read an email from %s" % (_log_text(from_domain, 60) or "unknown sender")
+    log_details = _log_text(subject, MAX_LOG_SUBJECT) if subject else "(no subject)"
 
     return kit.ok(
         untrusted=True,
@@ -590,7 +640,7 @@ def read_email(message_id: str) -> dict:
         message_id=mid,
         from_name=from_name,
         from_domain=from_domain,
-        subject=subject,
+        subject=mask_secrets(subject),
         date=date_ny,
         to_many=to_many,
         attachments=attachments,
