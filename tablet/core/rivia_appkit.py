@@ -7,19 +7,34 @@
 #   - New York time helpers (rivia_time)
 #   - standard ok/fail tool reply builders
 #
-# Safety boundary: this module exposes no state writes outside ~/rivia/apps/<name>/, no switch
-# writes, no skill changes, no access to tokens or ~/.rivia, and nothing that touches her mood.
+# Safety boundary: this module binds only the specific functions it uses (never whole Rivia
+# modules) and exposes no state writes outside ~/rivia/apps/<name>/, no switch writes, no
+# skill changes, no access to tokens or ~/.rivia, and nothing that touches her mood.
 from datetime import datetime
-import os
-import re
-import sqlite3
+from os import (
+    O_CREAT as _O_CREAT,
+    O_RDWR as _O_RDWR,
+    chmod as _chmod,
+    close as _os_close,
+    environ as _environ,
+    makedirs as _makedirs,
+    open as _os_open,
+)
+from os.path import (
+    abspath as _abspath,
+    dirname as _dirname,
+    expanduser as _expanduser,
+    join as _join,
+)
+from re import IGNORECASE as _IGNORECASE, compile as _re_compile
+from sqlite3 import Connection as _Connection, connect as _sqlite_connect
 
-import rivia_time as _rtime
-import rivia_toggles as _toggles
+from rivia_time import day_key as _day_key, dt as _dt, now_s as _now_s
+from rivia_toggles import runs as _runs
 
-APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
-_DB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}\.db$")
-_SECRET_WORD_RE = re.compile(r"(token|secret|credential)", re.I)
+APP_NAME_RE = _re_compile(r"^[a-z0-9_]{2,24}$")
+_DB_NAME_RE = _re_compile(r"^[a-z0-9_]{1,40}\.db$")
+_SECRET_WORD_RE = _re_compile(r"(token|secret|credential)", _IGNORECASE)
 
 
 def _check_app_name(name: str) -> str:
@@ -29,21 +44,21 @@ def _check_app_name(name: str) -> str:
 
 
 def _rivia_root() -> str:
-    return os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
+    return _expanduser(_environ.get("RIVIA_DIR", "~/rivia"))
 
 
 def app_dir(name: str) -> str:
     """Return this app's data folder (~/rivia/apps/<name>/), creating it with mode 700 on first use."""
     clean = _check_app_name(name)
-    apps_root = os.path.join(_rivia_root(), "apps")
-    folder = os.path.join(apps_root, clean)
-    os.makedirs(apps_root, mode=0o700, exist_ok=True)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    os.chmod(folder, 0o700)
+    apps_root = _join(_rivia_root(), "apps")
+    folder = _join(apps_root, clean)
+    _makedirs(apps_root, mode=0o700, exist_ok=True)
+    _makedirs(folder, mode=0o700, exist_ok=True)
+    _chmod(folder, 0o700)
     return folder
 
 
-def open_db(name: str, filename: str | None = None) -> sqlite3.Connection:
+def open_db(name: str, filename: str | None = None) -> _Connection:
     """Open a sqlite database inside ~/rivia/apps/<name>/ (file mode 600, default '<name>.db')."""
     clean = _check_app_name(name)
     fname = ("%s.db" % clean) if filename is None else filename
@@ -57,31 +72,31 @@ def open_db(name: str, filename: str | None = None) -> sqlite3.Connection:
     ):
         raise ValueError("invalid app database filename %r" % (fname,))
     folder = app_dir(clean)
-    db_path = os.path.join(folder, fname)
-    if os.path.dirname(os.path.abspath(db_path)) != os.path.abspath(folder):
+    db_path = _join(folder, fname)
+    if _dirname(_abspath(db_path)) != _abspath(folder):
         raise ValueError("database path escapes app data folder: %r" % (fname,))
-    fd = os.open(db_path, os.O_CREAT | os.O_RDWR, 0o600)
-    os.close(fd)
-    os.chmod(db_path, 0o600)
-    con = sqlite3.connect(db_path, timeout=10, isolation_level=None)
-    os.chmod(db_path, 0o600)
+    fd = _os_open(db_path, _O_CREAT | _O_RDWR, 0o600)
+    _os_close(fd)
+    _chmod(db_path, 0o600)
+    con = _sqlite_connect(db_path, timeout=10, isolation_level=None)
+    _chmod(db_path, 0o600)
     return con
 
 
 def switch_on(name: str) -> bool:
     """Read-only check: True when this app's switch ('app.<name>') is currently running."""
     clean = _check_app_name(name)
-    return bool(_toggles.runs("app.%s" % clean))
+    return bool(_runs("app.%s" % clean))
 
 
 def now() -> datetime:
     """Current time in New York (America/New_York), via rivia_time."""
-    return _rtime.dt(_rtime.now_s())
+    return _dt(_now_s())
 
 
 def today() -> str:
     """Today's date in New York (YYYY-MM-DD), via rivia_time."""
-    return _rtime.day_key(_rtime.now_s())
+    return _day_key(_now_s())
 
 
 def ok(**data) -> dict:

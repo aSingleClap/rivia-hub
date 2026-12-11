@@ -753,6 +753,9 @@ ok(g.state_meta_readonly("drive_file_id.mailbox") == "old-mailbox",
 _w(os.path.join(CODE, "apps", "README.md"), "# apps\n")
 _w(os.path.join(CODE, "apps", "hello", "manifest.json"), '{"name":"hello"}\n')
 _w(os.path.join(CODE, "apps", "hello", "hello_app.py"), "def greet(): return {'ok': True}\n")
+_w(os.path.join(CODE, "apps", "hello", "hello_app.py.bak-20261210"), "old hello app\n")
+_w(os.path.join(CODE, "apps", "oldapp", "oldapp.py.bak-20261210"), "retired app code bak\n")
+_w(os.path.join(CODE, "apps", "Weird-App", "x.py.bak-20261210"), "odd app code bak\n")
 
 os.makedirs(os.path.join(RIVIA, "apps", "hello", "nested"), mode=0o700, exist_ok=True)
 os.makedirs(os.path.join(RIVIA, "apps", "oldapp"), mode=0o700, exist_ok=True)
@@ -801,7 +804,11 @@ try:
     ok("app-hello/hello.db.bak-20261210" in _app_baks
        and _app_baks["app-hello/hello.db.bak-20261210"][1] == "app-hello hello.db.bak-20261210",
        "bak_items lists app .bak* copies with label 'app-<name>'")
-    ok(not [k for k in _app_baks if "oldapp" in k], "bak_items excludes retired app .bak* copies")
+    ok("code-apps-hello/hello_app.py.bak-20261210" in _app_baks
+       and _app_baks["code-apps-hello/hello_app.py.bak-20261210"][1] == "code-apps-hello hello_app.py.bak-20261210",
+       "bak_items lists tablet/apps/<name>/ .bak* copies with label 'code-apps-<name>'")
+    ok(not [k for k in _app_baks if "oldapp" in k or "Weird-App" in k],
+       "bak_items excludes retired app and oddly named app .bak* copies")
     ok(not [k for k in _app_baks if "today" in k or "dream_archive" in k],
        "bak_items still excludes today.db and dream_archive")
 
@@ -821,6 +828,8 @@ try:
     ok(fake.files[hello_fid]["parents"] == [live_id], "app DB goes into the Live folder")
     ok(any(l["name"] == "app-hello hello.db.bak-20261210" and l["kind"] == ".bak copy" for l in app_run["ledger"]),
        "app .bak* copy goes to the History Ledger: %s" % app_run["ledger"])
+    ok(any(l["name"] == "code-apps-hello hello_app.py.bak-20261210" and l["kind"] == ".bak copy" for l in app_run["ledger"]),
+       "app code .bak* copy (code-apps-<name>) goes to the History Ledger: %s" % app_run["ledger"])
     ok("code" in app_by_db, "code archive updated when tablet/apps/ code was added")
     app_code_tar = tar_names(app_by_db["code"]["drive_file_id"])
     ok({"code/apps/README.md", "code/apps/hello/manifest.json", "code/apps/hello/hello_app.py"} <= set(app_code_tar),
@@ -880,6 +889,50 @@ try:
     ok(not [u for u in fake.uploads[n_app_force:] if "oldapp" in u["name"].lower()
             or "today" in u["name"].lower() or "dream" in u["name"].lower()],
        "force backup uploads nothing for retired apps, today.db or dream_archive")
+
+    # Round 2 (Item 2): corrupt app DB + oddly named app folder / DB / .bak are skipped while core & code upload.
+    _w(os.path.join(RIVIA, "apps", "corrupt_app", "corrupt_app.db"), b"not a valid sqlite database")
+    _w(os.path.join(RIVIA, "apps", "Weird-App", "weird.db"), b"SQLite format 3\0odd")
+    _w(os.path.join(RIVIA, "apps", "Weird-App", "weird.db.bak-20261210"), b"SQLite format 3\0odd-bak")
+    _w(os.path.join(RIVIA, "apps", "hello", "Bad-Name.db"), b"SQLite format 3\0odd-db")
+    _w(os.path.join(RIVIA, "apps", "hello", "Bad-Name.db.bak-20261210"), b"SQLite format 3\0odd-db-bak")
+    touch_db("core", 99)
+    _w(os.path.join(CODE, "apps", "hello", "hello_app.py"), "def greet(): return {'ok': True, 'v': 2}\n")
+
+    n_rob = len(fake.uploads)
+    rob = g.run_drive_backup()
+    rob_dbs = {f["db"] for f in rob["files"]}
+    ok(rob["ok"] is True and rob["uploaded"] is True and {"core", "code"} <= rob_dbs,
+       "backup still uploads core DB and code archive despite corrupt app DB and odd app folder: %s" % sorted(rob_dbs))
+    ok(any(s.get("key") == "app/corrupt_app/corrupt_app" and s.get("error") == "DatabaseError"
+           for s in rob.get("skipped") or []),
+       "corrupt app DB is recorded in out['skipped'] with key and exception type: %s" % rob.get("skipped"))
+    ok(rob.get("skipped_invalid", 0) >= 3,
+       "oddly named app folder, odd DB filename and odd .bak are silently skipped and counted: %r"
+       % rob.get("skipped_invalid"))
+    rob_names = [u["name"] for u in fake.uploads[n_rob:]]
+    ok(not [n for n in rob_names if "corrupt_app" in n or "Weird-App" in n or "Bad-Name" in n],
+       "nothing uploaded for corrupt app DB or oddly named app folders/files: %s" % rob_names)
+
+    # An upload failure on one app DB is also caught and recorded in skipped without stopping core.db.
+    _c = _sq.connect(_hello_db)
+    _c.execute("insert into marks values ('third')")
+    _c.commit()
+    _c.close()
+    touch_db("core", 100)
+    _orig_upload = g.upload_drive_file
+    def _flaky_upload(path, *, file_id=None, name=None, token=None, parents=None, mime=None):
+        if name == "rivia-app-hello-hello.db":
+            raise g.GcalError("drive_http", "simulated app db upload failure", step="drive")
+        return _orig_upload(path, file_id=file_id, name=name, token=token, parents=parents, mime=mime)
+    g.upload_drive_file = _flaky_upload
+    try:
+        up_rob = g.run_drive_backup()
+    finally:
+        g.upload_drive_file = _orig_upload
+    ok(up_rob["ok"] is True and "core" in {f["db"] for f in up_rob["files"]}
+       and any(s.get("key") == "app/hello/hello" and s.get("error") == "GcalError" for s in up_rob.get("skipped") or []),
+       "failed app DB upload is recorded in out['skipped'] while core DB still uploads: %s" % up_rob.get("skipped"))
 finally:
     g.RETIRED_APPS = _orig_retired_apps
 

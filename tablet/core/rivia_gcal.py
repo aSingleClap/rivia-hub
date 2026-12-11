@@ -873,6 +873,8 @@ def _retired_file(name):
     return (any(name.startswith(d + ".db") for d in RETIRED_DBS) or name.startswith("places.json")
             or any(name.startswith(m + ".py") or name.startswith(m + "_") for m in RETIRED_CODE))
 _SECRET_FILE = re.compile(r"(token|secret|credential|\.env$|\.pem$|\.key$|\.jks$|\.keystore$|\.p12$)", re.I)
+_APP_FOLDER_RE = re.compile(r"^[a-z0-9_]{2,24}$")
+_APP_DB_FILE_RE = re.compile(r"^[a-z0-9_]{1,40}\.db$")
 
 
 def _parse_app_db(name):
@@ -884,20 +886,23 @@ def _parse_app_db(name):
     return None
 
 
-def _app_db_names():
-    """Backup keys ('app/<name>/<db>') for every *.db directly in ~/rivia/apps/<name>/ (non-recursive),
-    skipping apps in RETIRED_APPS and private/state DB names."""
+def _scan_app_dbs():
+    """Return (keys, skipped_invalid_count) for every valid *.db directly in ~/rivia/apps/<name>/ (non-recursive).
+    Only app folders matching ^[a-z0-9_]{2,24}$ and DB files matching ^[a-z0-9_]{1,40}\\.db$ are included;
+    anything else (other than RETIRED_APPS and private/state names) is skipped silently and counted."""
     out = []
+    skipped = 0
     apps_root = os.path.join(_store().rivia_dir(), "apps")
     try:
         app_names = sorted(os.listdir(apps_root))
     except OSError:
-        return out
+        return out, skipped
     for app_name in app_names:
-        if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS or app_name.startswith(".") or ".bak" in app_name:
+        if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS:
             continue
         app_folder = os.path.join(apps_root, app_name)
-        if not os.path.isdir(app_folder) or os.path.islink(app_folder):
+        if not _APP_FOLDER_RE.match(app_name) or not os.path.isdir(app_folder) or os.path.islink(app_folder):
+            skipped += 1
             continue
         try:
             files = sorted(os.listdir(app_folder))
@@ -905,17 +910,27 @@ def _app_db_names():
             continue
         for f in files:
             full = os.path.join(app_folder, f)
-            if not f.endswith(".db") or ".bak" in f or not os.path.isfile(full) or os.path.islink(full):
+            if ".bak" in f or f.endswith(("-wal", "-shm", "-journal")):
+                continue
+            if not f.lower().endswith(".db"):
                 continue
             stem = f[:-3]
-            if not stem or stem in PRIVATE_DBS or stem == STATE_DB or _private_file(f):
+            if stem in PRIVATE_DBS or stem == STATE_DB or _private_file(f):
+                continue
+            if not _APP_DB_FILE_RE.match(f) or not os.path.isfile(full) or os.path.islink(full):
+                skipped += 1
                 continue
             out.append("app/%s/%s" % (app_name, stem))
-    return out
+    return out, skipped
 
 
-def _backup_names():
-    """The DBs to back up: the known parts, any other .db in ~/rivia, then each app's DBs."""
+def _app_db_names():
+    """Backup keys ('app/<name>/<db>') for every valid *.db directly in ~/rivia/apps/<name>/."""
+    return _scan_app_dbs()[0]
+
+
+def _top_backup_names():
+    """Top-level DBs to back up: the known parts, plus any other non-private/non-retired .db in ~/rivia."""
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
@@ -924,8 +939,12 @@ def _backup_names():
                 names.append(f[:-3])
     except OSError:
         pass
-    names.extend(_app_db_names())
     return names
+
+
+def _backup_names():
+    """The DBs to back up: the known parts, any other .db in ~/rivia, then each app's DBs."""
+    return _top_backup_names() + _app_db_names()
 
 
 def _drive_name(name):
@@ -1255,25 +1274,30 @@ def _write_archive(kind, entries):
     return _tar_gz(entries, os.path.join(folder, kind + ".tar.gz"), manifest)
 
 
-def bak_items():
-    """Every .bak* copy Rivia keeps, as (key, Drive name, path, is_folder): files in ~/rivia, ~/.rivia,
-    ~/rivia/apps/<name>/ (labelled app-<name>, skipping RETIRED_APPS) and the code folder (its tests/ and
-    each module folder: code-core, code-doors, ...), and the old rivia.bak-* code folders next to the code folder."""
+def _bak_items_with_counts():
+    """Return (items, skipped_invalid_count) for every .bak* copy Rivia keeps.
+    Includes ~/rivia, ~/.rivia, code root, code/tests, CODE_FOLDERS, tablet/apps/<name>/ (code-apps-<name>),
+    and ~/rivia/apps/<name>/ (app-<name>, enforcing the app folder and DB filename rules)."""
     import rivia_auth
     out = []
+    skipped = 0
     code = _code_dir()
     rdir = _store().rivia_dir()
     folders = [("data", rdir), ("dotdir", rivia_auth.dot_dir()),
                ("code", code), ("code-tests", os.path.join(code, "tests"))]
     folders += [("code-" + f, os.path.join(code, f)) for f in CODE_FOLDERS]
-    apps_root = os.path.join(rdir, "apps")
+    code_apps_root = os.path.join(code, "apps")
     try:
-        for app_name in sorted(os.listdir(apps_root)):
-            if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS or app_name.startswith(".") or ".bak" in app_name:
+        for app_name in sorted(os.listdir(code_apps_root)):
+            app_code_dir = os.path.join(code_apps_root, app_name)
+            if not os.path.isdir(app_code_dir):
                 continue
-            app_folder = os.path.join(apps_root, app_name)
-            if os.path.isdir(app_folder) and not os.path.islink(app_folder):
-                folders.append(("app-" + app_name, app_folder))
+            if app_name in RETIRED_APPS:
+                continue
+            if os.path.islink(app_code_dir) or not _APP_FOLDER_RE.match(app_name):
+                skipped += 1
+                continue
+            folders.append(("code-apps-" + app_name, app_code_dir))
     except OSError:
         pass
     for label, folder in folders:
@@ -1286,6 +1310,32 @@ def bak_items():
             if ".bak" in f and os.path.isfile(full) and not os.path.islink(full) and not _private_file(f) \
                     and not _retired_file(f):
                 out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
+    apps_root = os.path.join(rdir, "apps")
+    try:
+        for app_name in sorted(os.listdir(apps_root)):
+            if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS:
+                continue
+            app_folder = os.path.join(apps_root, app_name)
+            if not _APP_FOLDER_RE.match(app_name) or not os.path.isdir(app_folder) or os.path.islink(app_folder):
+                continue
+            label = "app-" + app_name
+            try:
+                names = sorted(os.listdir(app_folder))
+            except OSError:
+                continue
+            for f in names:
+                if ".bak" not in f:
+                    continue
+                if _private_file(f) or _retired_file(f):
+                    continue
+                full = os.path.join(app_folder, f)
+                base = f.split(".bak", 1)[0]
+                if not _APP_DB_FILE_RE.match(base) or not os.path.isfile(full) or os.path.islink(full):
+                    skipped += 1
+                    continue
+                out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
+    except OSError:
+        pass
     parent = os.path.dirname(os.path.abspath(code))
     try:
         for f in sorted(os.listdir(parent)):
@@ -1294,7 +1344,15 @@ def bak_items():
                 out.append(("shared/%s" % f, "shared %s.tar.gz" % f, full, True))
     except OSError:
         pass
-    return out
+    return out, skipped
+
+
+def bak_items():
+    """Every .bak* copy Rivia keeps, as (key, Drive name, path, is_folder): files in ~/rivia, ~/.rivia,
+    ~/rivia/apps/<name>/ (labelled app-<name>, skipping RETIRED_APPS), tablet/apps/<name>/ (code-apps-<name>),
+    the code folder (its tests/ and each module folder: code-core, code-doors, ...), and the old rivia.bak-*
+    code folders next to the code folder."""
+    return _bak_items_with_counts()[0]
 
 
 def _drive_api(method, url, token, payload=None):
@@ -1481,7 +1539,7 @@ def run_drive_backup(*, force=False, only=None, light=False):
     once, as their own file, into "images [Rivia-managed]" inside the Live folder; never to the History Ledger, and
     never deleted in Drive."""
     out = {"ok": True, "uploaded": False, "written": False, "files": [], "ledger": [],
-           "not_backed_up": list(NOT_BACKED_UP)}
+           "skipped": [], "skipped_invalid": 0, "not_backed_up": list(NOT_BACKED_UP)}
     try:
         try:
             tokens = load_tokens()
@@ -1492,7 +1550,7 @@ def run_drive_backup(*, force=False, only=None, light=False):
         scon = _state_db()
         try:
             todo = []
-            for name in _backup_names():
+            for name in _top_backup_names():
                 if only is not None and name not in only:
                     continue
                 con = _open_part_db(name)
@@ -1504,6 +1562,28 @@ def run_drive_backup(*, force=False, only=None, light=False):
                         todo.append((name, _snapshot(con, name), digest))
                 finally:
                     con.close()
+            app_dbs, app_db_skipped = _scan_app_dbs()
+            for name in app_dbs:
+                if only is not None and name not in only:
+                    continue
+                con = None
+                try:
+                    con = _open_part_db(name)
+                    if con is None:
+                        continue
+                    digest = _content_hash(con)
+                    if force or digest != _store().get_meta(scon, "drive_hash." + name):
+                        todo.append((name, _snapshot(con, name), digest))
+                except Exception as e:  # noqa: BLE001
+                    out["skipped"].append({"key": name, "error": type(e).__name__})
+                    print("rivia: skipping app DB %s (%s); continuing backup." % (name, type(e).__name__),
+                          file=sys.stderr)
+                finally:
+                    if con is not None:
+                        try:
+                            con.close()
+                        except Exception:  # noqa: BLE001
+                            pass
             for kind in ARCHIVES:
                 if (only is not None and kind not in only) or (light and kind in HEAVY):
                     continue
@@ -1517,8 +1597,10 @@ def run_drive_backup(*, force=False, only=None, light=False):
                 path, digest = _extra_file(kind)
                 if path and (force or digest != _store().get_meta(scon, "drive_hash." + kind)):
                     todo.append((kind, path, digest))
+            all_baks, bak_skipped = _bak_items_with_counts()
+            out["skipped_invalid"] = app_db_skipped + bak_skipped
             baks = [] if only is not None else [
-                b for b in bak_items() if not _store().get_meta(scon, "drive_bak." + b[0])]
+                b for b in all_baks if not _store().get_meta(scon, "drive_bak." + b[0])]
             # Images (heavy, so never in the light backup): each one goes up once, by its key.
             images = [] if light or (only is not None and "images" not in only) else [
                 i for i in image_items() if not _store().get_meta(scon, "drive_image." + i[0])]
@@ -1537,25 +1619,33 @@ def run_drive_backup(*, force=False, only=None, light=False):
             if only is None and not light:
                 _move_into_live(scon, token, live_id, out)
             for name, path, digest in todo:
-                fid = _drive_file_id(scon, name)
-                if fid:
-                    kept = _ledger_copy(fid, _drive_name(name), ledger_id, token)
-                    if kept:
-                        out["ledger"].append(kept)
-                uploaded = upload_drive_file(path, file_id=fid, name=_drive_name(name), token=token,
-                                               parents=[live_id], mime=EXTRA_MIME.get(name))
-                if not fid:
-                    _store().set_meta(scon, "drive_live_parent." + name, live_id)
+                is_app_db = _parse_app_db(name) is not None
                 try:
-                    _store().set_meta(scon, "drive_file_id." + name, uploaded["id"])
-                    _store().set_meta(scon, "drive_hash." + name, digest)
-                    _store().set_meta(scon, "drive_uploaded_at", datetime.now(TZ).isoformat(timespec="seconds"))
+                    fid = _drive_file_id(scon, name)
+                    if fid:
+                        kept = _ledger_copy(fid, _drive_name(name), ledger_id, token)
+                        if kept:
+                            out["ledger"].append(kept)
+                    uploaded = upload_drive_file(path, file_id=fid, name=_drive_name(name), token=token,
+                                                   parents=[live_id], mime=EXTRA_MIME.get(name))
+                    if not fid:
+                        _store().set_meta(scon, "drive_live_parent." + name, live_id)
+                    try:
+                        _store().set_meta(scon, "drive_file_id." + name, uploaded["id"])
+                        _store().set_meta(scon, "drive_hash." + name, digest)
+                        _store().set_meta(scon, "drive_uploaded_at", datetime.now(TZ).isoformat(timespec="seconds"))
+                    except Exception as e:  # noqa: BLE001
+                        print("rivia: could not record the Drive upload of %s (%s); continuing." % (name, type(e).__name__),
+                              file=sys.stderr)
+                    out["files"].append({"db": name, "name": uploaded.get("name") or _drive_name(name),
+                                         "drive_file_id": uploaded["id"], "modifiedTime": uploaded.get("modifiedTime"),
+                                         "bytes": os.path.getsize(path)})
                 except Exception as e:  # noqa: BLE001
-                    print("rivia: could not record the Drive upload of %s (%s); continuing." % (name, type(e).__name__),
+                    if not is_app_db:
+                        raise
+                    out["skipped"].append({"key": name, "error": type(e).__name__})
+                    print("rivia: skipping app DB upload %s (%s); continuing backup." % (name, type(e).__name__),
                           file=sys.stderr)
-                out["files"].append({"db": name, "name": uploaded.get("name") or _drive_name(name),
-                                     "drive_file_id": uploaded["id"], "modifiedTime": uploaded.get("modifiedTime"),
-                                     "bytes": os.path.getsize(path)})
             for key, dname, path, is_folder in baks:
                 if is_folder:
                     entries = _files_under(path, os.path.basename(path) + "/")

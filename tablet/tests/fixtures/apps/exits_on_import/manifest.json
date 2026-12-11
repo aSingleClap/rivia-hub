@@ -1,0 +1,20 @@
+{
+  "name": "exits_on_import",
+  "label": "Exits On Import",
+  "version": "0.1.0",
+  "description": "Test-only fixture app that raises SystemExit during import.",
+  "switch_title": "Exits on import app",
+  "module": "exits_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "exits_on_import_run",
+      "fn": "run",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Never loads because import raises SystemExit.",
+      "summary": "never runs"
+    }
+  ]
+}

@@ -11,6 +11,7 @@
 # for the Server Hub. Nothing an app does can stop the server.
 import ast
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -23,6 +24,10 @@ TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{3,64}$")
 REMEMBER_DEFAULTS = ("details", "note", "none")
 MIN_BUDGET_S = 1
 MAX_BUDGET_S = 25
+
+# Review tripwire for apps that arrive through reviewed PRs, not a security sandbox.
+_TRIPWIRE_CALLS = frozenset({"__import__", "exec", "eval", "compile"})
+_TRIPWIRE_LITERALS = (".rivia", "today.db", "dream_archive", "token", "backup-state")
 
 MANIFEST_KEYS = frozenset({
     "name",
@@ -250,7 +255,10 @@ def _own_module_names(app_folder: str) -> set[str]:
 
 
 def scan_py_imports(py_path: str, app_folder: str, *, allow_own: set[str] | None = None) -> list[str]:
-    """Return a list of disallowed import violation descriptions for one .py file using ast."""
+    """Return disallowed import and tripwire violations for one app module .py file using ast.
+
+    This is a review tripwire for apps that arrive through reviewed PRs, not a security sandbox.
+    """
     with open(py_path, encoding="utf-8") as fh:
         source = fh.read()
     tree = ast.parse(source, filename=py_path)
@@ -261,6 +269,8 @@ def scan_py_imports(py_path: str, app_folder: str, *, allow_own: set[str] | None
     own = _own_module_names(app_folder) if allow_own is None else allow_own
 
     violations: list[str] = []
+    sys_aliases: set[str] = {"sys"}
+    importlib_aliases: set[str] = {"importlib"}
 
     def _check(mod_name: str) -> None:
         top = mod_name.split(".")[0]
@@ -284,6 +294,10 @@ def scan_py_imports(py_path: str, app_folder: str, *, allow_own: set[str] | None
         if isinstance(node, ast.Import):
             for alias in node.names:
                 _check(alias.name)
+                if alias.name == "sys" and alias.asname:
+                    sys_aliases.add(alias.asname)
+                if alias.name == "importlib" and alias.asname:
+                    importlib_aliases.add(alias.asname)
         elif isinstance(node, ast.ImportFrom):
             if node.level and node.level > 0:
                 if node.module:
@@ -293,14 +307,49 @@ def scan_py_imports(py_path: str, app_folder: str, *, allow_own: set[str] | None
                 continue
             if node.module:
                 _check(node.module)
+                if node.module == "sys":
+                    for alias in node.names:
+                        if alias.name == "modules":
+                            violations.append("disallowed access to sys.modules")
+                if node.module == "importlib":
+                    for alias in node.names:
+                        if alias.name == "import_module":
+                            violations.append("disallowed call/import importlib.import_module")
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name):
+                if fn.id in _TRIPWIRE_CALLS:
+                    violations.append("disallowed call %s()" % fn.id)
+                elif fn.id == "import_module":
+                    violations.append("disallowed call importlib.import_module()")
+            elif isinstance(fn, ast.Attribute):
+                if fn.attr in _TRIPWIRE_CALLS:
+                    violations.append("disallowed call %s()" % fn.attr)
+                elif fn.attr == "import_module" and (
+                    not isinstance(fn.value, ast.Name) or fn.value.id in importlib_aliases
+                ):
+                    violations.append("disallowed call importlib.import_module()")
+        elif isinstance(node, ast.Attribute):
+            if node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
+                violations.append("disallowed access to sys.modules")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            lower = node.value.lower()
+            for lit in _TRIPWIRE_LITERALS:
+                if lit in lower:
+                    violations.append("disallowed string literal %r" % lit)
     return violations
 
 
 def check_app_imports(app_folder: str) -> None:
-    """AST-check every .py file under app_folder (excluding __pycache__). Raises ValueError on violation."""
+    """AST-check the app's module files under app_folder (skipping __pycache__ and <app>/tests/).
+    Raises ValueError on any violation."""
     own = _own_module_names(app_folder)
+    abs_root = os.path.abspath(app_folder)
     for root, dirs, files in os.walk(app_folder):
-        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        if os.path.abspath(root) == abs_root:
+            dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "tests"))
+        else:
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for f in sorted(files):
             if not f.endswith(".py"):
                 continue
@@ -338,6 +387,8 @@ def _cleanup_all_apps() -> None:
 
 def _app_data_bytes(name: str) -> int:
     """Total bytes in ~/rivia/apps/<name>/ without ever creating the folder."""
+    if not isinstance(name, str) or not APP_NAME_RE.match(name):
+        return 0
     folder = os.path.join(_rivia_data_root(), "apps", name)
     if not os.path.isdir(folder) or os.path.islink(folder):
         return 0
@@ -355,12 +406,57 @@ def _app_data_bytes(name: str) -> int:
     return total
 
 
-def _short_error(exc: Exception) -> str:
+def _short_error(exc: BaseException) -> str:
     msg = str(exc).strip()
     first_line = msg.splitlines()[0][:200] if msg else ""
     if first_line:
         return "%s: %s" % (type(exc).__name__, first_line)
     return type(exc).__name__
+
+
+def record_loader_failure(exc: BaseException) -> None:
+    """Clean up any partial app state and record a top-level loader failure under name '*' for the Hub."""
+    try:
+        _cleanup_all_apps()
+    except Exception:  # noqa: BLE001
+        _APPS.clear()
+    _APPS[:] = [{
+        "name": "*",
+        "label": "Apps loader",
+        "version": None,
+        "ok": False,
+        "error": _short_error(exc),
+        "tools": [],
+    }]
+
+
+def _validate_tool_fn(tname: str, fn: object) -> None:
+    """Part 1 supports plain sync tool functions without *args or **kwargs."""
+    if not callable(fn):
+        raise ValueError("tool %r is not callable" % tname)
+    if (
+        inspect.iscoroutinefunction(fn)
+        or inspect.isasyncgenfunction(fn)
+        or inspect.iscoroutinefunction(getattr(fn, "__call__", None))
+    ):
+        raise ValueError("tool %r must be a plain sync function, not async" % tname)
+    sig = inspect.signature(fn)
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            raise ValueError("tool %r must not accept *args" % tname)
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            raise ValueError("tool %r must not accept **kwargs" % tname)
+
+
+def _dry_run_fastmcp(resolved: list[tuple[dict, object]]) -> None:
+    """Dry-run registration on a throwaway FastMCP instance so any registration error refuses the app here."""
+    if not resolved:
+        return
+    from fastmcp import FastMCP
+
+    dry = FastMCP("rivia-app-dryrun")
+    for t, fn in resolved:
+        dry.tool(name=t["name"], description=t["description"])(fn)
 
 
 def _load_one(folder_name: str, folder: str) -> dict:
@@ -385,7 +481,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
         label = manifest["label"]
         version = manifest["version"]
 
-        # AST import check BEFORE executing any module code.
+        # AST import and tripwire check BEFORE executing any module code.
         check_app_imports(folder)
 
         mod_path = os.path.join(folder, manifest["module"])
@@ -397,7 +493,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
         sys.modules[mod_name] = mod
         spec.loader.exec_module(mod)
 
-        # Resolve every declared tool function and reject collisions before registering anything.
+        # Resolve, signature-check, and dry-run every declared tool before registering anything.
         existing_names = {e.name for e in registry.REGISTRY}
         resolved: list[tuple[dict, object]] = []
         for t in manifest["tools"]:
@@ -406,7 +502,10 @@ def _load_one(folder_name: str, folder: str) -> dict:
             fn = getattr(mod, t["fn"], None)
             if not callable(fn):
                 raise ValueError("module %r has no callable %r" % (manifest["module"], t["fn"]))
+            _validate_tool_fn(t["name"], fn)
             resolved.append((t, fn))
+
+        _dry_run_fastmcp(resolved)
 
         toggles.add_app_switch(app_name, manifest["switch_title"])
         switch_id = "app.%s" % app_name
@@ -436,7 +535,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
             "google_scopes": list(manifest["google_scopes"]),
             "remember_default": manifest["remember_default"],
         }
-    except Exception as e:  # noqa: BLE001
+    except (Exception, SystemExit) as e:  # noqa: BLE001
         _cleanup_app(app_name)
         if folder_name != app_name:
             _cleanup_app(folder_name)

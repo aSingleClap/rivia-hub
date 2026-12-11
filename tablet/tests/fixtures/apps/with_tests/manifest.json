@@ -1,0 +1,20 @@
+{
+  "name": "with_tests",
+  "label": "With Tests",
+  "version": "1.0.0",
+  "description": "Test-only fixture app with its own tests/ folder.",
+  "switch_title": "With tests app",
+  "module": "with_tests_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "with_tests_echo",
+      "fn": "echo",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Echoes a short word.",
+      "summary": "echo a word"
+    }
+  ]
+}

@@ -183,12 +183,20 @@ RUNS = ("on", "waiting")       # states in which a piece's work runs
 
 
 def _refresh():
-    """Rebuild BY_ID, SWITCHES and DEFAULTS in place after adding or removing a layer-10 app switch."""
-    BY_ID.clear()
-    BY_ID.update({p["id"]: p for p in P})
-    SWITCHES[:] = [p["id"] for p in P if p["kind"] == "switch"]
-    DEFAULTS.clear()
-    DEFAULTS.update({i: BY_ID[i]["default"] for i in SWITCHES})
+    """Rebuild BY_ID, SWITCHES and DEFAULTS in place after adding or removing a layer-10 app switch.
+    Update each dict before deleting removed keys so a concurrent reader never sees a switch go missing."""
+    new_by_id = {p["id"]: p for p in P}
+    BY_ID.update(new_by_id)
+    for gone in [k for k in list(BY_ID) if k not in new_by_id]:
+        BY_ID.pop(gone, None)
+
+    new_switches = [p["id"] for p in P if p["kind"] == "switch"]
+    SWITCHES[:] = new_switches
+
+    new_defaults = {i: new_by_id[i]["default"] for i in new_switches}
+    DEFAULTS.update(new_defaults)
+    for gone in [k for k in list(DEFAULTS) if k not in new_defaults]:
+        DEFAULTS.pop(gone, None)
 
 
 def add_app_switch(name, title):

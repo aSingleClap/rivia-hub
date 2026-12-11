@@ -46,6 +46,7 @@ SCHEDULING = {"loaded": False, "error": "removed"}
 # Which parts loaded on this server instance (read by the hub's status and doors tools).
 _LOADED_PHONE_GROUPS: dict[str, bool] = {}
 _PHONE_ROUTES_CACHE: list = []
+_APPS_LOADER_ERROR: dict | None = None
 
 
 def rivia_tool_names():
@@ -67,23 +68,55 @@ def phone_route_entries():
 
 def loaded_parts():
     """Which phone route groups, Rivia tools and apps loaded on this server."""
-    import rivia_apps
     if not _LOADED_PHONE_GROUPS:
         phone_routes()
+    try:
+        import rivia_apps
+        apps_list = rivia_apps.loaded()
+    except Exception:  # noqa: BLE001
+        apps_list = [dict(_APPS_LOADER_ERROR)] if _APPS_LOADER_ERROR else []
+    if not apps_list and _APPS_LOADER_ERROR:
+        apps_list = [dict(_APPS_LOADER_ERROR)]
     return {
         "phone_groups": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if v),
         "phone_groups_failed": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if not v),
         "rivia_tools": rivia_tool_names(),
-        "apps": rivia_apps.loaded(),
+        "apps": apps_list,
     }
 
 
 def build_doors():
     """Register every tool on the two FastMCP apps. Returns None."""
+    global _APPS_LOADER_ERROR
     import rivia_admin
-    import rivia_apps
     import rivia_registry as registry
-    rivia_apps.load_all()
+    _APPS_LOADER_ERROR = None
+    try:
+        import rivia_apps
+        rivia_apps.load_all()
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:  # noqa: BLE001
+        msg = str(e).strip()
+        first = msg.splitlines()[0][:200] if msg else ""
+        err_text = ("%s: %s" % (type(e).__name__, first)) if first else type(e).__name__
+        _APPS_LOADER_ERROR = {
+            "name": "*",
+            "label": "Apps loader",
+            "version": None,
+            "ok": False,
+            "error": err_text,
+            "switch": False,
+            "tools": [],
+            "data_bytes": 0,
+        }
+        try:
+            import rivia_apps as _ra
+            _ra.record_loader_failure(e)
+        except BaseException:  # noqa: BLE001
+            pass
+        print("rivia: apps loader failed (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
     registry.install_on(app_mcp, door="app")
     rivia_admin.install_on(admin_mcp)
 

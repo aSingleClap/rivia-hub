@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.request
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
@@ -96,6 +97,20 @@ print("1. Kit mood-safety, helpers and part-2 stubs")
 kit_src = open(_paths.src("rivia_appkit.py"), encoding="utf-8").read()
 for banned in ("rivia_emotion", "nudge", "set_switch", "set_mode", "rivia_memory"):
     ok(banned not in kit_src, "rivia_appkit.py source contains no %r" % banned)
+
+# Item 3: kit module namespace must expose NO module from core/doors/body/mind/memory (or any module at all).
+rivia_folder_prefixes = tuple(os.path.abspath(os.path.join(str(_paths.CODE), d)) + os.sep for d in rivia_paths.FOLDERS)
+leaked_rivia_mods = []
+leaked_any_mods = []
+for attr_name, attr_val in vars(appkit).items():
+    if isinstance(attr_val, types.ModuleType):
+        leaked_any_mods.append(attr_name)
+        mfile = os.path.abspath(getattr(attr_val, "__file__", "") or "")
+        if mfile.startswith(rivia_folder_prefixes):
+            leaked_rivia_mods.append(attr_name)
+ok(not leaked_rivia_mods, "rivia_appkit namespace has no module from core/doors/body/mind/memory: %s" % leaked_rivia_mods)
+ok(not leaked_any_mods and not hasattr(appkit, "_toggles") and not hasattr(appkit, "set_switch"),
+   "rivia_appkit binds only specific functions, never whole modules: %s" % leaked_any_mods)
 
 ok(appkit.ok(greeting="hi") == {"ok": True, "greeting": "hi"}, "appkit.ok builds flat ok=True dict")
 fail_rep = appkit.fail("bad_input", "missing date")
@@ -214,10 +229,10 @@ expect_value_error(lambda: apps.validate_manifest(m_badscopes, hello_dir), "reje
 
 
 # =============================================================================
-print("3. AST import guard over real tablet/apps/ and fixture apps")
+print("3. AST import guard (app modules + app tests + tripwires)")
 # =============================================================================
 def ast_scan_tree(apps_root):
-    """Independently parse every .py under apps_root and return {rel_path: [violations]}."""
+    """Parse every app runtime .py under apps_root (skipping <app>/tests/, matching the loader)."""
     found = {}
     if not os.path.isdir(apps_root):
         return found
@@ -225,31 +240,133 @@ def ast_scan_tree(apps_root):
         app_folder = os.path.join(apps_root, app_name)
         if not os.path.isdir(app_folder) or app_name.startswith(".") or app_name == "__pycache__":
             continue
+        abs_app = os.path.abspath(app_folder)
         for root, dirs, files in os.walk(app_folder):
-            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            if os.path.abspath(root) == abs_app:
+                dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "tests"))
+            else:
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
             for f in sorted(files):
                 if not f.endswith(".py"):
                     continue
                 full = os.path.join(root, f)
-                # Ensure ast.parse succeeds on every app file
                 ast.parse(open(full, encoding="utf-8").read(), filename=full)
                 rel = os.path.relpath(full, apps_root)
                 found[rel] = apps.scan_py_imports(full, app_folder)
     return found
 
 
+def _modules_in_folders(folders):
+    names = set()
+    for folder_name in folders:
+        folder_path = os.path.join(str(_paths.CODE), folder_name)
+        try:
+            for f in os.listdir(folder_path):
+                if f.endswith(".py") and os.path.isfile(os.path.join(folder_path, f)):
+                    names.add(f[:-3])
+        except OSError:
+            pass
+    return frozenset(names)
+
+
+TEST_ALLOWED_HARNESS = frozenset({"_paths", "rivia_appkit", "rivia_apps", "rivia_registry", "rivia_toggles"})
+TEST_FORBIDDEN_EXPLICIT = frozenset({"rivia_emotion", "rivia_memory", "rivia_dream", "rivia_skills"})
+TEST_FORBIDDEN_AREA_MODS = _modules_in_folders(("body", "mind", "memory"))
+
+
+def scan_app_test_imports(py_path, app_folder):
+    """Test-only AST import guard for apps/<name>/tests/*.py."""
+    tree = ast.parse(open(py_path, encoding="utf-8").read(), filename=py_path)
+    stdlib = sys.stdlib_module_names
+    own = apps._own_module_names(app_folder)
+    folder_names = set(rivia_paths.FOLDERS)
+    rivia_mods = apps._rivia_code_module_names()
+    violations = []
+
+    def _check(mod_name):
+        top = mod_name.split(".")[0]
+        if top in folder_names:
+            violations.append("disallowed Rivia folder import %r" % mod_name)
+            return
+        if top in TEST_FORBIDDEN_EXPLICIT or top in TEST_FORBIDDEN_AREA_MODS:
+            violations.append("forbidden module import %r in app test" % mod_name)
+            return
+        if top in TEST_ALLOWED_HARNESS:
+            if mod_name != top:
+                violations.append("disallowed dotted harness import %r" % mod_name)
+            return
+        if top.startswith("rivia_") or top == "rivia" or top in rivia_mods:
+            violations.append("disallowed Rivia module import %r in app test" % mod_name)
+            return
+        if top in stdlib or top in own:
+            return
+        violations.append("disallowed non-stdlib import %r in app test" % mod_name)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                _check(alias.name)
+        elif isinstance(node, ast.ImportFrom) and not (node.level and node.level > 0) and node.module:
+            _check(node.module)
+    return violations
+
+
+def ast_scan_app_tests(apps_root):
+    """Scan apps/*/tests/*.py under apps_root with the test-only import rule."""
+    found = {}
+    if not os.path.isdir(apps_root):
+        return found
+    for app_name in sorted(os.listdir(apps_root)):
+        app_folder = os.path.join(apps_root, app_name)
+        tests_dir = os.path.join(app_folder, "tests")
+        if not os.path.isdir(tests_dir):
+            continue
+        for f in sorted(os.listdir(tests_dir)):
+            if f.endswith(".py") and os.path.isfile(os.path.join(tests_dir, f)):
+                full = os.path.join(tests_dir, f)
+                rel = os.path.relpath(full, apps_root)
+                found[rel] = scan_app_test_imports(full, app_folder)
+    return found
+
+
 real_apps_dir = os.path.join(str(_paths.CODE), "apps")
 real_scan = ast_scan_tree(real_apps_dir)
 ok(all(not v for v in real_scan.values()), "every .py under tablet/apps/ passes import guard: %s" % real_scan)
+real_test_scan = ast_scan_app_tests(real_apps_dir)
+ok(all(not v for v in real_test_scan.values()),
+   "every tablet/apps/*/tests/*.py passes test-only import guard: %s" % real_test_scan)
 
 fixture_scan = ast_scan_tree(FIXTURE_APPS)
-ok(len(fixture_scan) >= 4, "guard scanned at least the 4 fixture apps (non-vacuous): %s" % sorted(fixture_scan))
-for clean_rel in ("hello/hello_app.py", "broken_import/broken_app.py", "bad_manifest/bad_app.py"):
+ok(len(fixture_scan) >= 7, "guard scanned all 7 fixture apps (non-vacuous): %s" % sorted(fixture_scan))
+for clean_rel in (
+    "hello/hello_app.py",
+    "with_tests/with_tests_app.py",
+    "broken_import/broken_app.py",
+    "bad_manifest/bad_app.py",
+    "exits_on_import/exits_app.py",
+    "bad_sig/bad_sig_app.py",
+):
     ok(clean_rel in fixture_scan and fixture_scan[clean_rel] == [],
        "clean fixture %s passes import guard" % clean_rel)
 sneaky_hits = fixture_scan.get("sneaky/sneaky_app.py", [])
 ok(bool(sneaky_hits) and any("rivia_emotion" in h for h in sneaky_hits),
    "guard catches sneaky fixture importing rivia_emotion: %s" % sneaky_hits)
+
+fixture_test_scan = ast_scan_app_tests(FIXTURE_APPS)
+ok("with_tests/tests/test_with_tests.py" in fixture_test_scan
+   and fixture_test_scan["with_tests/tests/test_with_tests.py"] == [],
+   "fixture app test with_tests/tests/test_with_tests.py passes test-only guard: %s" % fixture_test_scan)
+
+# Verify forbidden imports in an app's tests/ are caught by the test-only guard.
+bad_test_dir = os.path.join(TMP, "bad_test_app")
+os.makedirs(os.path.join(bad_test_dir, "tests"), exist_ok=True)
+for bad_mod in ("rivia_emotion", "rivia_memory", "rivia_dream", "rivia_skills",
+                "rivia_body_collect", "baseline", "rivia_embed"):
+    tp = os.path.join(bad_test_dir, "tests", "test_%s.py" % bad_mod)
+    with open(tp, "w", encoding="utf-8") as fh:
+        fh.write("import %s\n" % bad_mod)
+    hits = scan_app_test_imports(tp, bad_test_dir)
+    ok(bool(hits), "test-only guard refuses %r in app tests/: %s" % (bad_mod, hits))
 
 # Also verify folder-name and non-rivia core/mind module imports (e.g. baseline, core) are rejected.
 probe_dir = os.path.join(TMP, "import_probe")
@@ -259,6 +376,74 @@ with open(probe_py, "w", encoding="utf-8") as fh:
     fh.write("import baseline\nfrom core import rivia_store\nimport rivia_toggles\n")
 probe_hits = apps.scan_py_imports(probe_py, probe_dir)
 ok(len(probe_hits) == 3, "AST guard rejects baseline, core.*, and rivia_toggles: %s" % probe_hits)
+
+# Item 6: AST tripwires — one test per tripwire (checked both by scan_py_imports and by loader before exec).
+TRIPWIRE_CASES = [
+    ("dunder_import", 'def run():\n    return __import__("os")\n', "__import__"),
+    ("importlib_import_module", 'import importlib\ndef run():\n    return importlib.import_module("os")\n', "import_module"),
+    ("call_exec", 'def run():\n    exec("x = 1")\n', "exec"),
+    ("call_eval", 'def run():\n    return eval("1 + 1")\n', "eval"),
+    ("call_compile", 'def run():\n    return compile("1+1", "<x>", "eval")\n', "compile"),
+    ("sys_modules", 'import sys\ndef run():\n    return list(sys.modules)\n', "sys.modules"),
+    ("lit_dot_rivia", 'PATH = "~/.rivia/x"\ndef run():\n    return {"ok": True}\n', ".rivia"),
+    ("lit_today_db", 'DB = "today.db"\ndef run():\n    return {"ok": True}\n', "today.db"),
+    ("lit_dream_archive", 'D = "dream_archive"\ndef run():\n    return {"ok": True}\n', "dream_archive"),
+    ("lit_token", 'K = "access_token"\ndef run():\n    return {"ok": True}\n', "token"),
+    ("lit_backup_state", 'B = "backup-state.db"\ndef run():\n    return {"ok": True}\n', "backup-state"),
+]
+tw_root = os.path.join(TMP, "tripwire_apps")
+for case_name, body_src, expect_frag in TRIPWIRE_CASES:
+    app_nm = "tw_" + case_name[:18]
+    cdir = os.path.join(tw_root, app_nm)
+    os.makedirs(cdir, exist_ok=True)
+    mfile = os.path.join(cdir, "mod.py")
+    with open(mfile, "w", encoding="utf-8") as fh:
+        fh.write("import os\nos.environ['RIVIA_TW_RAN'] = '1'\n" + body_src)
+    with open(os.path.join(cdir, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump({
+            "name": app_nm, "label": app_nm, "version": "0.1.0", "description": "tripwire test",
+            "switch_title": app_nm, "module": "mod.py", "remember_default": "none", "google_scopes": [],
+            "tools": [{"name": app_nm + "_run", "fn": "run", "kind": "reads", "time_budget_s": 5,
+                       "description": "test tool", "summary": "test"}],
+        }, fh)
+    tw_hits = apps.scan_py_imports(mfile, cdir)
+    ok(bool(tw_hits) and any(expect_frag in h for h in tw_hits),
+       "tripwire %s caught by AST scan: %s" % (case_name, tw_hits))
+
+os.environ.pop("RIVIA_TW_RAN", None)
+os.environ["RIVIA_APPS_DIR"] = tw_root
+tw_loaded = apps.load_all()
+ok(len(tw_loaded) == len(TRIPWIRE_CASES) and all(a["ok"] is False for a in tw_loaded)
+   and os.environ.get("RIVIA_TW_RAN") is None,
+   "loader refuses all %d tripwire apps BEFORE module execution" % len(TRIPWIRE_CASES))
+
+# Item 1c: also verify *args, async def, and FastMCP dry-run failures are refused per-app.
+sig_root = os.path.join(TMP, "sig_apps")
+SIG_CASES = [
+    ("var_args", "import rivia_appkit as kit\ndef run(*args) -> dict:\n    return kit.ok()\n", "*args"),
+    ("async_fn", "import rivia_appkit as kit\nasync def run() -> dict:\n    return kit.ok()\n", "async"),
+    ("bad_ann", "import rivia_appkit as kit\nclass Unserializable:\n    pass\ndef run(x: Unserializable) -> dict:\n    return kit.ok()\n", ""),
+]
+for cname, csrc, cfrag in SIG_CASES:
+    app_nm = "sig_" + cname
+    cdir = os.path.join(sig_root, app_nm)
+    os.makedirs(cdir, exist_ok=True)
+    with open(os.path.join(cdir, "mod.py"), "w", encoding="utf-8") as fh:
+        fh.write(csrc)
+    with open(os.path.join(cdir, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump({
+            "name": app_nm, "label": app_nm, "version": "0.1.0", "description": "sig test",
+            "switch_title": app_nm, "module": "mod.py", "remember_default": "none", "google_scopes": [],
+            "tools": [{"name": app_nm + "_run", "fn": "run", "kind": "reads", "time_budget_s": 5,
+                       "description": "test tool", "summary": "test"}],
+        }, fh)
+os.environ["RIVIA_APPS_DIR"] = sig_root
+sig_loaded = {a["name"]: a for a in apps.load_all()}
+for cname, _csrc, cfrag in SIG_CASES:
+    rec = sig_loaded["sig_" + cname]
+    ok(rec["ok"] is False and bool(rec["error"]) and (not cfrag or cfrag in rec["error"]),
+       "loader refuses %s tool function (%s)" % (cname, rec["error"]))
+os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
 
 
 # =============================================================================
@@ -275,7 +460,7 @@ for _ in range(200):
     if server.started:
         break
     time.sleep(0.05)
-ok(server.started, "real test server started despite broken_import, bad_manifest and sneaky apps")
+ok(server.started, "real test server started despite broken_import, bad_manifest, sneaky, exits_on_import and bad_sig apps")
 ok(os.environ.get("RIVIA_TEST_SNEAKY_RAN") is None,
    "sneaky app was refused by AST check BEFORE module execution")
 ok("rivia_app_hello" in sys.modules and hello_dir not in sys.path and FIXTURE_APPS not in sys.path,
@@ -283,14 +468,20 @@ ok("rivia_app_hello" in sys.modules and hello_dir not in sys.path and FIXTURE_AP
 ok(not os.path.exists(os.path.join(RIVIA_DIR, "apps", "hello")),
    "loader never creates ~/rivia/apps/<name>/ (created on first use by kit only)")
 
+EXPECTED_GOOD_APPS = {"hello", "with_tests"}
+EXPECTED_BAD_APPS = {"broken_import", "bad_manifest", "sneaky", "exits_on_import", "bad_sig"}
 loaded_now = {a["name"]: a for a in apps.loaded()}
-ok(set(loaded_now) == {"hello", "broken_import", "bad_manifest", "sneaky"},
-   "loaded() reports all four fixture apps: %s" % sorted(loaded_now))
+ok(set(loaded_now) == (EXPECTED_GOOD_APPS | EXPECTED_BAD_APPS),
+   "loaded() reports all 7 fixture apps: %s" % sorted(loaded_now))
 ok(loaded_now["hello"]["ok"] is True and loaded_now["hello"]["error"] is None
    and loaded_now["hello"]["tools"] == ["hello_greet", "hello_mark"]
    and loaded_now["hello"]["switch"] is False and loaded_now["hello"]["data_bytes"] == 0,
    "hello loaded ok with switch off and 0 data_bytes: %s" % loaded_now["hello"])
-for bad_app in ("broken_import", "bad_manifest", "sneaky"):
+ok(loaded_now["with_tests"]["ok"] is True and loaded_now["with_tests"]["error"] is None
+   and loaded_now["with_tests"]["tools"] == ["with_tests_echo"]
+   and loaded_now["with_tests"]["switch"] is False,
+   "fixture app with tests/ importing _paths and rivia_apps loaded ok: %s" % loaded_now["with_tests"])
+for bad_app in sorted(EXPECTED_BAD_APPS):
     rec = loaded_now[bad_app]
     ok(rec["ok"] is False and bool(rec["error"]) and ":" in rec["error"]
        and rec["tools"] == [] and rec["switch"] is False,
@@ -299,6 +490,10 @@ for bad_app in ("broken_import", "bad_manifest", "sneaky"):
        "refused app %s left no switch in rivia_toggles" % bad_app)
     ok(not [e for e in reg.REGISTRY if e.source == ("app:%s" % bad_app)],
        "refused app %s left no tools in rivia_registry" % bad_app)
+ok("SystemExit" in loaded_now["exits_on_import"]["error"],
+   "exits_on_import reports SystemExit: %s" % loaded_now["exits_on_import"]["error"])
+ok("**kwargs" in loaded_now["bad_sig"]["error"],
+   "bad_sig reports **kwargs refusal: %s" % loaded_now["bad_sig"]["error"])
 
 BASE = "http://127.0.0.1:%d" % PORT
 APP_TOK = ra.mint_door_token("app", 1)["token"]
@@ -387,14 +582,16 @@ async def run_e2e():
        and isinstance(hub_st["parts"].get("apps"), list),
        "Hub status returns parts.apps list")
     hub_apps = {a["name"]: a for a in hub_st["parts"]["apps"]}
-    ok(set(hub_apps) == {"hello", "broken_import", "bad_manifest", "sneaky"},
-       "Hub status parts.apps lists hello and all three refused apps")
+    ok(set(hub_apps) == (EXPECTED_GOOD_APPS | EXPECTED_BAD_APPS),
+       "Hub status parts.apps lists hello, with_tests and all five refused apps")
     ok(hub_apps["hello"]["ok"] is True and hub_apps["hello"]["label"] == "Hello"
        and hub_apps["hello"]["version"] == "1.0.0" and hub_apps["hello"]["switch"] is True
        and hub_apps["hello"]["tools"] == ["hello_greet", "hello_mark"]
        and hub_apps["hello"]["data_bytes"] > 0 and hub_apps["hello"]["error"] is None,
        "Hub status reports hello ok, switch on, tools and non-zero data_bytes: %s" % hub_apps["hello"])
-    for bad_app in ("broken_import", "bad_manifest", "sneaky"):
+    ok(hub_apps["with_tests"]["ok"] is True and hub_apps["with_tests"]["switch"] is False,
+       "Hub status reports with_tests ok and switch off")
+    for bad_app in sorted(EXPECTED_BAD_APPS):
         ok(hub_apps[bad_app]["ok"] is False and bool(hub_apps[bad_app]["error"]),
            "Hub status reports %s failed with reason: %s" % (bad_app, hub_apps[bad_app]["error"]))
 
@@ -443,6 +640,36 @@ ok(res_off == [] and apps.loaded() == []
    and not [p for p in toggles.P if p["layer"] == 10],
    "RIVIA_APPS=0 loads nothing (no apps, no app tools, no layer-10 switches)")
 os.environ.pop("RIVIA_APPS", None)
+
+# Item 1b: build_doors catches any BaseException (except KeyboardInterrupt) from load_all and reports name="*".
+orig_load_all = apps.load_all
+try:
+    def _boom_loader():
+        raise SystemExit("loader died")
+    apps.load_all = _boom_loader
+    rs.build_doors()
+    lp_boom = apps.loaded()
+    ok(len(lp_boom) == 1 and lp_boom[0]["name"] == "*" and lp_boom[0]["ok"] is False
+       and "SystemExit" in (lp_boom[0]["error"] or ""),
+       "build_doors catches BaseException from load_all and records wildcard '*' error: %s" % lp_boom)
+    ok(rs.loaded_parts()["apps"] == lp_boom
+       and set(rs.rivia_tool_names()) == {"check_myself", "my_tools", "my_recent_tool_use"},
+       "after a loader crash, built-in tools still install and loaded_parts reports the '*' error")
+
+    def _kb_loader():
+        raise KeyboardInterrupt()
+    apps.load_all = _kb_loader
+    kb_propagated = False
+    try:
+        rs.build_doors()
+    except KeyboardInterrupt:
+        kb_propagated = True
+    ok(kb_propagated, "KeyboardInterrupt still propagates out of build_doors()")
+finally:
+    apps.load_all = orig_load_all
+    os.environ["RIVIA_APPS_DIR"] = empty_apps
+    rs.build_doors()
+    os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
 
 
 # =============================================================================
