@@ -179,7 +179,7 @@ def phone_routes():
     old phone paths were removed in refactor piece 7 PR B."""
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
-            + appraisal_routes() + toggles_routes() + memory_routes() + reading_routes())
+            + appraisal_routes() + toggles_routes() + memory_routes() + apps_routes() + reading_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -397,6 +397,23 @@ def style_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["style"] = False
         print("rivia: layer 8 card did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def apps_routes():
+    """The Apps screen, pending confirmations and per-app settings (GET /phone/v1/screens/apps,
+    GET /phone/v1/screens/apps/pending, POST /phone/v1/settings/apps, POST /phone/v1/settings/apps/confirm; Apps part 2).
+    Plain routes behind the app token, never MCP tools, so Gemini can't see or call them. If they fail to load,
+    the server keeps serving without them."""
+    try:
+        import rivia_apps_app
+        out = [_logged_route(r, "app_apps", "route.apps") for r in rivia_apps_app.routes()]
+        _LOADED_PHONE_GROUPS["apps"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["apps"] = False
+        print("rivia: apps routes did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 

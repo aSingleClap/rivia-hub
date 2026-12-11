@@ -1,0 +1,138 @@
+# rivia_apps_app.py (doors): the phone app's plain HTTP routes for plug-and-play apps (Apps part 2).
+#
+#   GET  /phone/v1/screens/apps            installed/loaded apps, switch state, remember mode, Google scopes, tools, pending_count
+#   GET  /phone/v1/screens/apps/pending    open acting-tool confirmations (expired ones marked expired on read)
+#   POST /phone/v1/settings/apps           {"app", "remember"} (and optional "note") — sets per-app remember setting
+#   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool
+#
+# Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
+# Every write uses door "app_button"; Gemini and admin tokens cannot reach these routes.
+import asyncio
+import json
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+import rivia_apps as apps
+import rivia_apps_settings as apps_settings
+
+SCREEN_PATH = "/phone/v1/screens/apps"
+PENDING_PATH = "/phone/v1/screens/apps/pending"
+SETTINGS_PATH = "/phone/v1/settings/apps"
+CONFIRM_PATH = "/phone/v1/settings/apps/confirm"
+DOOR = "app_button"
+MAX_BODY = 2048
+ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+def _err(status, code, msg):
+    return JSONResponse({"ok": False, "code": code, "error": msg}, status_code=status)
+
+
+def handle_settings(body):
+    """Set one app's remember setting (parsed body). Returns (status, reply)."""
+    if (
+        not isinstance(body, dict)
+        or set(body) - {"app", "remember", "note"}
+        or "app" not in body
+        or "remember" not in body
+    ):
+        return 400, {"ok": False, "code": "bad_request", "error": "send app and remember (none, note, or details)"}
+    app_name = body["app"]
+    remember = body["remember"]
+    if not isinstance(app_name, str) or not apps_settings.APP_NAME_RE.match(app_name):
+        return 400, {"ok": False, "code": "bad_request", "error": "send a valid app name"}
+    if not isinstance(remember, str) or remember not in apps_settings.REMEMBER_VALUES:
+        return 400, {"ok": False, "code": "bad_value", "error": "remember must be one of: none, note, details"}
+    if not apps.is_loaded(app_name):
+        return 404, {"ok": False, "code": "unknown_app", "error": "no loaded app called %s" % app_name}
+    try:
+        res = apps_settings.set_remember(
+            app_name,
+            remember,
+            door=DOOR,
+            default=apps.app_remember_default(app_name),
+            note=body.get("note"),
+        )
+    except apps_settings.AppSettingsError as e:
+        return e.status, {"ok": False, "code": e.code, "error": str(e)}
+    return 200, {"ok": True, "app": res["app"], "remember": res["remember"], "changes": res["changes"]}
+
+
+def handle_confirm(body):
+    """Confirm or decline one pending acting tool (parsed body). Returns (status, reply)."""
+    if (
+        not isinstance(body, dict)
+        or set(body) - {"id", "decision"}
+        or "id" not in body
+        or "decision" not in body
+    ):
+        return 400, {"ok": False, "code": "bad_request", "error": "send id and decision (confirm or decline)"}
+    return apps.decide_pending(body["id"], body["decision"], door=DOOR)
+
+
+async def screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        return JSONResponse(await asyncio.to_thread(apps.screen_view))
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+async def pending(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        items = await asyncio.to_thread(apps.list_pending)
+        return JSONResponse({"ok": True, "pending": items})
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+async def settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = await request.body()
+        if len(raw) > MAX_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % MAX_BODY)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = await asyncio.to_thread(handle_settings, body)
+        return JSONResponse(reply, status_code=status)
+    except OSError as e:
+        return _err(500, "write_failed", "the app setting couldn't be saved (%s); nothing changed" % type(e).__name__)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+async def confirm(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = await request.body()
+        if len(raw) > MAX_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % MAX_BODY)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = await asyncio.to_thread(handle_confirm, body)
+        return JSONResponse(reply, status_code=status)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+def routes():
+    """What rivia_server hands build_app beside the other phone route groups. Every method lands here
+    (405 for disallowed methods) so none falls through to the MCP mounts."""
+    return [
+        Route(SCREEN_PATH, screen, methods=ALL_METHODS),
+        Route(PENDING_PATH, pending, methods=ALL_METHODS),
+        Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
+        Route(CONFIRM_PATH, confirm, methods=ALL_METHODS),
+    ]

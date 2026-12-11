@@ -33,6 +33,9 @@ CODE_MAX_LEN = 2048
 # Android server auth codes are exchanged with an empty redirect_uri (Google's Android docs:
 # "If you don't have a web version of your app, you can specify an empty string").
 REDIRECT_URI = ""
+# Legacy scope still requested by the current Android APK (GoogleRiviaAuthHelper.kt) until the next app build
+# drops it; accepted on login so existing phones don't break, never added to google.allowed_scopes().
+LEGACY_PHONE_SCOPES = frozenset({"https://www.googleapis.com/auth/calendar.app.created"})
 
 _hits = deque()
 _hits_lock = threading.Lock()
@@ -152,8 +155,13 @@ def login(code, mint, now=None):
     check_id_token(data.get("id_token"), cid, email, now=now)
     if not data.get("refresh_token") or not data.get("access_token"):
         raise Refused(403, "no_refresh_token")
-    if google.missing_scopes(*google.SCOPES_WRITE, tokens={"scope": data.get("scope") or ""}):
+    granted_str = data.get("scope") or ""
+    if google.missing_scopes(*google.REQUIRED_SCOPES, tokens={"scope": granted_str}):
         raise Refused(403, "missing_scopes")
+    granted = google.scope_set(granted_str)
+    allowed = google.allowed_scopes() | google.OIDC_SCOPES | LEGACY_PHONE_SCOPES
+    if granted - allowed:
+        raise Refused(403, "bad_scope")
     tokens = {
         "refresh_token": data["refresh_token"],
         "access_token": data["access_token"],

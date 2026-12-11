@@ -209,8 +209,9 @@ try:
     r_mem = asyncio.run(mapp.context_after("m-turn-1", record=True))
 
     ok(st_t == 200, "with ?after: turn/context returns 200")
-    ok(set(r_turn) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory"},
+    ok(set(r_turn) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory", "actions"},
        "with ?after: exact keys %r" % sorted(r_turn))
+    ok(r_turn["actions"] == [], "with ?after: actions is empty list when no actions decided")
     ok(r_turn["ok"] is True and r_turn["line"] != "" and r_turn["style"] == "Keep it brief and steady."
        and r_turn["caution"] == "Caution (check before answering): verify the timer."
        and r_turn["read"] == "done" and isinstance(r_turn["waited_ms"], int),
@@ -229,8 +230,9 @@ try:
 
     ok(st_tn == 200 and took_no < 0.5,
        "without ?after: 200 and fast (%.2fs, no waits)" % took_no)
-    ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory"},
+    ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions"},
        "without ?after: exact keys (no read/waited_ms): %r" % sorted(r_turn_no))
+    ok(r_turn_no["actions"] == [], "without ?after: actions is empty list")
     for k in ("ok", "line", "shadow", "style", "caution", "permissions"):
         ok(r_turn_no[k] == r_line_no[k], "without ?after: field %r matches line_after" % k)
     ok(r_turn_no["memory"] == r_mem_no, "without ?after: memory object equals context_after exactly")

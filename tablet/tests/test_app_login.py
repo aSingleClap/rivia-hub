@@ -89,6 +89,12 @@ def reply_for(code):
         return 200, dict({k: v for k, v in good.items() if k != "refresh_token"}, id_token=id_token())
     if kind == "fewscopes":
         return 200, dict(good, scope="openid " + gcal.SCOPE_READ, id_token=id_token())
+    if kind == "helloscope":
+        return 200, dict(good, scope=ALL_SCOPES + " https://www.googleapis.com/auth/hello.fake", id_token=id_token())
+    if kind == "badscope":
+        return 200, dict(good, scope=ALL_SCOPES + " https://www.googleapis.com/auth/gmail.readonly", id_token=id_token())
+    if kind == "legacyappcal":
+        return 200, dict(good, scope=ALL_SCOPES + " https://www.googleapis.com/auth/calendar.app.created", id_token=id_token())
     return 400, {"error": "invalid_request"}
 
 
@@ -308,6 +314,57 @@ ok(all(call(APP, m, p).status == 404 for m, p in (("GET", "/authorize"), ("POST"
                                                ("GET", "/.well-known/oauth-authorization-server"), ("POST", "/mcp"))),
    "the removed bot door and its OAuth endpoints answer 404")
 ok(gcal.login_scope() == gcal.SCOPE_ALL, "google-login still asks for the same scopes")
+
+# ── Apps part 2: per-app allowed scopes vs unknown scopes, scopes_complete unchanged ──
+import rivia_apps as _apps  # noqa: E402
+import rivia_google as _google  # noqa: E402
+
+# Without hello loaded, hello.fake is unknown -> 403 bad_scope
+r_unk_noapp = login(code("helloscope"))
+ok(r_unk_noapp.status == 403 and r_unk_noapp.json()["code"] == "bad_scope",
+   "without app loaded, extra app scope is refused with 403 bad_scope")
+
+# Unknown scope outside allowed_scopes is always refused
+r_evil = login(code("badscope"))
+ok(r_evil.status == 403 and r_evil.json()["code"] == "bad_scope",
+   "unknown scope outside allowed_scopes is refused with 403 bad_scope")
+
+# Current phone APK legacy scope (calendar.app.created) still accepted on login
+r_leg = login(code("legacyappcal"))
+ok(r_leg.status == 200, "legacy phone APK calendar.app.created scope still accepted on /phone/v1/login")
+SECRETS_SEEN.append(r_leg.json()["app_token"])
+
+# With hello fixture loaded, REQUIRED + hello's scope is accepted and full scope string is saved
+prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
+os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
+try:
+    _apps.load_all()
+    ok("https://www.googleapis.com/auth/hello.fake" in _google.allowed_scopes(),
+       "allowed_scopes() includes loaded app manifest google_scopes")
+    r_hs = login(code("helloscope"))
+    ok(r_hs.status == 200, "applogin accepts REQUIRED + loaded app's google_scopes")
+    SECRETS_SEEN.append(r_hs.json()["app_token"])
+    saved_hs = json.loads(token_bytes())
+    ok("https://www.googleapis.com/auth/hello.fake" in _google.scope_set(saved_hs["scope"]),
+       "full granted scope string (including app scope) is saved to google_token.json")
+    # Unknown scope is STILL refused even when hello is loaded
+    r_evil2 = login(code("badscope"))
+    ok(r_evil2.status == 403 and r_evil2.json()["code"] == "bad_scope",
+       "unknown scope still refused with 403 bad_scope when hello is loaded")
+    # Missing REQUIRED is STILL refused
+    r_few = login(code("fewscopes"))
+    ok(r_few.status == 403 and r_few.json()["code"] == "missing_scopes",
+       "missing REQUIRED scope still refused with 403 missing_scopes")
+    # REQUIRED-only token still reports scopes_complete=True (so 05:30 check doesn't notify)
+    req_only = _google.scopes_payload(tokens={"scope": _google.SCOPE_ALL})
+    ok(req_only["scopes_complete"] is True,
+       "scopes_complete stays True for a REQUIRED-only token even with hello app loaded")
+finally:
+    if prev_apps_dir is None:
+        os.environ.pop("RIVIA_APPS_DIR", None)
+    else:
+        os.environ["RIVIA_APPS_DIR"] = prev_apps_dir
+    _apps.load_all()
 
 httpd.shutdown()
 print("\nAPP LOGIN PASS")

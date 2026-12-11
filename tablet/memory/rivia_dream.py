@@ -178,10 +178,12 @@ def gather(cutoff):
     upto = float(_meta(META_UPTO) or 0)
     con = memory.today_open()
     try:
-        ev = [{"id": r[0], "at": r[1], "kind": r[2], "chat": r[3] or "", "text": r[4],
-               "order": (json.loads(r[5] or "{}") or {}).get("order")}
-              for r in con.execute("select id, at, kind, chat_id, text, meta from events where at < ? and at >= ? "
-                                   "order by at, id", (cutoff, upto))]
+        ev = []
+        for r in con.execute("select id, at, kind, chat_id, text, meta from events where at < ? and at >= ? "
+                             "order by at, id", (cutoff, upto)):
+            meta_obj = json.loads(r[5] or "{}") or {}
+            ev.append({"id": r[0], "at": r[1], "kind": r[2], "chat": r[3] or "", "text": r[4],
+                       "order": meta_obj.get("order"), "meta": meta_obj})
     finally:
         con.close()
     con = memory.memory_open()
@@ -220,6 +222,26 @@ def moods(start, end, limit=40):
         return []
 
 
+def _tool_app_label(meta):
+    """Plain label for a kind='tool' row's app: meta.label, loaded app label, or title-cased app name."""
+    if not isinstance(meta, dict):
+        return "an app"
+    lbl = meta.get("label")
+    if isinstance(lbl, str) and lbl.strip():
+        return lbl.strip()
+    app_name = meta.get("app")
+    if isinstance(app_name, str) and app_name.strip():
+        try:
+            import rivia_apps as apps
+            found = apps.app_label(app_name.strip())
+            if found:
+                return found
+        except Exception:  # noqa: BLE001
+            pass
+        return app_name.strip().replace("_", " ").title()
+    return "an app"
+
+
 def prompt_text(g):
     """The dream's input, oldest first. Past INPUT_MAX characters the oldest log lines are left out (said so)."""
     lines = []
@@ -232,6 +254,11 @@ def prompt_text(g):
             # Dec 6: a photo he sent; what was in it is in her reply (she describes what she sees)
             lines.append("[%d] %s Jordan sent a photo (her reply says what was in it)" %
                          (e["id"], local(e["at"]).strftime("%b %d %H:%M")))
+            continue
+        if e["kind"] == "tool":
+            lines.append("[%d] %s Rivia used %s: %s" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
+                                                        _tool_app_label(e.get("meta")),
+                                                        " ".join(e["text"].split())))
             continue
         who = "Jordan" if e["kind"] == "message" else "Rivia"
         t = local(e["at"])

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import secrets
@@ -25,13 +26,26 @@ TZ = ZoneInfo("America/New_York")
 SCOPE_READ = "https://www.googleapis.com/auth/calendar.events.readonly"
 SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
 # What the saved sign-in must have: calendar READ and Drive file backup. Dec 7 (piece 3e, D4): Rivia never writes the
-# calendar, so calendar.app.created is no longer asked for or required. (The name is kept from before; an older token
-# that still has the extra scope is fine.)
-SCOPES_WRITE = (SCOPE_READ, SCOPE_DRIVE_FILE)
-SCOPE_ALL = " ".join(SCOPES_WRITE)
+# calendar, so calendar.app.created is no longer asked for or required. (SCOPES_WRITE is kept as an alias for
+# REQUIRED_SCOPES so existing callers and tests stay unchanged.)
+REQUIRED_SCOPES = (SCOPE_READ, SCOPE_DRIVE_FILE)
+SCOPES_WRITE = REQUIRED_SCOPES
+SCOPE_ALL = " ".join(REQUIRED_SCOPES)
+# Standard OpenID Connect identity scopes returned by Google during phone sign-in (needed for id_token/email).
+OIDC_SCOPES = frozenset({
+    "openid",
+    "email",
+    "profile",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+})
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 HTTP_TIMEOUT = 10
+APP_API_PREFIX = "https://www.googleapis.com/"
+APP_CONNECT_TIMEOUT = 5
+APP_READ_TIMEOUT = 15
+APP_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 CLOCK_GAP_S = 120
 TOKEN_SKEW_S = 60
 
@@ -207,14 +221,28 @@ def missing_scopes(*needed, tokens=None):
 
 
 def scopes_payload(tokens=None):
-    """Granted OAuth scopes on the saved token. Safe if no token is present."""
+    """Granted OAuth scopes on the saved token. Safe if no token is present.
+    scopes_complete checks REQUIRED_SCOPES only, so extra per-app scopes never break the 05:30 check."""
     if tokens is None:
         try:
             tokens = load_tokens()
         except GcalError:
             return {"scopes": [], "scopes_complete": False}
     scopes = sorted(granted_scopes(tokens))
-    return {"scopes": scopes, "scopes_complete": has_scopes(*SCOPES_WRITE, tokens=tokens)}
+    return {"scopes": scopes, "scopes_complete": has_scopes(*REQUIRED_SCOPES, tokens=tokens)}
+
+
+def allowed_scopes() -> set[str]:
+    """REQUIRED_SCOPES union every loaded app's manifest google_scopes."""
+    out = set(REQUIRED_SCOPES)
+    try:
+        import rivia_apps as apps
+        for s in apps.declared_google_scopes():
+            if isinstance(s, str) and s.strip():
+                out.add(s.strip())
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def login_scope():
@@ -400,3 +428,190 @@ def access_token():
         return tokens["access_token"], tokens
     tokens = refresh_access(tokens)
     return tokens["access_token"], tokens
+
+
+# ---------- Apps part 2: per-app Google API requests (apps never see a token) ----------
+
+def _is_allowed_google_api_url(url) -> bool:
+    if not isinstance(url, str) or not url.startswith(APP_API_PREFIX):
+        return False
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    try:
+        u = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        u.scheme == "https"
+        and u.netloc == "www.googleapis.com"
+        and u.hostname == "www.googleapis.com"
+        and u.port is None
+        and "@" not in u.netloc
+        and u.path.startswith("/")
+    )
+
+
+def _scrub_secrets(obj, secret_values):
+    """Remove any token value from a response object or error message before returning to an app."""
+    secrets_list = [s for s in secret_values if isinstance(s, str) and len(s) >= 4]
+    if not secrets_list:
+        return obj
+    if isinstance(obj, str):
+        out = obj
+        for s in secrets_list:
+            if s in out:
+                out = out.replace(s, "[redacted]")
+        return out
+    if isinstance(obj, list):
+        return [_scrub_secrets(x, secrets_list) for x in obj]
+    if isinstance(obj, dict):
+        return {_scrub_secrets(k, secrets_list) if isinstance(k, str) else k: _scrub_secrets(v, secrets_list)
+                for k, v in obj.items()}
+    return obj
+
+
+def _app_http(method, url, headers, data, connect_timeout=APP_CONNECT_TIMEOUT, read_timeout=APP_READ_TIMEOUT):
+    """Plain HTTPS request with separate connect (5 s) and read (15 s) timeouts."""
+    u = urllib.parse.urlsplit(url)
+    target = u.path or "/"
+    if u.query:
+        target = "%s?%s" % (target, u.query)
+    conn = http.client.HTTPSConnection(u.hostname, 443, timeout=connect_timeout)
+    try:
+        conn.connect()
+        if conn.sock is not None:
+            conn.sock.settimeout(read_timeout)
+        conn.request(method, target, body=data, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_headers = dict(resp.getheaders())
+        note_clock(resp.getheader("Date"))
+        return resp.status, resp_headers, raw
+    finally:
+        conn.close()
+
+
+# Test hook: tests replace APP_HTTP to fake Google API responses without making real network calls.
+APP_HTTP = _app_http
+
+
+def _app_err(code, msg):
+    return 0, {"ok": False, "code": code, "error": {"code": code, "msg": msg}}
+
+
+def app_api_request(app_name, method, url, *, params=None, body=None, scopes):
+    """Make an authenticated Google API call on behalf of a loaded app.
+
+    - url must start with https://www.googleapis.com/
+    - scopes must be a subset of that app's manifest google_scopes plus REQUIRED_SCOPES
+    - fetches/refreshes tokens internally (one refresh on 401), never returns or logs a token
+    - never raises; returns (status, json_or_None)
+    """
+    secret_vals = []
+    try:
+        if not isinstance(app_name, str) or not app_name.strip():
+            return _app_err("bad_app", "invalid app name")
+        if not isinstance(method, str) or method.strip().upper() not in APP_HTTP_METHODS:
+            return _app_err("bad_method", "unsupported HTTP method")
+        verb = method.strip().upper()
+        if not _is_allowed_google_api_url(url):
+            return _app_err("bad_url", "URL must start with https://www.googleapis.com/")
+        if not isinstance(scopes, (list, tuple, set, frozenset)) or not scopes:
+            return _app_err("bad_scope", "scopes must be a non-empty list of strings")
+        req_scopes = []
+        for s in scopes:
+            if not isinstance(s, str) or not s.strip():
+                return _app_err("bad_scope", "every scope must be a non-empty string")
+            cs = s.strip()
+            if cs not in req_scopes:
+                req_scopes.append(cs)
+
+        import rivia_apps as apps
+        manifest_scopes = apps.app_google_scopes(app_name)
+        if manifest_scopes is None:
+            return _app_err("bad_app", "app is not loaded")
+        app_allowed = set(REQUIRED_SCOPES) | set(manifest_scopes)
+        if any(s not in app_allowed for s in req_scopes):
+            return _app_err("undeclared_scope", "scope is not declared in this app's manifest")
+
+        full_url = url
+        if params is not None:
+            if not isinstance(params, dict):
+                return _app_err("bad_params", "params must be a dict")
+            if params:
+                qs = urllib.parse.urlencode(params, doseq=True)
+                full_url = "%s%s%s" % (url, "&" if "?" in url else "?", qs)
+
+        data = None
+        if body is not None:
+            try:
+                data = json.dumps(body).encode("utf-8")
+            except (TypeError, ValueError):
+                return _app_err("bad_body", "body must be JSON-serializable")
+
+        try:
+            tokens = load_tokens()
+        except GcalError as e:
+            return _app_err(e.code, str(e))
+        if tokens.get("refresh_token"):
+            secret_vals.append(tokens["refresh_token"])
+        if tokens.get("access_token"):
+            secret_vals.append(tokens["access_token"])
+
+        miss = missing_scopes(*req_scopes, tokens=tokens)
+        if miss:
+            return 0, {"ok": False, "code": "needs_google_permission", "scopes": miss}
+
+        try:
+            tok, tokens = access_token()
+        except GcalError as e:
+            return _app_err(e.code, _scrub_secrets(str(e), secret_vals))
+        secret_vals.append(tok)
+        if tokens.get("refresh_token"):
+            secret_vals.append(tokens["refresh_token"])
+
+        miss = missing_scopes(*req_scopes, tokens=tokens)
+        if miss:
+            return 0, {"ok": False, "code": "needs_google_permission", "scopes": miss}
+
+        def _do_req(bearer):
+            hdrs = {"Authorization": "Bearer " + bearer, "Accept": "application/json"}
+            if data is not None:
+                hdrs["Content-Type"] = "application/json"
+            return APP_HTTP(verb, full_url, hdrs, data, APP_CONNECT_TIMEOUT, APP_READ_TIMEOUT)
+
+        try:
+            status, _rh, raw = _do_req(tok)
+        except Exception as e:  # noqa: BLE001
+            return _app_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
+
+        if status == 401:
+            try:
+                tokens = refresh_access(tokens)
+            except GcalError as e:
+                return _app_err(e.code, _scrub_secrets(str(e), secret_vals))
+            tok = tokens.get("access_token") or ""
+            secret_vals.append(tok)
+            if tokens.get("refresh_token"):
+                secret_vals.append(tokens["refresh_token"])
+            miss = missing_scopes(*req_scopes, tokens=tokens)
+            if miss:
+                return 0, {"ok": False, "code": "needs_google_permission", "scopes": miss}
+            try:
+                status, _rh, raw = _do_req(tok)
+            except Exception as e:  # noqa: BLE001
+                return _app_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
+            if status == 401:
+                return 401, {"ok": False, "code": "calendar_login_expired",
+                             "error": {"code": "calendar_login_expired", "msg": FIX_LOGIN}}
+
+        parsed = None
+        if raw and raw.strip():
+            try:
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                parsed = None
+        parsed = _scrub_secrets(parsed, secret_vals)
+        return int(status), parsed
+    except Exception as e:  # noqa: BLE001
+        return _app_err("calendar_http", "Google request failed (%s)" % type(e).__name__)

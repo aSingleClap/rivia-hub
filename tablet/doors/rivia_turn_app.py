@@ -4,8 +4,8 @@
 #       Runs the mood/style/caution/permissions half (rivia_emotion_app.line_after) and the memory recall half
 #       (rivia_memory_app.context_after) at the same time in one HTTP round trip.
 #       - With ?after=<id>: one Flash wait and one day-log line, answering:
-#         {"ok": true, "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory": {...}}.
-#       - Without ?after: no waits; answers line_reply()'s fields plus "memory".
+#         {"ok": true, "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory": {...}, "actions": [...]}.
+#       - Without ?after: no waits; answers line_reply()'s fields plus "memory" and "actions".
 #       - If one half raises, the other still answers 200 (failed line -> empty strings and read "error";
 #         failed memory -> {"ok": false, "code": "internal"}). Returns 500 only when both halves fail.
 #
@@ -32,6 +32,14 @@ async def _run_line(after):
 async def _run_memory(after, record):
     import rivia_memory_app as mapp
     return await mapp.context_after(after, record=record)
+
+
+async def _run_actions(record):
+    try:
+        import rivia_apps as apps
+        return await asyncio.to_thread(apps.consume_decided_actions, record=record)
+    except Exception:  # noqa: BLE001
+        return []
 
 
 async def context(request: Request):
@@ -68,6 +76,7 @@ async def context(request: Request):
             out = dict(line_res)
             out["ok"] = True
         out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
+        out["actions"] = await _run_actions(record)
         return JSONResponse(out)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

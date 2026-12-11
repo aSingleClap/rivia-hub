@@ -38,6 +38,7 @@ MEMORY = "memory"
 ARCHIVE_DIR = "dream_archive"
 TEXT_MAX = 4000            # his messages (rivia_satisfaction.WORDS_MAX)
 REPLY_MAX = 6000           # her replies (the reply copy sends up to 6,000; the words copy cuts hers to 1,500)
+TOOL_MAX = 2000            # app tool rows (Apps part 2)
 HEAD = 200                 # her reply's first characters, to spot a cut copy of a reply already logged
 ID_MAX = 80
 SEARCH_MAX = 5
@@ -50,8 +51,8 @@ create table if not exists events(
   id integer primary key,
   at real not null,              -- when it was said (the app's time when trusted, else the tablet's)
   day text not null,             -- New York day, YYYY-MM-DD
-  kind text not null,            -- 'message' (his), 'reply' (hers), 'line' (the mood/style line her reply got) or
-                                 -- 'image' (a photo he sent, Dec 6; meta has the file and his message id)
+  kind text not null,            -- 'message' (his), 'reply' (hers), 'line' (the mood/style line her reply got),
+                                 -- 'image' (a photo he sent, Dec 6) or 'tool' (an app tool she used, Apps part 2)
   chat_id text,                  -- the app's chat id, once the phone sends it (M2)
   message_id text,               -- his message's id; for a reply, its own id (M2) or 'before:<his id>'
   text text not null,
@@ -247,9 +248,10 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
     the row id, or None when nothing was written."""
     now = time.time() if now is None else now
-    if kind not in ("message", "reply", "line", "image") or not isinstance(text, str) or not text.strip():
+    if kind not in ("message", "reply", "line", "image", "tool") or not isinstance(text, str) or not text.strip():
         return None
-    text = text[:TEXT_MAX if kind == "message" else REPLY_MAX]
+    cap = TEXT_MAX if kind == "message" else (TOOL_MAX if kind == "tool" else REPLY_MAX)
+    text = text[:cap]
     h, day = _hash(text), _day(at)
     head = _hash(" ".join(text.split())[:HEAD]) if kind == "reply" else None
     mid, cid = _clean_id(message_id), _clean_id(chat_id)
@@ -412,6 +414,34 @@ def log_line(after_id, mood, style, now=None, con=None):
         return 1 if add_event(con, "line", text, at=now, message_id="line:" + after_id[:70], now=now) else 0
     except Exception as e:  # noqa: BLE001
         _log("day log skipped a line (%s)" % type(e).__name__)
+        return 0
+    finally:
+        if own and con is not None:
+            con.close()
+
+
+def log_tool(app, tool, text, meta=None, now=None, con=None):
+    """Apps part 2: the only writer of kind='tool' rows in today.db. Checks l9 (logging_on), never raises,
+    returns the number of rows written (0 or 1), and never prints tool text."""
+    now = time.time() if now is None else now
+    if not isinstance(app, str) or not app.strip() or not isinstance(tool, str) or not tool.strip():
+        return 0
+    if not isinstance(text, str) or not text.strip() or not logging_on():
+        return 0
+    own = con is None
+    try:
+        upto = dream_upto()
+        if upto > 0 and now < upto:
+            return 0
+        row_meta = dict(meta) if isinstance(meta, dict) else {}
+        row_meta["app"] = app.strip()
+        row_meta["tool"] = tool.strip()
+        row_meta.setdefault("remember", "note")
+        if own:
+            con = today_open()
+        return 1 if add_event(con, "tool", text, at=now, meta=row_meta, now=now) else 0
+    except Exception as e:  # noqa: BLE001
+        _log("day log skipped a tool row (%s)" % type(e).__name__)
         return 0
     finally:
         if own and con is not None:

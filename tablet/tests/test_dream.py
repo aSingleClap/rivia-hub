@@ -277,4 +277,36 @@ server_src = open(_paths.src("rivia_server.py")).read()
 ok("start_dream_timer()" in server_src and "dream_task.cancel()" in server_src, "the server starts and stops the timer")
 ok("dream)" in open(_paths.rivia_sh()).read(), "rivia dream [now|show] on the tablet")
 
+# 9. Apps part 2: tool rows render as "Rivia used <app label>: <text>" and tool_grades can cite them
+tool_at = ts(2026, 12, 4, 10, 15)
+tcon = memory.today_open()
+ids["tool1"] = memory.add_event(
+    tcon, "tool", "Checked hello marks. Found 2 mark(s).",
+    at=tool_at,
+    meta={"app": "hello", "tool": "hello_peek", "remember": "details", "label": "Hello"},
+)
+tcon.close()
+g_tool = dream.gather(CUTOFF)
+ptext_tool, _ = dream.prompt_text(g_tool)
+ok(("[%d] Dec 04 10:15 Rivia used Hello: Checked hello marks. Found 2 mark(s)." % ids["tool1"]) in ptext_tool,
+   "dream prompt_text renders kind='tool' as 'Rivia used <app label>: <text>'")
+TOOL_GRADED = dict(
+    GOOD,
+    reply_grades=[{"event_id": ids["r1"], "accurate": "yes", "on_instruction": "yes", "why": ""}],
+    tool_grades=[{"event_id": ids["tool1"], "tool": "hello_peek", "right": "yes", "why": ""}],
+    how_she_did=["Used Hello cleanly to check marks."],
+)
+ok(dream.check(TOOL_GRADED, g_tool) == [], "tool_grades citing a kind='tool' event id passes check()")
+ok(dream.check(dict(TOOL_GRADED, reply_grades=[{"event_id": ids["tool1"], "accurate": "yes", "on_instruction": "yes", "why": ""}]), g_tool) != [],
+   "reply_grades still rejects a kind='tool' event id")
+baseline.HTTP = fake_http(json.dumps(TOOL_GRADED))
+out_tg = dream.run(now=CUTOFF, manual=True)
+ok(out_tg["status"] == "ok", "dream run succeeds on a fake day containing tool rows")
+mcon = memory.memory_open()
+kept_tg = json.loads(mcon.execute("select result from dream_shadow where report_id = ?", (out_tg["report_id"],)).fetchone()[0])
+mcon.close()
+ok(len(kept_tg["tool_grades"]) == 1 and kept_tg["tool_grades"][0]["event_id"] == ids["tool1"]
+   and kept_tg["tool_grades"][0]["at"] == tool_at,
+   "tool_grades keeps the tool row's event_id and timestamp")
+
 print("test_dream: %d checks passed" % COUNT["n"])

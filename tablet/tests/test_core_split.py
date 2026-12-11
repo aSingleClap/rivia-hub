@@ -255,7 +255,8 @@ def _get(path, token=None):
 
 
 st_, body_ = _get("/phone/v1/turn/context", APP_TOKEN)
-ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory"} and body_["shadow"] is False,
+ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions"}
+   and body_["shadow"] is False and body_["actions"] == [],
    "the real server serves GET /phone/v1/turn/context on the app door: %s" % json.dumps(body_))
 ok(_get("/phone/v1/turn/context", ADMIN_TOKEN)[0] == 403 and _get("/phone/v1/turn/context")[0] == 401,
    "and only to the app token (admin 403, none 401)")

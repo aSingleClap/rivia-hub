@@ -39,8 +39,10 @@ from rivia_google import (  # noqa: F401  Google credentials and tokens (core); 
     TZ,
     SCOPE_READ,
     SCOPE_DRIVE_FILE,
+    REQUIRED_SCOPES,
     SCOPES_WRITE,
     SCOPE_ALL,
+    OIDC_SCOPES,
     AUTH_URL,
     TOKEN_URL,
     HTTP_TIMEOUT,
@@ -66,6 +68,7 @@ from rivia_google import (  # noqa: F401  Google credentials and tokens (core); 
     has_scopes,
     missing_scopes,
     scopes_payload,
+    allowed_scopes,
     login_scope,
     require_scopes,
     fail_payload,
@@ -288,7 +291,14 @@ def wait_for_redirect(queue, timeout=300, stdin=None):
 def google_login(*, open_browser=True, timeout=300, stdin=None, scope=None):
     if scope is None:
         scope = login_scope()
-    unknown = scope_set(scope) - set(SCOPES_WRITE)
+    requested = scope_set(scope)
+    if set(REQUIRED_SCOPES) - requested:
+        raise GcalError(
+            "missing_scopes",
+            FIX_RELOGIN,
+            step="input",
+        )
+    unknown = requested - allowed_scopes()
     if unknown:
         raise GcalError(
             "bad_scope",
@@ -332,7 +342,14 @@ def google_login(*, open_browser=True, timeout=300, stdin=None, scope=None):
         tokens = exchange_code(parsed["code"], verifier, redirect_uri)
         expiry = int(time.time()) + int(tokens.get("expires_in") or 3600)
         tokens["expiry"] = expiry
-        tokens["scope"] = tokens.get("scope") or scope
+        granted_str = tokens.get("scope") or scope
+        if scope_set(granted_str) - (allowed_scopes() | OIDC_SCOPES):
+            raise GcalError(
+                "bad_scope",
+                "Unknown Google scope.",
+                step="auth",
+            )
+        tokens["scope"] = granted_str
         path = save_tokens(tokens)
         status = clock_status()
         status.update(scopes_payload(tokens))

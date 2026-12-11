@@ -92,7 +92,7 @@ def expect_value_error(fn, label, substr=None):
 
 
 # =============================================================================
-print("1. Kit mood-safety, helpers and part-2 stubs")
+print("1. Kit mood-safety, helpers and google_request boundary")
 # =============================================================================
 kit_src = open(_paths.src("rivia_appkit.py"), encoding="utf-8").read()
 for banned in ("rivia_emotion", "nudge", "set_switch", "set_mode", "rivia_memory"):
@@ -111,6 +111,8 @@ for attr_name, attr_val in vars(appkit).items():
 ok(not leaked_rivia_mods, "rivia_appkit namespace has no module from core/doors/body/mind/memory: %s" % leaked_rivia_mods)
 ok(not leaked_any_mods and not hasattr(appkit, "_toggles") and not hasattr(appkit, "set_switch"),
    "rivia_appkit binds only specific functions, never whole modules: %s" % leaked_any_mods)
+ok(not hasattr(appkit, "google_token") and callable(getattr(appkit, "google_request", None)),
+   "rivia_appkit exposes google_request and never google_token")
 
 ok(appkit.ok(greeting="hi") == {"ok": True, "greeting": "hi"}, "appkit.ok builds flat ok=True dict")
 fail_rep = appkit.fail("bad_input", "missing date")
@@ -121,17 +123,9 @@ now_dt = appkit.now()
 ok(now_dt.tzinfo == rtime.TZ and len(appkit.today()) == 10 and appkit.today().count("-") == 2,
    "appkit.now() and appkit.today() return New York time via rivia_time")
 
-for stub_name, call_stub in (
-    ("google_token", lambda: appkit.google_token("hello", [])),
-    ("log_use", lambda: appkit.log_use("hello", "hello_greet", "said hi")),
-    ("request_confirm", lambda: appkit.request_confirm("hello", "mark", "record mark")),
-):
-    raised_ni = False
-    try:
-        call_stub()
-    except NotImplementedError:
-        raised_ni = True
-    ok(raised_ni, "appkit.%s is a documented TODO stub raising NotImplementedError" % stub_name)
+st_bad_gr, rep_bad_gr = appkit.google_request("../bad", "GET", "https://www.googleapis.com/x", scopes=["s"])
+ok(st_bad_gr == 0 and isinstance(rep_bad_gr, dict) and rep_bad_gr.get("code") == "bad_app",
+   "appkit.google_request validates app name without raising: %s" % rep_bad_gr)
 
 expect_value_error(lambda: appkit.app_dir("../escape"), "appkit.app_dir rejects path traversal")
 expect_value_error(lambda: appkit.open_db("hello", "../escape.db"), "appkit.open_db rejects path traversal filename")
@@ -144,8 +138,14 @@ print("2. Manifest validation rules")
 hello_dir = os.path.join(FIXTURE_APPS, "hello")
 valid_manifest = json.load(open(os.path.join(hello_dir, "manifest.json"), encoding="utf-8"))
 norm = apps.validate_manifest(valid_manifest, hello_dir)
-ok(norm["name"] == "hello" and len(norm["tools"]) == 2 and norm["google_scopes"] == [],
+ok(norm["name"] == "hello" and len(norm["tools"]) == 4
+   and norm["google_scopes"] == ["https://www.googleapis.com/auth/hello.fake"],
    "validate_manifest accepts valid hello manifest")
+
+m_nosum = copy.deepcopy(valid_manifest)
+del m_nosum["tools"][1]["summary_fn"]
+expect_value_error(lambda: apps.validate_manifest(m_nosum, hello_dir),
+                   "rejects acting tool without summary_fn", "summary_fn")
 
 m_scopes = copy.deepcopy(valid_manifest)
 m_scopes["google_scopes"] = ["https://www.googleapis.com/auth/calendar.events.readonly"]
@@ -474,7 +474,7 @@ loaded_now = {a["name"]: a for a in apps.loaded()}
 ok(set(loaded_now) == (EXPECTED_GOOD_APPS | EXPECTED_BAD_APPS),
    "loaded() reports all 7 fixture apps: %s" % sorted(loaded_now))
 ok(loaded_now["hello"]["ok"] is True and loaded_now["hello"]["error"] is None
-   and loaded_now["hello"]["tools"] == ["hello_greet", "hello_mark"]
+   and loaded_now["hello"]["tools"] == ["hello_greet", "hello_mark", "hello_peek", "hello_cloud"]
    and loaded_now["hello"]["switch"] is False and loaded_now["hello"]["data_bytes"] == 0,
    "hello loaded ok with switch off and 0 data_bytes: %s" % loaded_now["hello"])
 ok(loaded_now["with_tests"]["ok"] is True and loaded_now["with_tests"]["error"] is None
@@ -502,6 +502,17 @@ ADMIN_TOK = ra.mint_door_token("admin", 1)["token"]
 
 def get_json(path, token):
     req = urllib.request.Request(BASE + path, headers={"Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.status, json.loads(r.read().decode())
+
+
+def post_json(path, token, body):
+    req = urllib.request.Request(
+        BASE + path,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        method="POST",
+    )
     with urllib.request.urlopen(req, timeout=10) as r:
         return r.status, json.loads(r.read().decode())
 
@@ -538,8 +549,9 @@ async def run_e2e():
         mt_on = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
         mark_on = (await c.call_tool("hello_mark", {"note": "first-mark"}, raise_on_error=False)).structured_content or {}
 
-    ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use", "hello_greet", "hello_mark"},
-       "turning app.hello ON makes hello_greet and hello_mark appear in tools/list: %s" % sorted(listed_on))
+    ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use",
+                     "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
+       "turning app.hello ON makes hello tools appear in tools/list: %s" % sorted(listed_on))
     ok(greet_on == {"ok": True, "greeting": "hi"},
        "calling hello_greet works: %s" % greet_on)
     mt_map = {t["name"]: t for t in mt_on["tools"]}
@@ -556,14 +568,22 @@ async def run_e2e():
     ok(st_p1 == 200 and p1["tools_version"] != ver_off
        and p1["switches"].get("app.hello") is True
        and p1["tool_budgets"].get("hello_greet") == 5
-       and p1["tool_budgets"].get("hello_mark") == 8,
+       and p1["tool_budgets"].get("hello_mark") == 8
+       and p1["tool_budgets"].get("hello_peek") == 5
+       and p1["tool_budgets"].get("hello_cloud") == 10,
        "ping tools_version changed and tool_budgets includes hello tools: %s" % p1["tool_budgets"])
 
-    # (4) hello_mark wrote into <temp RIVIA_DIR>/apps/hello/hello.db (folder 700, file 600).
-    ok(mark_on.get("ok") is True and mark_on.get("marked") is True and mark_on.get("count") == 1,
-       "hello_mark succeeded and recorded row #1: %s" % mark_on)
+    # (4) At mode 1, hello_mark returns needs_confirm without writing hello.db; confirming writes hello.db (700/600).
+    ok(mark_on.get("ok") is True and mark_on.get("status") == "needs_confirm"
+       and isinstance(mark_on.get("confirm_id"), str) and len(mark_on["confirm_id"]) == 16,
+       "hello_mark at mode 1 returns needs_confirm: %s" % mark_on)
     hello_data_dir = os.path.join(RIVIA_DIR, "apps", "hello")
     hello_db_path = os.path.join(hello_data_dir, "hello.db")
+    ok(not os.path.exists(hello_db_path), "hello_mark at mode 1 did not write hello.db before Confirm")
+    st_cf, cf_rep = post_json("/phone/v1/settings/apps/confirm", APP_TOK,
+                              {"id": mark_on["confirm_id"], "decision": "confirm"})
+    ok(st_cf == 200 and cf_rep.get("ok") is True and cf_rep.get("state") == "confirmed",
+       "Confirm tap runs hello_mark: %s" % cf_rep)
     ok(os.path.isdir(hello_data_dir) and stat.S_IMODE(os.stat(hello_data_dir).st_mode) == 0o700,
        "hello app data folder exists under temp RIVIA_DIR with mode 700")
     ok(os.path.isfile(hello_db_path) and stat.S_IMODE(os.stat(hello_db_path).st_mode) == 0o600,
@@ -573,9 +593,9 @@ async def run_e2e():
         rows = con.execute("select note from marks").fetchall()
     finally:
         con.close()
-    ok(rows == [("first-mark",)], "hello_mark wrote its row to hello.db: %s" % rows)
+    ok(rows == [("first-mark",)], "confirmed hello_mark wrote its row to hello.db: %s" % rows)
 
-    # (7) Hub status parts.apps lists hello ok (switch on, data_bytes > 0) and the three refused apps.
+    # (7) Hub status parts.apps lists hello ok (switch on, data_bytes > 0) and the refused apps.
     async with Client(HUB_URL, auth=ADMIN_TOK) as hc:
         hub_st = (await hc.call_tool("status", {}, raise_on_error=False)).structured_content or {}
     ok(hub_st.get("ok") is True and isinstance(hub_st.get("parts"), dict)
@@ -586,7 +606,7 @@ async def run_e2e():
        "Hub status parts.apps lists hello, with_tests and all five refused apps")
     ok(hub_apps["hello"]["ok"] is True and hub_apps["hello"]["label"] == "Hello"
        and hub_apps["hello"]["version"] == "1.0.0" and hub_apps["hello"]["switch"] is True
-       and hub_apps["hello"]["tools"] == ["hello_greet", "hello_mark"]
+       and hub_apps["hello"]["tools"] == ["hello_greet", "hello_mark", "hello_peek", "hello_cloud"]
        and hub_apps["hello"]["data_bytes"] > 0 and hub_apps["hello"]["error"] is None,
        "Hub status reports hello ok, switch on, tools and non-zero data_bytes: %s" % hub_apps["hello"])
     ok(hub_apps["with_tests"]["ok"] is True and hub_apps["with_tests"]["switch"] is False,

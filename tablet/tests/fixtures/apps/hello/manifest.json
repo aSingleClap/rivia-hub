@@ -2,11 +2,13 @@
   "name": "hello",
   "label": "Hello",
   "version": "1.0.0",
-  "description": "Test-only greeting and mark-recording app.",
+  "description": "Test-only greeting, peek, cloud and mark-recording app.",
   "switch_title": "Hello app",
   "module": "hello_app.py",
   "remember_default": "none",
-  "google_scopes": [],
+  "google_scopes": [
+    "https://www.googleapis.com/auth/hello.fake"
+  ],
   "tools": [
     {
       "name": "hello_greet",
@@ -19,10 +21,27 @@
     {
       "name": "hello_mark",
       "fn": "mark",
+      "summary_fn": "mark_summary",
       "kind": "acts",
       "time_budget_s": 8,
       "description": "Acting test tool that writes a row to the hello app database.",
       "summary": "write a hello mark"
+    },
+    {
+      "name": "hello_peek",
+      "fn": "peek",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Read-only test tool returning mark count and a day-log entry.",
+      "summary": "peek at hello marks"
+    },
+    {
+      "name": "hello_cloud",
+      "fn": "cloud_info",
+      "kind": "reads",
+      "time_budget_s": 10,
+      "description": "Read-only test tool fetching fake Google API data through the kit.",
+      "summary": "read hello cloud info"
     }
   ]
 }

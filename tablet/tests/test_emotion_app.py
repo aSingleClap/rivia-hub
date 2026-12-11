@@ -222,9 +222,10 @@ st, r = http(BASE, "/phone/v1/turn/context", APP)
 ok(st == 200 and {k: r[k] for k in ("ok", "line", "shadow", "style", "caution", "permissions")} ==
    {"ok": True, "line": "", "shadow": False, "style": "", "caution": "", "permissions": ""},
    "neutral: %s" % json.dumps(r))
-ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory"} and isinstance(r["ok"], bool)
-   and isinstance(r["line"], str) and isinstance(r["shadow"], bool) and isinstance(r["style"], str),
-   "shape: ok, line, shadow, style, caution, permissions, memory")
+ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions"} and isinstance(r["ok"], bool)
+   and isinstance(r["line"], str) and isinstance(r["shadow"], bool) and isinstance(r["style"], str)
+   and isinstance(r["actions"], list),
+   "shape: ok, line, shadow, style, caution, permissions, memory, actions")
 ok(inject_rows() == n0 + 1, "the call wrote one inject_log row")
 emo.write(*(0.5 * x for x in emo.REFERENCE_POINTS["annoyance"]), cause="line test", door="code")
 L_ = emo.read_all()
@@ -280,7 +281,7 @@ if Client is not None:
     st, r = http(BASE, "/phone/v1/screens/emotion", APP)
     ok(st == 200 and r.get("ok"), "the real server answers GET /phone/v1/screens/emotion with the app token")
     st, r = http(BASE, "/phone/v1/turn/context", APP)
-    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory"},
+    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions"},
        "and GET /phone/v1/turn/context")
     ok(http(BASE, "/phone/v1/turn/context", ADMIN)[0] == 403 and http(BASE, "/phone/v1/turn/context")[0] == 401,
        "the real server's turn/context route: admin 403, no token 401")
