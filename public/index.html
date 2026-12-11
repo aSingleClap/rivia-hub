@@ -288,6 +288,11 @@
       <div class="empty" id="statusEmpty">Connect with an admin token to see status.</div>
       <dl class="kv hidden" id="statusKv"></dl>
     </div>
+    <div class="card hidden" id="statusAppsCard">
+      <div class="group-title"><span>Apps</span></div>
+      <div class="empty" id="statusAppsEmpty">No apps installed.</div>
+      <dl class="kv hidden" id="statusAppsKv"></dl>
+    </div>
   </main>
 
   <main id="view-doors" class="page-view">
@@ -990,6 +995,49 @@
       return rows;
     }
 
+    function formatBytes(bytes) {
+      if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) return '0 B';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function renderStatusApps(st) {
+      const card = document.getElementById('statusAppsCard');
+      const empty = document.getElementById('statusAppsEmpty');
+      const kv = document.getElementById('statusAppsKv');
+      if (!st || !st.parts) {
+        card.classList.add('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const apps = Array.isArray(st.parts.apps) ? st.parts.apps : [];
+      card.classList.remove('hidden');
+      if (!apps.length) {
+        empty.classList.remove('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const rows = [];
+      for (const a of apps) {
+        const title = (a.label || a.name || 'app') + (a.version ? (' v' + a.version) : '');
+        const stateText = a.ok ? 'loaded' : ('failed: ' + (a.error || 'unknown error'));
+        const swText = 'switch ' + (a.switch ? 'on' : 'off');
+        const toolsList = (Array.isArray(a.tools) && a.tools.length) ? a.tools.join(', ') : 'none';
+        const sizeText = 'data ' + formatBytes(a.data_bytes);
+        rows.push([
+          title,
+          stateText + ' · ' + swText + ' · tools: ' + toolsList + ' · ' + sizeText,
+          a.ok ? '' : 'err-text'
+        ]);
+      }
+      empty.classList.add('hidden');
+      kv.classList.remove('hidden');
+      fillKv(kv, rows);
+    }
+
     async function loadStatus() {
       const empty = document.getElementById('statusEmpty');
       const kv = document.getElementById('statusKv');
@@ -998,12 +1046,14 @@
         empty.textContent = 'Connect with an admin token to see status.';
         kv.classList.add('hidden');
         kv.textContent = '';
+        renderStatusApps(null);
         updateExpiryBanners(null);
         return null;
       }
       empty.textContent = 'Loading…';
       empty.classList.remove('hidden');
       kv.classList.add('hidden');
+      renderStatusApps(null);
       try {
         const st = await mcpCall('status', {});
         empty.classList.add('hidden');
@@ -1011,6 +1061,7 @@
         updateExpiryBanners(st.admin_token_expires);
         fillKv(kv, statusRows(st, false));
         fillKv(document.getElementById('statusPreview'), statusRows(st, true));
+        renderStatusApps(st);
         setIndicator(st.ok === false ? 'error' : 'ok', 'Running');
         return st;
       } catch (err) {
@@ -1018,6 +1069,7 @@
         empty.textContent = err.code === 'no_token'
           ? 'Connect with an admin token to see status.'
           : ('Could not load status: ' + err.message);
+        renderStatusApps(null);
         if (err.code !== 'no_token') throw err;
         return null;
       }

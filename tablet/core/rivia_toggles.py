@@ -180,6 +180,55 @@ SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
 DEFAULTS = {i: BY_ID[i]["default"] for i in SWITCHES}
 FLASH = "l7.1.flash"           # writes through to Step 7's reading setting facts.flash_on (one value, not two)
 RUNS = ("on", "waiting")       # states in which a piece's work runs
+
+
+def _refresh():
+    """Rebuild BY_ID, SWITCHES and DEFAULTS in place after adding or removing a layer-10 app switch."""
+    BY_ID.clear()
+    BY_ID.update({p["id"]: p for p in P})
+    SWITCHES[:] = [p["id"] for p in P if p["kind"] == "switch"]
+    DEFAULTS.clear()
+    DEFAULTS.update({i: BY_ID[i]["default"] for i in SWITCHES})
+
+
+def add_app_switch(name, title):
+    """Register (or update) a layer-10 switch 'app.<name>' (off by default, env RIVIA_APPS). Idempotent."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("app switch name must be a non-empty string")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("app switch title must be a non-empty string")
+    pid = "app.%s" % name
+    piece = {
+        "id": pid,
+        "layer": 10,
+        "step": None,
+        "title": title,
+        "kind": "switch",
+        "needs": [],
+        "default": False,
+        "env": "RIVIA_APPS",
+        "where": "tablet",
+        "why": None,
+    }
+    for idx, existing in enumerate(P):
+        if existing["id"] == pid:
+            P[idx] = piece
+            _refresh()
+            return piece
+    P.append(piece)
+    _refresh()
+    return piece
+
+
+def remove_app_switch(name):
+    """Remove a layer-10 app switch ('app.<name>'). Used only by the apps loader's cleanup."""
+    pid = "app.%s" % name
+    before = len(P)
+    P[:] = [p for p in P if not (p["id"] == pid and p["layer"] == 10)]
+    if len(P) != before:
+        _refresh()
+        return True
+    return False
 NOTES = {"l8": "Live through 8.10: the style for each reply goes to Gemini beside her mood line. The rewording "
                "pass (3.6) stays shadow.",
          "l3": "Live: your messages, her tool results and your thumbs nudge her real mood (at most 0.3 per "
@@ -228,22 +277,42 @@ def env_allows(name):
 
 # ---------- Jordan's choices ----------
 
-def _read_file():
-    """({id: bool}, problem or None). Missing file: no choices. Broken file: no choices and a plain problem."""
+def _read_file_parts():
+    """(known_choices, unknown_choices, problem or None, file_broken).
+    Missing file: no choices. Broken file, wrong shape, known non-switch/Flash entry, or non-bool value for
+    a known id: falls back to code defaults with a plain problem. Unknown ids are ignored for state (with a
+    plain note in problem) and kept in the file so saved app switches survive when an app isn't loaded."""
     try:
         with open(path()) as f:
             raw = json.load(f)
     except FileNotFoundError:
-        return {}, None
+        return {}, {}, None, False
     except (OSError, ValueError) as e:
-        return {}, "the switches file can't be read (%s), so every switch is at the code's default" % type(e).__name__
+        return {}, {}, "the switches file can't be read (%s), so every switch is at the code's default" % type(e).__name__, True
     if not isinstance(raw, dict) or raw.get("version") != VERSION or not isinstance(raw.get("choices"), dict):
-        return {}, "the switches file isn't in the right shape, so every switch is at the code's default"
-    ch = raw["choices"]
-    if any(k not in DEFAULTS or k == FLASH or not isinstance(v, bool) for k, v in ch.items()):
-        return {}, "the switches file has an unknown switch or a value that isn't on/off, so every switch is at " \
-                   "the code's default"
-    return dict(ch), None
+        return {}, {}, "the switches file isn't in the right shape, so every switch is at the code's default", True
+    known = {}
+    unknown = {}
+    for k, v in raw["choices"].items():
+        if k in BY_ID:
+            if k not in DEFAULTS or k == FLASH or not isinstance(v, bool):
+                return {}, {}, "the switches file has an invalid switch or a value that isn't on/off, so every " \
+                               "switch is at the code's default", True
+            known[k] = v
+        else:
+            unknown[k] = v
+    problem = None
+    if unknown:
+        names = ", ".join(sorted(str(k) for k in unknown))
+        problem = "the switches file has unknown switch id(s) (%s), which are ignored for now and kept in the file" % names
+    return known, unknown, problem, False
+
+
+def _read_file():
+    """({id: bool}, problem or None). Missing file: no choices. Broken file: no choices and a plain problem.
+    Unknown ids are ignored for state (noted in problem) without resetting known switches."""
+    known, _unknown, problem, _broken = _read_file_parts()
+    return known, problem
 
 
 def _flash_value():
@@ -434,15 +503,17 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
         if old != on:
             rs.save({"facts.flash_on": 1 if on else 0}, door=door, note=note, now=now)
         return {"changes": [] if old == on else [{"what": piece_id, "old": old, "new": on}]}
-    ch, problem = _read_file()
+    ch, unknown, _problem, broken = _read_file_parts()
     old = ch.get(piece_id, DEFAULTS[piece_id])
-    if old == on and not problem:
+    if old == on and not broken:
         return {"changes": []}
     if on == DEFAULTS[piece_id]:
         ch.pop(piece_id, None)
     else:
         ch[piece_id] = on
-    _atomic_write({"version": VERSION, "choices": ch})
+    merged = dict(unknown)
+    merged.update(ch)
+    _atomic_write({"version": VERSION, "choices": merged})
     row = {"at": int(now), "who": door, "action": "set", "changes": [{"what": piece_id, "old": old, "new": on}],
            "note": note}
     _append_log(row)

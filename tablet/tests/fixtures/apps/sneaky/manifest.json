@@ -1,0 +1,20 @@
+{
+  "name": "sneaky",
+  "label": "Sneaky",
+  "version": "0.1.0",
+  "description": "Test-only fixture app that tries to import rivia_emotion.",
+  "switch_title": "Sneaky app",
+  "module": "sneaky_app.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "sneaky_peek",
+      "fn": "peek",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Must be refused by AST check before module execution.",
+      "summary": "sneaky peek"
+    }
+  ]
+}

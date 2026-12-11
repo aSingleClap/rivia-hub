@@ -40,7 +40,7 @@ def ok(cond, label):
 # ── 1. the layout ──
 LAYOUT = {
     "core": ["rivia_store", "rivia_time", "rivia_tools", "rivia_toggles", "rivia_auth", "rivia_applogin",
-             "rivia_google", "rivia_gcal"],
+             "rivia_google", "rivia_gcal", "rivia_apps", "rivia_appkit"],
     "doors": ["rivia_registry", "rivia_admin", "rivia_phone_paths", "rivia_ping_app", "rivia_turn_app",
               "rivia_appraisal_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
               "rivia_reading_app", "rivia_style_app", "rivia_toggles_app", "rivia_trust_app"],
@@ -56,8 +56,8 @@ LAYOUT = {
 }
 TOP = {"rivia_server.py", "rivia_paths.py"}
 
-ok(tuple(LAYOUT) == rivia_paths.FOLDERS == _paths.FOLDERS,
-   "rivia_paths, tests/_paths and this test agree on the five folders: %s" % (rivia_paths.FOLDERS,))
+ok(tuple(LAYOUT) == rivia_paths.FOLDERS == _paths.FOLDERS == ("core", "doors", "body", "mind", "memory"),
+   "rivia_paths, tests/_paths and this test still list exactly the five folders: %s" % (rivia_paths.FOLDERS,))
 ok(os.path.abspath(rivia_paths.CODE_ROOT) == os.path.abspath(CODE), "rivia_paths.CODE_ROOT is the tablet/ folder")
 
 where = {}  # file name -> folders it is in
@@ -88,6 +88,15 @@ for folder in rivia_paths.FOLDERS:
     ok(3 <= len(lines) <= 7, "%s/README.md is there and short (%d lines)" % (folder, len(lines)))
     ok(not os.path.exists(os.path.join(CODE, folder, "__init__.py")),
        "%s/ is a plain folder on the path, not a package (names stay rivia_x, not %s.rivia_x)" % (folder, folder))
+
+apps_folder = os.path.join(CODE, "apps")
+ok(os.path.isdir(apps_folder), "apps/ folder exists at CODE_ROOT")
+apps_readme = os.path.join(apps_folder, "README.md")
+apps_lines = [l for l in open(apps_readme, encoding="utf-8").read().splitlines() if l.strip()] if os.path.isfile(apps_readme) else []
+ok(3 <= len(apps_lines) <= 6, "apps/README.md is present and 3-6 lines (%d lines)" % len(apps_lines))
+ok(not os.path.exists(os.path.join(apps_folder, "__init__.py")), "apps/ has no __init__.py")
+ok("apps" not in rivia_paths.FOLDERS and apps_folder not in rivia_paths.dirs(),
+   "apps/ is NOT added to rivia_paths.FOLDERS or sys.path (loader imports by file path)")
 
 # ── 2. rivia_paths.add() ──
 saved = sys.path[:]

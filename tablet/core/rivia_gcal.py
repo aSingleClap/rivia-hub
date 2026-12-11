@@ -823,6 +823,9 @@ BACKUP_DBS = ("core", "emotion", "body", "auth")
 # copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db, rivia-mailbox.db) stay exactly as they are.
 # mailbox = the old bot door's ticket store, retired Dec 10 2026.
 RETIRED_DBS = ("places", "scheduler", "approvals", "mailbox")
+# Removed apps: never backed up again (neither their DBs in ~/rivia/apps/<name>/ nor their .bak* copies).
+# Their last Drive copies stay as they are (never deleted in Drive).
+RETIRED_APPS = ()
 DRIVE_NAMES = {"core": "rivia-core.db",
                "emotion": "rivia-emotion.db", "body": "rivia-body.db", "auth": "rivia-auth.db",
                "code": "rivia-code.tar.gz", "secrets": "rivia-secrets.tar.gz", "logs": "rivia-logs.tar.gz",
@@ -872,8 +875,47 @@ def _retired_file(name):
 _SECRET_FILE = re.compile(r"(token|secret|credential|\.env$|\.pem$|\.key$|\.jks$|\.keystore$|\.p12$)", re.I)
 
 
+def _parse_app_db(name):
+    """Return (app_name, db_stem) for an app DB backup key ('app/<app>/<db>'), or None."""
+    if isinstance(name, str) and name.startswith("app/"):
+        parts = name.split("/")
+        if len(parts) == 3 and parts[1] and parts[2]:
+            return parts[1], parts[2]
+    return None
+
+
+def _app_db_names():
+    """Backup keys ('app/<name>/<db>') for every *.db directly in ~/rivia/apps/<name>/ (non-recursive),
+    skipping apps in RETIRED_APPS and private/state DB names."""
+    out = []
+    apps_root = os.path.join(_store().rivia_dir(), "apps")
+    try:
+        app_names = sorted(os.listdir(apps_root))
+    except OSError:
+        return out
+    for app_name in app_names:
+        if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS or app_name.startswith(".") or ".bak" in app_name:
+            continue
+        app_folder = os.path.join(apps_root, app_name)
+        if not os.path.isdir(app_folder) or os.path.islink(app_folder):
+            continue
+        try:
+            files = sorted(os.listdir(app_folder))
+        except OSError:
+            continue
+        for f in files:
+            full = os.path.join(app_folder, f)
+            if not f.endswith(".db") or ".bak" in f or not os.path.isfile(full) or os.path.islink(full):
+                continue
+            stem = f[:-3]
+            if not stem or stem in PRIVATE_DBS or stem == STATE_DB or _private_file(f):
+                continue
+            out.append("app/%s/%s" % (app_name, stem))
+    return out
+
+
 def _backup_names():
-    """The DBs to back up: the known parts, then any other .db in ~/rivia."""
+    """The DBs to back up: the known parts, any other .db in ~/rivia, then each app's DBs."""
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
@@ -882,10 +924,14 @@ def _backup_names():
                 names.append(f[:-3])
     except OSError:
         pass
+    names.extend(_app_db_names())
     return names
 
 
 def _drive_name(name):
+    app_db = _parse_app_db(name)
+    if app_db:
+        return "rivia-app-%s-%s.db" % app_db
     return DRIVE_NAMES.get(name) or "rivia-%s.db" % name
 
 
@@ -893,6 +939,9 @@ def _db_path(name):
     if name == "auth":
         import rivia_auth
         return rivia_auth.DB_PATH
+    app_db = _parse_app_db(name)
+    if app_db:
+        return os.path.join(_store().rivia_dir(), "apps", app_db[0], app_db[1] + ".db")
     return os.path.join(_store().rivia_dir(), name + ".db")
 
 
@@ -923,7 +972,9 @@ def _snapshot(con, name):
     import sqlite3
     folder = os.path.join(_store().rivia_dir(), "backup")
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, name + ".db")
+    app_db = _parse_app_db(name)
+    snap_name = ("app-%s-%s" % app_db) if app_db else name
+    path = os.path.join(folder, snap_name + ".db")
     tmp = path + ".tmp"
     if os.path.exists(tmp):
         os.remove(tmp)
@@ -1057,6 +1108,7 @@ backup keeps these files up to date. Older versions are in **Rivia (History Ledg
 - `rivia-embed-model.gguf`: the embedding model memory uses.
 - `images [Rivia-managed]/`: photos and screenshots Jordan sent, one file each, named `<day>_<sha256>.jpg`.
 - The databases, one file each: %s.
+- App databases (when apps are installed): one file each, named `rivia-app-<app>-<db>.db`.
 
 ## Not included
 %s
@@ -1068,7 +1120,8 @@ backup keeps these files up to date. Older versions are in **Rivia (History Ledg
    ~/.cloudflared/config.yml, and `state/*` in ~/rivia.
 3. Unpack `rivia-secrets.tar.gz`: `secrets/rivia-dotdir/` goes to ~/.rivia, `secrets/cloudflared/`
    to ~/.cloudflared and `secrets/rivia-data/` to ~/rivia. Keep these files private (chmod 600).
-4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points).
+4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points),
+   and each `rivia-app-<app>-<db>.db` to ~/rivia/apps/<app>/<db>.db (folder chmod 700, file chmod 600).
 5. Put `rivia-embed-model.gguf` at ~/models/embed/bge-small-en-v1.5-q8_0.gguf, and each
    `images [Rivia-managed]/<day>_<sha256>.jpg` at ~/rivia/images/<day>/<sha256>.jpg.
 6. Make the venv: `python -m venv ~/rivia-venv`, then pip install the Python list from
@@ -1203,15 +1256,26 @@ def _write_archive(kind, entries):
 
 
 def bak_items():
-    """Every .bak* copy Rivia keeps, as (key, Drive name, path, is_folder): files in ~/rivia, ~/.rivia and
-    the code folder (its tests/ and each module folder: code-core, code-doors, ...), and the old rivia.bak-*
-    code folders next to the code folder."""
+    """Every .bak* copy Rivia keeps, as (key, Drive name, path, is_folder): files in ~/rivia, ~/.rivia,
+    ~/rivia/apps/<name>/ (labelled app-<name>, skipping RETIRED_APPS) and the code folder (its tests/ and
+    each module folder: code-core, code-doors, ...), and the old rivia.bak-* code folders next to the code folder."""
     import rivia_auth
     out = []
     code = _code_dir()
-    folders = [("data", _store().rivia_dir()), ("dotdir", rivia_auth.dot_dir()),
+    rdir = _store().rivia_dir()
+    folders = [("data", rdir), ("dotdir", rivia_auth.dot_dir()),
                ("code", code), ("code-tests", os.path.join(code, "tests"))]
     folders += [("code-" + f, os.path.join(code, f)) for f in CODE_FOLDERS]
+    apps_root = os.path.join(rdir, "apps")
+    try:
+        for app_name in sorted(os.listdir(apps_root)):
+            if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS or app_name.startswith(".") or ".bak" in app_name:
+                continue
+            app_folder = os.path.join(apps_root, app_name)
+            if os.path.isdir(app_folder) and not os.path.islink(app_folder):
+                folders.append(("app-" + app_name, app_folder))
+    except OSError:
+        pass
     for label, folder in folders:
         try:
             names = sorted(os.listdir(folder))

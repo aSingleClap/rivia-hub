@@ -66,20 +66,24 @@ def phone_route_entries():
 
 
 def loaded_parts():
-    """Which phone route groups and Rivia tools loaded on this server."""
+    """Which phone route groups, Rivia tools and apps loaded on this server."""
+    import rivia_apps
     if not _LOADED_PHONE_GROUPS:
         phone_routes()
     return {
         "phone_groups": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if v),
         "phone_groups_failed": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if not v),
         "rivia_tools": rivia_tool_names(),
+        "apps": rivia_apps.loaded(),
     }
 
 
 def build_doors():
     """Register every tool on the two FastMCP apps. Returns None."""
     import rivia_admin
+    import rivia_apps
     import rivia_registry as registry
+    rivia_apps.load_all()
     registry.install_on(app_mcp, door="app")
     rivia_admin.install_on(admin_mcp)
 
