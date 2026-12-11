@@ -43,6 +43,7 @@ os.environ.pop("RIVIA_APPS_DIR", None)
 
 import rivia_appkit as kit  # noqa: E402
 import rivia_apps as apps  # noqa: E402
+import rivia_apps_settings as apps_settings  # noqa: E402
 import rivia_registry as reg  # noqa: E402
 import rivia_toggles as toggles  # noqa: E402
 
@@ -503,12 +504,45 @@ try:
            "kit error %r passes through unchanged: %s" % (code, r_pass))
 
     # =========================================================================
-    print("8. Wrapper path: switch on, missing scope before Confirm, Confirm -> 1 insert, revoked scope on decide")
+    print("8. Wrapper path: locked by default, unlock, missing scope before Confirm, Confirm -> 1 insert, revoked scope on decide")
     # =========================================================================
-    # Turn app.calendar ON in temp RIVIA_DIR
+    # Turn app.calendar ON in temp RIVIA_DIR: fresh install lists ONLY the 2 reads tools (acting tools locked)
     toggles.set_switch("app.calendar", True, door="app_button", note="calendar test")
+    ok(set(reg.listed_names()) == {
+        "check_myself", "my_tools", "my_recent_tool_use",
+        "calendar_list_events", "calendar_find_free_time",
+    }, "turning app.calendar ON on fresh install lists only built-ins + calendar reads tools: %s" % reg.listed_names())
+
+    # Direct calls to locked acting tools return code 'locked' and make NO Google call
+    write_fake_scopes([SCOPE_READ, SCOPE_DRIVE, SCOPE_WRITE])
+    FAKE.handler = _add_handler
+    FAKE.calls.clear()
+    for act_name, act_kw in (
+        ("calendar_add_event", {"title": "Dentist", "start": "2026-12-15T15:00"}),
+        ("calendar_change_event", {"event_id": "ev-dentist", "title": "Moved"}),
+        ("calendar_delete_event", {"event_id": "ev-dentist"}),
+    ):
+        act_entry = reg.entry_by_name(act_name)
+        r_lk_direct = act_entry.fn(**act_kw)
+        r_lk_guard = reg._wrap_entry_fn(act_entry, "app")(**act_kw)
+        ok(r_lk_direct == {"ok": False, "code": "locked"}
+           and r_lk_guard == {"ok": False, "code": "locked"}
+           and len(FAKE.calls) == 0,
+           "locked %s returns code='locked' with zero Google calls" % act_name)
+
+    scr_locked = [a for a in apps.screen_view()["apps"] if a["name"] == "calendar"][0]
+    scr_lk_map = {t["name"]: t for t in scr_locked["tools"]}
+    ok(scr_lk_map["calendar_list_events"]["locked"] is False and scr_lk_map["calendar_list_events"]["mode"] == 1
+       and scr_lk_map["calendar_add_event"]["locked"] is True and scr_lk_map["calendar_add_event"]["mode"] == 0
+       and scr_lk_map["calendar_change_event"]["locked"] is True and scr_lk_map["calendar_change_event"]["mode"] == 0
+       and scr_lk_map["calendar_delete_event"]["locked"] is True and scr_lk_map["calendar_delete_event"]["mode"] == 0,
+       "screen_view reports locked calendar acting tools with locked=True and mode=0")
+
+    # Unlock the 3 acting tools via app_button (as POST /phone/v1/settings/apps does after a level-up)
+    for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event"):
+        apps_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
     ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 8,
-       "turning app.calendar ON lists all 5 calendar tools alongside the 3 built-ins")
+       "unlocking calendar acting tools lists all 5 calendar tools alongside the 3 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
     add_wrapped = add_entry.fn
@@ -557,6 +591,18 @@ try:
        and rep_rev.get("scopes") == [SCOPE_WRITE]
        and len(FAKE.calls) == 0,
        "decide_pending hitting missing write scope returns status + scopes and makes no write: %s" % rep_rev)
+
+    # 8d2. Locking calendar_add_event after Confirm creation refuses decide_pending (409 locked), expires row, no Google call
+    write_fake_scopes([SCOPE_READ, SCOPE_DRIVE, SCOPE_WRITE])
+    FAKE.calls.clear()
+    r_conf_lk = add_wrapped(title="Before-Lock", start="2026-12-16T11:00")
+    ok(r_conf_lk.get("status") == "needs_confirm", "queued pending add before locking")
+    apps_settings.set_unlocked("calendar", "calendar_add_event", False, door="app_button", note="lock again")
+    st_lk_dec, rep_lk_dec = apps.decide_pending(r_conf_lk["confirm_id"], "confirm", door="app_button")
+    ok(st_lk_dec == 409 and rep_lk_dec.get("ok") is False and rep_lk_dec.get("code") == "locked"
+       and len(FAKE.calls) == 0,
+       "decide_pending on now-locked calendar_add_event returns 409 locked with zero Google calls: %s" % rep_lk_dec)
+    apps_settings.set_unlocked("calendar", "calendar_add_event", True, door="app_button", note="re-unlock for 8e/9i")
 
     # 8e. Wrapper path for calendar_change_event and calendar_delete_event: summary_fn reads event with _CURRENT_APP set
     write_fake_scopes([SCOPE_READ, SCOPE_DRIVE, SCOPE_WRITE])

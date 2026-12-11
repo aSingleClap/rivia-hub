@@ -272,6 +272,16 @@ try:
     ok(len(log_lines) == 1 and log_lines[0]["who"] == "app_button" and log_lines[0]["app"] == "hello",
        "edit log recorded in apps_settings_edits.jsonl")
 
+    # Verify unlocked defaults to empty and enforces door='app_button'
+    ok(apps_settings.get_unlocked("hello") == [] and apps_settings.is_unlocked("hello", "hello_mark") is False,
+       "unlocked list defaults to empty (acting tools locked by default)")
+    ul_door_refused = False
+    try:
+        apps_settings.set_unlocked("hello", "hello_mark", True, door="rivia")
+    except apps_settings.AppSettingsError as e:
+        ul_door_refused = (e.status == 403 and e.code == "not_allowed")
+    ok(ul_door_refused, "set_unlocked refuses non-app_button door with 403 not_allowed")
+
     # Verify top-level ~/rivia/*.json(l) backup state archive includes apps_settings files
     arc_names = {name for name, _data in gcal.archive_entries("code")}
     ok("state/apps_settings.json" in arc_names and "state/apps_settings_edits.jsonl" in arc_names,
@@ -344,6 +354,77 @@ try:
     asyncio.run(call_rivia("hello_peek", {"topic": "delta"}))
     ok(len(tool_rows_today()) == 2, "with l9 OFF, nothing is written to today.db")
     toggles.set_switch("l9", True, door="app_button", note="turn l9 back on")
+
+    # =========================================================================
+    print("2b. Acting-tool lock by default, unlock/lock via settings route, tools_version, screens/apps")
+    # =========================================================================
+    async def list_tool_names():
+        async with Client(RIVIA_URL, auth=APP_TOK) as c:
+            return {t.name for t in await c.list_tools()}
+
+    listed_fresh = asyncio.run(list_tool_names())
+    mt_fresh = asyncio.run(call_rivia("my_tools", {}))
+    mt_fresh_names = {t["name"] for t in mt_fresh.get("tools") or []}
+    ok(listed_fresh == {"check_myself", "my_tools", "my_recent_tool_use",
+                        "hello_greet", "hello_peek", "hello_cloud"}
+       and "hello_mark" not in listed_fresh and "hello_mark" not in mt_fresh_names,
+       "fresh install lists only reads tools in tools/list and my_tools (hello_mark hidden): %s" % sorted(listed_fresh))
+
+    # Direct call to locked acting tool returns code 'locked' and writes nothing
+    pnd_pre_lock = len(apps.list_pending())
+    locked_call = asyncio.run(call_rivia("hello_mark", {"note": "blocked-while-locked"}))
+    ok(locked_call == {"ok": False, "code": "locked"}
+       and hello_marks() == [] and len(apps.list_pending()) == pnd_pre_lock,
+       "direct call to locked acting tool gives code 'locked' with no side effect: %s" % locked_call)
+
+    # GET /phone/v1/screens/apps shows locked=True and mode=0 for locked acting tool
+    st_sl, scr_lock = http(BASE, "/phone/v1/screens/apps", APP_TOK)
+    sl_hello = [a for a in scr_lock["apps"] if a["name"] == "hello"][0]
+    sl_tools = {t["name"]: t for t in sl_hello["tools"]}
+    ok(st_sl == 200
+       and sl_tools["hello_mark"]["locked"] is True and sl_tools["hello_mark"]["mode"] == 0
+       and sl_tools["hello_greet"]["locked"] is False and sl_tools["hello_greet"]["mode"] == 1,
+       "screens/apps reports locked acting tool with locked=True, mode=0 and reads tool locked=False: %s" % sl_tools)
+
+    # Route refuses unlocking a reads tool, another app's tool, bad unlocked value, and admin/missing token
+    st_rd, r_rd = http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                       {"app": "hello", "tool": "hello_greet", "unlocked": True})
+    ok(st_rd == 400 and r_rd["ok"] is False and r_rd["code"] == "not_acting_tool",
+       "route refuses unlocking a reads tool: %s %s" % (st_rd, r_rd))
+    st_ot, r_ot = http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                       {"app": "hello", "tool": "with_tests_echo", "unlocked": True})
+    ok(st_ot == 404 and r_ot["ok"] is False and r_ot["code"] == "unknown_tool",
+       "route refuses unlocking another app's tool: %s %s" % (st_ot, r_ot))
+    st_bv, r_bv = http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                       {"app": "hello", "tool": "hello_mark", "unlocked": "yes"})
+    ok(st_bv == 400 and r_bv["ok"] is False and r_bv["code"] == "bad_value",
+       "route refuses non-bool unlocked value: %s %s" % (st_bv, r_bv))
+    ok(http(BASE, "/phone/v1/settings/apps", ADMIN_TOK,
+            {"app": "hello", "tool": "hello_mark", "unlocked": True})[0] == 403,
+       "unlock route refuses admin token with 403")
+    ok(http(BASE, "/phone/v1/settings/apps", None,
+            {"app": "hello", "tool": "hello_mark", "unlocked": True})[0] == 401,
+       "unlock route refuses missing token with 401")
+
+    # Unlock hello_mark through POST /phone/v1/settings/apps: tools_version changes, tool listed, edit log updated
+    ver_before_ul = http(BASE, "/phone/v1/ping", APP_TOK)[1]["tools_version"]
+    log_n_before_ul = len([l for l in open(apps_settings.log_path(), encoding="utf-8") if l.strip()])
+    st_ul, r_ul = http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                       {"app": "hello", "tool": "hello_mark", "unlocked": True, "note": "earned level-up"})
+    ver_after_ul = http(BASE, "/phone/v1/ping", APP_TOK)[1]["tools_version"]
+    log_lines_ul = [json.loads(l) for l in open(apps_settings.log_path(), encoding="utf-8") if l.strip()]
+    ok(st_ul == 200 and r_ul["ok"] is True and r_ul["tool"] == "hello_mark" and r_ul["unlocked"] is True
+       and ver_after_ul != ver_before_ul
+       and len(log_lines_ul) == log_n_before_ul + 1
+       and log_lines_ul[-1]["who"] == "app_button" and log_lines_ul[-1]["tool"] == "hello_mark",
+       "unlocking via route updates apps_settings, edit log, and ping tools_version: %s" % r_ul)
+    ok("hello_mark" in asyncio.run(list_tool_names())
+       and apps_settings.get_remember("hello", default="none") == "details",
+       "unlocking lists hello_mark and preserves hello's remember setting")
+    st_su, scr_ul = http(BASE, "/phone/v1/screens/apps", APP_TOK)
+    su_mark = [t for t in [a for a in scr_ul["apps"] if a["name"] == "hello"][0]["tools"] if t["name"] == "hello_mark"][0]
+    ok(st_su == 200 and su_mark["locked"] is False and su_mark["mode"] == 1,
+       "screens/apps shows unlocked hello_mark with locked=False and mode=1: %s" % su_mark)
 
     # Verify wrapper kept exact FastMCP inputSchema for app tools
     async def list_schemas():
@@ -612,6 +693,44 @@ try:
     ]
     ok(not bad_mentions, "no registry tool name or description mentions confirm or decline: %s" % bad_mentions)
 
+    # 3i. Locking again hides tool, changes tools_version, refuses direct call, and refuses+expires pending row at decide
+    m_pre_lock = asyncio.run(call_rivia("hello_mark", {"note": "created-before-lock"}))
+    ok(m_pre_lock.get("ok") is True and m_pre_lock.get("status") == "needs_confirm",
+       "created pending row while hello_mark was unlocked")
+    ver_unlocked_now = http(BASE, "/phone/v1/ping", APP_TOK)[1]["tools_version"]
+    st_lk, r_lk = http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                       {"app": "hello", "tool": "hello_mark", "unlocked": False, "note": "re-lock"})
+    ver_relocked = http(BASE, "/phone/v1/ping", APP_TOK)[1]["tools_version"]
+    ok(st_lk == 200 and r_lk["ok"] is True and r_lk["unlocked"] is False
+       and ver_relocked != ver_unlocked_now
+       and "hello_mark" not in asyncio.run(list_tool_names())
+       and asyncio.run(call_rivia("hello_mark", {"note": "after-lock"})) == {"ok": False, "code": "locked"},
+       "re-locking hides hello_mark, changes tools_version, and refuses direct calls with code 'locked'")
+
+    marks_before_lk = list(hello_marks())
+    st_dlk, r_dlk = http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK,
+                         {"id": m_pre_lock["confirm_id"], "decision": "confirm"})
+    ok(st_dlk == 409 and r_dlk["ok"] is False and r_dlk["code"] == "locked"
+       and hello_marks() == marks_before_lk,
+       "confirming a pending row for a now-locked tool is refused with 409 locked without running fn: %s" % r_dlk)
+    pcon_lk = apps._pending_open()
+    try:
+        lk_row = pcon_lk.execute(
+            "select state, args_json, result_json from app_pending where id = ?", (m_pre_lock["confirm_id"],)
+        ).fetchone()
+    finally:
+        pcon_lk.close()
+    ok(lk_row == ("expired", "{}", '{"code": "locked", "ok": false}'),
+       "now-locked pending row is marked expired with args wiped and compact locked result: %s" % (lk_row,))
+    ok(http(BASE, "/phone/v1/screens/apps/pending", APP_TOK)[1]["pending"] == [],
+       "expired now-locked row no longer appears in screens/apps/pending")
+    http(BASE, "/phone/v1/turn/context", APP_TOK)
+
+    # Re-unlock hello_mark for sections 4 and 5
+    st_reul, _ = http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                      {"app": "hello", "tool": "hello_mark", "unlocked": True})
+    ok(st_reul == 200, "re-unlocked hello_mark for mode-2 and Google tests")
+
     # =========================================================================
     print("4. Stored skill mode 2 runs hello_mark directly (levels plug-in proof)")
     # =========================================================================
@@ -843,6 +962,16 @@ try:
         apps._TOOL_RUNNERS["hello_mark"]["needs_scopes"] = [HELLO_SCOPE]
         apps._TOOL_RUNNERS["hello_mark"]["summary_fn"] = tracked_mark_summary
         try:
+            # While hello_mark is locked, direct call returns 'locked' (NOT needs_google_permission) and makes NO Google call
+            api_seen_pre = len(api_seen)
+            http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                 {"app": "hello", "tool": "hello_mark", "unlocked": False})
+            m_lk_g = asyncio.run(call_rivia("hello_mark", {"note": "locked-no-google"}))
+            ok(m_lk_g == {"ok": False, "code": "locked"} and len(api_seen) == api_seen_pre and not sfn_calls,
+               "locked acting tool with needs_scopes returns 'locked' and makes zero Google calls: %s" % m_lk_g)
+            http(BASE, "/phone/v1/settings/apps", APP_TOK,
+                 {"app": "hello", "tool": "hello_mark", "unlocked": True})
+
             # Missing scope: REQUIRED only (no HELLO_SCOPE)
             google.save_tokens({
                 "refresh_token": FAKE_REFRESH,

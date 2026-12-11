@@ -296,7 +296,9 @@ def _modules_in_folders(folders):
     return frozenset(names)
 
 
-TEST_ALLOWED_HARNESS = frozenset({"_paths", "rivia_appkit", "rivia_apps", "rivia_registry", "rivia_toggles"})
+TEST_ALLOWED_HARNESS = frozenset({
+    "_paths", "rivia_appkit", "rivia_apps", "rivia_apps_settings", "rivia_registry", "rivia_toggles",
+})
 TEST_FORBIDDEN_EXPLICIT = frozenset({"rivia_emotion", "rivia_memory", "rivia_dream", "rivia_skills"})
 TEST_FORBIDDEN_AREA_MODS = _modules_in_folders(("body", "mind", "memory"))
 
@@ -568,19 +570,42 @@ async def run_e2e():
     ok(st_t0 == 200 and p_hello["layer"] == 10 and p_hello["state"] == "off" and p_hello["title"] == "Hello app",
        "GET /phone/v1/screens/toggles includes app.hello at layer 10 (off)")
 
-    # (3) Turn app.hello ON via toggles.set_switch (door app_button): tools appear, call works & logs, ping updates.
+    # (3) Turn app.hello ON via toggles.set_switch (door app_button): reads tools appear, acting tool stays locked.
     toggles.set_switch("app.hello", True, door="app_button", note="enable hello app")
     async with Client(RIVIA_URL, auth=APP_TOK) as c:
-        listed_on = {t.name for t in await c.list_tools()}
+        listed_on_locked = {t.name for t in await c.list_tools()}
         greet_on = (await c.call_tool("hello_greet", {}, raise_on_error=False)).structured_content or {}
+        mark_locked = (await c.call_tool("hello_mark", {"note": "should-fail"}, raise_on_error=False)).structured_content or {}
+
+    ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use",
+                            "hello_greet", "hello_peek", "hello_cloud"},
+       "turning app.hello ON lists only hello reads tools while hello_mark is locked: %s" % sorted(listed_on_locked))
+    ok(mark_locked == {"ok": False, "code": "locked"},
+       "direct call to locked acting tool hello_mark returns locked: %s" % mark_locked)
+    ok(greet_on == {"ok": True, "greeting": "hi"},
+       "calling hello_greet works: %s" % greet_on)
+
+    st_p_lock, p_lock = get_json("/phone/v1/ping", APP_TOK)
+    ok(st_p_lock == 200 and p_lock["tools_version"] != ver_off
+       and "hello_mark" not in p_lock["tool_budgets"]
+       and p_lock["tool_budgets"].get("hello_greet") == 5,
+       "ping excludes locked hello_mark from tool_budgets")
+    ver_locked = p_lock["tools_version"]
+
+    # Unlock hello_mark through POST /phone/v1/settings/apps (door app_button).
+    st_ul, ul_rep = post_json("/phone/v1/settings/apps", APP_TOK,
+                              {"app": "hello", "tool": "hello_mark", "unlocked": True})
+    ok(st_ul == 200 and ul_rep.get("ok") is True and ul_rep.get("unlocked") is True,
+       "POST /phone/v1/settings/apps unlocks hello_mark: %s" % ul_rep)
+
+    async with Client(RIVIA_URL, auth=APP_TOK) as c:
+        listed_on = {t.name for t in await c.list_tools()}
         mt_on = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
         mark_on = (await c.call_tool("hello_mark", {"note": "first-mark"}, raise_on_error=False)).structured_content or {}
 
     ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use",
                      "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
-       "turning app.hello ON makes hello tools appear in tools/list: %s" % sorted(listed_on))
-    ok(greet_on == {"ok": True, "greeting": "hi"},
-       "calling hello_greet works: %s" % greet_on)
+       "unlocking hello_mark makes all hello tools appear in tools/list: %s" % sorted(listed_on))
     mt_map = {t["name"]: t for t in mt_on["tools"]}
     ok(mt_map["hello_greet"]["label"] == "Hello" and mt_map["hello_greet"]["kind"] == "reads"
        and mt_map["hello_mark"]["label"] == "Hello" and mt_map["hello_mark"]["kind"] == "acts"
@@ -592,13 +617,13 @@ async def run_e2e():
        "hello_greet call is logged in core.db calls (door app)")
 
     st_p1, p1 = get_json("/phone/v1/ping", APP_TOK)
-    ok(st_p1 == 200 and p1["tools_version"] != ver_off
+    ok(st_p1 == 200 and p1["tools_version"] != ver_off and p1["tools_version"] != ver_locked
        and p1["switches"].get("app.hello") is True
        and p1["tool_budgets"].get("hello_greet") == 5
        and p1["tool_budgets"].get("hello_mark") == 8
        and p1["tool_budgets"].get("hello_peek") == 5
        and p1["tool_budgets"].get("hello_cloud") == 10,
-       "ping tools_version changed and tool_budgets includes hello tools: %s" % p1["tool_budgets"])
+       "ping tools_version changed on unlock and tool_budgets includes hello tools: %s" % p1["tool_budgets"])
 
     # (4) At mode 1, hello_mark returns needs_confirm without writing hello.db; confirming writes hello.db (700/600).
     ok(mark_on.get("ok") is True and mark_on.get("status") == "needs_confirm"
