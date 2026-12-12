@@ -4,3 +4,4 @@ Reads events from Jordan's Main, Rivia (configured in `<app_dir>/calendars.json`
 All Google calls go through `rivia_appkit.google_request`; acting tools require phone Confirm at mode 1 and return `needs_google_permission` before Confirm if the write scope is missing.
 `calendar_delete_event` contains `"delete"`, so `rivia_skills.HARD_WORDS` keeps it capped at mode 1 ("asks first") forever.
 Day-log memory defaults to `"details"` (titles, times, locations, and calendar labels only; never event descriptions or notes).
+Events from others (`creator.self` or `organizer.self` not true, or with attendees; US Holidays count as his own) are flagged `from_others` and set `untrusted: true` to start the 10-minute outside-text taint.

@@ -255,21 +255,30 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
     h, day = _hash(text), _day(at)
     head = _hash(" ".join(text.split())[:HEAD]) if kind == "reply" else None
     mid, cid = _clean_id(message_id), _clean_id(chat_id)
-    meta = json.dumps(meta or {}, sort_keys=True)
+    raw_meta = dict(meta) if isinstance(meta, dict) else {}
+    meta = json.dumps(raw_meta, sort_keys=True)
     if kind == "reply" and cid is not None:
         backfill_chat(con, at, cid)     # before the duplicate check, so a second copy of a reply can fill it too
     if kind == "reply":
         # Her replies reach the tablet twice: the reply copy (whole, her own id) and the words copy of his next
         # message (cut to 1,500 characters, id "before:<his id>"). Keep one row: the whole text, her own id.
-        same = con.execute("select id, text, message_id from events where kind = 'reply' and day = ? and "
+        same = con.execute("select id, text, message_id, meta from events where kind = 'reply' and day = ? and "
                            "head_hash = ?", (day, head)).fetchone()
         if same:
             whole = len(text) > len(same[1])
             own_id = mid is not None and not mid.startswith("before:") and (same[2] or "").startswith("before:")
-            if whole or own_id:
+            old_meta = json.loads(same[3] or "{}") if same[3] else {}
+            merged = dict(old_meta)
+            for k, v in raw_meta.items():
+                if k not in merged:
+                    merged[k] = v
+            merged_json = json.dumps(merged, sort_keys=True)
+            meta_changed = merged_json != (same[3] or "{}")
+            if whole or own_id or meta_changed:
                 con.execute("update events set text = ?, text_hash = ?, message_id = ?, chat_id = coalesce(?, chat_id), "
-                            "logged_at = ? where id = ?", (text if whole else same[1], h if whole else _hash(same[1]),
-                                                           mid if own_id else same[2], cid, now, same[0]))
+                            "meta = ?, logged_at = ? where id = ?",
+                            (text if whole else same[1], h if whole else _hash(same[1]),
+                             mid if own_id else same[2], cid, merged_json, now, same[0]))
             elif cid is not None:
                 con.execute("update events set chat_id = coalesce(chat_id, ?) where id = ?", (cid, same[0]))
             return None
@@ -277,6 +286,14 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
         old = con.execute("select id, text_hash, chat_id, meta from events where kind = ? and message_id = ?",
                           (kind, mid)).fetchone()
         if old:
+            if kind == "reply" and old[3]:
+                old_meta = json.loads(old[3] or "{}")
+                if old_meta.get("after_untrusted") is True and "after_untrusted" not in raw_meta:
+                    merged = dict(raw_meta)
+                    merged["after_untrusted"] = True
+                    if "source" in old_meta and "source" not in merged:
+                        merged["source"] = old_meta["source"]
+                    meta = json.dumps(merged, sort_keys=True)
             if old[1] == h and old[3] == meta:
                 if cid is not None and old[2] is None:
                     con.execute("update events set chat_id = ? where id = ?", (cid, old[0]))
@@ -451,6 +468,7 @@ def log_tool(app, tool, text, meta=None, now=None, con=None):
 def log_reply(body, now=None, con=None):
     """Her finished reply (the app's reply copy, POST /phone/v1/turn/reply), logged to today.db when Layer 9 is on.
     Never raises; returns 1 when a row was written, else 0."""
+    taint_now = now
     now = time.time() if now is None else now
     if not isinstance(body, dict) or not logging_on():
         return 0
@@ -464,11 +482,20 @@ def log_reply(body, now=None, con=None):
         upto = dream_upto()
         if upto > 0 and at < upto:
             return 0
+        reply_meta = None
+        try:
+            import rivia_taint as taint
+            info = taint.since(taint_now)
+            if info is not None:
+                reply_meta = {"after_untrusted": True, "source": info["source"]}
+        except Exception:  # noqa: BLE001
+            pass
         if own:
             con = today_open()
         con.execute("begin immediate")
         try:
-            n = 1 if add_event(con, "reply", text, at=at, message_id=mid, chat_id=body.get("chat_id"), now=now) else 0
+            n = 1 if add_event(con, "reply", text, at=at, message_id=mid, chat_id=body.get("chat_id"),
+                               meta=reply_meta, now=now) else 0
             con.execute("commit")
         except Exception:
             con.execute("rollback")

@@ -23,6 +23,10 @@ import rivia_store as store
 LABELS = ("Self", "Tablet")
 KINDS = ("reads", "acts")
 DEFAULT_ROW_BUDGET_S = 15
+AFTER_UNTRUSTED_SAY = (
+    "I just read outside text (an email or notification), so I won't do that for a few minutes. "
+    "You can do it yourself, or ask again in 10 minutes."
+)
 
 # Names that must never appear on Rivia's door (hub tools and retired admin names).
 _FORBIDDEN_NAMES = frozenset({
@@ -76,6 +80,7 @@ def _validate_entry(entry: ToolEntry) -> None:
 
 # ---------- Her three built-in tools (read-only) ----------
 
+# Carries no outside text (numbers, codes and dates only), so it does not taint.
 def check_myself() -> dict:
     """Read-only. One 'how am I doing' check for Rivia: server uptime, recent errors, typical response time,
     tablet temperature, memory, battery, last backup and last dream. Numbers, codes and dates only."""
@@ -156,6 +161,7 @@ def check_myself() -> dict:
     }
 
 
+# Carries no outside text (Rivia's own tool names and modes only), so it does not taint.
 def my_tools() -> dict:
     """Read-only. What Rivia can do right now: each listed tool's name, description, label, kind and skill mode."""
     import rivia_skills as skills
@@ -175,6 +181,7 @@ def my_tools() -> dict:
     return {"ok": True, "tools": items}
 
 
+# Carries no outside text (Rivia's own call timestamps, names and codes only), so it does not taint.
 def my_recent_tool_use(limit: int = 20) -> dict:
     """Read-only. Rivia's own recent calls on Rivia's door, newest first (limit 1-100, default 20):
     when, tool, ok, code, ms. Never includes hub or phone door calls."""
@@ -457,8 +464,12 @@ def self_facts_tools_clause() -> str:
 
 # ---------- FastMCP door wiring with per-call switch filtering ----------
 
+def _is_app_entry(entry: ToolEntry) -> bool:
+    return isinstance(entry.source, str) and entry.source.startswith("app:")
+
+
 def _wrap_entry_fn(entry: ToolEntry, door: str):
-    """Wrap a built-in/app tool function with live switch/gate checking and call logging."""
+    """Wrap a built-in/app tool function with live switch/gate/taint checking and call logging."""
     import rivia_tools as tools
 
     fn = entry.fn
@@ -470,13 +481,17 @@ def _wrap_entry_fn(entry: ToolEntry, door: str):
             return {"ok": False, "code": "switched_off"}
         if not _gate_open(live):
             return {"ok": False, "code": "locked"}
+        if live.kind == "acts" and not _is_app_entry(live):
+            import rivia_taint as taint
+            if taint.is_tainted():
+                return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
         return fn(*args, **kwargs)
 
     return tools.log_fixed(guarded, door=door, name=entry.name)
 
 
 def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
-    """Wrap a core.db row Tool with live switch/gate checking and call logging."""
+    """Wrap a core.db row Tool with live switch/gate/taint checking and call logging."""
     import rivia_tools as tools
 
     logged = tools._wrap_logged(tool_obj, door, entry.name, entry.row["action"])
@@ -497,6 +512,19 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
             except ImportError:
                 from fastmcp.tools.base import ToolResult
             return ToolResult(content=json.dumps(payload), structured_content=payload)
+        if live.kind == "acts" and not _is_app_entry(live):
+            import rivia_taint as taint
+            if taint.is_tainted():
+                payload = {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+                try:
+                    tools.log_call(door, entry.name, entry.row["action"], False, "after_untrusted", 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    from fastmcp.tools import ToolResult
+                except ImportError:
+                    from fastmcp.tools.base import ToolResult
+                return ToolResult(content=json.dumps(payload), structured_content=payload)
         return await orig_run(arguments)
 
     logged.run = run

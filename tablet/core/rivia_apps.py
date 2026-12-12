@@ -24,11 +24,11 @@ import re
 import secrets
 import sqlite3
 import sys
-import threading
 import time
 
 import rivia_paths
 import rivia_store as store
+import rivia_taint as taint
 
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
 TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{3,64}$")
@@ -37,7 +37,7 @@ MIN_BUDGET_S = 1
 MAX_BUDGET_S = 25
 
 PENDING_TTL_S = 10 * 60
-TAINT_TTL_S = 10 * 60
+TAINT_TTL_S = taint.TTL_S
 TAINT_SUMMARY_PREFIX = "(after reading email) "
 PENDING_KEEP_DAYS = 7
 PENDING_MAX_ROWS = 200
@@ -101,35 +101,30 @@ OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes", "untrusted_output"
 _APPS: list[dict] = []
 _TOOL_RUNNERS: dict[str, dict] = {}
 
-# Process-wide in-memory taint timestamp after an untrusted_output tool returns ok.
-_TAINT_LOCK = threading.Lock()
-_TAINT_AT: float | None = None
+
+def _taint_now(now=None) -> float | None:
+    """Honor an explicit now or an overridden apps.NOW, else defer to rivia_taint.NOW."""
+    if now is not None:
+        return float(now)
+    if NOW is not time.time:
+        return float(NOW())
+    return None
 
 
-def record_taint(*, now=None) -> float:
-    """Record a process-wide taint time after an untrusted_output tool returns ok."""
-    global _TAINT_AT
-    ts = _now(now)
-    with _TAINT_LOCK:
-        if _TAINT_AT is None or ts > _TAINT_AT:
-            _TAINT_AT = ts
-        return _TAINT_AT
+def record_taint(source: str | None = None, *, now=None) -> float:
+    """Record a process-wide taint time after untrusted outside text is returned."""
+    src = source if taint.is_valid_source(source) else taint.DEFAULT_SOURCE
+    return taint.mark(src, now=_taint_now(now))
 
 
 def clear_taint() -> None:
-    """Clear the in-memory taint timestamp."""
-    global _TAINT_AT
-    with _TAINT_LOCK:
-        _TAINT_AT = None
+    """Clear the in-memory taint state."""
+    taint.clear()
 
 
 def is_tainted(*, now=None) -> bool:
-    """True while within TAINT_TTL_S (10 min) of an untrusted_output tool returning ok."""
-    with _TAINT_LOCK:
-        taint_at = _TAINT_AT
-    if taint_at is None:
-        return False
-    return _now(now) < (taint_at + TAINT_TTL_S)
+    """True while within TAINT_TTL_S (10 min) of untrusted outside text."""
+    return taint.is_tainted(now=_taint_now(now))
 
 
 def _now(now=None) -> float:
@@ -693,6 +688,59 @@ def app_tool_kind(app_name: str, tool_name: str) -> str | None:
     return None
 
 
+def is_untrusted_tool(app_name: str | None, tool_name: str | None = None) -> bool:
+    """True when a tool (or app) is declared untrusted_output in loaded manifests (or manifest.json on disk)."""
+    if isinstance(tool_name, str) and tool_name in _TOOL_RUNNERS:
+        return bool(_TOOL_RUNNERS[tool_name].get("untrusted_output", False))
+    if isinstance(app_name, str) and app_name:
+        rec = _app_record(app_name)
+        if rec and rec.get("ok"):
+            defs = rec.get("tool_defs") or []
+            if isinstance(tool_name, str) and tool_name:
+                for t in defs:
+                    if t.get("name") == tool_name:
+                        return bool(t.get("untrusted_output", False))
+                return False
+            return any(bool(t.get("untrusted_output", False)) for t in defs)
+        if APP_NAME_RE.match(app_name):
+            candidates = [os.path.join(apps_dir(), app_name, "manifest.json")]
+            code_manifest = os.path.join(rivia_paths.CODE_ROOT, "apps", app_name, "manifest.json")
+            if code_manifest not in candidates:
+                candidates.append(code_manifest)
+            for mpath in candidates:
+                if not os.path.isfile(mpath):
+                    continue
+                try:
+                    with open(mpath, encoding="utf-8") as fh:
+                        raw = json.load(fh)
+                    tools_raw = raw.get("tools") if isinstance(raw, dict) else None
+                    if isinstance(tools_raw, list):
+                        if isinstance(tool_name, str) and tool_name:
+                            for t in tools_raw:
+                                if isinstance(t, dict) and t.get("name") == tool_name:
+                                    return bool(t.get("untrusted_output", False))
+                            return False
+                        return any(isinstance(t, dict) and bool(t.get("untrusted_output", False)) for t in tools_raw)
+                except (OSError, ValueError, TypeError):
+                    pass
+    return False
+
+
+def _taint_source_for(runner: dict, reply: dict) -> str:
+    """Choose the taint source label from a tool reply or its app metadata."""
+    raw_src = reply.get("source") if isinstance(reply, dict) else None
+    if taint.is_valid_source(raw_src):
+        return raw_src
+    app_name = runner.get("app")
+    if app_name == "gmail":
+        return "email"
+    if app_name == "calendar":
+        return "calendar_invite"
+    if taint.is_valid_source(app_name):
+        return app_name
+    return taint.DEFAULT_SOURCE
+
+
 def is_tool_unlocked(app_name: str, tool_name: str) -> bool:
     """True when an acting tool is unlocked in apps_settings.json. Fail-closed."""
     import rivia_apps_settings as apps_settings
@@ -1074,6 +1122,15 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
         }, None
 
     out = dict(result)
+    is_untrusted = bool(runner.get("untrusted_output")) or (out.get("untrusted") is True)
+    starts_taint = (
+        is_untrusted
+        and out.get("ok") is True
+        and out.get("status") not in ("needs_confirm", "needs_google_permission")
+    )
+    taint_source = _taint_source_for(runner, out) if starts_taint else None
+    log_extra = {"untrusted": True, "source": taint_source} if starts_taint else None
+
     logged_note = None
     if "log" in out:
         log_obj = out.pop("log")
@@ -1089,6 +1146,7 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
                 details,
                 app_label_str=app_lbl,
                 remember_default=remember_default,
+                extra_meta=log_extra,
                 now=now,
             )
     elif fallback_note and out.get("ok") is not False:
@@ -1100,11 +1158,12 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
             None,
             app_label_str=app_lbl,
             remember_default=remember_default,
+            extra_meta=log_extra,
             now=now,
         )
 
-    if runner.get("untrusted_output") and out.get("ok") is True and out.get("status") not in ("needs_confirm", "needs_google_permission"):
-        record_taint(now=now)
+    if starts_taint:
+        record_taint(taint_source, now=now)
 
     return out, logged_note
 

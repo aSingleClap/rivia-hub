@@ -337,4 +337,67 @@ ctx_tool = mapp.context_view("m-dentist-q", now=NOW_MS / 1000.0 + 131, record=Fa
 ok("Earlier today" in ctx_tool["text"] and "Checked hello dentist notes for Thursday." in ctx_tool["text"],
    "context_view Earlier today includes matching kind='tool' rows")
 
+# 13. Outside-text taint: reply rows get after_untrusted + source ONLY while tainted (fake clock)
+import rivia_taint as taint  # noqa: E402
+
+taint.clear()
+orig_taint_now = taint.NOW
+T_BASE = NOW_MS / 1000.0 + 300.0
+fake_clk = [T_BASE]
+taint.NOW = lambda: fake_clk[0]
+try:
+    # Untainted reply: empty meta
+    memory.log_reply({"message_id": "rep-clean", "text": "Untainted reply text.", "at": int(T_BASE * 1000)}, now=T_BASE)
+    m_clean = json.loads([x for x in rows() if x["message_id"] == "rep-clean"][0]["meta"])
+    ok(m_clean == {}, "untainted log_reply writes empty meta: %s" % m_clean)
+
+    # Tainted reply from email: gets after_untrusted=True and source='email'
+    taint.mark("email", now=T_BASE + 10.0)
+    memory.log_reply({"message_id": "rep-tainted-email", "text": "Reply right after reading an email.",
+                      "at": int((T_BASE + 20.0) * 1000)}, now=T_BASE + 20.0)
+    m_email = json.loads([x for x in rows() if x["message_id"] == "rep-tainted-email"][0]["meta"])
+    ok(m_email == {"after_untrusted": True, "source": "email"},
+       "tainted log_reply tags after_untrusted=True and source='email': %s" % m_email)
+
+    # His own message logged while tainted does NOT get after_untrusted
+    memory.log_words({"message_id": "msg-during-taint", "text": "Sounds good, thanks.",
+                      "reply_text": "Reply right after reading an email.",
+                      "sent_at": int((T_BASE + 30.0) * 1000)}, now=T_BASE + 30.0)
+    m_his = json.loads([x for x in rows() if x["message_id"] == "msg-during-taint"][0]["meta"])
+    m_email_after_words = json.loads([x for x in rows() if x["message_id"] == "rep-tainted-email"][0]["meta"])
+    ok(m_his == {} and m_email_after_words == {"after_untrusted": True, "source": "email"},
+       "message rows stay untagged and words-copy dedup preserves reply after_untrusted meta")
+
+    # Out-of-order: words copy inserts before:<mid> first, then log_reply arrives while tainted (calendar_invite)
+    taint.mark("calendar_invite", now=T_BASE + 40.0)
+    memory.log_words({"message_id": "msg-ooo", "text": "What did the invite say?",
+                      "reply_text": "That invite says lunch at noon.",
+                      "sent_at": int((T_BASE + 50.0) * 1000)}, now=T_BASE + 50.0)
+    memory.log_reply({"message_id": "rep-ooo", "text": "That invite says lunch at noon.",
+                      "at": int((T_BASE + 45.0) * 1000)}, now=T_BASE + 45.0)
+    ooo_rows = [x for x in rows() if x["text"] == "That invite says lunch at noon."]
+    ok(len(ooo_rows) == 1 and ooo_rows[0]["message_id"] == "rep-ooo"
+       and json.loads(ooo_rows[0]["meta"]) == {"after_untrusted": True, "source": "calendar_invite"},
+       "out-of-order reply_copy still attaches after_untrusted + calendar_invite to the single reply row")
+
+    # Notification taint via fake clock with now=None (default clock path through aapp.handle_reply)
+    fake_clk[0] = T_BASE + 100.0
+    taint.mark("notification")
+    fake_clk[0] = T_BASE + 120.0
+    s_rn, _ = aapp.handle_reply({"message_id": "rep-notif", "text": "Reply after notification.",
+                                 "at": int(fake_clk[0] * 1000), "tool_only": False})
+    m_notif = json.loads([x for x in rows() if x["message_id"] == "rep-notif"][0]["meta"])
+    ok(s_rn == 200 and m_notif == {"after_untrusted": True, "source": "notification"},
+       "handle_reply while tainted uses taint source ('notification') via taint.NOW: %s" % m_notif)
+
+    # After 10 minutes on fake clock (T_BASE + 100 + 600), taint expires and replies are clean again
+    fake_clk[0] = T_BASE + 700.0
+    memory.log_reply({"message_id": "rep-after-ttl", "text": "Reply after taint expired.",
+                      "at": int(fake_clk[0] * 1000)})
+    m_post = json.loads([x for x in rows() if x["message_id"] == "rep-after-ttl"][0]["meta"])
+    ok(m_post == {}, "after 10 minutes on fake clock, log_reply writes clean empty meta again: %s" % m_post)
+finally:
+    taint.clear()
+    taint.NOW = orig_taint_now
+
 print("test_memory: %d checks passed" % COUNT["n"])

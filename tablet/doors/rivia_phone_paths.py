@@ -56,6 +56,7 @@ ROUTE_MAP = (
     ("/phone/v1/settings/reading/pattern", ("POST",), "rivia_reading_app.pattern"),
     ("/phone/v1/settings/apps", ("POST",), "rivia_apps_app.settings"),
     ("/phone/v1/settings/apps/confirm", ("POST",), "rivia_apps_app.confirm"),
+    ("/phone/v1/settings/apps/taint", ("POST",), "rivia_apps_app.taint"),
 )
 
 PATHS = frozenset(path for path, _, _ in ROUTE_MAP)

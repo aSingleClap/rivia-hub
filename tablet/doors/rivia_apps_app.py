@@ -4,6 +4,7 @@
 #   GET  /phone/v1/screens/apps/pending    open acting-tool confirmations (expired ones marked expired on read)
 #   POST /phone/v1/settings/apps           {"app", "remember"} or {"app", "tool", "unlocked"} (optional "note")
 #   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool
+#   POST /phone/v1/settings/apps/taint     {"source": "notification"|"outside_text"} — starts the 10-minute outside-text taint (never clears)
 #
 # Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
 # Every write uses door "app_button"; Gemini and admin tokens cannot reach these routes.
@@ -16,13 +17,17 @@ from starlette.routing import Route
 
 import rivia_apps as apps
 import rivia_apps_settings as apps_settings
+import rivia_taint as taint_state
 
 SCREEN_PATH = "/phone/v1/screens/apps"
 PENDING_PATH = "/phone/v1/screens/apps/pending"
 SETTINGS_PATH = "/phone/v1/settings/apps"
 CONFIRM_PATH = "/phone/v1/settings/apps/confirm"
+TAINT_PATH = "/phone/v1/settings/apps/taint"
 DOOR = "app_button"
 MAX_BODY = 2048
+TAINT_MAX_BODY = 512
+TAINT_SOURCES = frozenset({"notification", "outside_text"})  # fixed allow-list, never a pattern
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -117,6 +122,33 @@ def handle_confirm(body):
     return apps.decide_pending(body["id"], body["decision"], door=DOOR)
 
 
+def handle_taint(body, *, door=DOOR, now=None):
+    """Start the 10-minute outside-text taint for a source (never clears). Returns (status, reply)."""
+    if door != DOOR:
+        return 403, {"ok": False, "code": "not_allowed", "error": "only your app's button can mark outside text"}
+    if not isinstance(body, dict) or set(body) != {"source"}:
+        return 400, {
+            "ok": False,
+            "code": "bad_request",
+            "error": "send only source (notification or outside_text)",
+        }
+    source = body["source"]
+    if not isinstance(source, str) or source not in TAINT_SOURCES:
+        return 400, {
+            "ok": False,
+            "code": "bad_value",
+            "error": "source must be notification or outside_text",
+        }
+    at = taint_state.mark(source, now=now)
+    return 200, {
+        "ok": True,
+        "tainted": True,
+        "source": source,
+        "at": at,
+        "expires_at": at + taint_state.TTL_S,
+    }
+
+
 async def screen(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
@@ -172,6 +204,23 @@ async def confirm(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
+async def taint(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = await request.body()
+        if len(raw) > TAINT_MAX_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % TAINT_MAX_BODY)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = await asyncio.to_thread(handle_taint, body, door=DOOR)
+        return JSONResponse(reply, status_code=status)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
 def routes():
     """What rivia_server hands build_app beside the other phone route groups. Every method lands here
     (405 for disallowed methods) so none falls through to the MCP mounts."""
@@ -180,4 +229,5 @@ def routes():
         Route(PENDING_PATH, pending, methods=ALL_METHODS),
         Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
         Route(CONFIRM_PATH, confirm, methods=ALL_METHODS),
+        Route(TAINT_PATH, taint, methods=ALL_METHODS),
     ]
