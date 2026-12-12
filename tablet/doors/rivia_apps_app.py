@@ -4,7 +4,7 @@
 #   GET  /phone/v1/screens/apps/pending    open acting-tool confirmations (expired ones marked expired on read)
 #   POST /phone/v1/settings/apps           {"app", "remember"} or {"app", "tool", "unlocked"} (optional "note")
 #   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool
-#   POST /phone/v1/settings/apps/taint     {"source": "notification"} — starts the 10-minute outside-text taint (never clears)
+#   POST /phone/v1/settings/apps/taint     {"source": "notification"|"outside_text"} — starts the 10-minute outside-text taint (never clears)
 #
 # Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
 # Every write uses door "app_button"; Gemini and admin tokens cannot reach these routes.
@@ -27,6 +27,7 @@ TAINT_PATH = "/phone/v1/settings/apps/taint"
 DOOR = "app_button"
 MAX_BODY = 2048
 TAINT_MAX_BODY = 512
+TAINT_SOURCES = frozenset({"notification", "outside_text"})  # fixed allow-list, never a pattern
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -129,14 +130,14 @@ def handle_taint(body, *, door=DOOR, now=None):
         return 400, {
             "ok": False,
             "code": "bad_request",
-            "error": "send only source (2-32 lowercase letters, digits or underscores)",
+            "error": "send only source (notification or outside_text)",
         }
     source = body["source"]
-    if not taint_state.is_valid_source(source):
+    if not isinstance(source, str) or source not in TAINT_SOURCES:
         return 400, {
             "ok": False,
             "code": "bad_value",
-            "error": "source must be 2-32 lowercase letters, digits or underscores",
+            "error": "source must be notification or outside_text",
         }
     at = taint_state.mark(source, now=now)
     return 200, {

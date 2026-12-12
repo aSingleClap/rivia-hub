@@ -1555,6 +1555,9 @@ try:
                 {"source": 123},
                 {"source": True},
                 {"source": "notification", "clear": True},
+                {"source": "email"},
+                {"source": "foo"},
+                {"source": "calendar_invite"},
             ):
                 st_b, r_b = http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, bad_body)
                 ok(st_b == 400 and r_b.get("ok") is False and taint.is_tainted() is False,
@@ -1595,6 +1598,13 @@ try:
             # Fake clock advance 600 s clears phone-started taint
             FAKE_NOW[0] = t_route_0 + 600.0
             ok(taint.is_tainted() is False, "phone-started taint expires after 10 minutes on fake clock")
+
+            # The other allowed source, outside_text, also starts taint
+            st_ot, r_ot = http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, {"source": "outside_text"})
+            ok(st_ot == 200 and r_ot.get("ok") is True and r_ot.get("source") == "outside_text"
+               and taint.is_tainted() is True and (taint.since() or {}).get("source") == "outside_text",
+               "POST /phone/v1/settings/apps/taint accepts outside_text: %s" % r_ot)
+            taint.clear()
         finally:
             taint.NOW = orig_taint_now
     finally:
