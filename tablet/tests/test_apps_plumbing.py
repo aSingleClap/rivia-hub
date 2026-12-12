@@ -88,6 +88,7 @@ import rivia_normal as normal  # noqa: E402
 import rivia_registry as reg  # noqa: E402
 import rivia_server as rs  # noqa: E402
 import rivia_skills as skills  # noqa: E402
+import rivia_taint as taint  # noqa: E402
 import rivia_toggles as toggles  # noqa: E402
 import rivia_tools as tools  # noqa: E402
 
@@ -1493,6 +1494,109 @@ try:
            and "status" not in m_after_10m
            and hello_marks() == marks_post + ["after-10-min"],
            "10 minutes later (fake clock), taint clears and mode-2 acting tool runs directly again: %s" % m_after_10m)
+
+        # 9d. Reply-driven untrusted=True starts taint even when manifest untrusted_output=False
+        apps._TOOL_RUNNERS["with_tests_echo"]["untrusted_output"] = False
+        apps.clear_taint()
+        apps._TOOL_RUNNERS["with_tests_echo"]["fn"] = lambda word="ok": appkit.ok(
+            echo=word, untrusted=True, source="calendar_invite"
+        )
+        t_rep_0 = FAKE_NOW[0]
+        r_dyn_ut = asyncio.run(call_rivia("with_tests_echo", {"word": "invite-title"}))
+        ok(r_dyn_ut.get("ok") is True and r_dyn_ut.get("untrusted") is True
+           and apps.is_tainted() is True
+           and (taint.since(t_rep_0) or {}).get("source") == "calendar_invite",
+           "reply with top-level untrusted=True starts taint with its source even when manifest flag is False: %s"
+           % (taint.since(t_rep_0),))
+        m_dyn_t = asyncio.run(call_rivia("hello_mark", {"note": "after-dyn-taint"}))
+        ok(m_dyn_t.get("ok") is True and m_dyn_t.get("status") == "needs_confirm",
+           "reply-driven taint forces mode-2 app acting tool to Confirm")
+        http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK, {"id": m_dyn_t["confirm_id"], "decision": "decline"})
+
+        # Reply with untrusted=True but ok=False must NOT start taint
+        apps.clear_taint()
+        apps._TOOL_RUNNERS["with_tests_echo"]["fn"] = lambda word="ok": {
+            "ok": False, "code": "bad_input", "untrusted": True, "source": "calendar_invite"
+        }
+        r_dyn_fail = asyncio.run(call_rivia("with_tests_echo", {"word": "err"}))
+        ok(r_dyn_fail.get("ok") is False and apps.is_tainted() is False,
+           "failed reply (ok=False) with untrusted=True does NOT start taint")
+
+        # 9e. Phone taint route POST /phone/v1/settings/apps/taint (512-byte cap, app token only, never clears)
+        orig_taint_now = taint.NOW
+        taint.NOW = lambda: FAKE_NOW[0]
+        try:
+            import rivia_apps_app as apps_app
+
+            taint.clear()
+            t_route_0 = FAKE_NOW[0]
+            # Admin token and missing token refused
+            ok(http(BASE, "/phone/v1/settings/apps/taint", ADMIN_TOK, {"source": "notification"})[0] == 403,
+               "taint route refuses admin token with 403")
+            ok(http(BASE, "/phone/v1/settings/apps/taint", None, {"source": "notification"})[0] == 401,
+               "taint route refuses missing token with 401")
+            ok(taint.is_tainted() is False, "refused requests did not start taint")
+
+            # Non-app_button door refused on handle_taint
+            st_door, r_door = apps_app.handle_taint({"source": "notification"}, door="rivia")
+            ok(st_door == 403 and r_door.get("code") == "not_allowed" and taint.is_tainted() is False,
+               "handle_taint refuses non-app_button door with 403 not_allowed")
+
+            # Bad sources and extra keys return 400 without starting taint
+            for bad_body in (
+                {},
+                {"source": ""},
+                {"source": "   "},
+                {"source": "a"},
+                {"source": "Notification"},
+                {"source": "bad source!"},
+                {"source": "bad/source"},
+                {"source": "x" * 33},
+                {"source": 123},
+                {"source": True},
+                {"source": "notification", "clear": True},
+            ):
+                st_b, r_b = http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, bad_body)
+                ok(st_b == 400 and r_b.get("ok") is False and taint.is_tainted() is False,
+                   "taint route rejects bad body %r with 400: %s" % (bad_body, r_b))
+
+            # Body over 512 bytes returns 413 too_big
+            big_taint = b'{"source":"notification"}' + (b" " * 490)
+            ok(len(big_taint) > 512, "over-limit taint probe is >512 bytes (%d)" % len(big_taint))
+            st_tb, r_tb = http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, raw=big_taint)
+            ok(st_tb == 413 and r_tb.get("code") == "too_big" and taint.is_tainted() is False,
+               "taint route enforces 512-byte body cap: %s %s" % (st_tb, r_tb))
+
+            # Non-POST methods refused with 405
+            ok(http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, method="GET")[0] == 405
+               and http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, method="DELETE")[0] == 405,
+               "taint route refuses GET and DELETE with 405")
+
+            # Valid POST starts taint for notification
+            st_ok_t, r_ok_t = http(BASE, "/phone/v1/settings/apps/taint", APP_TOK, {"source": "notification"})
+            info_t = taint.since()
+            ok(st_ok_t == 200 and r_ok_t.get("ok") is True and r_ok_t.get("tainted") is True
+               and r_ok_t.get("source") == "notification"
+               and taint.is_tainted() is True
+               and info_t is not None and info_t["source"] == "notification",
+               "POST /phone/v1/settings/apps/taint starts taint for notification: %s" % r_ok_t)
+
+            # While tainted from phone route, mode-2 hello_mark goes to Confirm and locked hello_mark stays locked
+            m_notif_cf = asyncio.run(call_rivia("hello_mark", {"note": "from-notif"}))
+            ok(m_notif_cf.get("ok") is True and m_notif_cf.get("status") == "needs_confirm",
+               "phone taint route forces mode-2 app acting tool to Confirm")
+            http(BASE, "/phone/v1/settings/apps/confirm", APP_TOK, {"id": m_notif_cf["confirm_id"], "decision": "decline"})
+
+            apps_settings.set_unlocked("hello", "hello_mark", False, door="app_button", note="phone-taint-lock")
+            ok(asyncio.run(call_rivia("hello_mark", {"note": "lk"})) == {"ok": False, "code": "locked"},
+               "locked app acting tool stays locked while tainted from phone route")
+            apps_settings.set_unlocked("hello", "hello_mark", True, door="app_button", note="phone-taint-unlock")
+
+            # Fake clock advance 600 s clears phone-started taint
+            FAKE_NOW[0] = t_route_0 + 600.0
+            ok(taint.is_tainted() is False, "phone-started taint expires after 10 minutes on fake clock")
+        finally:
+            taint.NOW = orig_taint_now
     finally:
         apps._TOOL_RUNNERS["with_tests_echo"]["untrusted_output"] = orig_wt_untrusted
         apps._TOOL_RUNNERS["with_tests_echo"]["fn"] = orig_wt_fn

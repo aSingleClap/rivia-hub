@@ -569,5 +569,111 @@ ok("test_row_probe" in n_on and r_on.get("ok") is True and r_on.get("data") == {
 ok("test_row_probe" not in n_off and r_off == {"ok": False, "code": "switched_off"},
    "flipping row tool's switch off hides it from tools/list and returns switched_off on call")
 
+# =============================================================================
+print("8. Outside-text taint refuses non-app acting tools (built-in & core.db row probes), clears after 10 min")
+# =============================================================================
+import rivia_taint as taint  # noqa: E402
+
+taint_now = [1_765_600_000.0]
+orig_taint_now = taint.NOW
+taint.NOW = lambda: taint_now[0]
+taint.clear()
+
+builtin_act_runs = []
+row_act_runs = []
+
+
+def _builtin_acts_probe(item: str = "x") -> dict:
+    builtin_act_runs.append(item)
+    return {"ok": True, "did": item}
+
+
+def _row_acts_probe(item: str = "y") -> dict:
+    row_act_runs.append(item)
+    return tools.ok_reply(kind="acts_probe", data={"did": item})
+
+
+BUILTIN_ACTS_ENTRY = reg.ToolEntry(
+    name="test_builtin_acts_probe",
+    description="Test-only built-in acting probe.",
+    label="Tablet",
+    switch=None,
+    kind="acts",
+    time_budget_s=8,
+    fn=_builtin_acts_probe,
+)
+reg.register(BUILTIN_ACTS_ENTRY)
+tools.register(
+    {"test.row_acts_probe": {
+        "fn": _fm_tool(_row_acts_probe), "lockable": (), "py_params": {"item": "item"},
+        "doors": ("app",), "kind": "acts", "switch": None, "time_budget_s": 8,
+        "time_bearing": False, "description": "Test row acting probe.",
+    }},
+    ({"name": "test_row_acts_probe", "door": "app", "action": "test.row_acts_probe", "preset": {},
+      "description": "Test row acting probe tool.", "model": 1, "enabled": 1},),
+)
+
+taint_mcp = FastMCP("rivia-taint-test")
+reg.install_on(taint_mcp, door="app")
+row_acts_entry = reg.entry_by_name("test_row_acts_probe")
+ok(row_acts_entry is not None and row_acts_entry.source == "row" and row_acts_entry.kind == "acts",
+   "core.db row acts probe registered with source='row' and kind='acts'")
+
+
+async def check_taint_on_non_app_acts():
+    async with Client(taint_mcp) as c:
+        # Before taint: built-in reads don't start taint, and both acts probes work normally
+        cm0 = (await c.call_tool("check_myself", {}, raise_on_error=False)).structured_content or {}
+        mt0 = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
+        mr0 = (await c.call_tool("my_recent_tool_use", {"limit": 5}, raise_on_error=False)).structured_content or {}
+        tainted_after_reads = taint.is_tainted()
+        b_pre = (await c.call_tool("test_builtin_acts_probe", {"item": "pre"}, raise_on_error=False)).structured_content or {}
+        r_pre = (await c.call_tool("test_row_acts_probe", {"item": "pre"}, raise_on_error=False)).structured_content or {}
+
+        # Mark taint at t0: both non-app acts probes are refused, built-in reads still work
+        t0 = taint_now[0]
+        taint.mark("email")
+        b_t0 = (await c.call_tool("test_builtin_acts_probe", {"item": "blocked"}, raise_on_error=False)).structured_content or {}
+        r_t0 = (await c.call_tool("test_row_acts_probe", {"item": "blocked"}, raise_on_error=False)).structured_content or {}
+        mt_t0 = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
+
+        # At t0 + 599 s (still tainted): still refused
+        taint_now[0] = t0 + 599.0
+        b_599 = (await c.call_tool("test_builtin_acts_probe", {"item": "still-blocked"}, raise_on_error=False)).structured_content or {}
+        r_599 = (await c.call_tool("test_row_acts_probe", {"item": "still-blocked"}, raise_on_error=False)).structured_content or {}
+
+        # At t0 + 600 s (10 minutes later): taint expires, both run normally again
+        taint_now[0] = t0 + 600.0
+        b_600 = (await c.call_tool("test_builtin_acts_probe", {"item": "post"}, raise_on_error=False)).structured_content or {}
+        r_600 = (await c.call_tool("test_row_acts_probe", {"item": "post"}, raise_on_error=False)).structured_content or {}
+
+        return (cm0, mt0, mr0, tainted_after_reads, b_pre, r_pre, b_t0, r_t0, mt_t0, b_599, r_599, b_600, r_600)
+
+
+try:
+    (cm0, mt0, mr0, tainted_after_reads, b_pre, r_pre, b_t0, r_t0, mt_t0,
+     b_599, r_599, b_600, r_600) = asyncio.run(check_taint_on_non_app_acts())
+    expected_refusal = {"ok": False, "code": "after_untrusted", "say": reg.AFTER_UNTRUSTED_SAY}
+    ok(cm0.get("ok") is True and mt0.get("ok") is True and mr0.get("ok") is True and tainted_after_reads is False,
+       "built-in reads (check_myself, my_tools, my_recent_tool_use) run and never start taint")
+    ok(b_pre == {"ok": True, "did": "pre"} and r_pre.get("ok") is True and r_pre.get("data") == {"did": "pre"},
+       "untainted built-in and core.db row acts probes run normally")
+    ok(b_t0 == expected_refusal and r_t0 == expected_refusal,
+       "while tainted, built-in and core.db row acts probes are refused with after_untrusted + say: %s / %s"
+       % (b_t0, r_t0))
+    ok(mt_t0.get("ok") is True, "built-in reads tool (my_tools) still runs while tainted")
+    ok(b_599 == expected_refusal and r_599 == expected_refusal,
+       "at 9m59s on fake clock, both non-app acts probes are still refused")
+    ok(b_600 == {"ok": True, "did": "post"} and r_600.get("ok") is True and r_600.get("data") == {"did": "post"},
+       "at 10m00s on fake clock, taint expires and both non-app acts probes run normally again")
+    ok(builtin_act_runs == ["pre", "post"] and row_act_runs == ["pre", "post"],
+       "refused calls never invoked underlying built-in or row functions: %s / %s"
+       % (builtin_act_runs, row_act_runs))
+finally:
+    taint.clear()
+    taint.NOW = orig_taint_now
+    if BUILTIN_ACTS_ENTRY in reg.REGISTRY:
+        reg.REGISTRY.remove(BUILTIN_ACTS_ENTRY)
+
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
 sys.exit(1 if FAILED else 0)

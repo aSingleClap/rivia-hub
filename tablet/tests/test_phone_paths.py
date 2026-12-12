@@ -223,17 +223,18 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 4 apps new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 5 apps new + 3 stay paths
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
         "/phone/v1/settings/apps",
         "/phone/v1/settings/apps/confirm",
+        "/phone/v1/settings/apps/taint",
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 34,
-       "ROUTE_MAP has 34 unique entries (27 + 4 apps + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 35,
+       "ROUTE_MAP has 35 unique entries (27 + 5 apps + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -464,7 +465,14 @@ try:
         ok(st_acnf == 200 and r_acnf["ok"] is True and r_acnf["state"] == "declined",
            "POST /phone/v1/settings/apps/confirm -> 200")
         tested_new.add("/phone/v1/settings/apps/confirm")
+
+        st_atnt, r_atnt = http(BASE, "/phone/v1/settings/apps/taint", APP, {"source": "notification"})
+        ok(st_atnt == 200 and r_atnt["ok"] is True and r_atnt["tainted"] is True
+           and r_atnt["source"] == "notification",
+           "POST /phone/v1/settings/apps/taint -> 200")
+        tested_new.add("/phone/v1/settings/apps/taint")
     finally:
+        _apps.clear_taint()
         if _prev_apps_dir is None:
             os.environ.pop("RIVIA_APPS_DIR", None)
         else:
@@ -545,6 +553,8 @@ try:
         ("POST", "/phone/v1/settings/apps", {"app": "hello", "remember": "invalid"}, None, 400),
         ("POST", "/phone/v1/settings/apps/confirm", {"id": "0000000000000000", "decision": "confirm"}, None, 404),
         ("POST", "/phone/v1/settings/apps/confirm", {"id": "abc", "decision": "maybe"}, None, 400),
+        ("POST", "/phone/v1/settings/apps/taint", {"source": "BAD SOURCE!"}, None, 400),
+        ("POST", "/phone/v1/settings/apps/taint", {"source": "notification", "clear": True}, None, 400),
         ("GET", "/phone/v1/screens/progress/usage?days=abc", None, None, 400),
         ("POST", "/phone/v1/ping", {}, None, 405),
         ("POST", "/phone/v1/turn/context", {}, None, 405),
@@ -566,6 +576,7 @@ try:
         ("POST", "/phone/v1/settings/memory/item", APP),
         ("POST", "/phone/v1/settings/apps", APP),
         ("POST", "/phone/v1/settings/apps/confirm", APP),
+        ("POST", "/phone/v1/settings/apps/taint", APP),
         ("POST", "/phone/v1/login", None),
         ("GET", "/phone/v1/screens/emotion", APP),
     ):

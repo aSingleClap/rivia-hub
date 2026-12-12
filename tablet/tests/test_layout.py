@@ -40,7 +40,7 @@ def ok(cond, label):
 # ── 1. the layout ──
 LAYOUT = {
     "core": ["rivia_store", "rivia_time", "rivia_tools", "rivia_toggles", "rivia_auth", "rivia_applogin",
-             "rivia_google", "rivia_gcal", "rivia_apps", "rivia_appkit", "rivia_apps_settings"],
+             "rivia_google", "rivia_gcal", "rivia_apps", "rivia_appkit", "rivia_apps_settings", "rivia_taint"],
     "doors": ["rivia_registry", "rivia_admin", "rivia_phone_paths", "rivia_ping_app", "rivia_turn_app",
               "rivia_appraisal_app", "rivia_apps_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
               "rivia_reading_app", "rivia_style_app", "rivia_toggles_app", "rivia_trust_app"],

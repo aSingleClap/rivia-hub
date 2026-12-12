@@ -338,6 +338,27 @@ def _check_google_response(status: int, data, *, for_event: bool = False) -> dic
     return None
 
 
+def _is_from_others(item, cal_key: str) -> bool:
+    """True when a raw Google event may carry outside text (invitation from others or has attendees).
+
+    Holidays-calendar events count as his own (public, read-only, no invitations).
+    For Main and Rivia, treat an event as from_others whenever Google's creator.self or
+    organizer.self isn't true, or the event has attendees.
+    """
+    if cal_key == "holidays":
+        # Holidays-calendar events count as his own (public, read-only, no invitations).
+        return False
+    if not isinstance(item, dict):
+        return True
+    creator = item.get("creator")
+    organizer = item.get("organizer")
+    creator_self = isinstance(creator, dict) and creator.get("self") is True
+    organizer_self = isinstance(organizer, dict) and organizer.get("self") is True
+    attendees = item.get("attendees")
+    has_attendees = isinstance(attendees, list) and len(attendees) > 0
+    return (not creator_self) or (not organizer_self) or has_attendees
+
+
 def _is_free_item(item) -> bool:
     """True when a raw Google event should not block time: marked transparent, or Jordan declined it."""
     if not isinstance(item, dict):
@@ -403,6 +424,7 @@ def _fetch_events_window(
         if ev is not None:
             ev["calendar"] = cal_key
             ev["calendar_label"] = cal_cfg["label"]
+            ev["from_others"] = _is_from_others(item, cal_key)
             events.append(ev)
             if len(events) >= MAX_EVENTS:
                 break
@@ -506,6 +528,8 @@ def list_events(start_date: str, end_date: str = "", calendar: str = "all") -> d
     else:
         note = "Checked the %s calendar for %s." % (targets[0][1]["label"], _fmt_day_range(d1, d2))
 
+    has_untrusted = any(ev.get("from_others") is True for ev in events)
+    extra = {"untrusted": True, "source": "calendar_invite"} if has_untrusted else {}
     return kit.ok(
         start_date=d1.isoformat(),
         end_date=d2.isoformat(),
@@ -516,6 +540,7 @@ def list_events(start_date: str, end_date: str = "", calendar: str = "all") -> d
             "note": note,
             "details": _format_list_details(events),
         },
+        **extra,
     )
 
 
@@ -592,6 +617,8 @@ def find_free_time(date: str, start_hour: int = 9, end_hour: int = 18, min_minut
     else:
         details = "No free gaps of at least %d min." % min_minutes
 
+    has_untrusted = any(ev.get("from_others") is True for ev in events)
+    extra = {"untrusted": True, "source": "calendar_invite"} if has_untrusted else {}
     return kit.ok(
         date=d.isoformat(),
         start_hour=start_hour,
@@ -602,6 +629,7 @@ def find_free_time(date: str, start_hour: int = 9, end_hour: int = 18, min_minut
             "note": "Looked for free time on %s." % _fmt_day(d),
             "details": details,
         },
+        **extra,
     )
 
 
