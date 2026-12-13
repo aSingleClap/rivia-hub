@@ -256,6 +256,19 @@ def reply_is_note_only(body, now=None):
         return False
 
 
+def words_reply_is_note_only(body, now=None):
+    """True when her reply carried in a words copy (reply_text) must be kept as a short note only (never her text):
+    either the phone marked reply_after_notifications=True (words-specific: the reply before his message followed
+    a notification read), or the tablet's 10-minute notification taint window is active."""
+    if isinstance(body, dict) and body.get("reply_after_notifications") is True:
+        return True
+    try:
+        import rivia_taint as taint
+        return taint.notified_within(now)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, now=None):
     """One row in the day log. The same (kind, message_id) again replaces the text (an edited message). Her reply
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
@@ -337,7 +350,9 @@ def backfill_chat(con, reply_at, chat_id):
 
 def log_words(body, now=None, con=None):
     """The words copy (POST /phone/v1/turn/words), logged to today.db when Layer 9 is on: his message, and her reply
-    before it when sent. Never raises; returns the number of rows written (0 when off or on any problem)."""
+    before it when sent. Her reply after reading notifications is stored as NOTIFICATION_REPLY_NOTE only, never her
+    text (reply_after_notifications=True, or inside the tablet's notification window). His own message is unchanged.
+    Never raises; returns the number of rows written (0 when off or on any problem)."""
     now = time.time() if now is None else now
     if not isinstance(body, dict) or not logging_on():
         return 0
@@ -353,6 +368,11 @@ def log_words(body, now=None, con=None):
         want_msg = isinstance(text, str) and bool(text.strip()) and not (upto > 0 and at < upto)
         if not want_reply and not want_msg:
             return 0
+        reply_meta = None
+        if want_reply and words_reply_is_note_only(body, now):
+            # T050 review fix: her reply also arrives here as reply_text; after notifications keep the note only.
+            reply = NOTIFICATION_REPLY_NOTE
+            reply_meta = {"after_untrusted": True, "source": "notification"}
         if own:
             con = today_open()
         n = 0
@@ -360,7 +380,8 @@ def log_words(body, now=None, con=None):
         try:
             if want_reply:
                 # Her reply before his message: just before it when the app didn't say when.
-                if add_event(con, "reply", reply, at=r_at, message_id="before:" + mid, chat_id=chat, now=now):
+                if add_event(con, "reply", reply, at=r_at, message_id="before:" + mid, chat_id=chat,
+                             meta=reply_meta, now=now):
                     n += 1
             if want_msg:
                 order = order_in(text)

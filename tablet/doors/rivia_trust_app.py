@@ -22,6 +22,9 @@
 #                              in the background. A Step 7 problem never changes this route's answer.
 #                              Memory M1 (Dec 3): when Layer 9 is on, his text and her reply_text are also kept in
 #                              today.db (rivia_memory) for one day, until the nightly dream. Optional "chat_id".
+#                              T050 (Dec 12): optional "reply_after_notifications" (true or false). true means her reply
+#                              before it came after she read your notifications: today.db keeps only a short note
+#                              in place of reply_text, never her words.
 #   POST /phone/v1/settings/trust/skill     {"skill": "tool:<name>", "mode": 1 | 2 | 3, "note": "..."}  skill tree
 #   POST /phone/v1/settings/trust/kill      {"kill": true | false, "note": "..."}  the off switch
 #
@@ -173,9 +176,12 @@ def is_late_copy(body, now=None):
 def handle_words(body, con=None, now=None):
     now = time.time() if now is None else now
     if not isinstance(body, dict) or set(body) - {"message_id", "text", "reply_text", "day", "sent_at", "reply_at",
-                                                  "chat_id"}:
+                                                  "chat_id", "reply_after_notifications"}:
         return 400, {"ok": False, "code": "bad_request",
-                     "error": "send message_id and text, and optionally reply_text, day, sent_at, reply_at and chat_id"}
+                     "error": "send message_id and text, and optionally reply_text, day, sent_at, reply_at, chat_id "
+                              "and reply_after_notifications"}
+    if "reply_after_notifications" in body and not isinstance(body["reply_after_notifications"], bool):
+        return 400, {"ok": False, "code": "bad_value", "error": "reply_after_notifications must be true or false"}
     mid, text, reply = body.get("message_id"), body.get("text"), body.get("reply_text")
     if not isinstance(mid, str) or not mid or len(mid) > 80:
         return 400, {"ok": False, "code": "bad_request", "error": "message_id is needed, so one message counts once"}

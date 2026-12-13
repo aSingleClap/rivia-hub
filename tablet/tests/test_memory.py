@@ -446,4 +446,81 @@ finally:
     taint.clear()
     taint.NOW = orig_taint_now
 
+# 14. T050 review fix: her reply in the words copy (reply_text, row "before:<his id>") is note-only after notifications
+taint.clear()
+orig_taint_now = taint.NOW
+W_BASE = T_BASE + 5000.0
+fake_clk = [W_BASE]
+taint.NOW = lambda: fake_clk[0]
+
+
+def wrow(mid):
+    got = [x for x in rows() if x["message_id"] == mid]
+    return (got[0]["text"], json.loads(got[0]["meta"] or "{}")) if len(got) == 1 else got
+
+
+try:
+    NOTE_META = {"after_untrusted": True, "source": "notification"}
+    # (a) reply_after_notifications true, 15 min after the notification window
+    taint.mark("notification", now=W_BASE)
+    fake_clk[0] = W_BASE + 15 * 60.0
+    ok(taint.notified_within() is False and taint.is_tainted() is False, "15 min later the notification window is over")
+    s_w, r_w = words(message_id="w-late", text="Thanks, did I miss anything else?",
+                     reply_text="Your Navy Federal alert says the deposit posted.",
+                     reply_after_notifications=True, sent_at=int(fake_clk[0] * 1000))
+    ok(s_w == 200 and r_w["ok"], "words copy with reply_after_notifications true is accepted: %s" % s_w)
+    ok(wrow("before:w-late") == (memory.NOTIFICATION_REPLY_NOTE, NOTE_META),
+       "late words copy with the flag keeps only the note for her reply: %s" % (wrow("before:w-late"),))
+    ok(wrow("w-late")[0] == "Thanks, did I miss anything else?", "his own message text is unchanged")
+
+    # (b) no flag, inside a notification window
+    fake_clk[0] = W_BASE + 2000.0
+    taint.mark("notification")
+    ok(taint.notified_within() is True, "notification window active")
+    words(message_id="w-inwin", text="Okay.", reply_text="Messages says your package arrives today.",
+          sent_at=int(fake_clk[0] * 1000))
+    ok(wrow("before:w-inwin") == (memory.NOTIFICATION_REPLY_NOTE, NOTE_META),
+       "words copy with no flag inside a notification window keeps only the note: %s" % (wrow("before:w-inwin"),))
+    taint.clear()
+
+    # (c) no flag, email-only taint: full reply_text as before
+    fake_clk[0] = W_BASE + 3000.0
+    taint.mark("email")
+    ok(taint.is_tainted() is True and taint.notified_within() is False, "email-only taint, no notification window")
+    words(message_id="w-email", text="What did it say?", reply_text="Your Acme receipt arrived this morning.",
+          sent_at=int(fake_clk[0] * 1000))
+    ok(wrow("before:w-email")[0] == "Your Acme receipt arrived this morning.",
+       "words copy after an email-only taint keeps her full reply text: %s" % (wrow("before:w-email"),))
+    taint.clear()
+
+    # (d) non-bool reply_after_notifications -> 400, and nothing logged
+    for bad in ("yes", 1, 0, None, "true"):
+        s_b, r_b = words(message_id="w-bad", text="hi", reply_text="hello", reply_after_notifications=bad)
+        ok(s_b == 400 and r_b.get("ok") is False, "reply_after_notifications %r -> 400" % (bad,))
+    ok(wrow("w-bad") == [] and wrow("before:w-bad") == [], "a rejected words copy logs nothing")
+    s_b, r_b = words(message_id="w-bad2", text="hi", after_notifications=True)
+    ok(s_b == 400, "after_notifications is not a words-copy key -> 400")
+
+    # (e) SENTINEL: words copy carrying ZZ-SENTINEL-4471 in reply_text with reply_after_notifications true
+    SENTINEL_W = "ZZ-SENTINEL-4471"
+    fake_clk[0] = W_BASE + 4000.0
+    s_s, r_s = words(message_id="w-sentinel", text="Got it.",
+                     reply_text="Notification summary " + SENTINEL_W + " private.",
+                     reply_after_notifications=True, sent_at=int(fake_clk[0] * 1000))
+    ok(s_s == 200 and wrow("before:w-sentinel") == (memory.NOTIFICATION_REPLY_NOTE, NOTE_META),
+       "sentinel words copy stored as the note only")
+    checked_w, leaked_w = [], []
+    for root, _, files in os.walk(os.environ["RIVIA_DIR"]):
+        for fname in sorted(files):
+            fpath = os.path.join(root, fname)
+            checked_w.append(fname)
+            if SENTINEL_W.encode("utf-8") in open(fpath, "rb").read():
+                leaked_w.append(fpath)
+    ok("today.db" in checked_w and not leaked_w,
+       "SENTINEL %s from a words copy appears in zero files in RIVIA_DIR (%d files scanned, leaks=%s)"
+       % (SENTINEL_W, len(checked_w), leaked_w))
+finally:
+    taint.clear()
+    taint.NOW = orig_taint_now
+
 print("test_memory: %d checks passed" % COUNT["n"])
