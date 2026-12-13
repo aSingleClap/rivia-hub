@@ -152,6 +152,7 @@ class FakeGoogle:
         }]
         self.files = {}
         self.uploads = []  # (method, file_id)
+        self.raw_bodies = []
         self.copies = []
         self.deletes = []
         self.meta_patches = []
@@ -230,6 +231,7 @@ class FakeGoogle:
             "parents": parents if method == "POST" else old.get("parents"),
         }
         self.files[file_id] = rec
+        self.raw_bodies.append(body or b"")
         self.uploads.append({"method": method, "id": file_id, "name": name, "modifiedTime": modified,
                              "parents": rec["parents"]})
         return 200, {"id": file_id, "name": rec["name"], "modifiedTime": modified}
@@ -935,6 +937,272 @@ try:
        "failed app DB upload is recorded in out['skipped'] while core DB still uploads: %s" % up_rob.get("skipped"))
 finally:
     g.RETIRED_APPS = _orig_retired_apps
+
+# ── PRIVATE_APP_DBS: notifications/lines.db stays on the tablet only; budget.db & other/lines.db back up ──
+ok(g.PRIVATE_APP_DBS == (("notifications", "lines"),),
+   "PRIVATE_APP_DBS lists ('notifications', 'lines'): %r" % (g.PRIVATE_APP_DBS,))
+ok(g._private_app_file("notifications", "lines.db")
+   and g._private_app_file("notifications", "lines.db-journal")
+   and g._private_app_file("notifications", "lines.db-wal")
+   and g._private_app_file("notifications", "lines.db-shm")
+   and g._private_app_file("notifications", "lines.db.bak-20261213")
+   and not g._private_app_file("notifications", "other.db")
+   and not g._private_app_file("notifications", "lines2.db")
+   and not g._private_app_file("budget", "budget.db")
+   and not g._private_app_file("other", "lines.db")
+   and not g._private_app_file("other", "lines.db.bak-1"),
+   "_private_app_file matches exact (app, stem) and any <stem>.db* suffix only")
+
+_lines_note = "~/rivia/apps/notifications/lines.db (text lines from notifications, kept 7 days on the tablet only; Dec 13)"
+ok(_lines_note in g.NOT_BACKED_UP, "NOT_BACKED_UP includes the notifications/lines.db line")
+ok(("- " + _lines_note) in g.restore_text().splitlines(), "RESTORE.md includes the notifications/lines.db line")
+ok("lines.db" not in "".join(l for l in g.restore_text().splitlines() if not l.startswith("- ~/rivia/apps/notifications/lines.db")),
+   "RESTORE.md names lines.db only in its not-backed-up list")
+
+# Measure skipped_invalid BEFORE adding notifications/lines* files so we prove it stays unchanged.
+_sk_db_before = g._scan_app_dbs()[1]
+_sk_bak_before = g._bak_items_with_counts()[1]
+_sk_total_before = _sk_db_before + _sk_bak_before
+
+_SENTINEL = b"ZZ-SENTINEL-LINES-5531"
+_notif_dir = os.path.join(RIVIA, "apps", "notifications")
+_budget_dir = os.path.join(RIVIA, "apps", "budget")
+os.makedirs(_notif_dir, mode=0o700, exist_ok=True)
+os.makedirs(_budget_dir, mode=0o700, exist_ok=True)
+
+_lines_db = os.path.join(_notif_dir, "lines.db")
+_c = _sq.connect(_lines_db)
+_c.execute("create table lines(id integer primary key, gist text)")
+_c.execute("insert into lines(gist) values (?)", (_SENTINEL.decode("ascii"),))
+_c.commit()
+_c.close()
+ok(_SENTINEL in open(_lines_db, "rb").read(), "sentinel is actually written inside notifications/lines.db")
+
+_w(os.path.join(_notif_dir, "lines.db-journal"), b"JOURNAL:" + _SENTINEL)
+_w(os.path.join(_notif_dir, "lines.db-wal"), b"WAL:" + _SENTINEL)
+_w(os.path.join(_notif_dir, "lines.db-shm"), b"SHM:" + _SENTINEL)
+_lines_bak = os.path.join(_notif_dir, "lines.db.bak-20261213")
+_w(_lines_bak, b"SQLite format 3\0" + _SENTINEL)
+# Even if a stray private file appeared in tablet/apps/notifications/, archive/bak guards must skip it too.
+_w(os.path.join(CODE, "apps", "notifications", "lines.db"), b"SQLite format 3\0" + _SENTINEL)
+_w(os.path.join(CODE, "apps", "notifications", "lines.db.bak-20261213"), b"SQLite format 3\0" + _SENTINEL)
+
+_budget_db = os.path.join(_budget_dir, "budget.db")
+_c = _sq.connect(_budget_db)
+_c.execute("create table entries(id integer primary key, merchant text, amount_cents integer)")
+_c.execute("insert into entries(merchant, amount_cents) values ('Coffee Shop', 450)")
+_c.commit()
+_c.close()
+_w(os.path.join(_budget_dir, "budget.db.bak-1"), b"SQLite format 3\0budget-bak-1")
+
+_priv_scan_keys, _sk_db_after = g._scan_app_dbs()
+_priv_baks_list, _sk_bak_after = g._bak_items_with_counts()
+_priv_bak_keys = {b[0] for b in _priv_baks_list}
+ok("app/budget/budget" in _priv_scan_keys and "app/notifications/lines" not in _priv_scan_keys,
+   "_scan_app_dbs includes app/budget/budget and excludes app/notifications/lines: %s" % _priv_scan_keys)
+ok("app-budget/budget.db.bak-1" in _priv_bak_keys
+   and not [k for k in _priv_bak_keys if "lines" in k],
+   "bak_items includes budget.db.bak-1 and excludes notifications/lines.db.bak-*: %s" % sorted(_priv_bak_keys))
+ok(_sk_db_after == _sk_db_before and _sk_bak_after == _sk_bak_before,
+   "skipped_invalid counts are unchanged by notifications/lines* files (db %d->%d, bak %d->%d)"
+   % (_sk_db_before, _sk_db_after, _sk_bak_before, _sk_bak_after))
+
+# Remove any leftover backup/ files from earlier tests? No, inspect backup/ specifically for lines* and sentinel.
+n_priv_up = len(fake.uploads)
+priv_run = g.run_drive_backup()
+priv_by_db = {f["db"]: f for f in priv_run["files"]}
+ok(priv_run["ok"] is True and priv_run["uploaded"] is True, "backup with notifications/lines.db and budget.db runs cleanly")
+ok("app/budget/budget" in priv_by_db and priv_by_db["app/budget/budget"]["name"] == "rivia-app-budget-budget.db",
+   "upload list includes app/budget/budget as rivia-app-budget-budget.db: %s" % sorted(priv_by_db))
+ok("app/notifications/lines" not in priv_by_db, "upload list does NOT include app/notifications/lines")
+ok(any(l["name"] == "app-budget budget.db.bak-1" and l["kind"] == ".bak copy" for l in priv_run["ledger"]),
+   "Ledger includes budget.db.bak-1: %s" % priv_run["ledger"])
+ok(not [l for l in priv_run["ledger"] if "lines" in (l.get("name") or "").lower()],
+   "Ledger has no lines.db .bak copy")
+ok(not [u for u in fake.uploads[n_priv_up:] if "lines" in u["name"].lower()],
+   "nothing named lines* was uploaded: %s" % [u["name"] for u in fake.uploads[n_priv_up:]])
+ok(priv_run.get("skipped_invalid") == _sk_total_before,
+   "run_drive_backup skipped_invalid is unchanged by lines* files (%r == %r)"
+   % (priv_run.get("skipped_invalid"), _sk_total_before))
+
+# Mutate both budget.db and lines.db, then run incremental + full forced backup (DBs, .bak, Ledger, archives).
+_c = _sq.connect(_budget_db)
+_c.execute("insert into entries(merchant, amount_cents) values ('Groceries', 3200)")
+_c.commit()
+_c.close()
+_c = _sq.connect(_lines_db)
+_c.execute("insert into lines(gist) values (?)", ("second-" + _SENTINEL.decode("ascii"),))
+_c.commit()
+_c.close()
+_priv_chg = g.run_drive_backup()
+ok(_priv_chg["ok"] is True and [f["db"] for f in _priv_chg["files"]] == ["app/budget/budget"],
+   "changing both budget.db and lines.db uploads only app/budget/budget (with Ledger previous version)")
+_priv_force = g.run_drive_backup(force=True)
+ok(_priv_force["ok"] is True and "app/budget/budget" in {f["db"] for f in _priv_force["files"]}
+   and "app/notifications/lines" not in {f["db"] for f in _priv_force["files"]}
+   and {"code", "secrets", "logs", "app", "restore"} <= {f["db"] for f in _priv_force["files"]},
+   "forced full backup sends budget.db and all archives, never notifications/lines.db")
+
+
+def _blob_has_sentinel(raw, sentinel):
+    """Check raw bytes and, if gzip/tar.gz, also check decompressed payload and every tar member."""
+    if sentinel in raw:
+        return True
+    if raw[:2] == b"\x1f\x8b":
+        import gzip, io, tarfile
+        try:
+            dec = gzip.decompress(raw)
+        except Exception:  # noqa: BLE001
+            dec = b""
+        if sentinel in dec:
+            return True
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
+                for m in tf.getmembers():
+                    if m.isfile():
+                        fobj = tf.extractfile(m)
+                        if fobj is not None and sentinel in fobj.read():
+                            return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+_backup_dir = os.path.join(RIVIA, "backup")
+_backup_files = []
+for _root, _dirs, _fnames in os.walk(_backup_dir):
+    for _fn in _fnames:
+        _backup_files.append((_fn, os.path.join(_root, _fn)))
+ok(not [fn for fn, _ in _backup_files if fn.startswith("lines") or "lines" in fn.lower()],
+   "nothing named lines* is written into ~/rivia/backup/: %s" % sorted(fn for fn, _ in _backup_files))
+ok(not [p for _, p in _backup_files if _blob_has_sentinel(open(p, "rb").read(), _SENTINEL)],
+   "SENTINEL appears in no file (raw or decompressed) under ~/rivia/backup/")
+ok(not [i for i, b in enumerate(fake.raw_bodies) if _SENTINEL in b],
+   "SENTINEL appears in no raw uploaded HTTP body")
+ok(not [fid for fid, rec in fake.files.items() if _blob_has_sentinel(rec.get("content") or b"", _SENTINEL)],
+   "SENTINEL appears in no uploaded Drive file or Ledger copy (raw or decompressed)")
+
+# Snapshot guard & defence-in-depth guards (open, snapshot, upload loop, bak loop).
+_con_lines = _sq.connect(_lines_db)
+try:
+    _snap_err = None
+    try:
+        g._snapshot(_con_lines, "app/notifications/lines")
+    except ValueError as _e:
+        _snap_err = str(_e)
+    ok(_snap_err == "private app db", "_snapshot raises ValueError('private app db') for private pair: %r" % _snap_err)
+    ok(not os.path.exists(os.path.join(_backup_dir, "app-notifications-lines.db"))
+       and not os.path.exists(os.path.join(_backup_dir, "app-notifications-lines.db.tmp")),
+       "refused _snapshot creates no file under ~/rivia/backup/")
+finally:
+    _con_lines.close()
+
+_open_err = None
+try:
+    g._open_part_db("app/notifications/lines")
+except ValueError as _e:
+    _open_err = str(_e)
+ok(_open_err == "private app db", "_open_part_db raises ValueError('private app db') for private pair: %r" % _open_err)
+
+# Defence in depth: even if _scan_app_dbs leaked app/notifications/lines, caller catches as 'skipped private'.
+_orig_scan = g._scan_app_dbs
+_orig_open_part = g._open_part_db
+_orig_snap = g._snapshot
+_orig_baks = g._bak_items_with_counts
+try:
+    g._scan_app_dbs = lambda: (["app/notifications/lines", "app/budget/budget"], 0)
+    n_def1 = len(fake.uploads)
+    def1 = g.run_drive_backup(force=True)
+    ok(def1["ok"] is True
+       and {"key": "app/notifications/lines", "error": "skipped private"} in (def1.get("skipped") or [])
+       and "app/notifications/lines" not in {f["db"] for f in def1["files"]}
+       and "app/budget/budget" in {f["db"] for f in def1["files"]}
+       and not [u for u in fake.uploads[n_def1:] if "lines" in u["name"].lower()],
+       "leaked private key in scan loop is caught as 'skipped private' and never uploaded: %s" % def1.get("skipped"))
+
+    # Defence in depth in upload loop: force key past open/snapshot into todo, verify upload loop refuses it.
+    _dummy_snap = os.path.join(TMP, "dummy-not-uploaded.db")
+    _w(_dummy_snap, b"SQLite format 3\0" + _SENTINEL)
+    def _fake_open(name):
+        if name == "app/notifications/lines":
+            c = _sq.connect(":memory:")
+            c.execute("create table t(x)")
+            c.execute("insert into t values (1)")
+            return c
+        return _orig_open_part(name)
+    def _fake_snap(con, name):
+        if name == "app/notifications/lines":
+            return _dummy_snap
+        return _orig_snap(con, name)
+    _orig_is_priv = g._is_private_app_db
+    _seen_once = {"n": 0}
+    def _toggle_priv(name):
+        if name == "app/notifications/lines":
+            _seen_once["n"] += 1
+            return _seen_once["n"] > 1  # let the first (scan-loop) check pass so upload loop's own guard fires
+        return _orig_is_priv(name)
+    g._open_part_db = _fake_open
+    g._snapshot = _fake_snap
+    g._is_private_app_db = _toggle_priv
+    try:
+        n_def2 = len(fake.uploads)
+        def2 = g.run_drive_backup(force=True, only=("app/notifications/lines", "app/budget/budget"))
+        ok(def2["ok"] is True
+           and {"key": "app/notifications/lines", "error": "skipped private"} in (def2.get("skipped") or [])
+           and "app/notifications/lines" not in {f["db"] for f in def2["files"]}
+           and "app/budget/budget" in {f["db"] for f in def2["files"]}
+           and not [u for u in fake.uploads[n_def2:] if "lines" in u["name"].lower()],
+           "upload loop guard catches private app DB as 'skipped private' and never uploads it: %s" % def2.get("skipped"))
+    finally:
+        g._is_private_app_db = _orig_is_priv
+        g._open_part_db = _orig_open_part
+        g._snapshot = _orig_snap
+
+    # Defence in depth in baks upload loop.
+    g._scan_app_dbs = _orig_scan
+    g._bak_items_with_counts = lambda: ([("app-notifications/lines.db.bak-20261213",
+                                          "app-notifications lines.db.bak-20261213", _lines_bak, False)], 0)
+    n_def3 = len(fake.uploads)
+    def3 = g.run_drive_backup()
+    ok(def3["ok"] is True
+       and {"key": "app-notifications/lines.db.bak-20261213", "error": "skipped private"} in (def3.get("skipped") or [])
+       and not [u for u in fake.uploads[n_def3:] if "lines" in u["name"].lower()],
+       "baks upload loop guard catches private app .bak as 'skipped private' and never uploads it: %s" % def3.get("skipped"))
+finally:
+    g._scan_app_dbs = _orig_scan
+    g._open_part_db = _orig_open_part
+    g._snapshot = _orig_snap
+    g._bak_items_with_counts = _orig_baks
+
+# Re-check SENTINEL after all defence-in-depth runs too.
+ok(not [i for i, b in enumerate(fake.raw_bodies) if _SENTINEL in b]
+   and not [fid for fid, rec in fake.files.items() if _blob_has_sentinel(rec.get("content") or b"", _SENTINEL)],
+   "SENTINEL still absent from every uploaded byte after defence-in-depth runs")
+
+# Exact pair check: apps/other/lines.db IS backed up (only ('notifications', 'lines') is private).
+_other_dir = os.path.join(RIVIA, "apps", "other")
+os.makedirs(_other_dir, mode=0o700, exist_ok=True)
+_other_lines_db = os.path.join(_other_dir, "lines.db")
+_c = _sq.connect(_other_lines_db)
+_c.execute("create table items(x text)")
+_c.execute("insert into items values ('non-private app lines')")
+_c.commit()
+_c.close()
+_w(os.path.join(_other_dir, "lines.db.bak-1"), b"SQLite format 3\0other-lines-bak")
+
+ok("app/other/lines" in g._backup_names() and "app/notifications/lines" not in g._backup_names(),
+   "apps/other/lines.db IS in _backup_names while apps/notifications/lines.db is NOT")
+_other_run = g.run_drive_backup()
+_other_by_db = {f["db"]: f for f in _other_run["files"]}
+ok(_other_run["ok"] is True
+   and "app/other/lines" in _other_by_db
+   and _other_by_db["app/other/lines"]["name"] == "rivia-app-other-lines.db"
+   and "app/notifications/lines" not in _other_by_db,
+   "apps/other/lines.db IS backed up as rivia-app-other-lines.db (pair is exact): %s" % sorted(_other_by_db))
+ok(any(l["name"] == "app-other lines.db.bak-1" and l["kind"] == ".bak copy" for l in _other_run["ledger"]),
+   "apps/other/lines.db.bak-1 IS sent to the History Ledger")
+ok(not [i for i, b in enumerate(fake.raw_bodies) if _SENTINEL in b],
+   "notifications/lines.db SENTINEL still never uploaded even when other/lines.db backs up")
 
 # rivia.sh routes the command
 sh = open(_paths.rivia_sh()).read()
