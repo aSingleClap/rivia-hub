@@ -169,4 +169,22 @@ ok(v["outcomes_14d"]["passed"] == 1 and v["pass_rate"] == round(1 / 3, 3), "the 
 ok(v["added_wait_ms"]["median"] is not None and v["spot_check"][0]["plain"], "the wait it would add, and spot-checks")
 ok(v["shadow"] and v["kept_replies"] >= 7, "kept, shadow")
 
+print("6. notification note-only replies")
+import rivia_memory as memory  # noqa: E402
+n_before = len(SENT)
+r_note = ex.take_reply(
+    {"message_id": "n1", "text": "Your Navy Federal balance alert said $4200 and Mom texted about dinner.",
+     "at": NOW * 1000, "tool_only": False, "after_notifications": True},
+    con=c, now=NOW, tune=dict(T, short_words=3), note_only=True,
+)
+plain_n1 = c.execute("select plain, asks from expression_replies where message_id = 'n1'").fetchone()
+ok(r_note is not None and r_note["outcome"] == "skipped_note"
+   and plain_n1 == (memory.NOTIFICATION_REPLY_NOTE, 0),
+   "note_only take_reply stores NOTIFICATION_REPLY_NOTE with outcome skipped_note even when short_words=3")
+ok(ex.reword("n1", con=c, now=NOW, tune=dict(T, short_words=3), live=LIVE) == "skipped_note"
+   and len(SENT) == n_before,
+   "reword() never calls Flash on a skipped_note row")
+ok(all(x["message_id"] != "n1" for x in ex.view(con=c, now=NOW, tune=T)["spot_check"]),
+   "skipped_note rows stay out of Layer 3 spot_check")
+
 print("\n%d checks passed" % COUNT["n"])

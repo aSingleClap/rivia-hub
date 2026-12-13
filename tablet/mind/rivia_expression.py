@@ -96,8 +96,8 @@ create table if not exists expression_replies(
     mood text, style text, checked_at real);
 create index if not exists expression_replies_at on expression_replies(at);
 """
-OUTCOMES = ("waiting", "skipped_short", "skipped_tool", "skipped_plan", "off", "no_key", "at_limit", "failed",
-            "unusable", "tone_failed", "facts_failed", "passed")
+OUTCOMES = ("waiting", "skipped_short", "skipped_tool", "skipped_plan", "skipped_note", "off", "no_key", "at_limit",
+            "failed", "unusable", "tone_failed", "facts_failed", "passed")
 
 
 def prepare(con):
@@ -147,9 +147,11 @@ def skip_reason(text, tool_only, t):
     return None, None
 
 
-def take_reply(body, con=None, now=None, tune=None):
-    """Her finished reply, copied by the app after you saw it. Stored as it is (kept, Jordan: "Keep it all").
+def take_reply(body, con=None, now=None, tune=None, note_only=None):
+    """Her finished reply, copied by the app after you saw it. Stored as it is (kept, Jordan: "Keep it all"),
+    except replies after reading notifications, which are stored as a short note only.
     Returns the stored row (without the text) or None for a bad copy. Never raises on bad input."""
+    taint_now = now
     now = time.time() if now is None else now
     if not isinstance(body, dict):
         return None
@@ -157,7 +159,12 @@ def take_reply(body, con=None, now=None, tune=None):
     if not isinstance(mid, str) or not mid or len(mid) > 80 or not isinstance(text, str) or not text.strip() \
             or not isinstance(tool_only, bool):
         return None
-    text = text[:TEXT_MAX]
+    import rivia_memory as memory
+    is_note = memory.reply_is_note_only(body, taint_now) if note_only is None else bool(note_only)
+    if is_note:
+        text = memory.NOTIFICATION_REPLY_NOTE
+    else:
+        text = text[:TEXT_MAX]
     t = _tune(tune)
     con, own = reading._open(con)
     try:
@@ -169,7 +176,10 @@ def take_reply(body, con=None, now=None, tune=None):
             return row(con, mid)
         if old:
             at = old[0]
-        outcome, why = skip_reason(text, tool_only, t)
+        if is_note:
+            outcome, why = "skipped_note", "after reading notifications (text not kept)"
+        else:
+            outcome, why = skip_reason(text, tool_only, t)
         con.execute("insert or replace into expression_replies(message_id, at, received, words, tool_only, asks, "
                     "plain, outcome, why) values(?,?,?,?,?,?,?,?,?)",
                     (mid, at, now, reading.count_words(text), int(tool_only), int(asks_him(text)), text,
@@ -410,8 +420,8 @@ def view(con=None, now=None, tune=None):
         ms = sorted(m for (m,) in con.execute("select ms from expression_replies where at >= ? and ms is not null",
                                               (now - 14 * 86400,)).fetchall())
         recent = con.execute("select message_id, at, plain, reworded, outcome, why, mood, style from "
-                             "expression_replies where outcome not in ('waiting','skipped_short','skipped_tool') "
-                             "order by at desc limit 10").fetchall()
+                             "expression_replies where outcome not in ('waiting','skipped_short','skipped_tool',"
+                             "'skipped_note') order by at desc limit 10").fetchall()
         asked = dict(con.execute("select asked_result, count(*) from expression_replies where asks = 1 and at >= ? "
                                  "and judged = 1 group by asked_result", (now - 14 * 86400,)).fetchall())
         total = con.execute("select count(*) from expression_replies").fetchone()[0]

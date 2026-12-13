@@ -1605,6 +1605,169 @@ try:
                and taint.is_tainted() is True and (taint.since() or {}).get("source") == "outside_text",
                "POST /phone/v1/settings/apps/taint accepts outside_text: %s" % r_ot)
             taint.clear()
+
+            # 9f. Phone notification note route POST /phone/v1/turn/notifications_note + taint.notified_within + sentinel
+            import rivia_memory as _mem
+            taint.clear()
+            t_nn_0 = FAKE_NOW[0]
+
+            # Admin token, missing token, non-app_button door, wrong HTTP methods refused
+            ok(http(BASE, "/phone/v1/turn/notifications_note", ADMIN_TOK, {"count": 1, "apps": ["Messages"]})[0] == 403,
+               "notifications_note refuses admin token with 403")
+            ok(http(BASE, "/phone/v1/turn/notifications_note", None, {"count": 1, "apps": ["Messages"]})[0] == 401,
+               "notifications_note refuses missing token with 401")
+            st_nd, r_nd = apps_app.handle_notifications_note({"count": 1, "apps": ["Messages"]}, door="rivia")
+            ok(st_nd == 403 and r_nd.get("code") == "not_allowed" and taint.is_tainted() is False,
+               "handle_notifications_note refuses non-app_button door with 403")
+            ok(http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, method="GET")[0] == 405
+               and http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, method="DELETE")[0] == 405,
+               "notifications_note refuses GET and DELETE with 405")
+
+            # Bad count, bad labels, 9 labels, bad at, extra keys -> 400 (no taint, no row)
+            for bad_nn in (
+                {},
+                {"count": 1},
+                {"apps": ["Messages"]},
+                {"count": -1, "apps": ["Messages"]},
+                {"count": 201, "apps": ["Messages"]},
+                {"count": 1.5, "apps": ["Messages"]},
+                {"count": "3", "apps": ["Messages"]},
+                {"count": True, "apps": ["Messages"]},
+                {"count": 1, "apps": "Messages"},
+                {"count": 1, "apps": [""]},
+                {"count": 1, "apps": ["   "]},
+                {"count": 1, "apps": ["A" * 41]},
+                {"count": 1, "apps": ["Messages: secret"]},
+                {"count": 1, "apps": ["Messages\nInject"]},
+                {"count": 1, "apps": ["Messages/Path"]},
+                {"count": 1, "apps": [123]},
+                {"count": 9, "apps": ["App %d" % i for i in range(9)]},
+                {"count": 1, "apps": ["Messages"], "at": "now"},
+                {"count": 1, "apps": ["Messages"], "at": True},
+                {"count": 1, "apps": ["Messages"], "at": -5},
+                {"count": 1, "apps": ["Messages"], "at": None},
+                {"count": 1, "apps": ["Messages"], "sender": "Mom"},
+            ):
+                st_bn, r_bn = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, bad_nn)
+                ok(st_bn == 400 and r_bn.get("ok") is False and taint.is_tainted() is False
+                   and taint.notified_within() is False,
+                   "notifications_note rejects bad body %r with 400 (no taint): %s" % (bad_nn, r_bn))
+
+            # Body over 512 bytes -> 413 too_big
+            big_nn = b'{"count":1,"apps":["Messages"]}' + (b" " * 490)
+            ok(len(big_nn) > 512, "over-limit notifications_note probe is >512 bytes (%d)" % len(big_nn))
+            st_bign, r_bign = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, raw=big_nn)
+            ok(st_bign == 413 and r_bign.get("code") == "too_big" and taint.is_tainted() is False,
+               "notifications_note enforces 512-byte cap with 413 too_big: %s %s" % (st_bign, r_bign))
+
+            # Enable Layer 9 day log, test valid notifications_note write + taint
+            toggles.set_switch("l9", True, door="app_button", note="notifications_note test")
+
+            def _notif_tool_rows():
+                c_t = _mem.today_open()
+                try:
+                    return [(r[0], json.loads(r[1] or "{}")) for r in c_t.execute(
+                        "select text, meta from events where kind = 'tool' order by id"
+                    ).fetchall() if json.loads(r[1] or "{}").get("app") == "notifications"]
+                finally:
+                    c_t.close()
+
+            n_before_nn = len(_notif_tool_rows())
+            st_nn1, r_nn1 = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, {
+                "count": 3,
+                "apps": ["Messages", "Navy Federal"],
+                "at": int(t_nn_0 * 1000),
+            })
+            nn_rows = _notif_tool_rows()
+            ok(st_nn1 == 200 and r_nn1 == {"ok": True, "tainted": True, "logged": True}
+               and taint.is_tainted() is True and taint.notified_within() is True
+               and len(nn_rows) == n_before_nn + 1
+               and nn_rows[-1][0] == "checked your notifications: 3 from Messages, Navy Federal"
+               and nn_rows[-1][1] == {
+                   "app": "notifications",
+                   "tool": "recent_notifications",
+                   "remember": "note",
+                   "untrusted": True,
+                   "note_only": True,
+               },
+               "notifications_note starts taint and writes one note-only tool row: %s / %s"
+               % (r_nn1, nn_rows[-1] if nn_rows else None))
+
+            # Punctuation allowed in app labels (. & ' -) and count=0 with empty apps list
+            st_nn2, r_nn2 = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, {
+                "count": 4,
+                "apps": ["U.S. Bank", "AT&T", "O'Reilly", "T-Mobile"],
+                "at": int(t_nn_0 * 1000),
+            })
+            st_nn3, r_nn3 = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, {
+                "count": 0,
+                "apps": [],
+                "at": int(t_nn_0 * 1000),
+            })
+            nn_rows = _notif_tool_rows()
+            ok(st_nn2 == 200 and r_nn2["logged"] is True
+               and nn_rows[-2][0] == "checked your notifications: 4 from U.S. Bank, AT&T, O'Reilly, T-Mobile"
+               and st_nn3 == 200 and r_nn3["logged"] is True
+               and nn_rows[-1][0] == "checked your notifications: 0",
+               "notifications_note allows . & ' - in labels and formats count=0 / empty apps cleanly")
+
+            # Later email mark does NOT clear notified_within; expires 10 min after notification mark
+            FAKE_NOW[0] = t_nn_0 + 60.0
+            taint.mark("email")
+            ok(taint.notified_within() is True and (taint.since() or {}).get("source") == "email",
+               "notified_within stays True after later email mark in the same window")
+            FAKE_NOW[0] = t_nn_0 + 600.0
+            ok(taint.notified_within() is False and taint.is_tainted() is True,
+               "notified_within expires 10 min after notification mark even while later email taint stays active")
+
+            # Day logging OFF -> logged=False, NO new row, but taint STILL starts!
+            taint.clear()
+            toggles.set_switch("l9", False, door="app_button", note="notifications_note logging off test")
+            n_off_before = len(_notif_tool_rows())
+            st_off, r_off = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, {
+                "count": 2,
+                "apps": ["Messages"],
+                "at": int(FAKE_NOW[0] * 1000),
+            })
+            ok(st_off == 200 and r_off == {"ok": True, "tainted": True, "logged": False}
+               and taint.is_tainted() is True and taint.notified_within() is True
+               and len(_notif_tool_rows()) == n_off_before,
+               "notifications_note with logging off answers logged=False but still starts taint: %s" % r_off)
+
+            # SENTINEL smuggling test: try to smuggle ZZ-SENTINEL-4471 in extra key on notifications_note (400)
+            # AND in reply text with after_notifications=True (200 note_only); verify zero occurrences on disk (bytes)
+            toggles.set_switch("l9", True, door="app_button", note="notifications sentinel test")
+            taint.clear()
+            SENTINEL_NN = "ZZ-SENTINEL-4471"
+            st_smug, r_smug = http(BASE, "/phone/v1/turn/notifications_note", APP_TOK, {
+                "count": 2,
+                "apps": ["Messages"],
+                "at": int(FAKE_NOW[0] * 1000),
+                "body": SENTINEL_NN,
+            })
+            ok(st_smug == 400 and r_smug.get("ok") is False and taint.is_tainted() is False,
+               "notifications_note smuggling extra key with sentinel returns 400 and starts no taint")
+            st_rep_s, r_rep_s = http(BASE, "/phone/v1/turn/reply", APP_TOK, {
+                "message_id": "ap-sentinel-1",
+                "text": "Here are your texts and alerts including " + SENTINEL_NN + " right from your phone.",
+                "at": int(FAKE_NOW[0] * 1000),
+                "tool_only": False,
+                "after_notifications": True,
+            })
+            ok(st_rep_s == 200 and r_rep_s.get("note_only") is True,
+               "reply with sentinel and after_notifications=True answers 200 note_only=True")
+            scanned_nn, leaks_nn = [], []
+            for _root, _, _files in os.walk(RIVIA_DIR):
+                for _fn in sorted(_files):
+                    _fp = os.path.join(_root, _fn)
+                    scanned_nn.append(_fn)
+                    if SENTINEL_NN.encode("utf-8") in open(_fp, "rb").read():
+                        leaks_nn.append(_fp)
+            ok("body.db" in scanned_nn and "today.db" in scanned_nn and not leaks_nn,
+               "SENTINEL %s appears in zero files in RIVIA_DIR (%d files scanned, leaks=%s)"
+               % (SENTINEL_NN, len(scanned_nn), leaks_nn))
+            toggles.set_switch("l9", False, door="app_button", note="notifications_note test cleanup")
+            taint.clear()
         finally:
             taint.NOW = orig_taint_now
     finally:
