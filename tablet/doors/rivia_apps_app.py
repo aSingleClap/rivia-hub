@@ -5,11 +5,14 @@
 #   POST /phone/v1/settings/apps           {"app", "remember"} or {"app", "tool", "unlocked"} (optional "note")
 #   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool
 #   POST /phone/v1/settings/apps/taint     {"source": "notification"|"outside_text"} — starts the 10-minute outside-text taint (never clears)
+#   POST /phone/v1/turn/notifications_note {"count", "apps", "at"?} — starts notification taint and logs a note-only tool row
 #
 # Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
 # Every write uses door "app_button"; Gemini and admin tokens cannot reach these routes.
 import asyncio
 import json
+import math
+import re
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -24,10 +27,14 @@ PENDING_PATH = "/phone/v1/screens/apps/pending"
 SETTINGS_PATH = "/phone/v1/settings/apps"
 CONFIRM_PATH = "/phone/v1/settings/apps/confirm"
 TAINT_PATH = "/phone/v1/settings/apps/taint"
+NOTIFICATIONS_NOTE_PATH = "/phone/v1/turn/notifications_note"
 DOOR = "app_button"
 MAX_BODY = 2048
 TAINT_MAX_BODY = 512
 TAINT_SOURCES = frozenset({"notification", "outside_text"})  # fixed allow-list, never a pattern
+NOTIF_MAX_COUNT = 200
+NOTIF_MAX_APPS = 8
+NOTIF_APP_LABEL_RE = re.compile(r"[A-Za-z0-9 .&'-]{1,40}")
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 
 
@@ -149,6 +156,76 @@ def handle_taint(body, *, door=DOOR, now=None):
     }
 
 
+def handle_notifications_note(body, *, door=DOOR, now=None):
+    """Start the 10-minute notification taint and write one note-only tool row when Layer 9 is on.
+    Accepts only count (0..200), apps (up to 8 short labels) and optional at (ms). Never accepts text or senders."""
+    if door != DOOR:
+        return 403, {"ok": False, "code": "not_allowed", "error": "only your app's button can log notifications"}
+    if not isinstance(body, dict) or set(body) - {"count", "apps", "at"} or "count" not in body or "apps" not in body:
+        return 400, {
+            "ok": False,
+            "code": "bad_request",
+            "error": "send count, apps, and optionally at only",
+        }
+    count = body["count"]
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0 or count > NOTIF_MAX_COUNT:
+        return 400, {
+            "ok": False,
+            "code": "bad_value",
+            "error": "count must be an integer from 0 to %d" % NOTIF_MAX_COUNT,
+        }
+    raw_apps = body["apps"]
+    if not isinstance(raw_apps, list) or len(raw_apps) > NOTIF_MAX_APPS:
+        return 400, {
+            "ok": False,
+            "code": "bad_value",
+            "error": "apps must be a list of at most %d labels" % NOTIF_MAX_APPS,
+        }
+    clean_apps = []
+    for item in raw_apps:
+        if not isinstance(item, str) or not NOTIF_APP_LABEL_RE.fullmatch(item) or not item.strip():
+            return 400, {
+                "ok": False,
+                "code": "bad_value",
+                "error": "each app label must be 1 to 40 letters, digits, spaces, . & ' or -",
+            }
+        label = " ".join(item.split())
+        if label not in clean_apps:
+            clean_apps.append(label)
+    has_at = "at" in body
+    if has_at:
+        raw_at = body["at"]
+        if isinstance(raw_at, bool) or not isinstance(raw_at, (int, float)) or not math.isfinite(raw_at) or raw_at < 0:
+            return 400, {
+                "ok": False,
+                "code": "bad_value",
+                "error": "at must be a timestamp in milliseconds",
+            }
+
+    # Always start the notification taint window, even when Layer 9 day logging is off.
+    taint_state.mark("notification", now=now)
+
+    if clean_apps:
+        text = "checked your notifications: %d from %s" % (count, ", ".join(clean_apps))
+    else:
+        text = "checked your notifications: %d" % count
+
+    import rivia_memory as memory
+    cur_now = taint_state._now(now)
+    row_at = None
+    if has_at:
+        import rivia_reading as reading
+        row_at = reading.trust_ms(body["at"], cur_now)
+    logged = bool(memory.log_tool(
+        app="notifications",
+        tool="recent_notifications",
+        text=text,
+        meta={"untrusted": True, "note_only": True},
+        now=row_at if row_at is not None else cur_now,
+    ))
+    return 200, {"ok": True, "tainted": True, "logged": logged}
+
+
 async def screen(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
@@ -221,6 +298,27 @@ async def taint(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
+async def notifications_note(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    body = None
+    try:
+        raw = await request.body()
+        if len(raw) > TAINT_MAX_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % TAINT_MAX_BODY)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = await asyncio.to_thread(handle_notifications_note, body, door=DOOR)
+        return JSONResponse(reply, status_code=status)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+    finally:
+        if isinstance(body, dict):
+            body.clear()
+
+
 def routes():
     """What rivia_server hands build_app beside the other phone route groups. Every method lands here
     (405 for disallowed methods) so none falls through to the MCP mounts."""
@@ -230,4 +328,5 @@ def routes():
         Route(SETTINGS_PATH, settings, methods=ALL_METHODS),
         Route(CONFIRM_PATH, confirm, methods=ALL_METHODS),
         Route(TAINT_PATH, taint, methods=ALL_METHODS),
+        Route(NOTIFICATIONS_NOTE_PATH, notifications_note, methods=ALL_METHODS),
     ]

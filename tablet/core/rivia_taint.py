@@ -5,8 +5,10 @@
 #   - core/rivia_apps.py        starts taint on untrusted_output tools or replies with untrusted=True;
 #                               forces unlocked app acting tools to a phone Confirm card.
 #   - doors/rivia_registry.py   refuses non-app acting tools (built-ins, plugs, core.db row tools).
-#   - memory/rivia_memory.py    tags her logged replies with after_untrusted + source while tainted.
-#   - doors/rivia_apps_app.py   POST /phone/v1/settings/apps/taint starts taint from the phone (never clears).
+#   - memory/rivia_memory.py    tags her logged replies with after_untrusted + source while tainted;
+#                               keeps replies after reading notifications as a short note only.
+#   - doors/rivia_apps_app.py   POST /phone/v1/settings/apps/taint and /phone/v1/turn/notifications_note
+#                               start taint from the phone (never clear).
 #
 # Standard library only. Nothing here touches mood, files, or tokens.
 import re
@@ -23,6 +25,7 @@ NOW = time.time
 _LOCK = threading.Lock()
 _TAINT_AT: float | None = None
 _TAINT_SOURCE: str | None = None
+_NOTIFICATION_AT: float | None = None
 
 
 def _now(now=None) -> float:
@@ -36,7 +39,7 @@ def is_valid_source(source) -> bool:
 
 def mark(source: str = DEFAULT_SOURCE, *, now=None) -> float:
     """Start (or extend) the process-wide taint window for source. Never shortens an active window."""
-    global _TAINT_AT, _TAINT_SOURCE
+    global _TAINT_AT, _TAINT_SOURCE, _NOTIFICATION_AT
     if not is_valid_source(source):
         raise ValueError("bad taint source %r" % (source,))
     ts = _now(now)
@@ -44,6 +47,8 @@ def mark(source: str = DEFAULT_SOURCE, *, now=None) -> float:
         if _TAINT_AT is None or ts >= _TAINT_AT:
             _TAINT_AT = ts
             _TAINT_SOURCE = source
+        if source == "notification" and (_NOTIFICATION_AT is None or ts >= _NOTIFICATION_AT):
+            _NOTIFICATION_AT = ts
         return _TAINT_AT
 
 
@@ -54,6 +59,15 @@ def is_tainted(now=None) -> bool:
     if taint_at is None:
         return False
     return _now(now) < (taint_at + TTL_S)
+
+
+def notified_within(now=None) -> bool:
+    """True while within TTL_S (10 min) of a notification being read, whatever source marked last."""
+    with _LOCK:
+        notif_at = _NOTIFICATION_AT
+    if notif_at is None:
+        return False
+    return _now(now) < (notif_at + TTL_S)
 
 
 def since(now=None) -> dict | None:
@@ -74,7 +88,8 @@ def since(now=None) -> dict | None:
 
 def clear() -> None:
     """Clear the in-memory taint state (loader reset and tests only; never exposed on any route)."""
-    global _TAINT_AT, _TAINT_SOURCE
+    global _TAINT_AT, _TAINT_SOURCE, _NOTIFICATION_AT
     with _LOCK:
         _TAINT_AT = None
         _TAINT_SOURCE = None
+        _NOTIFICATION_AT = None

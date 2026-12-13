@@ -383,19 +383,142 @@ try:
     # Notification taint via fake clock with now=None (default clock path through aapp.handle_reply)
     fake_clk[0] = T_BASE + 100.0
     taint.mark("notification")
+    ok(taint.notified_within() is True, "notified_within is True right after mark('notification')")
+    # A later email mark in the same window overwrites since()['source'], but notified_within stays True
+    fake_clk[0] = T_BASE + 110.0
+    taint.mark("email")
+    ok((taint.since() or {}).get("source") == "email" and taint.notified_within() is True,
+       "notified_within stays True after a later email mark in the same window")
     fake_clk[0] = T_BASE + 120.0
-    s_rn, _ = aapp.handle_reply({"message_id": "rep-notif", "text": "Reply after notification.",
-                                 "at": int(fake_clk[0] * 1000), "tool_only": False})
-    m_notif = json.loads([x for x in rows() if x["message_id"] == "rep-notif"][0]["meta"])
-    ok(s_rn == 200 and m_notif == {"after_untrusted": True, "source": "notification"},
-       "handle_reply while tainted uses taint source ('notification') via taint.NOW: %s" % m_notif)
+    s_rn, r_rn = aapp.handle_reply({"message_id": "rep-notif", "text": "Reply after notification.",
+                                    "at": int(fake_clk[0] * 1000), "tool_only": False})
+    row_notif = [x for x in rows() if x["message_id"] == "rep-notif"][0]
+    m_notif = json.loads(row_notif["meta"])
+    ok(s_rn == 200 and r_rn.get("note_only") is True
+       and row_notif["text"] == memory.NOTIFICATION_REPLY_NOTE
+       and m_notif == {"after_untrusted": True, "source": "notification"},
+       "handle_reply inside notification window (even after email mark) stores note only + notification source: %s"
+       % m_notif)
 
-    # After 10 minutes on fake clock (T_BASE + 100 + 600), taint expires and replies are clean again
+    # A second note-only reply on the same day keeps its own row (not collapsed by head_hash)
+    s_rn2, r_rn2 = aapp.handle_reply({"message_id": "rep-notif-2", "text": "Second reply after notification.",
+                                      "at": int((fake_clk[0] + 10) * 1000), "tool_only": False})
+    row_notif2 = [x for x in rows() if x["message_id"] == "rep-notif-2"]
+    ok(s_rn2 == 200 and r_rn2.get("note_only") is True and len(row_notif2) == 1
+       and row_notif2[0]["text"] == memory.NOTIFICATION_REPLY_NOTE,
+       "a second notification reply on the same day keeps its own note-only row")
+
+    # After 10 minutes from the notification mark (T_BASE + 100 + 600 = T_BASE + 700), notified_within goes False,
+    # while the later email mark (at T_BASE + 110) is still tainted until T_BASE + 710!
     fake_clk[0] = T_BASE + 700.0
+    ok(taint.notified_within() is False and taint.is_tainted() is True,
+       "notified_within goes False after 10 min even while a later email taint is still active")
+    memory.log_reply({"message_id": "rep-email-only-after", "text": "Email-only reply kept in full.",
+                      "at": int(fake_clk[0] * 1000)})
+    row_eo = [x for x in rows() if x["message_id"] == "rep-email-only-after"][0]
+    ok(row_eo["text"] == "Email-only reply kept in full."
+       and json.loads(row_eo["meta"]) == {"after_untrusted": True, "source": "email"},
+       "after notification window expires, email-only taint keeps full text with email flag")
+
+    # After both expire (T_BASE + 710), replies without the flag are clean again;
+    # a late reply copy (15 min later) WITH after_notifications=True is still note-only!
+    fake_clk[0] = T_BASE + 1000.0
+    ok(taint.is_tainted() is False and taint.notified_within() is False,
+       "after 10 min both taint and notified_within are False")
     memory.log_reply({"message_id": "rep-after-ttl", "text": "Reply after taint expired.",
                       "at": int(fake_clk[0] * 1000)})
     m_post = json.loads([x for x in rows() if x["message_id"] == "rep-after-ttl"][0]["meta"])
     ok(m_post == {}, "after 10 minutes on fake clock, log_reply writes clean empty meta again: %s" % m_post)
+
+    memory.log_reply({"message_id": "rep-late-notif", "text": "Sensitive text sent 15 minutes late.",
+                      "at": int((T_BASE + 100.0) * 1000), "after_notifications": True})
+    row_late = [x for x in rows() if x["message_id"] == "rep-late-notif"][0]
+    ok(row_late["text"] == memory.NOTIFICATION_REPLY_NOTE
+       and json.loads(row_late["meta"]) == {"after_untrusted": True, "source": "notification"},
+       "reply copy sent 15 min late with after_notifications=True is still note-only")
+
+    # clear() resets notified_within too
+    taint.mark("notification")
+    ok(taint.notified_within() is True, "notified_within True before clear()")
+    taint.clear()
+    ok(taint.notified_within() is False and taint.is_tainted() is False, "clear() resets notified_within too")
+finally:
+    taint.clear()
+    taint.NOW = orig_taint_now
+
+# 14. T050 review fix: her reply in the words copy (reply_text, row "before:<his id>") is note-only after notifications
+taint.clear()
+orig_taint_now = taint.NOW
+W_BASE = T_BASE + 5000.0
+fake_clk = [W_BASE]
+taint.NOW = lambda: fake_clk[0]
+
+
+def wrow(mid):
+    got = [x for x in rows() if x["message_id"] == mid]
+    return (got[0]["text"], json.loads(got[0]["meta"] or "{}")) if len(got) == 1 else got
+
+
+try:
+    NOTE_META = {"after_untrusted": True, "source": "notification"}
+    # (a) reply_after_notifications true, 15 min after the notification window
+    taint.mark("notification", now=W_BASE)
+    fake_clk[0] = W_BASE + 15 * 60.0
+    ok(taint.notified_within() is False and taint.is_tainted() is False, "15 min later the notification window is over")
+    s_w, r_w = words(message_id="w-late", text="Thanks, did I miss anything else?",
+                     reply_text="Your Navy Federal alert says the deposit posted.",
+                     reply_after_notifications=True, sent_at=int(fake_clk[0] * 1000))
+    ok(s_w == 200 and r_w["ok"], "words copy with reply_after_notifications true is accepted: %s" % s_w)
+    ok(wrow("before:w-late") == (memory.NOTIFICATION_REPLY_NOTE, NOTE_META),
+       "late words copy with the flag keeps only the note for her reply: %s" % (wrow("before:w-late"),))
+    ok(wrow("w-late")[0] == "Thanks, did I miss anything else?", "his own message text is unchanged")
+
+    # (b) no flag, inside a notification window
+    fake_clk[0] = W_BASE + 2000.0
+    taint.mark("notification")
+    ok(taint.notified_within() is True, "notification window active")
+    words(message_id="w-inwin", text="Okay.", reply_text="Messages says your package arrives today.",
+          sent_at=int(fake_clk[0] * 1000))
+    ok(wrow("before:w-inwin") == (memory.NOTIFICATION_REPLY_NOTE, NOTE_META),
+       "words copy with no flag inside a notification window keeps only the note: %s" % (wrow("before:w-inwin"),))
+    taint.clear()
+
+    # (c) no flag, email-only taint: full reply_text as before
+    fake_clk[0] = W_BASE + 3000.0
+    taint.mark("email")
+    ok(taint.is_tainted() is True and taint.notified_within() is False, "email-only taint, no notification window")
+    words(message_id="w-email", text="What did it say?", reply_text="Your Acme receipt arrived this morning.",
+          sent_at=int(fake_clk[0] * 1000))
+    ok(wrow("before:w-email")[0] == "Your Acme receipt arrived this morning.",
+       "words copy after an email-only taint keeps her full reply text: %s" % (wrow("before:w-email"),))
+    taint.clear()
+
+    # (d) non-bool reply_after_notifications -> 400, and nothing logged
+    for bad in ("yes", 1, 0, None, "true"):
+        s_b, r_b = words(message_id="w-bad", text="hi", reply_text="hello", reply_after_notifications=bad)
+        ok(s_b == 400 and r_b.get("ok") is False, "reply_after_notifications %r -> 400" % (bad,))
+    ok(wrow("w-bad") == [] and wrow("before:w-bad") == [], "a rejected words copy logs nothing")
+    s_b, r_b = words(message_id="w-bad2", text="hi", after_notifications=True)
+    ok(s_b == 400, "after_notifications is not a words-copy key -> 400")
+
+    # (e) SENTINEL: words copy carrying ZZ-SENTINEL-4471 in reply_text with reply_after_notifications true
+    SENTINEL_W = "ZZ-SENTINEL-4471"
+    fake_clk[0] = W_BASE + 4000.0
+    s_s, r_s = words(message_id="w-sentinel", text="Got it.",
+                     reply_text="Notification summary " + SENTINEL_W + " private.",
+                     reply_after_notifications=True, sent_at=int(fake_clk[0] * 1000))
+    ok(s_s == 200 and wrow("before:w-sentinel") == (memory.NOTIFICATION_REPLY_NOTE, NOTE_META),
+       "sentinel words copy stored as the note only")
+    checked_w, leaked_w = [], []
+    for root, _, files in os.walk(os.environ["RIVIA_DIR"]):
+        for fname in sorted(files):
+            fpath = os.path.join(root, fname)
+            checked_w.append(fname)
+            if SENTINEL_W.encode("utf-8") in open(fpath, "rb").read():
+                leaked_w.append(fpath)
+    ok("today.db" in checked_w and not leaked_w,
+       "SENTINEL %s from a words copy appears in zero files in RIVIA_DIR (%d files scanned, leaks=%s)"
+       % (SENTINEL_W, len(checked_w), leaked_w))
 finally:
     taint.clear()
     taint.NOW = orig_taint_now

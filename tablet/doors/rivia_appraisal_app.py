@@ -6,9 +6,11 @@
 #                              latest caution flags, the shadow rewording (outcomes, pass rate, the wait it would add,
 #                              the last few plain vs reworded for spot-checks), and every adjustable value by piece.
 #   POST /phone/v1/settings/appraisal  {"set": {path: value}, "note": "..."} or {"reset": "all" | "piece:3.2" | path}
-#   POST /phone/v1/turn/reply          {"message_id", "text", "at" (ms), "tool_only"}: the app's copy of one finished
-#                              typed reply of hers, sent AFTER you've seen it. Answers at once; the shadow rewording
-#                              runs in the background. Kept on the tablet (Jordan: "Keep it all").
+#   POST /phone/v1/turn/reply          {"message_id", "text", "at" (ms), "tool_only", "chat_id"?, "after_notifications"?}:
+#                              the app's copy of one finished typed reply of hers, sent AFTER you've seen it. Answers
+#                              at once; the shadow rewording runs in the background. Kept on the tablet (Jordan:
+#                              "Keep it all"), except replies after reading notifications, which are stored as a short
+#                              note only (no text, no shadow rewording).
 #                              Memory M2 (Dec 3): optional "chat_id"; when Layer 9 is on, the reply also goes to the
 #                              day log (rivia_memory, today.db) until the nightly dream.
 #
@@ -81,25 +83,42 @@ def handle_settings(body):
 
 
 def handle_reply(body, con=None, now=None):
-    if not isinstance(body, dict) or set(body) - {"message_id", "text", "at", "tool_only", "chat_id"}:
-        return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at, tool_only and chat_id only"}
-    row = expression.take_reply(body, con=con, now=now)
-    if row is None:
-        return 400, {"ok": False, "code": "bad_value", "error": "message_id and text are needed; tool_only is true or "
-                                                               "false"}
-    # Memory M2 (Jordan, Dec 3): her finished reply also goes to the day log (today.db) when Layer 9 is on. Never
-    # raises and never changes this route's answer.
+    if not isinstance(body, dict) or set(body) - {"message_id", "text", "at", "tool_only", "chat_id",
+                                                  "after_notifications"}:
+        return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at, tool_only, chat_id "
+                                                                  "and after_notifications only"}
+    if "after_notifications" in body and not isinstance(body["after_notifications"], bool):
+        return 400, {"ok": False, "code": "bad_value", "error": "after_notifications must be true or false"}
     import rivia_memory as memory
-    memory.log_reply(body, now=now)
+    note_only = memory.reply_is_note_only(body, now=now)
+    try:
+        row = expression.take_reply(body, con=con, now=now, note_only=note_only)
+        if row is None:
+            return 400, {"ok": False, "code": "bad_value", "error": "message_id and text are needed; tool_only is "
+                                                                   "true or false"}
+        # Memory M2 (Jordan, Dec 3): her finished reply also goes to the day log (today.db) when Layer 9 is on. Never
+        # raises and never changes this route's answer.
+        memory.log_reply(body, now=now, note_only=note_only)
+    finally:
+        if note_only:
+            body.clear()
+    if note_only:
+        return 200, {"ok": True, "kept": True, "note_only": True, "outcome": row["outcome"]}
     return 200, {"ok": True, "kept": True, "outcome": row["outcome"]}
 
 
-def reword_after(body, status, outcome=None):
+def reword_after(body, status, outcome=None, now=None):
     if status != 200 or not isinstance(body, dict):
+        return None
+    import rivia_memory as memory
+    if memory.reply_is_note_only(body, now=now):
+        body.clear()
         return None
     if outcome is not None and outcome != "waiting":
         return None
     mid = body.get("message_id")
+    if not mid:
+        return None
 
     def run():
         try:
@@ -146,6 +165,8 @@ async def settings(request: Request):
 async def reply_copy(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
+    body = None
+    later = None
     try:
         body, bad = await _body(request, REPLY_MAX_BODY)
         if bad is not None:
@@ -155,6 +176,9 @@ async def reply_copy(request: Request):
         return JSONResponse(reply, status_code=status, background=BackgroundTask(later) if later else None)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
+    finally:
+        if later is None and isinstance(body, dict):
+            body.clear()
 
 
 def routes():

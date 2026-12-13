@@ -45,6 +45,7 @@ SEARCH_MAX = 5
 IMAGES_DIR = "images"
 IMAGE_MAX = 4 * 1024 * 1024    # the app sends JPEGs of at most 1600 px a side (a few hundred KB); this is the ceiling
 IMAGE_TEXT = "Jordan sent a photo."
+NOTIFICATION_REPLY_NOTE = "[her reply after reading your notifications; text not kept]"
 
 TODAY_SCHEMA = """
 create table if not exists events(
@@ -243,6 +244,31 @@ def dream_upto():
         return 0.0
 
 
+def reply_is_note_only(body, now=None):
+    """True when her reply must be kept as a short note only (never her text): either the phone marked
+    after_notifications=True, or the tablet's 10-minute notification taint window is active."""
+    if isinstance(body, dict) and body.get("after_notifications") is True:
+        return True
+    try:
+        import rivia_taint as taint
+        return taint.notified_within(now)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def words_reply_is_note_only(body, now=None):
+    """True when her reply carried in a words copy (reply_text) must be kept as a short note only (never her text):
+    either the phone marked reply_after_notifications=True (words-specific: the reply before his message followed
+    a notification read), or the tablet's 10-minute notification taint window is active."""
+    if isinstance(body, dict) and body.get("reply_after_notifications") is True:
+        return True
+    try:
+        import rivia_taint as taint
+        return taint.notified_within(now)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, now=None):
     """One row in the day log. The same (kind, message_id) again replaces the text (an edited message). Her reply
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
@@ -252,14 +278,15 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
         return None
     cap = TEXT_MAX if kind == "message" else (TOOL_MAX if kind == "tool" else REPLY_MAX)
     text = text[:cap]
+    is_note_reply = (kind == "reply" and text == NOTIFICATION_REPLY_NOTE)
     h, day = _hash(text), _day(at)
-    head = _hash(" ".join(text.split())[:HEAD]) if kind == "reply" else None
+    head = _hash(" ".join(text.split())[:HEAD]) if (kind == "reply" and not is_note_reply) else None
     mid, cid = _clean_id(message_id), _clean_id(chat_id)
     raw_meta = dict(meta) if isinstance(meta, dict) else {}
     meta = json.dumps(raw_meta, sort_keys=True)
     if kind == "reply" and cid is not None:
         backfill_chat(con, at, cid)     # before the duplicate check, so a second copy of a reply can fill it too
-    if kind == "reply":
+    if kind == "reply" and not is_note_reply:
         # Her replies reach the tablet twice: the reply copy (whole, her own id) and the words copy of his next
         # message (cut to 1,500 characters, id "before:<his id>"). Keep one row: the whole text, her own id.
         same = con.execute("select id, text, message_id, meta from events where kind = 'reply' and day = ? and "
@@ -323,7 +350,9 @@ def backfill_chat(con, reply_at, chat_id):
 
 def log_words(body, now=None, con=None):
     """The words copy (POST /phone/v1/turn/words), logged to today.db when Layer 9 is on: his message, and her reply
-    before it when sent. Never raises; returns the number of rows written (0 when off or on any problem)."""
+    before it when sent. Her reply after reading notifications is stored as NOTIFICATION_REPLY_NOTE only, never her
+    text (reply_after_notifications=True, or inside the tablet's notification window). His own message is unchanged.
+    Never raises; returns the number of rows written (0 when off or on any problem)."""
     now = time.time() if now is None else now
     if not isinstance(body, dict) or not logging_on():
         return 0
@@ -339,6 +368,11 @@ def log_words(body, now=None, con=None):
         want_msg = isinstance(text, str) and bool(text.strip()) and not (upto > 0 and at < upto)
         if not want_reply and not want_msg:
             return 0
+        reply_meta = None
+        if want_reply and words_reply_is_note_only(body, now):
+            # T050 review fix: her reply also arrives here as reply_text; after notifications keep the note only.
+            reply = NOTIFICATION_REPLY_NOTE
+            reply_meta = {"after_untrusted": True, "source": "notification"}
         if own:
             con = today_open()
         n = 0
@@ -346,7 +380,8 @@ def log_words(body, now=None, con=None):
         try:
             if want_reply:
                 # Her reply before his message: just before it when the app didn't say when.
-                if add_event(con, "reply", reply, at=r_at, message_id="before:" + mid, chat_id=chat, now=now):
+                if add_event(con, "reply", reply, at=r_at, message_id="before:" + mid, chat_id=chat,
+                             meta=reply_meta, now=now):
                     n += 1
             if want_msg:
                 order = order_in(text)
@@ -465,8 +500,9 @@ def log_tool(app, tool, text, meta=None, now=None, con=None):
             con.close()
 
 
-def log_reply(body, now=None, con=None):
+def log_reply(body, now=None, con=None, note_only=None):
     """Her finished reply (the app's reply copy, POST /phone/v1/turn/reply), logged to today.db when Layer 9 is on.
+    Replies after reading notifications are stored as NOTIFICATION_REPLY_NOTE only, never her text.
     Never raises; returns 1 when a row was written, else 0."""
     taint_now = now
     now = time.time() if now is None else now
@@ -482,14 +518,19 @@ def log_reply(body, now=None, con=None):
         upto = dream_upto()
         if upto > 0 and at < upto:
             return 0
-        reply_meta = None
-        try:
-            import rivia_taint as taint
-            info = taint.since(taint_now)
-            if info is not None:
-                reply_meta = {"after_untrusted": True, "source": info["source"]}
-        except Exception:  # noqa: BLE001
-            pass
+        is_note = reply_is_note_only(body, taint_now) if note_only is None else bool(note_only)
+        if is_note:
+            text = NOTIFICATION_REPLY_NOTE
+            reply_meta = {"after_untrusted": True, "source": "notification"}
+        else:
+            reply_meta = None
+            try:
+                import rivia_taint as taint
+                info = taint.since(taint_now)
+                if info is not None:
+                    reply_meta = {"after_untrusted": True, "source": info["source"]}
+            except Exception:  # noqa: BLE001
+                pass
         if own:
             con = today_open()
         con.execute("begin immediate")

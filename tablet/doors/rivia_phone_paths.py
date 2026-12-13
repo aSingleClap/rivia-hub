@@ -27,6 +27,7 @@ ROUTE_MAP = (
     ("/phone/v1/turn/reply", ("POST",), "rivia_appraisal_app.reply_copy"),
     ("/phone/v1/turn/image", ("POST",), "rivia_memory_app.image"),
     ("/phone/v1/turn/usage", ("POST",), "rivia_progress_app.usage_post"),
+    ("/phone/v1/turn/notifications_note", ("POST",), "rivia_apps_app.notifications_note"),
     # screens/: GET only (cards and lists)
     ("/phone/v1/screens/emotion", ("GET",), "rivia_emotion_app.screen"),
     ("/phone/v1/screens/progress", ("GET",), "rivia_progress_app.screen"),

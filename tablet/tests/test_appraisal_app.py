@@ -218,5 +218,161 @@ ok("+ appraisal_routes()" in src and "rivia_appraisal_app.routes()" in src, "riv
 ok(not any("rivia_" + "inject" in str(imports(_paths.src(m + ".py"))[0]) for m in STEP3),
    "Step 3 doesn't touch what Gemini is told (the injection file is unchanged)")
 
+print("7. notification note-only replies (flag, tablet window, email-only unchanged, late copy, sentinel)")
+import rivia_memory as memory  # noqa: E402
+import rivia_taint as taint  # noqa: E402
+import rivia_toggles as toggles  # noqa: E402
+
+toggles.set_switch("l9", True, door="app_button", note="enable day log for notif note-only tests")
+orig_taint_now = taint.NOW
+T0 = time.time()
+fake_now = [T0]
+taint.NOW = lambda: fake_now[0]
+taint.clear()
+
+
+def body_plain(mid):
+    c = db()
+    try:
+        r_ = c.execute("select plain, outcome from expression_replies where message_id = ?", (mid,)).fetchone()
+        return r_
+    finally:
+        c.close()
+
+
+def today_row(mid):
+    c = memory.today_open()
+    try:
+        r_ = c.execute("select text, meta from events where kind = 'reply' and message_id = ?", (mid,)).fetchone()
+        return (r_[0], json.loads(r_[1] or "{}")) if r_ else None
+    finally:
+        c.close()
+
+
+try:
+    # 7a. reply with after_notifications=True (no active taint): note-only in both body.db and today.db, no rewording
+    st_, r = http("/phone/v1/turn/reply", APP, {
+        "message_id": "n-flag-1",
+        "text": LONG + " Mom texted about picking up groceries.",
+        "at": int(fake_now[0] * 1000),
+        "tool_only": False,
+        "after_notifications": True,
+    })
+    ok(st_ == 200 and r == {"ok": True, "kept": True, "note_only": True, "outcome": "skipped_note"},
+       "reply with after_notifications=True answers note_only=True and skipped_note: %s" % r)
+    ok(body_plain("n-flag-1") == (memory.NOTIFICATION_REPLY_NOTE, "skipped_note"),
+       "body.db expression_replies holds only NOTIFICATION_REPLY_NOTE")
+    ok(today_row("n-flag-1") == (memory.NOTIFICATION_REPLY_NOTE, {"after_untrusted": True, "source": "notification"}),
+       "today.db holds only NOTIFICATION_REPLY_NOTE with notification meta")
+    b_reword = {"message_id": "n-flag-rw", "text": LONG, "at": int(fake_now[0] * 1000),
+                "tool_only": False, "after_notifications": True}
+    ok(aapp.reword_after(b_reword, 200) is None and b_reword == {},
+       "reword_after returns None and clears body when after_notifications=True")
+    b_direct = {"message_id": "n-flag-dir", "text": LONG, "at": int(fake_now[0] * 1000),
+                "tool_only": False, "after_notifications": True}
+    st_d, r_d = aapp.handle_reply(b_direct)
+    ok(st_d == 200 and r_d.get("note_only") is True and b_direct == {}
+       and aapp.reword_after(b_direct, st_d, r_d["outcome"]) is None,
+       "handle_reply clears body for note-only replies and reword_after returns None")
+
+    # 7b. reply with NO flag inside a notification window (even after a later email mark): tablet-side guard
+    taint.mark("notification")
+    fake_now[0] = T0 + 30.0
+    taint.mark("email")
+    ok(taint.notified_within() is True and (taint.since() or {}).get("source") == "email",
+       "notified_within stays True after later email mark in the same window")
+    st_, r = http("/phone/v1/turn/reply", APP, {
+        "message_id": "n-win-1",
+        "text": LONG + " Navy Federal deposit alert received.",
+        "at": int(fake_now[0] * 1000),
+        "tool_only": False,
+    })
+    ok(st_ == 200 and r == {"ok": True, "kept": True, "note_only": True, "outcome": "skipped_note"},
+       "reply with no flag inside notification window is note-only (tablet-side guard): %s" % r)
+    ok(body_plain("n-win-1") == (memory.NOTIFICATION_REPLY_NOTE, "skipped_note")
+       and today_row("n-win-1") == (memory.NOTIFICATION_REPLY_NOTE, {"after_untrusted": True, "source": "notification"}),
+       "tablet-side guard keeps only NOTIFICATION_REPLY_NOTE in both body.db and today.db")
+    b_win = {"message_id": "n-win-rw", "text": LONG, "at": int(fake_now[0] * 1000), "tool_only": False}
+    ok(aapp.reword_after(b_win, 200) is None and b_win == {},
+       "reword_after returns None inside a notification window even without the flag")
+
+    # 7c. reply with NO flag after an email-only taint: full text kept, flagged as in T049 (unchanged)
+    taint.clear()
+    fake_now[0] = T0 + 60.0
+    taint.mark("email")
+    ok(taint.is_tainted() is True and taint.notified_within() is False,
+       "email-only taint sets is_tainted without notified_within")
+    email_reply = LONG + " Your Acme receipt arrived."
+    st_, r = http("/phone/v1/turn/reply", APP, {
+        "message_id": "n-email-only",
+        "text": email_reply,
+        "at": int(fake_now[0] * 1000),
+        "tool_only": False,
+    })
+    ok(st_ == 200 and r == {"ok": True, "kept": True, "outcome": "waiting"} and "note_only" not in r,
+       "email-only taint reply keeps T049 response shape (no note_only): %s" % r)
+    ok(wait_for(lambda: outcome("n-email-only") == "no_key"),
+       "email-only taint reply still runs shadow rewording as before")
+    ok(body_plain("n-email-only") == (email_reply, "no_key")
+       and today_row("n-email-only") == (email_reply, {"after_untrusted": True, "source": "email"}),
+       "email-only taint keeps full text in body.db and today.db with T049 email flag")
+
+    # 7d. reply copy sent 15 minutes late (outside the window) with after_notifications=True: still note-only
+    taint.clear()
+    taint.mark("notification", now=T0)
+    fake_now[0] = T0 + 15 * 60.0
+    ok(taint.is_tainted() is False and taint.notified_within() is False,
+       "15 minutes later, tablet taint window has expired")
+    st_, r = http("/phone/v1/turn/reply", APP, {
+        "message_id": "n-late-15m",
+        "text": LONG + " Delayed outbox copy of notification summary.",
+        "at": int(T0 * 1000),
+        "tool_only": False,
+        "after_notifications": True,
+    })
+    ok(st_ == 200 and r == {"ok": True, "kept": True, "note_only": True, "outcome": "skipped_note"},
+       "reply copy sent 15 min late with after_notifications=True is still note-only")
+    ok(body_plain("n-late-15m") == (memory.NOTIFICATION_REPLY_NOTE, "skipped_note")
+       and today_row("n-late-15m") == (memory.NOTIFICATION_REPLY_NOTE, {"after_untrusted": True, "source": "notification"}),
+       "15-min-late note-only copy keeps only NOTIFICATION_REPLY_NOTE in body.db and today.db")
+
+    # 7e. bad after_notifications types and unknown keys -> 400
+    for bad in (
+        {"message_id": "n-bad-1", "text": LONG, "after_notifications": "yes"},
+        {"message_id": "n-bad-2", "text": LONG, "after_notifications": 1},
+        {"message_id": "n-bad-3", "text": LONG, "after_notifications": None},
+        {"message_id": "n-bad-4", "text": LONG, "after_notifications": True, "unknown_key": 1},
+    ):
+        st_b, r_b = http("/phone/v1/turn/reply", APP, bad)
+        ok(st_b == 400 and r_b.get("ok") is False, "bad reply body rejected with 400: %r" % (bad,))
+
+    # 7f. SENTINEL test: "ZZ-SENTINEL-4471" with after_notifications=True must appear in NO file on disk (bytes)
+    SENTINEL = "ZZ-SENTINEL-4471"
+    st_, r = http("/phone/v1/turn/reply", APP, {
+        "message_id": "n-sentinel-1",
+        "text": LONG + " Secret notification content " + SENTINEL + " do not keep.",
+        "at": int(fake_now[0] * 1000),
+        "tool_only": False,
+        "after_notifications": True,
+    })
+    ok(st_ == 200 and r.get("note_only") is True
+       and body_plain("n-sentinel-1") == (memory.NOTIFICATION_REPLY_NOTE, "skipped_note")
+       and today_row("n-sentinel-1") == (memory.NOTIFICATION_REPLY_NOTE, {"after_untrusted": True, "source": "notification"}),
+       "sentinel reply stored as note-only in body.db and today.db")
+    checked_files = []
+    leaked_files = []
+    for root, _, files in os.walk(os.environ["RIVIA_DIR"]):
+        for fname in sorted(files):
+            fpath = os.path.join(root, fname)
+            checked_files.append(fname)
+            if SENTINEL.encode("utf-8") in open(fpath, "rb").read():
+                leaked_files.append(fpath)
+    ok("body.db" in checked_files and "today.db" in checked_files and not leaked_files,
+       "SENTINEL %s appears in zero files in RIVIA_DIR (%d files scanned, leaks=%s)"
+       % (SENTINEL, len(checked_files), leaked_files))
+finally:
+    taint.clear()
+    taint.NOW = orig_taint_now
+
 server.should_exit = True
 print("\n%d checks passed" % COUNT["n"])
