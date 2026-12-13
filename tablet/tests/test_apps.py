@@ -113,6 +113,21 @@ ok(not leaked_any_mods and not hasattr(appkit, "_toggles") and not hasattr(appki
    "rivia_appkit binds only specific functions, never whole modules: %s" % leaked_any_mods)
 ok(not hasattr(appkit, "google_token") and callable(getattr(appkit, "google_request", None)),
    "rivia_appkit exposes google_request and never google_token")
+ok(not hasattr(appkit, "maps_key") and callable(getattr(appkit, "maps_request", None)),
+   "rivia_appkit exposes maps_request and never maps_key")
+expect_value_error(
+    lambda: appkit.maps_request("maps", "routes", "POST", "https://evil.example/v2", field_mask="routes.duration"),
+    "appkit.maps_request rejects disallowed host",
+    "host",
+)
+expect_value_error(
+    lambda: appkit.maps_request("maps", "routes", "POST", "https://routes.googleapis.com/directions/v2:computeRoutes", field_mask="*"),
+    "appkit.maps_request rejects wildcard field_mask",
+    "wildcard",
+)
+st_mk, rep_mk = appkit.maps_request("maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address", params={"addressQuery": "Boston"})
+ok(st_mk == 0 and rep_mk == {"error": "no_key"},
+   "appkit.maps_request returns (0, {'error': 'no_key'}) when maps.key is missing: %s" % (rep_mk,))
 
 ok(appkit.ok(greeting="hi") == {"ok": True, "greeting": "hi"}, "appkit.ok builds flat ok=True dict")
 fail_rep = appkit.fail("bad_input", "missing date")
@@ -419,6 +434,7 @@ TRIPWIRE_CASES = [
     ("lit_dream_archive", 'D = "dream_archive"\ndef run():\n    return {"ok": True}\n', "dream_archive"),
     ("lit_token", 'K = "access_token"\ndef run():\n    return {"ok": True}\n', "token"),
     ("lit_backup_state", 'B = "backup-state.db"\ndef run():\n    return {"ok": True}\n', "backup-state"),
+    ("lit_maps_key", 'M = "maps.key"\ndef run():\n    return {"ok": True}\n', "maps.key"),
 ]
 tw_root = os.path.join(TMP, "tripwire_apps")
 for case_name, body_src, expect_frag in TRIPWIRE_CASES:

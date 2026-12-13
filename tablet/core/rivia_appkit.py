@@ -7,11 +7,15 @@
 #   - New York time helpers (rivia_time)
 #   - standard ok/fail tool reply builders
 #   - authenticated Google API calls for declared scopes (apps never see a token)
+#   - key-authenticated Google Maps Platform calls with daily caps (apps never see the key)
 #
 # Safety boundary: this module binds only the specific functions it uses (never whole Rivia
 # modules) and exposes no state writes outside ~/rivia/apps/<name>/, no switch writes, no
-# skill changes, no access to tokens or ~/.rivia, and nothing that touches her mood.
+# skill changes, no access to tokens or ~/.rivia (except the Maps key, read only inside maps_request
+# and sent only to Google), and nothing that touches her mood.
 from datetime import datetime
+from http.client import HTTPSConnection as _HTTPSConnection
+from json import dumps as _json_dumps, load as _json_load, loads as _json_loads
 from os import (
     O_CREAT as _O_CREAT,
     O_RDWR as _O_RDWR,
@@ -25,12 +29,24 @@ from os.path import (
     abspath as _abspath,
     dirname as _dirname,
     expanduser as _expanduser,
+    isfile as _isfile,
     join as _join,
 )
 from re import IGNORECASE as _IGNORECASE, compile as _re_compile
 from sqlite3 import Connection as _Connection, connect as _sqlite_connect
+from urllib.parse import parse_qsl as _parse_qsl, urlencode as _urlencode, urlsplit as _urlsplit
 
-from rivia_google import app_api_request as _google_api_request
+from rivia_apps import current_app as _current_app
+from rivia_google import (
+    APP_CONNECT_TIMEOUT as _APP_CONNECT_TIMEOUT,
+    APP_READ_TIMEOUT as _APP_READ_TIMEOUT,
+    _is_timeout as _is_timeout,
+    _scrub_secrets as _scrub_secrets,
+    app_api_request as _google_api_request,
+    clamp_app_timeout as _clamp_app_timeout,
+    dot_dir as _dot_dir,
+    note_clock as _note_clock,
+)
 from rivia_time import day_key as _day_key, dt as _dt, now_s as _now_s
 from rivia_toggles import runs as _runs
 
@@ -138,3 +154,276 @@ def google_request(
     except ValueError:
         return 0, fail("bad_app", "invalid app name")
     return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
+
+
+# ---------- Google Maps Platform API-key helper (apps never see the key) ----------
+
+_MAPS_DEFAULT_CAPS = {
+    "routes": 290,
+    "route_matrix": 290,
+    "places_search": 145,
+    "places_details": 145,
+    "geocode": 290,
+}
+_MAPS_API_HOSTS = {
+    "routes": "routes.googleapis.com",
+    "route_matrix": "routes.googleapis.com",
+    "places_search": "places.googleapis.com",
+    "places_details": "places.googleapis.com",
+    "geocode": "geocode.googleapis.com",
+}
+_MAPS_MASK_REQUIRED_APIS = frozenset({"routes", "route_matrix", "places_search", "places_details"})
+_MAPS_HTTP_METHODS = frozenset({"GET", "POST"})
+_MAPS_GEOCODE_PATH = "/v4beta/geocode/address"
+_MAPS_CALLS_SCHEMA = (
+    "create table if not exists calls("
+    "day text not null, "
+    "api text not null, "
+    "n integer not null default 0, "
+    "primary key (day, api)"
+    ")"
+)
+
+
+def _validate_maps_url(api: str, url: str) -> str:
+    if not isinstance(url, str) or not url:
+        raise ValueError("maps URL must be a non-empty string")
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise ValueError("maps URL contains whitespace or control characters")
+    try:
+        u = _urlsplit(url)
+    except ValueError as e:
+        raise ValueError("invalid maps URL") from e
+    if u.scheme != "https" or u.port is not None or "@" in u.netloc or u.fragment:
+        raise ValueError("disallowed maps URL")
+    expected_host = _MAPS_API_HOSTS[api]
+    if u.netloc != expected_host or u.hostname != expected_host:
+        raise ValueError("disallowed maps host for api %r" % (api,))
+    if ".." in u.path:
+        raise ValueError("disallowed path in maps URL")
+    if expected_host == "geocode.googleapis.com":
+        if u.path != _MAPS_GEOCODE_PATH:
+            raise ValueError("disallowed geocode.googleapis.com path (only /v4beta/geocode/address is allowed)")
+    else:
+        if not u.path.startswith("/") or len(u.path) <= 1:
+            raise ValueError("maps URL must include a path")
+    if u.query:
+        for qk, _qv in _parse_qsl(u.query, keep_blank_values=True):
+            if qk.strip().lower() == "key":
+                raise ValueError("API key must never be sent in a URL")
+    return url
+
+
+def _validate_maps_field_mask(api: str, field_mask: str | None) -> str | None:
+    required = api in _MAPS_MASK_REQUIRED_APIS
+    if field_mask is None:
+        if required:
+            raise ValueError("field_mask is required for %r" % (api,))
+        return None
+    if not isinstance(field_mask, str):
+        raise ValueError("field_mask must be a string")
+    clean = field_mask.strip()
+    if not clean:
+        if required:
+            raise ValueError("field_mask is required for %r" % (api,))
+        return None
+    if any(ord(ch) < 32 for ch in clean):
+        raise ValueError("field_mask contains control characters")
+    if "*" in clean:
+        raise ValueError("wildcard field_mask is not allowed")
+    parts = [p.strip() for p in clean.split(",")]
+    if any(not p for p in parts):
+        raise ValueError("field_mask contains an empty field")
+    return ",".join(parts)
+
+
+def _read_maps_key() -> str | None:
+    key_path = _join(_dot_dir(), "maps.key")
+    try:
+        with open(key_path, encoding="utf-8") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return None
+    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        return None
+    return raw
+
+
+def _maps_daily_cap(app: str, api: str) -> int:
+    default_cap = _MAPS_DEFAULT_CAPS[api]
+    cfg_path = _join(_rivia_root(), "apps", app, "maps.json")
+    if not _isfile(cfg_path):
+        return default_cap
+    try:
+        with open(cfg_path, encoding="utf-8") as fh:
+            raw = _json_load(fh)
+    except (OSError, ValueError, TypeError):
+        return default_cap
+    if not isinstance(raw, dict):
+        return default_cap
+    caps = raw.get("daily_caps")
+    if not isinstance(caps, dict):
+        return default_cap
+    val = caps.get(api)
+    if isinstance(val, int) and not isinstance(val, bool):
+        return max(0, min(val, default_cap))
+    return default_cap
+
+
+def _maps_call_cost(api: str, body: dict | list | None) -> int:
+    if api == "route_matrix" and isinstance(body, dict):
+        origins = body.get("origins")
+        dests = body.get("destinations")
+        if isinstance(origins, list) and isinstance(dests, list) and origins and dests:
+            return len(origins) * len(dests)
+    return 1
+
+
+def _maps_http(method: str, url: str, headers: dict, data: bytes | None, connect_timeout: float, read_timeout: float):
+    u = _urlsplit(url)
+    target = u.path or "/"
+    if u.query:
+        target = "%s?%s" % (target, u.query)
+    conn = _HTTPSConnection(u.hostname, 443, timeout=connect_timeout)
+    try:
+        conn.connect()
+        if conn.sock is not None:
+            conn.sock.settimeout(read_timeout)
+        conn.request(method, target, body=data, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_headers = dict(resp.getheaders())
+        _note_clock(resp.getheader("Date"))
+        return resp.status, resp_headers, raw
+    finally:
+        conn.close()
+
+
+# Test hooks: tests may replace _MAPS_HTTP or _MAPS_NOW without touching Google or real clocks.
+_MAPS_HTTP = _maps_http
+_MAPS_NOW = _now_s
+
+
+def _maps_today() -> str:
+    if _MAPS_NOW is not _now_s:
+        return _day_key(_MAPS_NOW())
+    return today()
+
+
+def _maps_reserve_quota(app: str, api: str, day: str, cost: int, cap: int) -> bool:
+    con = open_db(app, "maps.db")
+    try:
+        con.execute(_MAPS_CALLS_SCHEMA)
+        con.execute("begin immediate")
+        try:
+            row = con.execute("select n from calls where day = ? and api = ?", (day, api)).fetchone()
+            current = int(row[0]) if row else 0
+            if current + cost > cap:
+                con.execute("rollback")
+                return False
+            con.execute(
+                "insert into calls(day, api, n) values (?, ?, ?) "
+                "on conflict(day, api) do update set n = n + excluded.n",
+                (day, api, cost),
+            )
+            con.execute("commit")
+            return True
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+
+
+def maps_request(
+    app: str,
+    api: str,
+    method: str,
+    url: str,
+    *,
+    body: dict | list | None = None,
+    params: dict | None = None,
+    field_mask: str | None = None,
+    timeout_s: float | None = None,
+) -> tuple[int, dict | list | None]:
+    """Key-authenticated Google Maps Platform request with per-API daily caps (apps never see the key).
+
+    Reads the API key from ~/.rivia/maps.key on each call and sends it ONLY as the X-Goog-Api-Key
+    header (never in a URL, log, exception message, or return value). Enforces exact host allowlist,
+    required non-wildcard X-Goog-FieldMask for Routes and Places, and daily per-API caps in
+    ~/rivia/apps/<app>/maps.db. Raises ValueError on disallowed host, API, method, or field_mask.
+    """
+    clean_app = _check_app_name(app)
+    if clean_app != "maps":
+        raise ValueError("maps_request is reserved for the 'maps' app")
+    active = _current_app()
+    if active is not None and active != clean_app:
+        raise ValueError("maps_request must be called from inside the matching app tool")
+
+    if not isinstance(api, str) or api not in _MAPS_DEFAULT_CAPS:
+        raise ValueError("unsupported maps api %r" % (api,))
+    if not isinstance(method, str) or method.strip().upper() not in _MAPS_HTTP_METHODS:
+        raise ValueError("unsupported maps HTTP method %r" % (method,))
+    verb = method.strip().upper()
+
+    clean_url = _validate_maps_url(api, url)
+    clean_mask = _validate_maps_field_mask(api, field_mask)
+
+    full_url = clean_url
+    if params is not None:
+        if not isinstance(params, dict):
+            raise ValueError("params must be a dict")
+        for pk in params:
+            if not isinstance(pk, str) or pk.strip().lower() == "key":
+                raise ValueError("API key must never be sent in a URL")
+        if params:
+            qs = _urlencode(params, doseq=True)
+            full_url = "%s%s%s" % (clean_url, "&" if "?" in clean_url else "?", qs)
+
+    data: bytes | None = None
+    if body is not None:
+        if not isinstance(body, (dict, list)):
+            raise ValueError("body must be a dict or list")
+        try:
+            data = _json_dumps(body).encode("utf-8")
+        except (TypeError, ValueError) as e:
+            raise ValueError("body must be JSON-serializable") from e
+
+    api_key = _read_maps_key()
+    if not api_key:
+        return 0, {"error": "no_key"}
+
+    cap = _maps_daily_cap(clean_app, api)
+    cost = _maps_call_cost(api, body)
+    day = _maps_today()
+    if not _maps_reserve_quota(clean_app, api, day, cost, cap):
+        return 0, {"error": "daily_cap"}
+
+    budget = _clamp_app_timeout(timeout_s)
+    connect_timeout = min(float(_APP_CONNECT_TIMEOUT), budget)
+    read_timeout = min(float(_APP_READ_TIMEOUT), budget)
+
+    headers = {
+        "X-Goog-Api-Key": api_key,
+        "Accept": "application/json",
+    }
+    if clean_mask:
+        headers["X-Goog-FieldMask"] = clean_mask
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+
+    try:
+        status, _resp_headers, raw = _MAPS_HTTP(verb, full_url, headers, data, connect_timeout, read_timeout)
+    except Exception as exc:  # noqa: BLE001
+        if _is_timeout(exc):
+            return 0, {"error": "timeout"}
+        return 0, {"error": "maps_http"}
+
+    parsed: dict | list | None = None
+    if raw and raw.strip():
+        try:
+            parsed = _json_loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            parsed = None
+    parsed = _scrub_secrets(parsed, [api_key])
+    return int(status), parsed
