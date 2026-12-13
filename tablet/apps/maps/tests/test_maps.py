@@ -279,9 +279,14 @@ try:
         "host",
     )
     expect_value_error(
-        lambda: kit.maps_request("maps", "geocode", "GET", "https://maps.googleapis.com/maps/api/directions/json"),
-        "disallowed maps.googleapis.com path raises ValueError",
+        lambda: kit.maps_request("maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/location"),
+        "disallowed geocode.googleapis.com path raises ValueError",
         "geocode",
+    )
+    expect_value_error(
+        lambda: kit.maps_request("maps", "geocode", "GET", "https://maps.googleapis.com/maps/api/geocode/json", params={"address": "x"}),
+        "legacy v3 maps.googleapis.com host is refused for geocode",
+        "host",
     )
     expect_value_error(
         lambda: kit.maps_request("maps", "routes", "POST", "http://routes.googleapis.com/directions/v2:computeRoutes", field_mask="routes.duration"),
@@ -313,17 +318,17 @@ try:
         "field_mask",
     )
     expect_value_error(
-        lambda: kit.maps_request("maps", "geocode", "GET", "https://maps.googleapis.com/maps/api/geocode/json?key=abc"),
+        lambda: kit.maps_request("maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address?key=abc"),
         "key query param in URL raises ValueError",
         "key",
     )
     expect_value_error(
-        lambda: kit.maps_request("maps", "geocode", "GET", "https://maps.googleapis.com/maps/api/geocode/json", params={"address": "x", "key": "abc"}),
+        lambda: kit.maps_request("maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address", params={"addressQuery": "x", "key": "abc"}),
         "key in params dict raises ValueError",
         "key",
     )
     expect_value_error(
-        lambda: kit.maps_request("other", "geocode", "GET", "https://maps.googleapis.com/maps/api/geocode/json", params={"address": "x"}),
+        lambda: kit.maps_request("other", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address", params={"addressQuery": "x"}),
         "non-maps app calling maps_request raises ValueError",
         "maps",
     )
@@ -332,7 +337,7 @@ try:
     remove_key()
     FAKE_HTTP.calls.clear()
     st_nk, data_nk = kit.maps_request(
-        "maps", "geocode", "GET", "https://maps.googleapis.com/maps/api/geocode/json", params={"address": "Boston, MA"}
+        "maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address", params={"addressQuery": "Boston, MA"}
     )
     ok(st_nk == 0 and data_nk == {"error": "no_key"} and len(FAKE_HTTP.calls) == 0,
        "missing maps.key returns (0, {'error': 'no_key'}) with zero HTTP calls")
@@ -445,14 +450,13 @@ try:
                 "formattedAddress": "700 Boylston St, Boston, MA 02116",
                 "location": {"latitude": 42.3493961, "longitude": -71.0783692},
             }).encode("utf-8")
-        if u.hostname == "maps.googleapis.com" and u.path == "/maps/api/geocode/json":
+        if u.hostname == "geocode.googleapis.com" and u.path == "/v4beta/geocode/address":
             return 200, {}, json.dumps({
-                "status": "OK",
                 "results": [
                     {
-                        "formatted_address": "%d Beacon St, Boston, MA 02108, USA" % i,
-                        "geometry": {"location": {"lat": 42.3584308, "lng": -71.0636119}},
-                        "place_id": "ChIJgeo%d" % i,
+                        "formattedAddress": "%d Beacon St, Boston, MA 02108, USA" % i,
+                        "location": {"latitude": 42.3584308, "longitude": -71.0636119},
+                        "placeId": "ChIJgeo%d" % i,
                     }
                     for i in range(5)  # 5 returned, tool must cap at 3
                 ],
@@ -533,7 +537,7 @@ try:
     r_geo = call_tool("maps_geocode", address="24 Beacon St, Boston, MA")
     c_geo = FAKE_HTTP.calls[-1]
     ok(c_geo["method"] == "GET"
-       and c_geo["url"].startswith("https://maps.googleapis.com/maps/api/geocode/json?")
+       and c_geo["url"].startswith("https://geocode.googleapis.com/v4beta/geocode/address?addressQuery=")
        and "X-Goog-FieldMask" not in c_geo["headers"]
        and c_geo["headers"]["X-Goog-Api-Key"] == SENTINEL_KEY,
        "maps_geocode uses GET on exact geocode URL with key in header only and no field mask")
@@ -602,10 +606,14 @@ try:
     ok(r_bike.get("ok") is True and r_bike.get("mode") == "bicycle" and FAKE_HTTP.calls[-1]["body"]["travelMode"] == "BICYCLE",
        "maps_travel_time bicycle sends travelMode=BICYCLE")
 
-    FAKE_HTTP.handler = lambda rec: (200, {}, json.dumps({"status": "ZERO_RESULTS", "results": []}).encode("utf-8"))
+    FAKE_HTTP.handler = lambda rec: (200, {}, b"{}")
     r_zero = call_tool("maps_geocode", address="Nowhereville 00000")
     ok(r_zero.get("ok") is True and r_zero.get("count") == 0 and r_zero.get("results") == [],
-       "maps_geocode handles ZERO_RESULTS cleanly")
+       "maps_geocode handles an empty v4 body (no match) cleanly")
+    FAKE_HTTP.handler = lambda rec: (200, {}, json.dumps({"results": []}).encode("utf-8"))
+    r_zero2 = call_tool("maps_geocode", address="Nowhereville 00000")
+    ok(r_zero2.get("ok") is True and r_zero2.get("count") == 0 and r_zero2.get("results") == [],
+       "maps_geocode handles an empty v4 results list cleanly")
 
     FAKE_HTTP.handler = lambda rec: (500, {}, b'{"error": {"message": "internal server raw"}}')
     r_500 = call_tool("maps_geocode", address="24 Beacon St")
@@ -618,7 +626,7 @@ try:
     print("5. Day-log remember settings: 'note' (default, no full addresses) vs 'details' vs 'none'")
     # =========================================================================
     note_rows = read_today_tool_rows()
-    ok(len(note_rows) == 9, "all 9 successful tool calls wrote day-log rows under default 'note' (%d)" % len(note_rows))
+    ok(len(note_rows) == 10, "all 10 successful tool calls wrote day-log rows under default 'note' (%d)" % len(note_rows))
     ok(note_rows[0]["text"] == "travel time: 24 min drive",
        "default 'note' row for maps_travel_time is short ('travel time: 24 min drive'): %r" % note_rows[0]["text"])
     all_note_text = "\n".join(r["text"] for r in note_rows)
@@ -648,9 +656,12 @@ try:
         "routes": 290,
         "route_matrix": 290,
         "places_search": 145,
-        "places_details": 290,
+        "places_details": 145,
         "geocode": 290,
-    }, "default daily caps match T055 Cloud caps: %s" % kit._MAPS_DEFAULT_CAPS)
+    }, "default daily caps match T055 Cloud caps (places_details 145, Pro SKU): %s" % kit._MAPS_DEFAULT_CAPS)
+
+    ok(kit._maps_daily_cap("maps", "places_details") == 145,
+       "places_details default daily cap is 145 (Pro SKU, 10% under free) with no maps.json")
 
     # Clamping: maps.json trying to raise above Cloud cap is clamped back down
     write_maps_json({"daily_caps": {"routes": 9999, "places_search": 500, "geocode": 3, "route_matrix": 5}})
@@ -706,11 +717,10 @@ try:
     def leaky_echo_handler(rec):
         # Simulate a pathological response echoing the API key
         return 200, {}, json.dumps({
-            "status": "OK",
             "results": [{
-                "formatted_address": "Echoed " + SENTINEL_KEY + " St",
-                "geometry": {"location": {"lat": 42.36, "lng": -71.06}},
-                "place_id": "id-" + SENTINEL_KEY,
+                "formattedAddress": "Echoed " + SENTINEL_KEY + " St",
+                "location": {"latitude": 42.36, "longitude": -71.06},
+                "placeId": "id-" + SENTINEL_KEY,
             }],
         }).encode("utf-8")
 

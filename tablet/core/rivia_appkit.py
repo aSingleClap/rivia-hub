@@ -11,7 +11,8 @@
 #
 # Safety boundary: this module binds only the specific functions it uses (never whole Rivia
 # modules) and exposes no state writes outside ~/rivia/apps/<name>/, no switch writes, no
-# skill changes, no access to tokens or ~/.rivia, and nothing that touches her mood.
+# skill changes, no access to tokens or ~/.rivia (except the Maps key, read only inside maps_request
+# and sent only to Google), and nothing that touches her mood.
 from datetime import datetime
 from http.client import HTTPSConnection as _HTTPSConnection
 from json import dumps as _json_dumps, load as _json_load, loads as _json_loads
@@ -161,7 +162,7 @@ _MAPS_DEFAULT_CAPS = {
     "routes": 290,
     "route_matrix": 290,
     "places_search": 145,
-    "places_details": 290,
+    "places_details": 145,
     "geocode": 290,
 }
 _MAPS_API_HOSTS = {
@@ -169,11 +170,11 @@ _MAPS_API_HOSTS = {
     "route_matrix": "routes.googleapis.com",
     "places_search": "places.googleapis.com",
     "places_details": "places.googleapis.com",
-    "geocode": "maps.googleapis.com",
+    "geocode": "geocode.googleapis.com",
 }
 _MAPS_MASK_REQUIRED_APIS = frozenset({"routes", "route_matrix", "places_search", "places_details"})
 _MAPS_HTTP_METHODS = frozenset({"GET", "POST"})
-_MAPS_GEOCODE_PATH = "/maps/api/geocode/json"
+_MAPS_GEOCODE_PATH = "/v4beta/geocode/address"
 _MAPS_CALLS_SCHEMA = (
     "create table if not exists calls("
     "day text not null, "
@@ -200,9 +201,9 @@ def _validate_maps_url(api: str, url: str) -> str:
         raise ValueError("disallowed maps host for api %r" % (api,))
     if ".." in u.path:
         raise ValueError("disallowed path in maps URL")
-    if expected_host == "maps.googleapis.com":
+    if expected_host == "geocode.googleapis.com":
         if u.path != _MAPS_GEOCODE_PATH:
-            raise ValueError("disallowed maps.googleapis.com path (only /maps/api/geocode/json is allowed)")
+            raise ValueError("disallowed geocode.googleapis.com path (only /v4beta/geocode/address is allowed)")
     else:
         if not u.path.startswith("/") or len(u.path) <= 1:
             raise ValueError("maps URL must include a path")

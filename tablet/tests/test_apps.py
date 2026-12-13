@@ -125,7 +125,7 @@ expect_value_error(
     "appkit.maps_request rejects wildcard field_mask",
     "wildcard",
 )
-st_mk, rep_mk = appkit.maps_request("maps", "geocode", "GET", "https://maps.googleapis.com/maps/api/geocode/json", params={"address": "Boston"})
+st_mk, rep_mk = appkit.maps_request("maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address", params={"addressQuery": "Boston"})
 ok(st_mk == 0 and rep_mk == {"error": "no_key"},
    "appkit.maps_request returns (0, {'error': 'no_key'}) when maps.key is missing: %s" % (rep_mk,))
 

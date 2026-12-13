@@ -13,7 +13,8 @@ COMPUTE_ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
 ROUTE_MATRIX_URL = "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix"
 PLACES_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 PLACE_DETAILS_BASE_URL = "https://places.googleapis.com/v1/places/"
-GEOCODE_URL = "https://maps.googleapis.com/maps/api/geocode/json"
+# Geocoding API v4 (header-key auth; the legacy v3 maps.googleapis.com endpoint rejects X-Goog-Api-Key).
+GEOCODE_URL = "https://geocode.googleapis.com/v4beta/geocode/address"
 
 ROUTES_MASK_BASIC = "routes.duration,routes.distanceMeters,routes.description"
 ROUTES_MASK_TRANSIT = "routes.duration,routes.distanceMeters,routes.description,routes.legs.steps.transitDetails"
@@ -575,7 +576,7 @@ def geocode(address: str = "") -> dict:
         "geocode",
         "GET",
         GEOCODE_URL,
-        params={"address": clean_addr},
+        params={"addressQuery": clean_addr},
         field_mask=None,
         timeout_s=TIMEOUT_S,
     )
@@ -585,8 +586,23 @@ def geocode(address: str = "") -> dict:
     if not isinstance(data, dict):
         return _fail("maps_http", "Unexpected geocoding response.")
 
-    gstatus = str(data.get("status") or "").upper()
-    if gstatus == "ZERO_RESULTS":
+    raw_results = data.get("results")
+    if not isinstance(raw_results, list):
+        raw_results = []
+    results: list[dict] = []
+    for item in raw_results[:MAX_GEOCODE_RESULTS]:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("location") if isinstance(item.get("location"), dict) else {}
+        results.append({
+            "formatted_address": str(item.get("formattedAddress") or "").strip(),
+            "lat": _round_coord(loc.get("latitude")),
+            "lng": _round_coord(loc.get("longitude")),
+            "place_id": str(item.get("placeId") or "").strip(),
+        })
+
+    if not results:
+        # v4 has no status field: an unmatched address comes back as an empty body or empty results list.
         return kit.ok(
             count=0,
             results=[],
@@ -595,24 +611,6 @@ def geocode(address: str = "") -> dict:
                 "details": "no match",
             },
         )
-    if gstatus and gstatus != "OK":
-        return _fail("maps_error", "Geocoding returned %s." % gstatus)
-
-    raw_results = data.get("results")
-    if not isinstance(raw_results, list):
-        raw_results = []
-    results: list[dict] = []
-    for item in raw_results[:MAX_GEOCODE_RESULTS]:
-        if not isinstance(item, dict):
-            continue
-        geom = item.get("geometry") if isinstance(item.get("geometry"), dict) else {}
-        loc = geom.get("location") if isinstance(geom.get("location"), dict) else {}
-        results.append({
-            "formatted_address": str(item.get("formatted_address") or "").strip(),
-            "lat": _round_coord(loc.get("lat")),
-            "lng": _round_coord(loc.get("lng")),
-            "place_id": str(item.get("place_id") or "").strip(),
-        })
 
     return kit.ok(
         count=len(results),
