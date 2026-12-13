@@ -74,7 +74,7 @@ NOW = time.time
 
 # Review tripwire for apps that arrive through reviewed PRs, not a security sandbox.
 _TRIPWIRE_CALLS = frozenset({"__import__", "exec", "eval", "compile"})
-_TRIPWIRE_LITERALS = (".rivia", "today.db", "dream_archive", "token", "backup-state")
+_TRIPWIRE_LITERALS = (".rivia", "today.db", "dream_archive", "token", "backup-state", "maps.key")
 
 MANIFEST_KEYS = frozenset({
     "name",
