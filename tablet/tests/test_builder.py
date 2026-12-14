@@ -147,10 +147,10 @@ def fake_embed_runner(texts):
     for t in texts:
         low = t.lower()
         v = [0.0] * embed.DIM
-        if "maps_travel_time" in low:
+        if "gmail_check_important" in low:
             v[0] = 1.0
-        elif "commute_eta" in low:
-            # Cosine similarity ~0.90 with maps_travel_time (v[0]=0.9, v[9]=sqrt(1-0.81))
+        elif "inbox_peek" in low:
+            # Cosine similarity ~0.90 with gmail_check_important (v[0]=0.9, v[9]=sqrt(1-0.81))
             v[0] = 0.90
             v[9] = (1.0 - 0.81) ** 0.5
         elif "morning_brief" in low or "sunrise_notes" in low:
@@ -220,7 +220,7 @@ for builtin in ("check_myself", "my_tools", "my_recent_tool_use", "my_skills", "
     ok(cid in cat0 and cat0[cid]["granted"] is True and cat0[cid]["exists"] is True,
        "catalog includes granted built-in %s" % cid)
 
-for app_cap in ("maps.maps_travel_time", "maps.maps_find_place",
+for app_cap in ("maps.maps_find_place",
                 "calendar.calendar_list_events", "calendar.calendar_add_event",
                 "gmail.gmail_check_important"):
     ok(app_cap in cat0 and cat0[app_cap]["exists"] is True,
@@ -239,16 +239,16 @@ ok(all(cat0[c]["never_grantable"] is False for c in expected_fixed if c not in (
    "other fixed capabilities are not never_grantable")
 
 # Condition: plugin switch off (maps is OFF by default)
-ok(cat0["maps.maps_travel_time"]["granted"] is False
-   and "plugin_switch_off" in cat0["maps.maps_travel_time"]["failed"]
-   and "app.maps" in cat0["maps.maps_travel_time"]["reason"],
-   "maps.maps_travel_time reports plugin_switch_off when app.maps is off: %s" % cat0["maps.maps_travel_time"]["reason"])
+ok(cat0["maps.maps_find_place"]["granted"] is False
+   and "plugin_switch_off" in cat0["maps.maps_find_place"]["failed"]
+   and "app.maps" in cat0["maps.maps_find_place"]["reason"],
+   "maps.maps_find_place reports plugin_switch_off when app.maps is off: %s" % cat0["maps.maps_find_place"]["reason"])
 
-# Turn app.maps ON -> maps.maps_travel_time becomes granted immediately (rebuilt live)
+# Turn app.maps ON -> maps.maps_find_place becomes granted immediately (rebuilt live)
 toggles.set_switch("app.maps", True, door="app_button", note="catalog test")
 cat_maps_on = builder.build_catalog()
-ok(cat_maps_on["maps.maps_travel_time"]["granted"] is True and cat_maps_on["maps.maps_travel_time"]["failed"] == [],
-   "turning app.maps ON immediately grants maps.maps_travel_time in rebuilt catalog")
+ok(cat_maps_on["maps.maps_find_place"]["granted"] is True and cat_maps_on["maps.maps_find_place"]["failed"] == [],
+   "turning app.maps ON immediately grants maps.maps_find_place in rebuilt catalog")
 toggles.set_switch("app.maps", False, door="app_button", note="restore maps off")
 
 # Condition: Google scope missing (app.calendar ON, no token -> missing readonly scope)
@@ -475,28 +475,28 @@ ok(r_checked.get("ok") is True and r_checked["id"] == 1 and r_checked["status"] 
 # 3d. maps.* with maps OFF -> needs_jordan + question referencing request #2 (Day 1, req #2)
 ok(not toggles.runs("app.maps"), "app.maps is OFF")
 r_maps = builder.submit_request(
-    goal="Build a scheduler that checks travel times with maps before appointments.",
+    goal="Keep short notes about the weather Jordan mentions.",
     pieces=[
-        {"type": "plugin", "name": "scheduler", "status": "to_build", "what": "Personal daily scheduler plugin"},
-        {"type": "tool", "name": "scheduler_plan_day", "status": "to_build", "what": "Draft a daily time block plan"},
-        {"type": "tool", "name": "maps_travel_time", "status": "existing", "what": "Check drive time"},
-        {"type": "routine", "name": "scheduler_nightly", "status": "to_build", "what": "Nightly schedule review"},
+        {"type": "plugin", "name": "weather_notes", "status": "to_build", "what": "Plugin that keeps short weather notes"},
+        {"type": "tool", "name": "weather_notes_read", "status": "to_build", "what": "Read back the saved weather notes"},
+        {"type": "tool", "name": "maps_find_place", "status": "existing", "what": "Look up a place by name"},
+        {"type": "routine", "name": "weather_notes_morning", "status": "to_build", "what": "Morning recap of the weather notes"},
     ],
-    hard_rules=["Stay silent unless Jordan is on a live call or has audio on"],
-    soft_rules=["Leave 15 minutes of buffer before appointments"],
-    depends=["calendar", "maps"],
-    reads=["calendar.calendar_list_events", "maps.maps_travel_time"],
+    hard_rules=["Keep each weather note short"],
+    soft_rules=["Use Jordan's own words in the note"],
+    depends=["maps"],
+    reads=["maps.maps_find_place"],
     changes=[],
 )
 ok(r_maps.get("ok") is True and r_maps["id"] == 2 and r_maps["status"] == "needs_jordan"
-   and any("maps.maps_travel_time" in p and "app.maps" in p for p in r_maps["gate1"]["problems"])
-   and any("Rivia's request #2 needs maps.maps_travel_time" in q and "Grant it?" in q for q in r_maps["gate1"]["questions"]),
+   and any("maps.maps_find_place" in p and "app.maps" in p for p in r_maps["gate1"]["problems"])
+   and any("Rivia's request #2 needs maps.maps_find_place" in q and "Grant it?" in q for q in r_maps["gate1"]["questions"]),
    "maps.* with maps OFF -> needs_jordan + condition + question for Jordan (#2): %s" % r_maps["gate1"])
 
 # 3e. calendar.write in changes -> needs_jordan with exact lock reason (Day 1, req #3)
 r_calw = builder.submit_request(
-    goal="Schedule focus blocks directly onto Jordan's Google Calendar.",
-    pieces=[{"type": "tool", "name": "focus_blocker", "status": "to_build", "what": "Pick focus block hours"}],
+    goal="Add reminders to Jordan's Google Calendar.",
+    pieces=[{"type": "tool", "name": "reminder_adder", "status": "to_build", "what": "Add a reminder entry"}],
     reads=["calendar.calendar_list_events"],
     changes=["calendar.write"],
 )
@@ -576,7 +576,7 @@ ok(g2_exact[1]["piece"] == "maps"
 g2_prefix = builder.run_gate2({
     "pieces": [
         {"type": "tool", "name": "calendar_list_events_week", "status": "to_build", "what": "Unrelated words xyz"},
-        {"type": "tool", "name": "maps_travel", "status": "to_build", "what": "Unrelated words abc"},
+        {"type": "tool", "name": "gmail_check", "status": "to_build", "what": "Unrelated words abc"},
         {"type": "plugin", "name": "maps_pro", "status": "to_build", "what": "Unrelated words qrs"},
         {"type": "tool", "name": "maps_parking_notes", "status": "to_build", "what": "Store personal parking garage level notes"},
     ],
@@ -584,8 +584,8 @@ g2_prefix = builder.run_gate2({
 ok(g2_prefix[0]["advice"] == "extend calendar_list_events"
    and any(m["name"] == "calendar_list_events" for m in g2_prefix[0]["matches"]),
    "Gate 2 prefix match (piece extends existing tool) -> extend: %s" % g2_prefix[0])
-ok(g2_prefix[1]["advice"] == "extend maps_travel_time"
-   and any(m["name"] == "maps_travel_time" for m in g2_prefix[1]["matches"]),
+ok(g2_prefix[1]["advice"] == "extend gmail_check_important"
+   and any(m["name"] == "gmail_check_important" for m in g2_prefix[1]["matches"]),
    "Gate 2 prefix match (piece is prefix of existing tool) -> extend: %s" % g2_prefix[1])
 ok(g2_prefix[2]["advice"] == "extend maps"
    and any(m["kind"] == "plugin" and m["name"] == "maps" for m in g2_prefix[2]["matches"]),
@@ -596,13 +596,13 @@ ok(g2_prefix[3]["advice"] == "new" and g2_prefix[3]["matches"] == [],
 # 5c. Meaning similarity >= 0.85 via fake embed runner (no shared words!)
 g2_meaning = builder.run_gate2({
     "pieces": [
-        {"type": "tool", "name": "commute_eta", "status": "to_build", "what": "Estimate driving ETA on a commute"},
+        {"type": "tool", "name": "inbox_peek", "status": "to_build", "what": "Peek at what is waiting for Jordan"},
         {"type": "skill", "name": "sunrise_notes", "status": "to_build", "what": "Dawn sunrise readiness briefing"},
         {"type": "tool", "name": "guitar_tuner", "status": "to_build", "what": "Tune acoustic guitar strings accurately"},
     ],
 }, runner=fake_embed_runner)
-ok(g2_meaning[0]["advice"] in ("use maps_travel_time", "extend maps_travel_time")
-   and any(m["kind"] == "tool" and m["name"] == "maps_travel_time" and m["score"] >= 0.85 for m in g2_meaning[0]["matches"]),
+ok(g2_meaning[0]["advice"] in ("use gmail_check_important", "extend gmail_check_important")
+   and any(m["kind"] == "tool" and m["name"] == "gmail_check_important" and m["score"] >= 0.85 for m in g2_meaning[0]["matches"]),
    "Gate 2 meaning >= 0.85 catches semantic tool duplicate via rivia_embed: %s" % g2_meaning[0])
 ok(any(m["kind"] == "skill" and m["name"] == "morning_brief" and m["score"] >= 0.85 for m in g2_meaning[1]["matches"])
    and g2_meaning[1]["advice"] != "new",
@@ -626,8 +626,8 @@ ok(g2_fallback[1] == {"piece": "guitar_tuner", "matches": [], "advice": "new"},
 # 5e. End-to-end submit_request with duplicate -> status='reuse_suggested' (Day 2, req #7)
 builder.EMBED_RUNNER = fake_embed_runner
 r_reuse = builder.submit_request(
-    goal="Build a commute ETA estimator tool for driving durations.",
-    pieces=[{"type": "tool", "name": "commute_eta", "status": "to_build", "what": "Estimate driving ETA on a commute"}],
+    goal="Build a small tool that peeks at what is waiting for Jordan.",
+    pieces=[{"type": "tool", "name": "inbox_peek", "status": "to_build", "what": "Peek at what is waiting for Jordan"}],
     reads=["rivia.check_myself"],
 )
 ok(r_reuse.get("ok") is True and r_reuse["id"] == 7 and r_reuse["status"] == "reuse_suggested"
@@ -870,13 +870,13 @@ r_exp = run_intake("--export", "2")
 ok(r_exp.returncode == 0, "builder_intake.py --export 2 exits 0 (%s)" % r_exp.stderr)
 draft = r_exp.stdout
 ok("Blueprint Request #2" in draft
-   and "checks travel times with maps" in draft
-   and "scheduler_plan_day" in draft
-   and "maps.maps_travel_time" in draft
-   and "Stay silent unless Jordan is on a live call" in draft
-   and "Leave 15 minutes of buffer" in draft
+   and "notes about the weather Jordan mentions" in draft
+   and "weather_notes_read" in draft
+   and "maps.maps_find_place" in draft
+   and "Keep each weather note short" in draft
+   and "Use Jordan's own words in the note" in draft
    and "Gate 1" in draft and "Gate 2" in draft
-   and "Rivia's request #2 needs maps.maps_travel_time" in draft,
+   and "Rivia's request #2 needs maps.maps_find_place" in draft,
    "builder_intake.py --export outputs full board-ready draft")
 
 # --export missing ID exits non-zero
