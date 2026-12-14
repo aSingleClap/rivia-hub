@@ -1537,6 +1537,18 @@ def _load_one(folder_name: str, folder: str) -> dict:
         }
 
 
+def _reload_skillbook() -> None:
+    """Reload the skillbook alongside apps load/reload. Never raises."""
+    try:
+        import rivia_skillbook as skillbook
+        skillbook.load_skills()
+    except Exception as e:  # noqa: BLE001
+        print(
+            "rivia: skillbook did not load (%s); everything else keeps running." % type(e).__name__,
+            file=sys.stderr,
+        )
+
+
 def load_all() -> list[dict]:
     """Discover, validate and load every app under apps_dir(). Never raises."""
     _cleanup_all_apps()
@@ -1544,29 +1556,32 @@ def load_all() -> list[dict]:
         _recover_stuck_pending()
     except Exception:  # noqa: BLE001
         pass
-    if not apps_enabled():
-        return []
-    root = apps_dir()
-    if not os.path.isdir(root):
-        return []
     try:
-        entries = sorted(os.listdir(root))
-    except OSError as e:
-        print(
-            "rivia: apps folder could not be read (%s); everything else keeps running." % type(e).__name__,
-            file=sys.stderr,
-        )
-        return []
-    for entry in entries:
-        if entry.startswith(".") or entry == "__pycache__":
-            continue
-        folder = os.path.join(root, entry)
-        if not os.path.isdir(folder) or os.path.islink(folder):
-            continue
-        if not os.path.isfile(os.path.join(folder, "manifest.json")):
-            continue
-        _APPS.append(_load_one(entry, folder))
-    return loaded()
+        if not apps_enabled():
+            return []
+        root = apps_dir()
+        if not os.path.isdir(root):
+            return []
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError as e:
+            print(
+                "rivia: apps folder could not be read (%s); everything else keeps running." % type(e).__name__,
+                file=sys.stderr,
+            )
+            return []
+        for entry in entries:
+            if entry.startswith(".") or entry == "__pycache__":
+                continue
+            folder = os.path.join(root, entry)
+            if not os.path.isdir(folder) or os.path.islink(folder):
+                continue
+            if not os.path.isfile(os.path.join(folder, "manifest.json")):
+                continue
+            _APPS.append(_load_one(entry, folder))
+        return loaded()
+    finally:
+        _reload_skillbook()
 
 
 def loaded() -> list[dict]:

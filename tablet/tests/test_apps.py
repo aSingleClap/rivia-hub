@@ -570,14 +570,16 @@ async def run_e2e():
     async with Client(RIVIA_URL, auth=APP_TOK) as c:
         listed_off = {t.name for t in await c.list_tools()}
         greet_off = (await c.call_tool("hello_greet", {}, raise_on_error=False)).structured_content or {}
-    ok(listed_off == {"check_myself", "my_tools", "my_recent_tool_use"},
-       "with app.hello OFF (default), tools/list shows only the three built-ins: %s" % sorted(listed_off))
+    ok(listed_off == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
+       "with app.hello OFF (default), tools/list shows only the five built-ins: %s" % sorted(listed_off))
     ok(greet_off == {"ok": False, "code": "switched_off"},
        "calling hello_greet while app.hello is OFF returns switched_off: %s" % greet_off)
 
     st_p0, p0 = get_json("/phone/v1/ping", APP_TOK)
     ok(st_p0 == 200 and p0["switches"].get("app.hello") is False
-       and p0["tool_budgets"] == {"check_myself": 10, "my_recent_tool_use": 5, "my_tools": 5},
+       and p0["tool_budgets"] == {
+           "check_myself": 10, "my_recent_tool_use": 5, "my_skills": 5, "my_tools": 5, "read_skill": 5,
+       },
        "ping shows app.hello=false and only built-in tool_budgets while off")
     ver_off = p0["tools_version"]
 
@@ -593,7 +595,7 @@ async def run_e2e():
         greet_on = (await c.call_tool("hello_greet", {}, raise_on_error=False)).structured_content or {}
         mark_locked = (await c.call_tool("hello_mark", {"note": "should-fail"}, raise_on_error=False)).structured_content or {}
 
-    ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use",
+    ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                             "hello_greet", "hello_peek", "hello_cloud"},
        "turning app.hello ON lists only hello reads tools while hello_mark is locked: %s" % sorted(listed_on_locked))
     ok(mark_locked == {"ok": False, "code": "locked"},
@@ -619,7 +621,7 @@ async def run_e2e():
         mt_on = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
         mark_on = (await c.call_tool("hello_mark", {"note": "first-mark"}, raise_on_error=False)).structured_content or {}
 
-    ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use",
+    ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                      "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
        "unlocking hello_mark makes all hello tools appear in tools/list: %s" % sorted(listed_on))
     mt_map = {t["name"]: t for t in mt_on["tools"]}
@@ -741,7 +743,7 @@ try:
        and "SystemExit" in (lp_boom[0]["error"] or ""),
        "build_doors catches BaseException from load_all and records wildcard '*' error: %s" % lp_boom)
     ok(rs.loaded_parts()["apps"] == lp_boom
-       and set(rs.rivia_tool_names()) == {"check_myself", "my_tools", "my_recent_tool_use"},
+       and set(rs.rivia_tool_names()) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
        "after a loader crash, built-in tools still install and loaded_parts reports the '*' error")
 
     def _kb_loader():
@@ -787,8 +789,8 @@ try:
            "calendar_delete_event",
        ],
        "real calendar app loads with switch off and all 5 tools: %s" % real_loaded.get("calendar"))
-    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use"},
-       "with real apps installed and switched off (default), Rivia's door still lists only the 3 built-ins")
+    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
+       "with real apps installed and switched off (default), Rivia's door still lists only the 5 built-ins")
 finally:
     os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
     apps.load_all()
