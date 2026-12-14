@@ -1,6 +1,6 @@
 # rivia_apps_app.py (doors): the phone app's plain HTTP routes for plug-and-play apps (Apps part 2).
 #
-#   GET  /phone/v1/screens/apps            installed/loaded apps, switch state, remember mode, Google scopes, tools, pending_count
+#   GET  /phone/v1/screens/apps            installed/loaded apps, switch state, remember mode, Google scopes, depends/depends_met/missing, tools, pending_count
 #   GET  /phone/v1/screens/apps/pending    open acting-tool confirmations (expired ones marked expired on read)
 #   POST /phone/v1/settings/apps           {"app", "remember"} or {"app", "tool", "unlocked"} (optional "note")
 #   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool

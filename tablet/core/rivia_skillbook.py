@@ -437,8 +437,9 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
     return status()
 
 
-def _is_visible(rec: dict) -> bool:
-    """True only when 'skill.<name>' is ON and (if plugin is set) 'app.<plugin>' is ON too."""
+def _is_visible(rec: dict, *, _visiting: frozenset[str] | None = None) -> bool:
+    """True only when 'skill.<name>' is ON and (if plugin is set) 'app.<plugin>' is ON with dependencies met."""
+    import rivia_apps as apps
     import rivia_toggles as toggles
 
     sw = "skill.%s" % rec["name"]
@@ -448,6 +449,10 @@ def _is_visible(rec: dict) -> bool:
     if plugin:
         app_sw = "app.%s" % plugin
         if app_sw not in toggles.BY_ID or not toggles.runs(app_sw):
+            return False
+        if _visiting is not None and plugin in _visiting:
+            return False
+        if not apps.depends_met(plugin, _visiting=_visiting):
             return False
     return True
 

@@ -32,9 +32,11 @@ import rivia_taint as taint
 
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
 TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{3,64}$")
+DEPEND_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 REMEMBER_DEFAULTS = ("details", "note", "none")
 MIN_BUDGET_S = 1
 MAX_BUDGET_S = 25
+MAX_DEPENDS = 20
 
 PENDING_TTL_S = 10 * 60
 TAINT_TTL_S = taint.TTL_S
@@ -87,6 +89,8 @@ MANIFEST_KEYS = frozenset({
     "google_scopes",
     "tools",
 })
+OPTIONAL_MANIFEST_KEYS = frozenset({"depends"})
+DEPEND_KINDS = frozenset({"plugin", "tool", "skill", "routine"})
 TOOL_KEYS = frozenset({
     "name",
     "fn",
@@ -191,7 +195,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
     missing = sorted(MANIFEST_KEYS - keys)
     if missing:
         raise ValueError("missing manifest key(s): %s" % ", ".join(missing))
-    unknown = sorted(keys - MANIFEST_KEYS)
+    unknown = sorted(keys - (MANIFEST_KEYS | OPTIONAL_MANIFEST_KEYS))
     if unknown:
         raise ValueError("unknown manifest key(s): %s" % ", ".join(unknown))
 
@@ -343,6 +347,35 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
             "untrusted_output": untrusted_output,
         })
 
+    norm_depends: list[dict[str, str]] = []
+    if "depends" in manifest:
+        raw_depends = manifest["depends"]
+        if not isinstance(raw_depends, list):
+            raise ValueError("manifest 'depends' must be a list")
+        if len(raw_depends) > MAX_DEPENDS:
+            raise ValueError("manifest 'depends' can have at most %d items" % MAX_DEPENDS)
+        seen_deps: set[tuple[str, str]] = set()
+        for idx, item in enumerate(raw_depends):
+            if not isinstance(item, dict):
+                raise ValueError("depends #%d must be a JSON object" % idx)
+            dkeys = set(item.keys())
+            dunknown = sorted(dkeys - DEPEND_KINDS)
+            if dunknown:
+                raise ValueError("depends #%d has unknown key(s): %s" % (idx, ", ".join(dunknown)))
+            if len(dkeys) != 1:
+                raise ValueError("depends #%d must have exactly one of: plugin, tool, skill, routine" % idx)
+            dkind = next(iter(dkeys))
+            dname = item[dkind]
+            if not isinstance(dname, str) or not DEPEND_NAME_RE.match(dname):
+                raise ValueError(
+                    "depends #%d %s name %r must be 1-64 lowercase letters, digits or underscores"
+                    % (idx, dkind, dname)
+                )
+            pair = (dkind, dname)
+            if pair not in seen_deps:
+                seen_deps.add(pair)
+                norm_depends.append({dkind: dname})
+
     return {
         "name": name,
         "label": manifest["label"].strip(),
@@ -353,6 +386,7 @@ def validate_manifest(manifest: dict, app_folder: str, *, folder_name: str | Non
         "remember_default": remember,
         "google_scopes": norm_app_scopes,
         "tools": norm_tools,
+        "depends": norm_depends,
     }
 
 
@@ -555,6 +589,7 @@ def record_loader_failure(exc: BaseException) -> None:
         "tool_defs": [],
         "google_scopes": [],
         "remember_default": "none",
+        "depends": [],
     }]
 
 
@@ -686,6 +721,103 @@ def app_tool_kind(app_name: str, tool_name: str) -> str | None:
         if t.get("name") == tool_name:
             return t.get("kind")
     return None
+
+
+def app_depends(name: str) -> list[dict[str, str]]:
+    """Declared dependency list for an app (empty list if none or unknown)."""
+    rec = _app_record(name)
+    if not rec:
+        return []
+    return [dict(d) for d in (rec.get("depends") or ())]
+
+
+def depends_status(app_name: str, *, _visiting: frozenset[str] | None = None) -> tuple[bool, list[str]]:
+    """Evaluate a plugin's dependency list live in plain code.
+
+    Returns (depends_met: bool, missing: list[str]).
+    Never raises and never changes any switch or setting.
+    """
+    rec = _app_record(app_name)
+    if rec is None:
+        return True, []
+    if not rec.get("ok"):
+        err = rec.get("error") or ""
+        if isinstance(err, str) and err.startswith("dependency cycle:"):
+            return False, [err]
+        return False, []
+    deps = rec.get("depends") or ()
+    if not deps:
+        return True, []
+
+    import rivia_registry as registry
+    import rivia_routines as routines
+    import rivia_skillbook as skillbook
+    import rivia_toggles as toggles
+
+    visiting = (_visiting or frozenset()) | {app_name}
+    missing: list[str] = []
+
+    for dep in deps:
+        if not isinstance(dep, dict) or len(dep) != 1:
+            continue
+        dkind, dname = next(iter(dep.items()))
+        if dkind == "plugin":
+            prec = _app_record(dname)
+            if prec is None or not prec.get("ok"):
+                missing.append("plugin %s (not loaded)" % dname)
+            elif "app.%s" % dname not in toggles.BY_ID or not toggles.runs("app.%s" % dname):
+                missing.append("plugin %s (off)" % dname)
+            elif dname in visiting:
+                missing.append("plugin %s (dependency cycle)" % dname)
+            else:
+                sub_ok, _sub_missing = depends_status(dname, _visiting=visiting)
+                if not sub_ok:
+                    missing.append("plugin %s (unmet dependencies)" % dname)
+        elif dkind == "tool":
+            entry = registry.entry_by_name(dname)
+            if entry is None:
+                missing.append("tool %s (not found)" % dname)
+            else:
+                owner = entry.source[len("app:"):] if (isinstance(entry.source, str) and entry.source.startswith("app:")) else None
+                if not registry._switch_runs(entry):
+                    missing.append("tool %s (off)" % dname)
+                elif owner is not None and (owner in visiting or not depends_status(owner, _visiting=visiting)[0]):
+                    missing.append("tool %s (unavailable)" % dname)
+                elif not registry._gate_open(entry):
+                    missing.append("tool %s (locked)" % dname)
+        elif dkind == "skill":
+            sk = skillbook._SKILLS.get(dname)
+            if sk is None:
+                missing.append("skill %s (not found)" % dname)
+            elif not skillbook._is_visible(sk, _visiting=visiting):
+                missing.append("skill %s (not visible)" % dname)
+        elif dkind == "routine":
+            rt = routines._ROUTINES.get(dname)
+            if rt is None:
+                missing.append("routine %s (not found)" % dname)
+            elif not routines._is_enabled(rt, _visiting=visiting):
+                missing.append("routine %s (off)" % dname)
+
+    return len(missing) == 0, missing
+
+
+def depends_met(app_name: str, *, _visiting: frozenset[str] | None = None) -> bool:
+    """True when every declared dependency of app_name is currently met."""
+    met, _missing = depends_status(app_name, _visiting=_visiting)
+    return met
+
+
+def unmet_reply(app_name: str) -> dict | None:
+    """If app_name has unmet dependencies, return the uniform 'needs' refusal dict, else None."""
+    met, missing = depends_status(app_name)
+    if met:
+        return None
+    what = ", ".join(missing) if missing else "its dependencies"
+    return {
+        "ok": False,
+        "code": "needs",
+        "say": "%s needs %s" % (app_name, what),
+    }
 
 
 def is_untrusted_tool(app_name: str | None, tool_name: str | None = None) -> bool:
@@ -1192,6 +1324,10 @@ def _make_tool_wrapper(runner: dict):
     def wrapper(*args, **kwargs):
         live = _TOOL_RUNNERS.get(tool_name) or runner
         in_practice = _in_practice_mode()
+        if not in_practice:
+            unmet = unmet_reply(app_name)
+            if unmet is not None:
+                return unmet
         if kind == "acts" and not in_practice and not is_tool_unlocked(app_name, tool_name):
             return {"ok": False, "code": "locked"}
         try:
@@ -1397,6 +1533,11 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             _finalize_pending(pid, "failed", fail_res, ts)
             finalized = True
             return 409, {"ok": False, "code": "switched_off", "error": "app is switched off or not loaded"}
+        unmet = unmet_reply(app_name)
+        if unmet is not None:
+            _finalize_pending(pid, "failed", {"ok": False, "code": "needs"}, ts)
+            finalized = True
+            return 409, {"ok": False, "code": "needs", "error": unmet["say"]}
         if runner.get("kind") == "acts" and not is_tool_unlocked(app_name, tool_name):
             _finalize_pending(pid, "expired", {"ok": False, "code": "locked"}, ts)
             finalized = True
@@ -1588,6 +1729,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
             "tool_defs": list(manifest["tools"]),
             "google_scopes": list(manifest["google_scopes"]),
             "remember_default": manifest["remember_default"],
+            "depends": list(manifest["depends"]),
         }
     except (Exception, SystemExit) as e:  # noqa: BLE001
         _cleanup_app(app_name)
@@ -1608,7 +1750,149 @@ def _load_one(folder_name: str, folder: str) -> dict:
             "tool_defs": [],
             "google_scopes": [],
             "remember_default": "none",
+            "depends": [],
         }
+
+
+def _skill_and_routine_owners(valid_plugins: set[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Read-only lookup of skill -> plugin and routine -> plugin ownership on disk for cycle detection."""
+    skill_owners: dict[str, str] = {}
+    routine_owners: dict[str, str] = {}
+    try:
+        import rivia_skillbook as skillbook
+        sroot = skillbook.skills_dir()
+        if os.path.isdir(sroot):
+            for entry in sorted(os.listdir(sroot)):
+                if entry.startswith(".") or entry == "__pycache__":
+                    continue
+                jpath = os.path.join(sroot, entry, "skill.json")
+                if not os.path.isfile(jpath) or os.path.islink(jpath):
+                    continue
+                try:
+                    with open(jpath, encoding="utf-8") as fh:
+                        raw = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(raw, dict):
+                    plug = raw.get("plugin")
+                    sname = raw.get("name") or entry
+                    if isinstance(sname, str) and isinstance(plug, str) and plug in valid_plugins:
+                        skill_owners[sname] = plug
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        import rivia_routines as routines
+        rroot = routines.routines_dir()
+        if os.path.isdir(rroot):
+            for entry in sorted(os.listdir(rroot)):
+                if entry.startswith(".") or entry == "__pycache__":
+                    continue
+                jpath = os.path.join(rroot, entry, "routine.json")
+                if not os.path.isfile(jpath) or os.path.islink(jpath):
+                    continue
+                try:
+                    with open(jpath, encoding="utf-8") as fh:
+                        raw = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(raw, dict):
+                    rname = raw.get("name") or entry
+                    plug = raw.get("plugin")
+                    if isinstance(rname, str):
+                        if isinstance(plug, str) and plug in valid_plugins:
+                            routine_owners[rname] = plug
+                        else:
+                            runs = raw.get("runs")
+                            if isinstance(runs, dict) and runs.get("type") == "skill":
+                                sname = runs.get("skill")
+                                if isinstance(sname, str) and sname in skill_owners:
+                                    routine_owners[rname] = skill_owners[sname]
+    except Exception:  # noqa: BLE001
+        pass
+
+    return skill_owners, routine_owners
+
+
+def _find_cycle_from(start: str, graph: dict[str, list[str]]) -> list[str] | None:
+    """Return a directed cycle path [start, ..., start] if start lies on a dependency cycle, else None."""
+    visited: set[str] = set()
+
+    def _dfs(node: str, path: list[str]) -> list[str] | None:
+        for nxt in graph.get(node, ()):
+            if nxt == start:
+                return path + [start]
+            if nxt not in visited:
+                visited.add(nxt)
+                res = _dfs(nxt, path + [nxt])
+                if res is not None:
+                    return res
+        return None
+
+    return _dfs(start, [start])
+
+
+def _detect_dependency_cycles(candidates: list[tuple[str, str]]) -> dict[str, dict]:
+    """Pre-validate manifests to detect dependency cycles before executing any app code.
+    Returns {folder_name: failed_record} for every plugin involved in a cycle."""
+    valid: dict[str, dict] = {}
+    tool_owners: dict[str, str] = {}
+    for folder_name, folder in candidates:
+        mpath = os.path.join(folder, "manifest.json")
+        try:
+            with open(mpath, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            manifest = validate_manifest(raw, folder, folder_name=folder_name)
+        except Exception:  # noqa: BLE001
+            continue
+        pname = manifest["name"]
+        valid[pname] = manifest
+        for t in manifest["tools"]:
+            tool_owners[t["name"]] = pname
+
+    if not valid:
+        return {}
+
+    valid_set = set(valid)
+    skill_owners, routine_owners = _skill_and_routine_owners(valid_set)
+
+    graph: dict[str, list[str]] = {}
+    for pname, manifest in valid.items():
+        edges: list[str] = []
+        for dep in manifest["depends"]:
+            dkind, dname = next(iter(dep.items()))
+            target = None
+            if dkind == "plugin":
+                target = dname
+            elif dkind == "tool":
+                target = tool_owners.get(dname)
+            elif dkind == "skill":
+                target = skill_owners.get(dname)
+            elif dkind == "routine":
+                target = routine_owners.get(dname)
+            if target in valid_set and target not in edges:
+                edges.append(target)
+        graph[pname] = edges
+
+    cycle_errors: dict[str, dict] = {}
+    for pname in sorted(valid):
+        cycle = _find_cycle_from(pname, graph)
+        if cycle is not None:
+            m = valid[pname]
+            cycle_errors[pname] = {
+                "name": pname,
+                "label": m["label"],
+                "version": m["version"],
+                "description": m["description"],
+                "ok": False,
+                "error": "dependency cycle: %s" % " -> ".join(cycle),
+                "tools": [],
+                "tool_defs": [],
+                "google_scopes": [],
+                "remember_default": m["remember_default"],
+                "depends": list(m["depends"]),
+            }
+    return cycle_errors
 
 
 def _reload_skillbook() -> None:
@@ -1642,6 +1926,7 @@ def load_all() -> list[dict]:
         _recover_stuck_pending()
     except Exception:  # noqa: BLE001
         pass
+    reloaded_extras = False
     try:
         if not apps_enabled():
             return []
@@ -1656,6 +1941,7 @@ def load_all() -> list[dict]:
                 file=sys.stderr,
             )
             return []
+        candidates: list[tuple[str, str]] = []
         for entry in entries:
             if entry.startswith(".") or entry == "__pycache__":
                 continue
@@ -1664,15 +1950,32 @@ def load_all() -> list[dict]:
                 continue
             if not os.path.isfile(os.path.join(folder, "manifest.json")):
                 continue
-            _APPS.append(_load_one(entry, folder))
-        return loaded()
-    finally:
+            candidates.append((entry, folder))
+
+        cycle_errors = _detect_dependency_cycles(candidates)
+        for entry, folder in candidates:
+            if entry in cycle_errors:
+                rec = cycle_errors[entry]
+                _APPS.append(rec)
+                print(
+                    "rivia: app %s did not load (%s); everything else keeps running." % (entry, rec["error"]),
+                    file=sys.stderr,
+                )
+            else:
+                _APPS.append(_load_one(entry, folder))
+
         _reload_skillbook()
         _reload_routines()
+        reloaded_extras = True
+        return loaded()
+    finally:
+        if not reloaded_extras:
+            _reload_skillbook()
+            _reload_routines()
 
 
 def loaded() -> list[dict]:
-    """Summary of each discovered app for the Server Hub: live switch state and data size."""
+    """Summary of each discovered app for the Server Hub: live switch state, dependencies and data size."""
     import rivia_toggles as toggles
 
     out: list[dict] = []
@@ -1680,6 +1983,8 @@ def loaded() -> list[dict]:
         name = rec["name"]
         ok_flag = bool(rec["ok"])
         sw_on = bool(toggles.runs("app.%s" % name)) if ok_flag else False
+        dep_list = [dict(d) for d in (rec.get("depends") or ())]
+        dep_met, dep_missing = depends_status(name)
         tool_untrusted = (
             {t["name"]: bool(t.get("untrusted_output", False)) for t in (rec.get("tool_defs") or [])}
             if ok_flag else {}
@@ -1694,6 +1999,9 @@ def loaded() -> list[dict]:
             "tools": list(rec["tools"]),
             "untrusted_output": tool_untrusted,
             "data_bytes": _app_data_bytes(name),
+            "depends": dep_list,
+            "depends_met": dep_met,
+            "missing": dep_missing,
         })
     return out
 
@@ -1730,6 +2038,8 @@ def screen_view(*, now=None) -> dict:
             sw_state = "off"
         needs = list(rec.get("google_scopes") or [])
         missing = [s for s in needs if s not in granted]
+        dep_list = [dict(d) for d in (rec.get("depends") or ())]
+        dep_met, dep_missing = depends_status(name)
         unlocked_set = set(apps_settings.get_unlocked(name)) if ok_flag else set()
         tool_list = []
         if ok_flag:
@@ -1756,6 +2066,9 @@ def screen_view(*, now=None) -> dict:
             "switch": {"id": switch_id, "state": sw_state},
             "remember": _effective_remember(name, default=rec.get("remember_default", "none")),
             "google": {"needs": needs, "missing": missing},
+            "depends": dep_list,
+            "depends_met": dep_met,
+            "missing": dep_missing,
             "tools": tool_list,
         })
 
