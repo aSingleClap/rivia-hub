@@ -134,7 +134,7 @@ _p("l7.4", 7, "7.4", "7.4 Reading against your normal", needs=[("l7", H)])
 _p("l7.7", 7, "7.7", "7.7 Pattern guesses", "switch", needs=[("l7", H)], default=True)
 _p("l7.8", 7, "7.8", "7.8 Ask, adjust or leave it", "switch", needs=[("l7", H)], default=True)
 _p("l7.9", 7, "7.9", "7.9 Second opinion", needs=[("l7.1.flash", H)], why="Part of the Flash read")
-_p("l7.10", 7, "7.10", "7.10 Her mood colors her read", why="Waits on Step 3.")
+_p("l7.10", 7, "7.10", "7.10 Her mood colors her read", "switch", needs=[("l7", H), ("l2", H)], default=True)
 _p("l7.11", 7, "7.11", "7.11 Adjust values", needs=[("l7", H)])
 
 # Layer 8: how she sounds (server-proposal-layer8.md)

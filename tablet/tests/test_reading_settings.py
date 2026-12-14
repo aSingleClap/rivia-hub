@@ -42,7 +42,7 @@ ok(eff["values"]["normal.min_messages"] == 25 and eff["values"]["ask.per_day"] =
 ok(all(s["piece"] in rs.PIECES and s["words"] and s["lo"] <= rs.defaults()[p] <= s["hi"]
        for p, s in rs.SETTINGS.items()), "every value has words, a piece, and its default in range")
 ok(set(rs.TUNE_KEYS) == set(rs.SETTINGS), "every value reaches the code")
-ok(not {"7.5", "7.6", "7.10"} & set(rs.PIECES), "no card for the left-out pieces (mood button, voice, coloring)")
+ok(not {"7.5", "7.6", "7.10"} & set(rs.PIECES), "no tuning card for mood button, voice or the fixed tint cap")
 
 print("2. only your button saves; checked first")
 ok(raises(lambda: rs.save({"ask.per_day": 3}, door="rivia"), "not_allowed"), "Rivia can't save")

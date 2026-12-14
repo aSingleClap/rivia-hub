@@ -25,14 +25,16 @@
 #                       she would quietly adjust. Daily cap, brush-off shelves a topic. In shadow it only logs.
 #   7.9 second opinion  for personal messages (word list stand-in for Step 3's parked "personal disclosure" event), the
 #                       Flash read also says whether another reading is likely. If so, that's a reason to ask.
-# Left out on purpose: 7.5 mood button (dropped), 7.6 voice scores (not built), 7.10 mood colors how she reads him
-# (needs Step 3, parked).
+#   7.10 her mood nudges uncertain valence only. His normal and patterns use the original scores.
+# Left out on purpose: 7.5 mood button (dropped), 7.6 voice scores (not built).
 #
 # Writes body.db only (tables reading_*). Never emotion.db, never a sign-in file. Never an MCP tool.
 import hashlib
 import json
 import math
 import re
+import sqlite3
+from pathlib import Path
 import statistics
 import sys
 import time
@@ -60,6 +62,10 @@ SHELVE_DAYS = 7               # 7.8 a brushed-off topic is left alone this long
 STRONG_VALENCE = 0.5          # 7.8 with little data, only a reading this strong is worth a question
 MIXED_FLASH_MIN = 0.33        # 7.8 the word list and Flash "disagree a lot" when they point opposite ways and Flash
                               #     rated at least 1 on its -3..3 scale
+
+# 7.10: halfway is enough for a single source unless there is an explicit ambiguity signal.
+LOW_CONFIDENCE = 0.5
+TINT_MAX = 0.1  # valence runs from -1 to +1
 
 SITUATIONS = {
     "before_shift": "before an HMC shift",
@@ -148,7 +154,7 @@ create table if not exists reading_patterns(
     found_at real not null, updated_at real not null, decided_by text, decided_at real, note text,
     unique(situation, measure, direction));
 """
-LOG_KINDS = ("read", "would_ask", "would_adjust", "skip_ask", "check", "answer")
+LOG_KINDS = ("read", "would_ask", "would_adjust", "skip_ask", "check", "answer", "tint")
 DECIDE_DOORS = ("app_button",)          # only Jordan's app button confirms or rejects a pattern
 NOTE_MAX = 200
 
@@ -171,6 +177,8 @@ def prepare(con):
     cols = {r[1] for r in con.execute("pragma table_info(reading_messages)")}
     if "text_hash" not in cols:
         con.execute("alter table reading_messages add column text_hash text")
+    if "tinted_v" not in cols:
+        con.execute("alter table reading_messages add column tinted_v real")
     return con
 
 
@@ -444,6 +452,7 @@ def take(body, con=None, now=None, tune=None, lex=None):
                      f["lex_a"], f["lex_d"], f["lex_matched"], flash, f["personal"], f["said"], now, h))
         con.execute("delete from reading_messages where at < ?", (now - t["keep_days"] * 86400,))
         con.execute("delete from reading_log where at < ?", (now - t["keep_days"] * 86400,))
+        _apply_tint(con, mid, now, t)
         answer_last_ask(con, text, at, now)
         import rivia_toggles as toggles
         if toggles.runs("l7.8"):         # 7.8 switched off: nothing judged, no would-be questions logged
@@ -458,17 +467,19 @@ def store_flash(con, message_id, vad, status, other_reading=None, now=None, tune
     """The Flash read's scores for one message (rivia_reading_flash). Then the read is judged again."""
     prepare(con)
     vad = vad or {}
-    con.execute("update reading_messages set flash_v = ?, flash_a = ?, flash_d = ?, flash_status = ?, "
+    con.execute("update reading_messages set tinted_v = case when ? = 'ok' then null else tinted_v end, "
+                "flash_v = ?, flash_a = ?, flash_d = ?, flash_status = ?, "
                 "other_reading = case when personal = 1 then ? else null end where message_id = ?",
-                (vad.get("v"), vad.get("a"), vad.get("d"), status,
+                (status, vad.get("v"), vad.get("a"), vad.get("d"), status,
                  None if other_reading is None else int(bool(other_reading)), message_id))
     if status == "ok":
+        _apply_tint(con, message_id, time.time() if now is None else now, tune)
         judge(con, now=now, tune=tune, message_id=message_id)
     return message(con, message_id)
 
 
 COLS = ("message_id", "at", "day", "situation", "words", "gap_min", "terse", "correction", "lex_v", "lex_a", "lex_d",
-        "lex_matched", "flash_v", "flash_a", "flash_d", "flash_status", "personal", "other_reading", "said")
+        "lex_matched", "flash_v", "flash_a", "flash_d", "flash_status", "personal", "other_reading", "said", "tinted_v")
 
 
 def _row(r):
@@ -486,12 +497,14 @@ def messages(con, since):
                                          % ", ".join(COLS), (since,)).fetchall()]
 
 
-def mood_of(m):
+def mood_of(m, *, raw=False):
     """His V and A for one message: Flash and the word list averaged when both are there, else whichever is."""
     out = {}
     for ax, lk, fk in (("valence", "lex_v", "flash_v"), ("arousal", "lex_a", "flash_a")):
         xs = [m[k] for k in (lk, fk) if m.get(k) is not None]
         out[ax] = round(sum(xs) / len(xs), 4) if xs else None
+    if not raw and m.get("tinted_v") is not None:
+        out["valence"] = m["tinted_v"]
     return out
 
 
@@ -502,13 +515,56 @@ def mixed(m, tune=None):
     lv, fv = m.get("lex_v"), m.get("flash_v")
     if lv is not None and fv is not None and abs(fv) >= t["mixed_flash_min"] and abs(lv) >= 0.05 and lv * fv < 0:
         return True
-    v = mood_of(m)["valence"]
+    v = mood_of(m, raw=True)["valence"]
     return bool(m.get("terse")) and v is not None and v >= t["mixed_flash_min"]
+
+
+def _confidence(m, tune):
+    # His own report wins. One ambiguity signal gives half the tint, both give the full cap.
+    if m.get("said"):
+        return 1.0
+    flags = int(mixed(m, tune)) + int(bool(m.get("other_reading")))
+    if flags:
+        return LOW_CONFIDENCE * (2 - flags) / 2
+    return 1.0 if m.get("lex_v") is not None and m.get("flash_v") is not None else LOW_CONFIDENCE
+
+
+def _apply_tint(con, mid, now, tune):
+    """Tint once per new score, never when displaying a read or learning his normal."""
+    import rivia_toggles as toggles
+    m = message(con, mid)
+    if not m or not toggles.runs("l7.10"):
+        return
+    before = mood_of(m, raw=True)["valence"]
+    confidence = _confidence(m, tune)
+    if before is None or confidence >= LOW_CONFIDENCE:
+        return
+
+    import rivia_emotion as emotion
+    import rivia_store as store
+    # Passing a read-only connection avoids creating or migrating emotion.db.
+    try:
+        db = sqlite3.connect(Path(store.db_path("emotion")).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            mood = emotion.read(db, layer="mood")["v"]
+        finally:
+            db.close()
+    except (sqlite3.Error, emotion.EmotionError):
+        return
+    limit = TINT_MAX * (1 - confidence / LOW_CONFIDENCE)
+    tint = max(-limit, min(limit, mood - before))
+    if not tint:
+        return
+    after = before + tint
+    reading_id = con.execute("select rowid from reading_messages where message_id = ?", (mid,)).fetchone()[0]
+    con.execute("update reading_messages set tinted_v = ? where message_id = ?", (after, mid))
+    _log(con, "tint", now, {"reading_id": reading_id, "confidence": confidence, "mood_valence": mood,
+                            "before": before, "after": after, "tint": tint})
 
 
 def value(m, measure):
     if measure in ("valence", "arousal"):
-        return mood_of(m)[measure]
+        return mood_of(m, raw=True)[measure]
     return m.get(measure)
 
 
@@ -555,7 +611,7 @@ def distance(run, norm, measure):
     if not norm.get("enough"):
         return None
     spec = MEASURES[measure]
-    xs = [value(m, measure) for m in run]
+    xs = [mood_of(m)["valence"] if measure == "valence" else value(m, measure) for m in run]
     xs = [x for x in xs if x is not None]
     if not xs:
         return None
@@ -898,8 +954,7 @@ def view(con=None, now=None, tune=None):
                                        for st in sorted({m["flash_status"] for m in flash_today})}}},
         "calendar": None if not cal else {"last_day": cal[0], "ok": bool(cal[1]), "note": cal[2]},
         "wording_rules": WORDING_RULES,
-        "left_out": ["Mood button: dropped (you, Nov 24).", "Voice scores: not built.",
-                     "Mood coloring how she reads you: waits on Step 3, which is parked."],
+        "left_out": ["Mood button: dropped (you, Nov 24).", "Voice scores: not built."],
     }
 
 
