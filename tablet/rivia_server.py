@@ -151,9 +151,15 @@ def public_app():
             body_task = start_body_collector()
             # Memory M3: the nightly dream's timer, a task of its own (shadow: writes only dream reports).
             dream_task = start_dream_timer()
+            # Builder R1: the generic routine runner, a task of its own (RIVIA_ROUTINES=0 keeps it off).
+            routine_task = start_routine_runner()
             try:
                 yield
             finally:
+                if routine_task is not None:
+                    routine_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await routine_task
                 if dream_task is not None:
                     dream_task.cancel()
                     with suppress(asyncio.CancelledError, Exception):
@@ -200,6 +206,25 @@ def start_dream_timer():
         return t
     except Exception as e:  # noqa: BLE001
         print("rivia: dream timer did not start (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return None
+
+
+def start_routine_runner():
+    """The generic routine runner (Builder R1): checks once a minute whether any switched-on routine is due
+    (New York time) and runs it in a worker thread. RIVIA_ROUTINES=0 keeps it from starting. If it fails to
+    load, the server carries on."""
+    try:
+        import rivia_routines
+        if not rivia_routines.loop_enabled():
+            return None
+        t = asyncio.create_task(rivia_routines.loop(), name="rivia-routines")
+        t.add_done_callback(lambda t: None if t.cancelled() or t.exception() is None else print(
+            "rivia: routine runner stopped (%s); everything else keeps running." % type(t.exception()).__name__,
+            file=sys.stderr))
+        return t
+    except Exception as e:  # noqa: BLE001
+        print("rivia: routine runner did not start (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return None
 

@@ -42,6 +42,14 @@ async def _run_actions(record):
         return []
 
 
+async def _run_routine_notes_waiting():
+    try:
+        import rivia_routines as routines
+        return int(await asyncio.to_thread(routines.waiting_notes_count))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 async def context(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
@@ -77,6 +85,7 @@ async def context(request: Request):
             out["ok"] = True
         out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
         out["actions"] = await _run_actions(record)
+        out["routine_notes_waiting"] = await _run_routine_notes_waiting()
         return JSONResponse(out)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
