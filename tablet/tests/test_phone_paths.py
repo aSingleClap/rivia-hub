@@ -223,22 +223,24 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 9 apps/rules new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 11 apps/rules/blueprints new + 3 stay paths
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
         "/phone/v1/screens/plugin_rules",
+        "/phone/v1/screens/blueprints",
         "/phone/v1/settings/apps",
         "/phone/v1/settings/apps/confirm",
         "/phone/v1/settings/apps/taint",
         "/phone/v1/settings/plugin_rules",
         "/phone/v1/settings/plugin_rules/suggestion",
+        "/phone/v1/settings/blueprints",
         "/phone/v1/turn/notifications_note",
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 39,
-       "ROUTE_MAP has 39 unique entries (27 + 9 apps/rules + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 41,
+       "ROUTE_MAP has 41 unique entries (27 + 11 apps/rules/blueprints + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -505,6 +507,31 @@ try:
         ok(st_pr_sg == 200 and r_pr_sg.get("ok") is True and r_pr_sg.get("status") == "declined",
            "POST /phone/v1/settings/plugin_rules/suggestion -> 200")
         tested_new.add("/phone/v1/settings/plugin_rules/suggestion")
+
+        # 3b-blueprints. Builder blueprints routes (GET screens/blueprints, POST settings/blueprints)
+        st_bp_scr, r_bp_scr = http(BASE, "/phone/v1/screens/blueprints", APP)
+        st_bp_scrh, _ = http(BASE, "/phone/v1/screens/blueprints", APP, method="HEAD")
+        ok(st_bp_scr == 200 and r_bp_scr.get("ok") is True and r_bp_scr.get("requests") == []
+           and st_bp_scrh == 200,
+           "GET & HEAD /phone/v1/screens/blueprints -> 200")
+        tested_new.add("/phone/v1/screens/blueprints")
+
+        import rivia_builder as _builder  # noqa: E402
+        _orig_bp_runner = _builder.EMBED_RUNNER
+        _builder.EMBED_RUNNER = lambda texts: None
+        try:
+            _bp_req = _builder.submit_request(
+                goal="Phone paths test blueprint for a small helper tool",
+                pieces=[{"type": "tool", "name": "phone_paths_helper", "status": "to_build", "what": "Temporary test helper"}],
+            )
+        finally:
+            _builder.EMBED_RUNNER = _orig_bp_runner
+        st_bp_dec, r_bp_dec = http(BASE, "/phone/v1/settings/blueprints", APP, {
+            "id": _bp_req["id"], "decision": "decline", "note": "phone paths test",
+        })
+        ok(st_bp_dec == 200 and r_bp_dec.get("ok") is True and r_bp_dec.get("status") == "declined",
+           "POST /phone/v1/settings/blueprints -> 200")
+        tested_new.add("/phone/v1/settings/blueprints")
     finally:
         _apps.clear_taint()
         if _prev_apps_dir is None:
@@ -593,6 +620,8 @@ try:
         ("POST", "/phone/v1/turn/notifications_note", {"count": 1, "apps": ["Messages"], "extra": 1}, None, 400),
         ("POST", "/phone/v1/settings/plugin_rules", {"action": "bad", "plugin": "rivia"}, None, 400),
         ("POST", "/phone/v1/settings/plugin_rules/suggestion", {"plugin": "rivia", "id": 999999, "decision": "decline"}, None, 404),
+        ("POST", "/phone/v1/settings/blueprints", {"id": 999999, "decision": "decline"}, None, 404),
+        ("POST", "/phone/v1/settings/blueprints", {"id": 1, "decision": "approve"}, None, 400),
         ("GET", "/phone/v1/screens/progress/usage?days=abc", None, None, 400),
         ("POST", "/phone/v1/ping", {}, None, 405),
         ("POST", "/phone/v1/turn/context", {}, None, 405),
@@ -617,6 +646,7 @@ try:
         ("POST", "/phone/v1/settings/apps/taint", APP),
         ("POST", "/phone/v1/settings/plugin_rules", APP),
         ("POST", "/phone/v1/settings/plugin_rules/suggestion", APP),
+        ("POST", "/phone/v1/settings/blueprints", APP),
         ("POST", "/phone/v1/turn/notifications_note", APP),
         ("POST", "/phone/v1/login", None),
         ("GET", "/phone/v1/screens/emotion", APP),
@@ -704,7 +734,7 @@ try:
 
     ok(set(app_tools) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-        "check_my_plan", "search_rules", "suggest_rule",
+        "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -719,7 +749,9 @@ try:
     phone_hits = [
         n for n in all_mcp_names
         if any(
-            seg in n.lower() and not (seg in ("skill", "kill") and n in ("my_skills", "read_skill"))
+            seg in n.lower()
+            and not (seg in ("skill", "kill") and n in ("my_skills", "read_skill"))
+            and not (seg == "blueprints" and n == "my_blueprints")
             for seg in phone_segments
         )
         or "phone" in n.lower()

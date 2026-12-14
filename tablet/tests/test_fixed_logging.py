@@ -144,8 +144,8 @@ def listed(door, token):
 app_tools = listed("rivia", APP)
 ok(set(app_tools) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-    "check_my_plan", "search_rules", "suggest_rule",
-}, "the app door lists Rivia's eight registry built-ins")
+    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+}, "the app door lists Rivia's ten registry built-ins")
 ok("limit" in json.dumps(app_tools["my_recent_tool_use"].get("inputSchema", {})),
    "my_recent_tool_use keeps its limit argument through the wrapper")
 ok("NOT the phone" in (app_tools["check_myself"].get("description") or ""),
@@ -156,7 +156,8 @@ seen = {}
 for name, args in (("check_myself", {}), ("my_tools", {}), ("my_recent_tool_use", {"limit": 5}),
                    ("my_skills", {}), ("read_skill", {"name": "none"}),
                    ("check_my_plan", {"steps": []}), ("search_rules", {"query": "test"}),
-                   ("suggest_rule", {"plugin": "rivia", "kind": "soft", "text": "Keep brief", "why": "logging test"})):
+                   ("suggest_rule", {"plugin": "rivia", "kind": "soft", "text": "Keep brief", "why": "logging test"}),
+                   ("request_blueprint", {"goal": "Short", "pieces": []}), ("my_blueprints", {})):
     st, body = call("rivia", APP, name, args)
     seen[name] = st
 ok(all(v == 200 for v in seen.values()), "each fixed tool answers on the app door")
@@ -164,7 +165,7 @@ rows = tools.list_call_rows(limit=50)
 app_fixed = {r_["tool"] for r_ in rows if r_["door"] == "app" and r_["action"].startswith("fixed.")}
 ok({
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-    "check_my_plan", "search_rules", "suggest_rule",
+    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
 } <= app_fixed, "every Rivia-door tool is in the call log")
 chk = [r_ for r_ in rows if r_["tool"] == "check_myself"][0]
 ok(chk["ok"] is True and chk["code"] is None, "check_myself call logged as ok")

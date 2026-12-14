@@ -234,8 +234,8 @@ ok(p1["ok"] is True and isinstance(p1["server"], str) and isinstance(p1["started
    and isinstance(p1["tools_version"], str) and len(p1["tools_version"]) >= 7
    and isinstance(p1["tool_budgets"], dict)
    and p1["tool_budgets"] == {
-       "check_my_plan": 10, "check_myself": 10, "my_recent_tool_use": 5, "my_skills": 5,
-       "my_tools": 5, "read_skill": 5, "search_rules": 10, "suggest_rule": 5,
+       "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_skills": 5,
+       "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5,
    },
    "ping field types and piece 9 tool_budgets match spec")
 ok(p1["server"] == "a1b2c3d" and p2["server"] == "a1b2c3d",

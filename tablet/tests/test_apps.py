@@ -572,16 +572,16 @@ async def run_e2e():
         greet_off = (await c.call_tool("hello_greet", {}, raise_on_error=False)).structured_content or {}
     ok(listed_off == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-        "check_my_plan", "search_rules", "suggest_rule",
-    }, "with app.hello OFF (default), tools/list shows only the eight built-ins: %s" % sorted(listed_off))
+        "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    }, "with app.hello OFF (default), tools/list shows only the ten built-ins: %s" % sorted(listed_off))
     ok(greet_off == {"ok": False, "code": "switched_off"},
        "calling hello_greet while app.hello is OFF returns switched_off: %s" % greet_off)
 
     st_p0, p0 = get_json("/phone/v1/ping", APP_TOK)
     ok(st_p0 == 200 and p0["switches"].get("app.hello") is False
        and p0["tool_budgets"] == {
-           "check_my_plan": 10, "check_myself": 10, "my_recent_tool_use": 5, "my_skills": 5,
-           "my_tools": 5, "read_skill": 5, "search_rules": 10, "suggest_rule": 5,
+           "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_skills": 5,
+           "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5,
        },
        "ping shows app.hello=false and only built-in tool_budgets while off")
     ver_off = p0["tools_version"]
@@ -599,7 +599,7 @@ async def run_e2e():
         mark_locked = (await c.call_tool("hello_mark", {"note": "should-fail"}, raise_on_error=False)).structured_content or {}
 
     ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-                            "check_my_plan", "search_rules", "suggest_rule",
+                            "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
                             "hello_greet", "hello_peek", "hello_cloud"},
        "turning app.hello ON lists only hello reads tools while hello_mark is locked: %s" % sorted(listed_on_locked))
     ok(mark_locked == {"ok": False, "code": "locked"},
@@ -626,7 +626,7 @@ async def run_e2e():
         mark_on = (await c.call_tool("hello_mark", {"note": "first-mark"}, raise_on_error=False)).structured_content or {}
 
     ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-                     "check_my_plan", "search_rules", "suggest_rule",
+                     "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
                      "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
        "unlocking hello_mark makes all hello tools appear in tools/list: %s" % sorted(listed_on))
     mt_map = {t["name"]: t for t in mt_on["tools"]}
@@ -750,7 +750,7 @@ try:
     ok(rs.loaded_parts()["apps"] == lp_boom
        and set(rs.rivia_tool_names()) == {
            "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-           "check_my_plan", "search_rules", "suggest_rule",
+           "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
        },
        "after a loader crash, built-in tools still install and loaded_parts reports the '*' error")
 
@@ -799,8 +799,8 @@ try:
        "real calendar app loads with switch off and all 5 tools: %s" % real_loaded.get("calendar"))
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-        "check_my_plan", "search_rules", "suggest_rule",
-    }, "with real apps installed and switched off (default), Rivia's door still lists only the 8 built-ins")
+        "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    }, "with real apps installed and switched off (default), Rivia's door still lists only the 10 built-ins")
 finally:
     os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
     apps.load_all()

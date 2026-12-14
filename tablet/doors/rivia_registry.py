@@ -296,6 +296,42 @@ def suggest_rule(
     }
 
 
+# Acting tool: files a blueprint request and runs Gates 1-2 only (never builds or switches anything on; refused while tainted).
+def request_blueprint(
+    goal: str,
+    pieces: list[dict],
+    hard_rules: list[str] | None = None,
+    soft_rules: list[str] | None = None,
+    depends: list[str] | None = None,
+    reads: list[str] | None = None,
+    changes: list[str] | None = None,
+) -> dict:
+    """Files a blueprint request for a new tool, skill, routine or plugin and runs Gate 1 (access) and Gate 2 (reuse).
+    You file requests; Jordan and the builder decide. Nothing is built or turned on by filing.
+    Never include addresses, keys or other people's private details."""
+    import rivia_builder as builder
+
+    return builder.submit_request(
+        goal=goal,
+        pieces=pieces,
+        hard_rules=hard_rules,
+        soft_rules=soft_rules,
+        depends=depends,
+        reads=reads,
+        changes=changes,
+    )
+
+
+# Carries only Rivia's own blueprint requests and gate checks (no outside text), so this does not start the 10-minute rule.
+def my_blueprints() -> list[dict]:
+    """Read-only. Lists your blueprint requests (newest first, max 20) with status, gate1, gate2 and next step.
+    You file requests; Jordan and the builder decide. Nothing is built or turned on by filing.
+    Never include addresses, keys or other people's private details."""
+    import rivia_builder as builder
+
+    return builder.my_blueprints()
+
+
 # ---------- The registry (single source of truth) ----------
 
 REGISTRY: list[ToolEntry] = [
@@ -409,6 +445,35 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=suggest_rule,
         summary="suggest a new rule for Jordan to review",
+    ),
+    ToolEntry(
+        name="request_blueprint",
+        description=(
+            "Files a blueprint request for a new tool, skill, routine or plugin (goal, pieces marked existing or "
+            "to_build, proposed hard_rules/soft_rules, depends, reads and changes) and runs Gate 1 (access) and "
+            "Gate 2 (reuse) right away. You only file requests; Jordan and the builder decide. Nothing is built or "
+            "turned on by filing. Never include addresses, keys or other people's private details. Max 5 per day."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=10,
+        fn=request_blueprint,
+        summary="file a blueprint request for Jordan and the builder",
+    ),
+    ToolEntry(
+        name="my_blueprints",
+        description=(
+            "Read-only. Lists your recent blueprint requests (newest first, max 20) with status, gate1, gate2 and "
+            "next step. You only file requests; Jordan and the builder decide. Nothing is built or turned on by "
+            "filing. Never include addresses, keys or other people's private details."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_blueprints,
+        summary="check your blueprint requests",
     ),
 ]
 
@@ -577,6 +642,9 @@ def _join_phrases(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
+_REQUEST_ONLY_ACTS = frozenset({"suggest_rule", "request_blueprint"})
+
+
 def self_facts_tools_clause() -> str:
     """Build the tool-listing sentence for rivia_memory_app.SELF_FACTS from the live registry."""
     entries = listed_entries()
@@ -590,18 +658,22 @@ def self_facts_tools_clause() -> str:
         return "right now they only read things: %s." % _join_phrases(phrases)
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
     acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
-            for e in entries if e.kind == "acts" and e.name != "suggest_rule"]
-    suggest = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
-               for e in entries if e.kind == "acts" and e.name == "suggest_rule"]
+            for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS]
+    request_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+                    for e in entries if e.kind == "acts" and e.name in _REQUEST_ONLY_ACTS]
     parts = []
     if reads:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
-    if suggest:
-        # suggest_rule has no Confirm card: it only files a pending suggestion (Claude review of PR #102).
-        parts.append("one acting tool, %s, which only files a suggestion for Jordan and never changes anything"
-                     % suggest[0])
+    if request_acts:
+        # suggest_rule and request_blueprint have no Confirm card: they only file a request/suggestion for Jordan.
+        if len(request_acts) == 1:
+            parts.append("one acting tool, %s, which only files a suggestion or request for Jordan and never changes anything"
+                         % request_acts[0])
+        else:
+            parts.append("acting tools that only file a suggestion or request for Jordan and never change anything (%s)"
+                         % _join_phrases(request_acts))
     return "right now you have %s." % " and ".join(parts)
 
 
