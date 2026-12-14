@@ -237,6 +237,46 @@ def remove_app_switch(name):
         _refresh()
         return True
     return False
+
+
+def add_skill_switch(name, title):
+    """Register (or update) a layer-10 switch 'skill.<name>' (off by default). Idempotent."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("skill switch name must be a non-empty string")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("skill switch title must be a non-empty string")
+    pid = "skill.%s" % name
+    piece = {
+        "id": pid,
+        "layer": 10,
+        "step": None,
+        "title": title,
+        "kind": "switch",
+        "needs": [],
+        "default": False,
+        "env": None,
+        "where": "tablet",
+        "why": None,
+    }
+    for idx, existing in enumerate(P):
+        if existing["id"] == pid:
+            P[idx] = piece
+            _refresh()
+            return piece
+    P.append(piece)
+    _refresh()
+    return piece
+
+
+def remove_skill_switch(name):
+    """Remove a layer-10 skill switch ('skill.<name>'). Used only by the skillbook loader's cleanup."""
+    pid = "skill.%s" % name
+    before = len(P)
+    P[:] = [p for p in P if not (p["id"] == pid and p["layer"] == 10)]
+    if len(P) != before:
+        _refresh()
+        return True
+    return False
 NOTES = {"l8": "Live through 8.10: the style for each reply goes to Gemini beside her mood line. The rewording "
                "pass (3.6) stays shadow.",
          "l3": "Live: your messages, her tool results and your thumbs nudge her real mood (at most 0.3 per "

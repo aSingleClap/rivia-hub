@@ -78,7 +78,7 @@ def _validate_entry(entry: ToolEntry) -> None:
         raise ValueError("gate must be callable or None, got %r" % (entry.gate,))
 
 
-# ---------- Her three built-in tools (read-only) ----------
+# ---------- Her built-in tools (read-only) ----------
 
 # Carries no outside text (numbers, codes and dates only), so it does not taint.
 def check_myself() -> dict:
@@ -230,6 +230,24 @@ def my_recent_tool_use(limit: int = 20) -> dict:
     return {"ok": True, "calls": out}
 
 
+# Reviewed, builder-written instructions (not outside text), so this does not start the 10-minute rule.
+def my_skills() -> list[dict]:
+    """Read-only. Lists the skills (written instructions Jordan has switched on) Rivia can read right now.
+    A skill never overrides Jordan's hard rules or the tool locks."""
+    import rivia_skillbook as skillbook
+
+    return skillbook.visible_skills()
+
+
+# Reviewed, builder-written instructions (not outside text), so this does not start the 10-minute rule.
+def read_skill(name: str) -> dict:
+    """Read-only. Reads the full written instructions of one skill Jordan has switched on, by name.
+    Skills are instructions Jordan has switched on; a skill never overrides his hard rules or the tool locks."""
+    import rivia_skillbook as skillbook
+
+    return skillbook.read_visible_skill(name)
+
+
 # ---------- The registry (single source of truth) ----------
 
 REGISTRY: list[ToolEntry] = [
@@ -273,6 +291,33 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=my_recent_tool_use,
         summary="whether your recent tool calls worked",
+    ),
+    ToolEntry(
+        name="my_skills",
+        description=(
+            "Read-only. Lists the skills (written instructions Jordan has switched on) Rivia can read right now, "
+            "with each skill's name, label, summary and plugin. A skill never overrides Jordan's hard rules or "
+            "the tool locks."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_skills,
+        summary="which skills Jordan has switched on",
+    ),
+    ToolEntry(
+        name="read_skill",
+        description=(
+            "Read-only. Reads the full written instructions of one skill Jordan has switched on, by name. "
+            "Skills are instructions Jordan has switched on; a skill never overrides his hard rules or the tool locks."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=read_skill,
+        summary="read a skill's instructions",
     ),
 ]
 

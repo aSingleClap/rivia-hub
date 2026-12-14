@@ -156,8 +156,8 @@ try:
        and by_app["calendar"]["switch"] is False
        and len(by_app["calendar"]["tools"]) == 5,
        "loader loads calendar from tablet/apps with switch off and 5 tools: %s" % by_app.get("calendar"))
-    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use"},
-       "with app.calendar OFF (default), Rivia's door still lists only the 3 built-ins")
+    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
+       "with app.calendar OFF (default), Rivia's door still lists only the 5 built-ins")
 
     # =========================================================================
     print("2. calendar_list_events: single day, range, normalization, log, no raw JSON/descriptions")
@@ -514,7 +514,7 @@ try:
     # Turn app.calendar ON in temp RIVIA_DIR: fresh install lists ONLY the 2 reads tools (acting tools locked)
     toggles.set_switch("app.calendar", True, door="app_button", note="calendar test")
     ok(set(reg.listed_names()) == {
-        "check_myself", "my_tools", "my_recent_tool_use",
+        "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "calendar_list_events", "calendar_find_free_time",
     }, "turning app.calendar ON on fresh install lists only built-ins + calendar reads tools: %s" % reg.listed_names())
 
@@ -546,8 +546,8 @@ try:
     # Unlock the 3 acting tools via app_button (as POST /phone/v1/settings/apps does after a level-up)
     for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event"):
         apps_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
-    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 8,
-       "unlocking calendar acting tools lists all 5 calendar tools alongside the 3 built-ins")
+    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 10,
+       "unlocking calendar acting tools lists all 5 calendar tools alongside the 5 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
     add_wrapped = add_entry.fn

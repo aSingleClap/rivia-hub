@@ -52,8 +52,8 @@ async def main():
     ok(status_of(BASE + "/health", data=None, method="GET") == 200, "/health is open")
     async with Client(URL, auth=token) as client:
         names = {t.name for t in await client.list_tools()}
-        ok(names == {"check_myself", "my_tools", "my_recent_tool_use"},
-           f"tools/list through the gate lists exactly Rivia's three tools: {sorted(names)}")
+        ok(names == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
+           f"tools/list through the gate lists exactly Rivia's five built-in tools: {sorted(names)}")
         ok(not ({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"} & names),
            "old five tool names are gone from Rivia's door")
         ok(not ({"ask_bot", "check_reply", "post_reply", "set_setting", "restart_server",

@@ -671,7 +671,7 @@ try:
     app_tools, hub_tools = asyncio.run(list_mcp_tools())
     all_mcp_names = set(app_tools) | set(hub_tools)
 
-    ok(set(app_tools) == {"check_myself", "my_tools", "my_recent_tool_use"},
+    ok(set(app_tools) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
        "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -683,7 +683,14 @@ try:
         for part in tail.split("/"):
             if part not in ("turn", "screens", "settings"):
                 phone_segments.add(part)
-    phone_hits = [n for n in all_mcp_names if any(seg in n.lower() for seg in phone_segments) or "phone" in n.lower()]
+    phone_hits = [
+        n for n in all_mcp_names
+        if any(
+            seg in n.lower() and not (seg in ("skill", "kill") and n in ("my_skills", "read_skill"))
+            for seg in phone_segments
+        )
+        or "phone" in n.lower()
+    ]
     ok(not phone_hits, "no MCP tool on /rivia/v1/mcp or /hub/v1/mcp matches any /phone/ route: %s" % phone_hits)
     ok(not [a for a in tools.ACTIONS if "phone" in a or a.startswith("route.")],
        "rivia_tools.ACTIONS contains no phone routes")
