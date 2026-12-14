@@ -589,12 +589,19 @@ def self_facts_tools_clause() -> str:
     if all(e.kind == "reads" for e in entries):
         return "right now they only read things: %s." % _join_phrases(phrases)
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
-    acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "acts"]
+    acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+            for e in entries if e.kind == "acts" and e.name != "suggest_rule"]
+    suggest = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+               for e in entries if e.kind == "acts" and e.name == "suggest_rule"]
     parts = []
     if reads:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    if suggest:
+        # suggest_rule has no Confirm card: it only files a pending suggestion (Claude review of PR #102).
+        parts.append("one acting tool, %s, which only files a suggestion for Jordan and never changes anything"
+                     % suggest[0])
     return "right now you have %s." % " and ".join(parts)
 
 
