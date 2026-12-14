@@ -874,14 +874,15 @@ async def check_live_sim_tools():
     return listed, plan
 
 live_listed, cal_plan = asyncio.run(check_live_sim_tools())
-expected_15 = sorted([
+expected_16 = sorted([
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    "my_routine_notes",
     "calendar_list_events", "calendar_find_free_time",
     "gmail_check_important", "gmail_read_email", "gmail_search_email",
 ])
-ok(len(live_listed) == 15 and live_listed == expected_15,
-   "tools/list matches live built-ins + calendar/gmail reads (15): %s" % live_listed)
+ok(len(live_listed) == 16 and live_listed == expected_16,
+   "tools/list matches live built-ins + calendar/gmail reads (16): %s" % live_listed)
 ok(cal_plan.get("allowed") is True and cal_plan.get("blocked") == [] and cal_plan.get("reminders") == [],
    "check_my_plan on calendar_list_events returns allowed=True with no rules: %s" % cal_plan)
 ok(not os.path.exists(os.path.join(RIVIA_DIR_2, "apps", "calendar", "rules.db"))

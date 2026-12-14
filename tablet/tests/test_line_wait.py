@@ -166,13 +166,13 @@ ok(st_w == 200 and STAND["seen"] == ["m-1"], "the words copy arrived and its Fla
 ok(st == 200 and r["read"] == "done" and r["line"] != "",
    "the line waited for the read and carries the push: %r" % r.get("line"))
 ok(0.8 <= out["took"] < lw.WAIT_S, "it waited about as long as the read took (%.2f s)" % out["took"])
-ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory", "actions"}
+ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory", "actions", "routine_notes_waiting"}
    and isinstance(r["waited_ms"], int),
-   "shape: line fields plus read, waited_ms, memory and actions")
+   "shape: line fields plus read, waited_ms, memory, actions and routine_notes_waiting")
 
 t0 = time.monotonic()
 st, r = http("/phone/v1/turn/context")
-ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions"}
+ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting"}
    and time.monotonic() - t0 < 0.5,
    "no ?after=: no wait")
 

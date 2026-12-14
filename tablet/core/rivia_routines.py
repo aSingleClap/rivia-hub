@@ -135,8 +135,9 @@ _STATUS: list[dict] = []
 _PRESENCE_LOCK = threading.Lock()
 _PRESENCE: dict | None = None
 
-# In-memory last tick timestamp per routines.db path (avoids creating routines.db when idle).
-_LAST_TICK_BY_DB: dict[str, float] = {}
+# In-memory last tick state per routines.db path: (ts, frozenset_of_enabled_names).
+# Keeps idle ticks from creating routines.db and avoids logging OFF-period slots as missed.
+_LAST_TICK_BY_DB: dict[str, tuple[float, frozenset[str]]] = {}
 
 
 def _log(msg: str) -> None:
@@ -1441,17 +1442,25 @@ def _read_db_meta(key_name: str) -> str | None:
         con.close()
 
 
-def _write_db_meta_if_exists(key_name: str, value: str) -> None:
-    if not os.path.isfile(db_path()):
+def _save_last_tick_state(now_ts: float, enabled_names: set[str]) -> None:
+    path = db_path()
+    en_frozen = frozenset(enabled_names)
+    _LAST_TICK_BY_DB[path] = (now_ts, en_frozen)
+    if not os.path.isfile(path):
         return
     con = _open_rw()
     try:
         con.execute("begin immediate")
         try:
             con.execute(
-                "insert into meta(key, value) values (?, ?) "
+                "insert into meta(key, value) values ('last_tick_at', ?) "
                 "on conflict(key) do update set value = excluded.value",
-                (key_name, str(value)),
+                (str(now_ts),),
+            )
+            con.execute(
+                "insert into meta(key, value) values ('last_tick_enabled', ?) "
+                "on conflict(key) do update set value = excluded.value",
+                (json.dumps(sorted(en_frozen)),),
             )
             con.execute("commit")
         except Exception:
@@ -1461,21 +1470,41 @@ def _write_db_meta_if_exists(key_name: str, value: str) -> None:
         con.close()
 
 
-def _get_last_tick_ts() -> float | None:
+def _get_last_tick_state() -> tuple[float | None, frozenset[str] | None]:
     path = db_path()
     mem = _LAST_TICK_BY_DB.get(path)
-    raw = _read_db_meta("last_tick_at")
+    mem_ts = mem[0] if mem is not None else None
+    mem_en = mem[1] if mem is not None else None
+
+    raw_at = _read_db_meta("last_tick_at")
     db_ts: float | None = None
-    if raw is not None:
+    db_en: frozenset[str] | None = None
+    if raw_at is not None:
         try:
-            v = float(raw)
+            v = float(raw_at)
             if math.isfinite(v):
                 db_ts = v
         except ValueError:
             db_ts = None
-    if mem is not None and db_ts is not None:
-        return max(mem, db_ts)
-    return mem if mem is not None else db_ts
+    if db_ts is not None:
+        raw_en = _read_db_meta("last_tick_enabled")
+        if raw_en is not None:
+            try:
+                parsed = json.loads(raw_en)
+                if isinstance(parsed, list):
+                    db_en = frozenset(str(x) for x in parsed)
+            except ValueError:
+                db_en = None
+
+    if mem_ts is not None and db_ts is not None:
+        if mem_ts > db_ts:
+            return mem_ts, mem_en
+        if db_ts > mem_ts:
+            return db_ts, db_en
+        return mem_ts, (mem_en if mem_en is not None else db_en)
+    if mem_ts is not None:
+        return mem_ts, mem_en
+    return db_ts, db_en
 
 
 def _last_recorded_due_ts(name: str) -> float | None:
@@ -1571,14 +1600,16 @@ def reset_tick_state() -> None:
 
 def tick(now=None) -> list[dict]:
     """One check of the routine runner: logs missed runs (without catching up) and runs due routines at most once.
-    Never creates routines.db when nothing is due or missed. Never raises."""
+    Never logs OFF-period slots as missed, and never creates routines.db when nothing is due or missed. Never raises."""
     events: list[dict] = []
     now_ts = _now(now)
     win_start = float((int(now_ts) // 60) * 60)
-    prev_tick = _get_last_tick_ts()
+    prev_tick, prev_enabled = _get_last_tick_state()
 
     enabled = [_ROUTINES[name] for name in sorted(_ROUTINES) if _is_enabled(_ROUTINES[name])]
+    enabled_names = {rec["name"] for rec in enabled}
     if not enabled:
+        _save_last_tick_state(now_ts, set())
         return events
 
     ny_now = datetime.fromtimestamp(now_ts, tz=rtime.TZ)
@@ -1592,9 +1623,19 @@ def tick(now=None) -> list[dict]:
             due_now = due_slots[0] if due_slots else None
 
             last_due = _last_recorded_due_ts(name)
-            refs = [t for t in (last_due, prev_tick) if t is not None and t < win_start]
-            if refs:
-                lb_start = max(max(refs), win_start - MISSED_LOOKBACK_DAYS * 86400)
+            if prev_tick is not None:
+                was_enabled = (prev_enabled is None) or (name in prev_enabled)
+                if was_enabled:
+                    refs = [t for t in (last_due, prev_tick) if t is not None and t < win_start]
+                    if refs:
+                        lb_start = max(max(refs), win_start - MISSED_LOOKBACK_DAYS * 86400)
+                        missed_slots = _slots_in_range(sched, lb_start, win_start, start_inclusive=False, end_inclusive=False)
+                    else:
+                        missed_slots = []
+                else:
+                    missed_slots = []
+            elif last_due is not None and last_due < win_start:
+                lb_start = max(last_due, win_start - MISSED_LOOKBACK_DAYS * 86400)
                 missed_slots = _slots_in_range(sched, lb_start, win_start, start_inclusive=False, end_inclusive=False)
             elif due_now is None:
                 earlier = _slots_in_range(sched, ny_midnight_ts, win_start, start_inclusive=True, end_inclusive=False)
@@ -1633,8 +1674,7 @@ def tick(now=None) -> list[dict]:
         except Exception as e:  # noqa: BLE001
             _log("tick failed for %s (%s); continuing" % (name, type(e).__name__))
 
-    _LAST_TICK_BY_DB[db_path()] = now_ts
-    _write_db_meta_if_exists("last_tick_at", str(now_ts))
+    _save_last_tick_state(now_ts, enabled_names)
     return events
 
 

@@ -369,7 +369,7 @@ try:
     mt_fresh_names = {t["name"] for t in mt_fresh.get("tools") or []}
     ok(listed_fresh == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-                        "hello_greet", "hello_peek", "hello_cloud"}
+                        "my_routine_notes", "hello_greet", "hello_peek", "hello_cloud"}
        and "hello_mark" not in listed_fresh and "hello_mark" not in mt_fresh_names,
        "fresh install lists only reads tools in tools/list and my_tools (hello_mark hidden): %s" % sorted(listed_fresh))
 

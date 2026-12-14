@@ -168,7 +168,8 @@ ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling is gone")
 ok(set(ns["names"]) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-}, "Rivia's door has her ten registry built-ins: %s" % ns["names"])
+    "my_routine_notes",
+}, "Rivia's door has her eleven registry built-ins: %s" % ns["names"])
 ok(set(ns["admin"]) == {"status", "doors", "calls", "restart"},
    "the admin door has its four new tools (piece 8): %s" % ns["admin"])
 ok(ns["cm"].get("ok") is True and "uptime_s" in ns["cm"],
@@ -212,7 +213,8 @@ ADMIN_TOKEN = ra.mint_door_token("admin")["token"]
 # Refactor piece 9: Rivia's three registry tools plus test_echo (this file's own row tool via the core.db adapter)
 EXPECTED = {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints", "test_echo",
+    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    "my_routine_notes", "test_echo",
 }
 
 
@@ -260,8 +262,8 @@ def _get(path, token=None):
 
 
 st_, body_ = _get("/phone/v1/turn/context", APP_TOKEN)
-ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions"}
-   and body_["shadow"] is False and body_["actions"] == [],
+ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting"}
+   and body_["shadow"] is False and body_["actions"] == [] and body_["routine_notes_waiting"] == 0,
    "the real server serves GET /phone/v1/turn/context on the app door: %s" % json.dumps(body_))
 ok(_get("/phone/v1/turn/context", ADMIN_TOKEN)[0] == 403 and _get("/phone/v1/turn/context")[0] == 401,
    "and only to the app token (admin 403, none 401)")
