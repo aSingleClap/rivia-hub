@@ -148,7 +148,9 @@ for sec_id, empty_text, fn_name in (
        and ('id="status%sKv"' % sec_id) in src
        and empty_text in src,
        "Status view has %s card with empty state %r" % (sec_id, empty_text))
-    ok((fn_name + "(st)") in src, "%s is wired into status rendering" % fn_name)
+    sections_fn = _js_function_body(src, "renderStatusSections")
+    ok(bool(sections_fn) and (fn_name + "(st)") in sections_fn,
+       "%s is called from renderStatusSections (not just defined)" % fn_name)
 
 ok("renderStatusSections(st)" in src and "renderStatusSections(null)" in src,
    "loadStatus and clearCardState update and clear all status sections together")
@@ -272,14 +274,16 @@ if os.path.isfile(PRIVACY):
        % (sorted(page_scopes), sorted(code_scopes)))
 
     priv_low = priv.lower()
-    ok("locked" in priv_low and "tap to confirm" in priv_low,
-       "privacy page says Calendar changes stay locked and need a tap to confirm")
+    ok("locked" in priv_low and "deleting an event always needs your tap to confirm" in priv_low
+       and "unless you choose to let rivia do it on her own" in priv_low,
+       "privacy page says Calendar changes stay locked, deletes always need a tap, and adds/changes may not once Jordan allows")
     ok("gmail.readonly" in priv and "read-only" in priv_low and "never sends" in priv_low,
        "privacy page says Gmail is read-only and never sends")
     ok("drive.file" in priv and "only the files it created itself" in priv_low,
        "privacy page says drive.file covers only the files Rivia created")
     ok("gemini" in priv_low,
        "privacy page mentions Gemini")
+    ok("overnight" in priv_low, "privacy page says Gemini also reviews the day's notes overnight")
 
 print("\nHUB PASS" if failed == 0 else "\nHUB FAIL (%d)" % failed)
 sys.exit(1 if failed else 0)
