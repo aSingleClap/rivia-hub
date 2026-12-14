@@ -1762,8 +1762,11 @@ def run_practice(
     *,
     args: dict | None = None,
     now=None,
+    origin: str | None = None,
 ) -> dict:
     """Run one Gate 5 practice run (kind='routine'|'skill'|'tool'), ignoring switches.
+    origin: rules origin for direct skill/tool practice runs, 'chat' (default) or 'routine'.
+    A routine practice run always uses 'routine'.
     Every acting tool is faked; nothing writes to live notes, runs, today.db, or app_pending.
     Stores the JSON log in routines.db practice_runs and returns it."""
     if kind not in ("routine", "skill", "tool"):
@@ -1771,6 +1774,12 @@ def run_practice(
     if not isinstance(target, str) or not target.strip():
         raise ValueError("target name must be a non-empty string")
     clean_target = target.strip()
+    if origin is None:
+        direct_origin = "chat"
+    elif origin in ("chat", "routine"):
+        direct_origin = origin
+    else:
+        raise ValueError("origin must be 'chat' or 'routine'")
     ts = _now(now)
 
     with practice_context(True):
@@ -1791,7 +1800,7 @@ def run_practice(
                 now_ts=ts,
                 practice=True,
                 ignore_switch=True,
-                origin="chat",
+                origin=direct_origin,
                 allow_practice_acts=True,
             )
         else:  # kind == "tool"
@@ -1806,7 +1815,7 @@ def run_practice(
                 now_ts=ts,
                 practice=True,
                 ignore_switch=True,
-                origin="chat",
+                origin=direct_origin,
             )
             if res.get("error") and not res.get("calls"):
                 raise ValueError(str(res["error"]))

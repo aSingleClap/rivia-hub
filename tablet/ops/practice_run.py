@@ -4,7 +4,7 @@
 Run on the tablet by Grok Bot or the coordinator (never callable by Rivia; does not need the server):
     python3 tablet/ops/practice_run.py --routine NAME
     python3 tablet/ops/practice_run.py --skill NAME
-    python3 tablet/ops/practice_run.py --tool NAME [--args '{"key": "value"}']
+    python3 tablet/ops/practice_run.py --tool NAME [--args '{"key": "value"}'] [--origin chat|routine]
 
 Ignores switches. While practice_mode is active:
   - Every "acts" tool returns {"ok": true, "practice": true, "would_do": ...} without running,
@@ -36,6 +36,12 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--routine", metavar="NAME", help="Practice-run one routine by name.")
     mode.add_argument("--skill", metavar="NAME", help="Practice-run one skill by name.")
     mode.add_argument("--tool", metavar="NAME", help="Practice-run one tool by name.")
+    parser.add_argument(
+        "--origin",
+        choices=("chat", "routine"),
+        default="chat",
+        help="Rules origin for direct --skill/--tool practice runs (default chat). --routine always uses routine.",
+    )
     parser.add_argument(
         "--args",
         default=None,
@@ -70,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         kind, target = "tool", ns.tool
 
     try:
-        log = routines.run_practice(kind, target, args=tool_args)
+        log = routines.run_practice(kind, target, args=tool_args, origin=ns.origin)
     except ValueError as e:
         print("practice_run: %s" % e, file=sys.stderr)
         return 1

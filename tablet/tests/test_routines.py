@@ -941,10 +941,10 @@ with routines.practice_context(True):
         "pieces": [{"type": "tool", "name": "practice_probe", "status": "to_build", "what": "Probe"}],
     })
 
-ok(act_res == {"ok": True, "practice": True, "would_do": "Save weather note: bring umbrella"},
-   "app acting tool returns practice:true with confirm summary: %s" % act_res)
-ok(act_direct == {"ok": True, "practice": True, "would_do": "Save weather note: direct check"},
-   "direct app wrapper call in practice_mode also returns practice:true: %s" % act_direct)
+ok(act_res == {"ok": True, "practice": True, "would_do": "Save weather note: bring umbrella", "locked": True},
+   "locked app acting tool returns practice:true with confirm summary and locked:true: %s" % act_res)
+ok(act_direct == {"ok": True, "practice": True, "would_do": "Save weather note: direct check", "locked": True},
+   "direct app wrapper call in practice_mode also returns practice:true and locked:true: %s" % act_direct)
 ok(rd_res.get("ok") is True and rd_res.get("temp_f") == 68,
    "reads tool runs normally in practice_mode: %s" % rd_res)
 ok(sr_res.get("ok") is True and sr_res.get("practice") is True and "suggest_rule" in sr_res.get("would_do", ""),
@@ -966,7 +966,52 @@ ok(count_today_rows() == today_before,
 ok(count_live_notes() == notes_before,
    "NO live notes written during practice_mode")
 
-# 6b. tablet/ops/practice_run.py CLI (--tool, --routine, --skill), ignoring OFF switches, storing in practice_runs
+# 6b. Claude review of PR #104: locked flag for unlocked app acting tools, and --origin chat|routine
+import rivia_apps_settings as apps_settings  # noqa: E402
+apps_settings.set_unlocked("weather", "weather_save_note", True, door="app_button", note="unlock for practice flag test")
+with routines.practice_context(True):
+    act_unl = reg.call_tool_guarded("weather_save_note", {"note": "unlocked check"})
+    act_unl_direct = reg.entry_by_name("weather_save_note").fn(note="unlocked direct")
+ok(act_unl.get("practice") is True and "locked" not in act_unl,
+   "unlocked app acting tool practice reply has no locked flag: %s" % act_unl)
+ok(act_unl_direct.get("practice") is True and "locked" not in act_unl_direct,
+   "unlocked direct app wrapper practice reply has no locked flag: %s" % act_unl_direct)
+apps_settings.set_unlocked("weather", "weather_save_note", False, door="app_button", note="relock after practice flag test")
+with routines.practice_context(True):
+    act_relock = reg.call_tool_guarded("weather_save_note", {"note": "relocked check"})
+ok(act_relock.get("locked") is True and act_relock.get("practice") is True,
+   "re-locked app acting tool practice reply says locked:true again: %s" % act_relock)
+
+SEEN_ORIGINS = []
+_orig_evaluate = rules.evaluate
+def _spy_evaluate(calls, origin=None, **kw):
+    SEEN_ORIGINS.append(origin)
+    return _orig_evaluate(calls, origin=origin, **kw)
+rules.evaluate = _spy_evaluate
+try:
+    SEEN_ORIGINS.clear()
+    routines.run_practice("tool", "weather_current", now=FAKE_NOW[0])
+    ok(SEEN_ORIGINS and set(SEEN_ORIGINS) == {"chat"}, "direct --tool practice uses origin 'chat' by default: %s" % SEEN_ORIGINS)
+    SEEN_ORIGINS.clear()
+    routines.run_practice("tool", "weather_current", now=FAKE_NOW[0], origin="routine")
+    ok(SEEN_ORIGINS and set(SEEN_ORIGINS) == {"routine"}, "direct --tool practice with origin='routine' uses 'routine': %s" % SEEN_ORIGINS)
+    SEEN_ORIGINS.clear()
+    routines.run_practice("skill", "weather_digest", now=FAKE_NOW[0], origin="routine")
+    ok(SEEN_ORIGINS and set(SEEN_ORIGINS) == {"routine"}, "direct --skill practice with origin='routine' uses 'routine': %s" % SEEN_ORIGINS)
+    SEEN_ORIGINS.clear()
+    routines.run_practice("routine", "weather_notes_morning", now=FAKE_NOW[0], origin="chat")
+    ok(SEEN_ORIGINS and set(SEEN_ORIGINS) == {"routine"}, "--routine practice always uses origin 'routine': %s" % SEEN_ORIGINS)
+finally:
+    rules.evaluate = _orig_evaluate
+try:
+    routines.run_practice("tool", "weather_current", now=FAKE_NOW[0], origin="dream")
+    ok(False, "bad origin rejected")
+except ValueError as e:
+    ok("origin" in str(e), "bad origin rejected: %s" % e)
+notes_after_origin = count_live_notes()
+ok(notes_after_origin == notes_before, "origin practice runs wrote nothing to live notes")
+
+# 6c. tablet/ops/practice_run.py CLI (--tool, --routine, --skill), ignoring OFF switches, storing in practice_runs
 toggles.set_switch("app.weather", False, door="app_button", note="turn app off for CLI ignore-switch test")
 toggles.set_switch("routine.weather_notes_morning", False, door="app_button", note="turn routine off for CLI test")
 toggles.set_switch("skill.weather_digest", False, door="app_button", note="turn skill off for CLI test")
@@ -982,7 +1027,7 @@ r_cli_act = subprocess.run(
 ok(r_cli_act.returncode == 0, "practice_run.py --tool (acts) exits 0: %s" % r_cli_act.stderr)
 log_act = json.loads(r_cli_act.stdout)
 ok(log_act.get("practice") is True and log_act["kind"] == "tool" and log_act["target"] == "weather_save_note"
-   and log_act["calls"][0]["result"] == {"ok": True, "practice": True, "would_do": "Save weather note: cli test"}
+   and log_act["calls"][0]["result"] == {"ok": True, "practice": True, "would_do": "Save weather note: cli test", "locked": True}
    and log_act.get("practice_run_id") >= 1,
    "practice_run.py --tool prints JSON log with faked acting result and practice_run_id: %s" % log_act)
 
@@ -1005,15 +1050,31 @@ ok(log_sk.get("practice") is True and log_sk["kind"] == "skill" and log_sk["stat
    and len(GEMINI_CALLS) == 1 and "68F" in log_sk["note"]["text"],
    "run_practice('skill', ...) runs reads tools + Gemini ignoring switches: %s" % log_sk)
 
+r_cli_or = subprocess.run(
+    [sys.executable, cli_script, "--tool", "weather_current", "--origin", "routine"],
+    capture_output=True, text=True, env=cli_env, timeout=60,
+)
+ok(r_cli_or.returncode == 0 and json.loads(r_cli_or.stdout).get("practice") is True,
+   "practice_run.py --tool --origin routine exits 0: %s" % r_cli_or.stderr)
+r_cli_bad = subprocess.run(
+    [sys.executable, cli_script, "--tool", "weather_current", "--origin", "dream"],
+    capture_output=True, text=True, env=cli_env, timeout=60,
+)
+ok(r_cli_bad.returncode != 0, "practice_run.py rejects --origin dream")
 # Confirm practice_runs table stored all 3 logs and live notes + today.db are STILL untouched!
 con = sqlite3.connect(routines.db_path())
 pr_rows = con.execute("select id, kind, target from practice_runs order by id asc").fetchall()
 con.close()
-ok(len(pr_rows) == 3 and [(r[1], r[2]) for r in pr_rows] == [
+ok([(r[1], r[2]) for r in pr_rows] == [
+    ("tool", "weather_current"),
+    ("tool", "weather_current"),
+    ("skill", "weather_digest"),
+    ("routine", "weather_notes_morning"),
     ("tool", "weather_save_note"),
     ("routine", "weather_notes_morning"),
     ("skill", "weather_digest"),
-], "routines.db practice_runs stored all practice logs: %s" % pr_rows)
+    ("tool", "weather_current"),
+], "routines.db practice_runs stored all practice logs (3 CLI/skill runs + 5 origin checks): %s" % pr_rows)
 ok(count_live_notes() == notes_before, "nothing reached live notes table from any practice run")
 ok(count_today_rows() == today_before, "nothing reached today.db from any practice run")
 ok(not os.path.exists(os.path.join(RIVIA_DIR, "apps", "weather", "notes.db")),

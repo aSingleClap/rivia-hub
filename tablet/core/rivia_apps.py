@@ -1247,11 +1247,15 @@ def _make_tool_wrapper(runner: dict):
                 except (TypeError, ValueError):
                     args_str = str(rule_args)
                 would_do = "%s %s" % (tool_name, args_str)
-            return {
+            reply = {
                 "ok": True,
                 "practice": True,
                 "would_do": would_do,
             }
+            if not is_tool_unlocked(app_name, tool_name):
+                # Locked in real use: say so, so the practice log shows it would be refused for real.
+                reply["locked"] = True
+            return reply
         miss_reply = _missing_scopes_reply(app_name, live.get("needs_scopes"))
         if miss_reply is not None:
             return miss_reply

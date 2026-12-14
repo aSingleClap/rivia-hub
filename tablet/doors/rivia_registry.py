@@ -787,11 +787,15 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
                 blocked_reply = _check_rules_for_entry(live, call_args, count=False)
                 if blocked_reply is not None:
                     return blocked_reply
-                return {
+                practice_reply = {
                     "ok": True,
                     "practice": True,
                     "would_do": _practice_would_do(live.name, call_args),
                 }
+                if not _gate_open(live):
+                    # Locked in real use: say so, so the practice log shows it would be refused for real.
+                    practice_reply["locked"] = True
+                return practice_reply
             is_tainted_act = False
             if live.kind == "acts":
                 import rivia_taint as taint
@@ -885,6 +889,9 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
                     "practice": True,
                     "would_do": _practice_would_do(live.name, call_args),
                 }
+                if not _gate_open(live):
+                    # Locked in real use: say so, so the practice log shows it would be refused for real.
+                    practice_payload["locked"] = True
                 try:
                     from fastmcp.tools import ToolResult
                 except ImportError:
