@@ -114,17 +114,176 @@ missing_ids = sorted(js_ids - html_ids)
 ok(not missing_ids, "every element id referenced by JS exists in the HTML (missing: %s)" % missing_ids)
 ok("@media (max-width:" in src and "table-wrap" in src,
    "page includes responsive phone-width layout and horizontal scroll wrappers for tables")
+
+# Phase 1d: Skills, Rules, Builder and Routines status sections (no new fetch calls)
+fetch_calls = re.findall(r"\bfetch\s*\(", src)
+ok(len(fetch_calls) == 3,
+   "no new fetch calls added (still 3: /health test, /hub/v1/mcp, /health poll; got %d)" % len(fetch_calls))
+
+
+def _js_function_body(source, fn_name):
+    m = re.search(r"function\s+%s\s*\([^)]*\)\s*\{" % re.escape(fn_name), source)
+    if not m:
+        return ""
+    depth = 1
+    i = m.end()
+    while i < len(source) and depth > 0:
+        ch = source[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return source[m.start():i] if depth == 0 else ""
+
+
+for sec_id, empty_text, fn_name in (
+    ("Skills", "No skills yet.", "renderStatusSkills"),
+    ("Rules", "No rules yet.", "renderStatusRules"),
+    ("Builder", "No requests yet.", "renderStatusBuilder"),
+    ("Routines", "No routines yet.", "renderStatusRoutines"),
+):
+    ok(('id="status%sCard"' % sec_id) in src
+       and ('id="status%sEmpty"' % sec_id) in src
+       and ('id="status%sKv"' % sec_id) in src
+       and empty_text in src,
+       "Status view has %s card with empty state %r" % (sec_id, empty_text))
+    sections_fn = _js_function_body(src, "renderStatusSections")
+    ok(bool(sections_fn) and (fn_name + "(st)") in sections_fn,
+       "%s is called from renderStatusSections (not just defined)" % fn_name)
+
+ok("renderStatusSections(st)" in src and "renderStatusSections(null)" in src,
+   "loadStatus and clearCardState update and clear all status sections together")
+
+skills_fn = _js_function_body(src, "renderStatusSkills")
+ok(bool(skills_fn)
+   and "st.skills" in skills_fn
+   and "!skills.length" in skills_fn
+   and "empty.classList.remove('hidden')" in skills_fn
+   and "s.name" in skills_fn
+   and "s.on" in skills_fn
+   and "s.valid" in skills_fn
+   and "s.problems.length" in skills_fn
+   and "fillKv(kv, rows)" in skills_fn
+   and "s.problems.join" not in skills_fn
+   and "s.problems[" not in skills_fn
+   and "s.label" not in skills_fn,
+   "renderStatusSkills handles empty and non-empty samples (name, on/off, valid, problems count only)")
+
+rules_fn = _js_function_body(src, "renderStatusRules")
+ok(bool(rules_fn)
+   and "st.rules" in rules_fn
+   and "total === 0" in rules_fn
+   and "empty.classList.remove('hidden')" in rules_fn
+   and "c.hard" in rules_fn
+   and "c.soft" in rules_fn
+   and "c.pending" in rules_fn
+   and "fillKv(kv, rows)" in rules_fn,
+   "renderStatusRules handles empty/zero and non-empty samples (per-plugin hard/soft/pending counts)")
+
+import rivia_builder as _builder  # noqa: E402
+builder_fn = _js_function_body(src, "renderStatusBuilder")
+ok(bool(builder_fn)
+   and "st.builder" in builder_fn
+   and "total === 0" in builder_fn
+   and "empty.classList.remove('hidden')" in builder_fn
+   and all(("'" + s + "'") in builder_fn for s in _builder.STATUSES)
+   and "fillKv(kv, rows)" in builder_fn,
+   "renderStatusBuilder handles empty/zero and non-empty samples (counts by status)")
+
+routines_fn = _js_function_body(src, "renderStatusRoutines")
+ok(bool(routines_fn)
+   and "st.routines" in routines_fn
+   and "!routines.length" in routines_fn
+   and "empty.classList.remove('hidden')" in routines_fn
+   and "r.name" in routines_fn
+   and "r.on" in routines_fn
+   and "r.valid" in routines_fn
+   and "r.next_due" in routines_fn
+   and "r.last_run_status" in routines_fn
+   and "fillKv(kv, rows)" in routines_fn,
+   "renderStatusRoutines handles empty and non-empty samples (name, on/off, valid, next_due, last_run_status)")
+
+# Phase 1c: Privacy page matches every Google OAuth scope the non-test code can request
 PRIVACY = os.path.join(_paths.REPO, "public", "privacy.html")
 if os.path.isfile(PRIVACY):
+    import json
+    import rivia_google as _google
+
     priv = open(PRIVACY, encoding="utf-8").read()
-    ok("calendar.events.readonly" in priv and "calendar.readonly" not in priv.replace("calendar.events.readonly", ""),
-       "privacy page names the calendar scope the code requests (calendar.events.readonly)")
-    ok("plan your schedule" not in priv and "shift" in priv and "context" in priv,
-       "privacy page says the calendar is read for shift and day context, not to plan a schedule")
-    ok("drive.file" in priv and "backup" in priv and "created itself" in priv,
-       "privacy page names drive.file and says it covers the backup files Rivia creates")
-    ok(set(re.findall(r"<code>([a-z.]+)</code>", priv)) == {"calendar.events.readonly", "drive.file"},
-       "the only scopes the privacy page names are the two the code requests")
+    SCOPE_PREFIX = "https://www.googleapis.com/auth/"
+    SCOPE_RE = re.compile(r"https://www\.googleapis\.com/auth/([A-Za-z0-9._-]+)")
+
+    def _short_scope(s):
+        return s[len(SCOPE_PREFIX):] if s.startswith(SCOPE_PREFIX) else s
+
+    required_full = set(_google.REQUIRED_SCOPES)
+    manifest_full = set()
+    apps_dir = _paths.CODE / "apps"
+    if apps_dir.is_dir():
+        for entry in sorted(os.listdir(apps_dir)):
+            mpath = apps_dir / entry / "manifest.json"
+            if not mpath.is_file():
+                continue
+            mdata = json.loads(mpath.read_text(encoding="utf-8"))
+            for s in mdata.get("google_scopes") or ():
+                if isinstance(s, str) and s.strip():
+                    manifest_full.add(s.strip())
+            for t in mdata.get("tools") or ():
+                if isinstance(t, dict):
+                    for s in t.get("needs_scopes") or ():
+                        if isinstance(s, str) and s.strip():
+                            manifest_full.add(s.strip())
+
+    scanned_full = set()
+    for root, dirs, files in os.walk(_paths.CODE):
+        dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__")]
+        for fn in files:
+            if not fn.endswith((".py", ".json", ".sh")):
+                continue
+            fpath = os.path.join(root, fn)
+            txt = open(fpath, encoding="utf-8", errors="replace").read()
+            for m in SCOPE_RE.finditer(txt):
+                scanned_full.add(SCOPE_PREFIX + m.group(1))
+
+    # OIDC_SCOPES (sign-in identity only, returned by Google) and LEGACY_PHONE_SCOPES
+    # (legacy Android APK allowlist in unexpected_scopes; never requested by hub code).
+    allowed_identity_full = frozenset({
+        SCOPE_PREFIX + "userinfo.email",
+        SCOPE_PREFIX + "userinfo.profile",
+    })
+    allowed_legacy_full = frozenset({
+        SCOPE_PREFIX + "calendar.app.created",
+    })
+    oidc_full = {s for s in _google.OIDC_SCOPES if s.startswith(SCOPE_PREFIX)}
+    legacy_full = set(_google.LEGACY_PHONE_SCOPES)
+    ok(oidc_full <= allowed_identity_full,
+       "rivia_google.OIDC_SCOPES contains only sign-in identity scopes (%s)" % sorted(oidc_full))
+    ok(legacy_full <= allowed_legacy_full,
+       "rivia_google.LEGACY_PHONE_SCOPES contains only the known legacy APK scope (%s)" % sorted(legacy_full))
+    ok(not ((required_full | manifest_full) & (allowed_identity_full | allowed_legacy_full)),
+       "neither OIDC identity scopes nor legacy APK scopes are requested by core or app manifests")
+
+    code_scopes = {
+        _short_scope(s)
+        for s in (required_full | manifest_full | (scanned_full - oidc_full - legacy_full))
+    }
+    page_scopes = {s.strip() for s in re.findall(r"<code>([^<]+)</code>", priv)}
+    ok(bool(code_scopes) and page_scopes == code_scopes,
+       "privacy page scopes match every Google OAuth scope the code can request (page=%s code=%s)"
+       % (sorted(page_scopes), sorted(code_scopes)))
+
+    priv_low = priv.lower()
+    ok("locked" in priv_low and "deleting an event always needs your tap to confirm" in priv_low
+       and "unless you choose to let rivia do it on her own" in priv_low,
+       "privacy page says Calendar changes stay locked, deletes always need a tap, and adds/changes may not once Jordan allows")
+    ok("gmail.readonly" in priv and "read-only" in priv_low and "never sends" in priv_low,
+       "privacy page says Gmail is read-only and never sends")
+    ok("drive.file" in priv and "only the files it created itself" in priv_low,
+       "privacy page says drive.file covers only the files Rivia created")
+    ok("gemini" in priv_low,
+       "privacy page mentions Gemini")
+    ok("overnight" in priv_low, "privacy page says Gemini also reviews the day's notes overnight")
 
 print("\nHUB PASS" if failed == 0 else "\nHUB FAIL (%d)" % failed)
 sys.exit(1 if failed else 0)

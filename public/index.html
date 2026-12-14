@@ -293,6 +293,26 @@
       <div class="empty" id="statusAppsEmpty">No apps installed.</div>
       <dl class="kv hidden" id="statusAppsKv"></dl>
     </div>
+    <div class="card hidden" id="statusSkillsCard">
+      <div class="group-title"><span>Skills</span></div>
+      <div class="empty" id="statusSkillsEmpty">No skills yet.</div>
+      <dl class="kv hidden" id="statusSkillsKv"></dl>
+    </div>
+    <div class="card hidden" id="statusRulesCard">
+      <div class="group-title"><span>Rules</span></div>
+      <div class="empty" id="statusRulesEmpty">No rules yet.</div>
+      <dl class="kv hidden" id="statusRulesKv"></dl>
+    </div>
+    <div class="card hidden" id="statusBuilderCard">
+      <div class="group-title"><span>Builder</span></div>
+      <div class="empty" id="statusBuilderEmpty">No requests yet.</div>
+      <dl class="kv hidden" id="statusBuilderKv"></dl>
+    </div>
+    <div class="card hidden" id="statusRoutinesCard">
+      <div class="group-title"><span>Routines</span></div>
+      <div class="empty" id="statusRoutinesEmpty">No routines yet.</div>
+      <dl class="kv hidden" id="statusRoutinesKv"></dl>
+    </div>
   </main>
 
   <main id="view-doors" class="page-view">
@@ -688,6 +708,7 @@
       document.getElementById('statusEmpty').classList.remove('hidden');
       document.getElementById('statusKv').classList.add('hidden');
       document.getElementById('statusKv').textContent = '';
+      renderStatusSections(null);
       document.getElementById('statusPreview').innerHTML = '';
       document.getElementById('doorsCard').innerHTML = '<div class="empty">Connect with an admin token to see doors.</div>';
       document.getElementById('callsCard').innerHTML = '<div class="empty">Connect with an admin token to see calls.</div>';
@@ -1046,6 +1067,167 @@
       fillKv(kv, rows);
     }
 
+    function renderStatusSkills(st) {
+      const card = document.getElementById('statusSkillsCard');
+      const empty = document.getElementById('statusSkillsEmpty');
+      const kv = document.getElementById('statusSkillsKv');
+      if (!st || st.skills == null) {
+        card.classList.add('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const skills = Array.isArray(st.skills) ? st.skills : [];
+      card.classList.remove('hidden');
+      if (!skills.length) {
+        empty.classList.remove('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const rows = [];
+      for (const s of skills) {
+        const name = String((s && s.name) || 'skill');
+        const onText = s && s.on ? 'on' : 'off';
+        const validText = s && s.valid ? 'valid' : 'invalid';
+        const problemCount = (s && Array.isArray(s.problems)) ? s.problems.length : 0;
+        const probText = problemCount + (problemCount === 1 ? ' problem' : ' problems');
+        rows.push([
+          name,
+          onText + ' · ' + validText + ' · ' + probText,
+          (!s || !s.valid || problemCount > 0) ? 'err-text' : ''
+        ]);
+      }
+      empty.classList.add('hidden');
+      kv.classList.remove('hidden');
+      fillKv(kv, rows);
+    }
+
+    function renderStatusRules(st) {
+      const card = document.getElementById('statusRulesCard');
+      const empty = document.getElementById('statusRulesEmpty');
+      const kv = document.getElementById('statusRulesKv');
+      if (!st || !st.rules || typeof st.rules !== 'object' || Array.isArray(st.rules)) {
+        card.classList.add('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const plugins = Object.keys(st.rules).sort();
+      card.classList.remove('hidden');
+      const rows = [];
+      let total = 0;
+      for (const p of plugins) {
+        const c = st.rules[p] || {};
+        const hard = Number(c.hard) || 0;
+        const soft = Number(c.soft) || 0;
+        const pending = Number(c.pending) || 0;
+        total += hard + soft + pending;
+        rows.push([
+          p,
+          hard + ' hard · ' + soft + ' soft · ' + pending + ' pending',
+          pending > 0 ? 'warn-text' : ''
+        ]);
+      }
+      if (!rows.length || total === 0) {
+        empty.classList.remove('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      empty.classList.add('hidden');
+      kv.classList.remove('hidden');
+      fillKv(kv, rows);
+    }
+
+    function renderStatusBuilder(st) {
+      const card = document.getElementById('statusBuilderCard');
+      const empty = document.getElementById('statusBuilderEmpty');
+      const kv = document.getElementById('statusBuilderKv');
+      if (!st || !st.builder || typeof st.builder !== 'object' || Array.isArray(st.builder)) {
+        card.classList.add('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      card.classList.remove('hidden');
+      const order = ['checked', 'needs_jordan', 'reuse_suggested', 'imported', 'declined', 'done'];
+      const keys = [];
+      for (const k of order) {
+        if (Object.prototype.hasOwnProperty.call(st.builder, k)) keys.push(k);
+      }
+      for (const k of Object.keys(st.builder).sort()) {
+        if (keys.indexOf(k) === -1) keys.push(k);
+      }
+      const rows = [];
+      let total = 0;
+      for (const k of keys) {
+        const n = Number(st.builder[k]) || 0;
+        total += n;
+        rows.push([
+          k.replace(/_/g, ' '),
+          String(n),
+          (k === 'needs_jordan' && n > 0) ? 'warn-text' : ''
+        ]);
+      }
+      if (!rows.length || total === 0) {
+        empty.classList.remove('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      empty.classList.add('hidden');
+      kv.classList.remove('hidden');
+      fillKv(kv, rows);
+    }
+
+    function renderStatusRoutines(st) {
+      const card = document.getElementById('statusRoutinesCard');
+      const empty = document.getElementById('statusRoutinesEmpty');
+      const kv = document.getElementById('statusRoutinesKv');
+      if (!st || st.routines == null) {
+        card.classList.add('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const routines = Array.isArray(st.routines) ? st.routines : [];
+      card.classList.remove('hidden');
+      if (!routines.length) {
+        empty.classList.remove('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      const rows = [];
+      for (const r of routines) {
+        const name = String((r && r.name) || 'routine');
+        const onText = r && r.on ? 'on' : 'off';
+        const validText = r && r.valid ? 'valid' : 'invalid';
+        const nextDue = (r && r.next_due) ? String(r.next_due) : 'none';
+        const lastRun = (r && r.last_run_status) ? String(r.last_run_status) : 'none';
+        let cls = '';
+        if (!r || !r.valid || lastRun === 'failed' || lastRun === 'error') cls = 'err-text';
+        else if (lastRun === 'missed' || lastRun === 'blocked') cls = 'warn-text';
+        rows.push([
+          name,
+          onText + ' · ' + validText + ' · next due: ' + nextDue + ' · last run: ' + lastRun,
+          cls
+        ]);
+      }
+      empty.classList.add('hidden');
+      kv.classList.remove('hidden');
+      fillKv(kv, rows);
+    }
+
+    function renderStatusSections(st) {
+      renderStatusApps(st);
+      renderStatusSkills(st);
+      renderStatusRules(st);
+      renderStatusBuilder(st);
+      renderStatusRoutines(st);
+    }
+
     async function loadStatus() {
       const empty = document.getElementById('statusEmpty');
       const kv = document.getElementById('statusKv');
@@ -1054,14 +1236,14 @@
         empty.textContent = 'Connect with an admin token to see status.';
         kv.classList.add('hidden');
         kv.textContent = '';
-        renderStatusApps(null);
+        renderStatusSections(null);
         updateExpiryBanners(null);
         return null;
       }
       empty.textContent = 'Loading…';
       empty.classList.remove('hidden');
       kv.classList.add('hidden');
-      renderStatusApps(null);
+      renderStatusSections(null);
       try {
         const st = await mcpCall('status', {});
         empty.classList.add('hidden');
@@ -1069,7 +1251,7 @@
         updateExpiryBanners(st.admin_token_expires);
         fillKv(kv, statusRows(st, false));
         fillKv(document.getElementById('statusPreview'), statusRows(st, true));
-        renderStatusApps(st);
+        renderStatusSections(st);
         setIndicator(st.ok === false ? 'error' : 'ok', 'Running');
         return st;
       } catch (err) {
@@ -1077,7 +1259,7 @@
         empty.textContent = err.code === 'no_token'
           ? 'Connect with an admin token to see status.'
           : ('Could not load status: ' + err.message);
-        renderStatusApps(null);
+        renderStatusSections(null);
         if (err.code !== 'no_token') throw err;
         return null;
       }
