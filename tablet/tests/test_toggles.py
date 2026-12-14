@@ -175,8 +175,9 @@ ok(all(k["kind"] in ("hard", "soft") for p in r["pieces"] for k in p["needs"] + 
 l7 = piece(r, "l7")
 ok(l7["where"] == "tablet" and l7["switchable"] and l7["value"] is True and l7["state"] == "on" and l7["why"] is None,
    "l7: a tablet switch, on")
-ok(set(l7["would_also_turn_off"]) == {"l7.1.flash", "l7.2", "l7.7", "l7.8", "l8", "l3.6", "l8.line"},
-   "l7 would also turn off 7.1, 7.2, 7.7, 7.8, Layer 8, 8.10 and 3.6 rewording: %s" % l7["would_also_turn_off"])
+ok(set(l7["would_also_turn_off"]) == {"l7.1.flash", "l7.2", "l7.7", "l7.8", "l7.10", "l8", "l3.6", "l8.line"},
+   "l7 would also turn off 7.1, 7.2, 7.7, 7.8, 7.10, Layer 8, 8.10 and 3.6 rewording: %s" % l7["would_also_turn_off"])
+ok(tg.runs("l7.10"), "mood tint runs by default")
 ok({"id": "l8", "kind": "hard"} in l7["needed_by"] and {"id": "l7.2", "kind": "hard"} in l7["needed_by"],
    "l7's needed_by names its hard dependents")
 for pid, step, need in (("p1.5", "1.5", "l1"), ("p2.4", "2.4", "l2"), ("p6.3.thumbs", "6.3", None)):
@@ -238,6 +239,7 @@ clear()
 
 print("3. only Jordan's choices are saved; atomic writes; the log")
 s_, r = http("/phone/v1/settings/toggles", APP, {"id": "l7", "on": False, "note": "quiet week"})
+ok(not tg.runs("l7.10"), "l7 off stops mood tint")
 ok(s_ == 200 and piece(r, "l7")["value"] is False and piece(r, "l7")["state"] == "off",
    "POST answers with the full GET body after the change")
 saved = json.load(open(tg.path()))
@@ -477,6 +479,7 @@ s_, r = http("/phone/v1/screens/emotion", APP)
 ok(s_ == 200 and r["ok"] and r["note"].startswith("Layer 1 is off"), "l1 off: GET still answers and says off")
 clear()
 tg.set_switch("l2", False, door="app_button")
+ok(not tg.runs("l7.10"), "l2 off stops mood tint")
 ok(http("/phone/v1/settings/emotion", APP, {"unlock": True})[0] == 200, "l2 off: unlock still answers (not a write)")
 s_, r = http("/phone/v1/settings/emotion", APP, {"nudge": {"dv": 0.1}, "layer": "mood", "tag": "test"})
 ok(s_ == 409 and r["error"] == "Layer 2 is off", "l2 off: a mood write refused")

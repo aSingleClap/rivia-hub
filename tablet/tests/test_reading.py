@@ -264,4 +264,53 @@ ok(not {m for m in mods if m.startswith(("fastmcp", "mcp", "rivia_tools"))}, "im
 v = rd.view(con=db(), now=ts(2026, 11, 28, 12), tune=T)
 ok(v["shadow"] and "none have arrived" in v["note"] and len(v["situations"]) == 4, "the card's data with nothing yet")
 
+print("7.10 mood tint")
+import json
+import rivia_emotion as emotion
+import rivia_toggles as toggles
+
+state = emotion.db_open()
+now = ts(2026, 11, 28, 12)
+
+
+def tint_case(mood, flash, other, expected):
+    emotion.write(v=mood, a=0, d=0, layer="mood", cause="test", door="code", con=state)
+    stored = state.execute("select * from state").fetchall()
+    c = db()
+    m = rd.take({"message_id": "private-id", "text": "my son has a great idea"}, con=c, now=now, tune=T, lex=LEX)
+    ok(rd._confidence(m, T) == rd.LOW_CONFIDENCE and m["tinted_v"] is None, "no tint at threshold")
+    m = rd.store_flash(c, "private-id", {"v": flash}, "ok", other, now=now, tune=T)
+    raw = rd.value(m, "valence")
+    if expected == "mood":
+        expected = json.loads(c.execute("select row from reading_log where kind='tint'").fetchone()[0])["mood_valence"] - raw
+    ok(rd.mood_of(m)["valence"] == raw + expected, "scaled tint %g, original retained" % expected)
+    rows = c.execute("select row from reading_log where kind='tint'").fetchall()
+    ok(len(rows) == int(bool(expected)), "only actual tints logged")
+    if expected:
+        row = json.loads(rows[0][0])
+        ok(set(row) == {"reading_id", "confidence", "mood_valence", "before", "after", "tint"}
+           and all(type(x) in (int, float) for x in row.values()), "numeric tint log only")
+        ok(row["confidence"] == (0 if other else rd.LOW_CONFIDENCE / 2)
+           and row["before"] == raw and row["after"] == raw + expected and row["tint"] == expected
+           and row["mood_valence"] * mood > 0, "logged the actual change")
+    ok(stored == state.execute("select * from state").fetchall(), "stored mood unchanged")
+    c.close()
+    return m
+
+
+tint_case(-1, 0.9, False, 0)
+tint_case(1, -0.9, False, rd.TINT_MAX / 2)
+tint_case(-1, -0.9, True, -rd.TINT_MAX)
+tint_case(0.01, -0.9, False, "mood")
+saved = tint_case(-0.5, -0.86, False, -0.02)
+ok(rd.value(saved, "valence") == 0.02 and saved["tinted_v"] == 0.0, "opposite mood stops at zero")
+c = db()
+m = rd.take({"message_id": "said", "text": "I'm great"}, con=c, now=now, tune=T, lex=LEX)
+ok(m["said"] and m["terse"] and rd.mixed(m, T) and m["tinted_v"] is None, "mixed self-report stays untinted")
+c.close()
+toggles.set_switch("l7.10", False, door="app_button")
+ok(rd.mood_of(saved)["valence"] == 0.02, "switch off ignores a stored tint")
+tint_case(1, -0.9, True, 0)
+state.close()
+
 print("\n%d checks passed" % COUNT["n"])

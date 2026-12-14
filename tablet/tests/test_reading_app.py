@@ -114,7 +114,7 @@ ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["7.1", "7.2", "7.3", "7.4"
    and r["layers"][0]["layer"] == 7, "a small card of values per piece")
 ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"},
    "values in /phone/v1/screens/progress's shape")
-ok(len(r["left_out"]) == 3 and r["wording_rules"], "left-out pieces and wording rules shown")
+ok(len(r["left_out"]) == 2 and r["wording_rules"], "left-out pieces and wording rules shown")
 
 print("2. your words copy feeds Step 7")
 now_ms = int(time.time() * 1000)
