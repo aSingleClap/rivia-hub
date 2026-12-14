@@ -270,6 +270,11 @@ def react(mid, *names):
 
 
 ok(react("missing", "corrected")["push"][0] == -0.15, "no dial is neutral")
+cutoff = NOW - ap.rivia_stress.MAX_HOLD_S
+c.execute("insert into dials(at, stress) values(?, 1)", (cutoff - 1,))
+ok(react("stale", "corrected")["push"][0] == -0.15, "expired stress is neutral")
+c.execute("insert into dials(at, stress) values(?, 1)", (cutoff,))
+ok(react("boundary", "corrected")["push"][0] == -0.225, "stress at the hold boundary still counts")
 c.execute("insert into dials(at, stress) values(?, 0)", (NOW - 1,))
 ok(react("zero", "good_news")["push"][0] == 0.3, "calm is neutral")
 c.execute("insert into dials(at, stress) values(?, 1)", (NOW,))
@@ -278,13 +283,23 @@ ok(react("good", "good_news")["push"][0] == 0.255, "good event keeps 85 percent"
 row = react("pair", "bad_news", "corrected")
 ok(row["raw"][0] == -0.525 and row["push"][0] == -0.3 and row["mood"][0] >= -1,
    "the boosted sum still hits the message cap")
+bad = [{"name": "bad_news", "strength": 3}]
+row = ap.apply(c, bad, NOW, dict(T, limit=0.5, size_bad_news=1), live=LIVE)
+ok(row["raw"][0] < -0.5 and row["push"][0] == -0.5, "boost respects the configured 0.5 limit")
+c.execute("update appraisal_state set v = -0.99 where layer in ('emotion', 'mood')")
+row = ap.apply(c, bad, NOW, T, live=LIVE)
+ok(row["emotion"][0] == row["mood"][0] == -1, "both shadow layers stop at -1 under stress")
+with patch.object(ap.rivia_stress, "reactivity", return_value={"negative": 0.5, "positive": 1.5}):
+    row = react("reverse", "corrected", "good_news")
+ok([a["clamped_multiplier"] for a in row["reactivity"]] == [1.0, 1.0] and row["push"][0] == 0.15,
+   "bad gains clamp up to one and good gains clamp down to one")
 with patch.object(ap.rivia_stress, "reactivity", return_value={"negative": 2, "positive": 0.1}):
     row = react("mixed", "corrected", "good_news")
 ok(row["push"][0] == 0.015, "opposing events clamp separately before addition")
 audit = ap.log_rows(c, NOW, ("push",))[-1]["reactivity"]
 ids = [r[0] for r in c.execute("select id from appraisal_events where message_id='mixed' order by id")]
 ok(audit == [{"event_id": eid, "stress": 1, "raw_multiplier": raw, "clamped_multiplier": gain,
-              "push_before": list(push), "push_after": [x * gain for x in push]}
+              "push_before": list(push), "push_after": [round(x * gain, 6) for x in push]}
              for eid, raw, gain, push in zip(ids, [2, 0.1], [1.5, 0.8],
                                             [ap.push_for(n, 3, T) for n in ("corrected", "good_news")])]
    and len(audit) == 2, "only numeric inputs and results logged per event")

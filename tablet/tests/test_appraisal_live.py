@@ -114,6 +114,33 @@ ok(row["limited"] and all(abs(v1[k] - v0[k]) <= 0.30 + 1e-3 for k in "vad"),
 _, hand1 = ap.live_rows()
 ok(hand1 == hand0, "a Step 3 push doesn't count as you changing her by hand")
 
+print("3. stress on the live layers")
+calm()
+c = db()
+c.execute("insert into dials(at, stress) values(?, 1)", (time.time(),))
+correction = [{"name": "corrected", "strength": 3}]
+ap.apply(c, correction, time.time(), T)
+logged = ap.log_rows(c, 0, ("push",))[-1]
+ok(not logged["shadow"] and logged["reactivity"][0]["clamped_multiplier"] == 1.5
+   and abs(real()["emotion"]["v"] + 0.225) < 0.001, "live log and emotion.db reflect the stress boost")
+calm()
+pair = correction + [{"name": "bad_news", "strength": 3}]
+row = ap.apply(c, pair, time.time(), T)
+ok(row["limited"] and row["raw"][0] == -0.525 and abs(real()["emotion"]["v"] + 0.3) < 0.001,
+   "emotion.db receives only the capped sum")
+for layer in ("emotion", "mood"):
+    emo.write(-0.99, 0, 0, cause="test edge", door="app_button", layer=layer)
+ap.apply(c, correction, time.time(), T)
+edge = real()
+ok(all(-1 <= edge[layer]["v"] < -0.999 for layer in ("emotion", "mood")),
+   "both live layers stop at -1 under stress")
+calm()
+toggles.set_switch("l4.live", False, door="app_button")
+row = ap.apply(c, correction, time.time(), T)
+ok(row["reactivity"][0]["clamped_multiplier"] == 1 and abs(real()["emotion"]["v"] + 0.15) < 0.001,
+   "l4.live off leaves the live correction unscaled")
+toggles.set_switch("l4.live", True, door="app_button")
+
 print("4. the layer switches")
 calm()
 c = db()

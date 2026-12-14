@@ -214,9 +214,10 @@ def push_for(name, strength, t):
 
 def _reactivity(con, counted, now, t):
     """One dial sample per batch. Valence chooses the gain for the whole VAD vector."""
-    rows = _rows(con, "select stress from dials where at <= ? order by at desc limit 1", (now,))
+    rows = _rows(con, "select stress from dials where at >= ? and at <= ? order by at desc limit 1",
+                 (now - rivia_stress.MAX_HOLD_S, now))
     level = rows[0][0] if rows else None
-    if not isinstance(level, (float, int)) or not 0 <= level <= 1:
+    if isinstance(level, bool) or not isinstance(level, (float, int)) or not 0 <= level <= 1:
         level = 0.0
     gains = rivia_stress.reactivity(level) if level and rivia_live.body_on() else None
     audit = []
@@ -231,7 +232,7 @@ def _reactivity(con, counted, now, t):
             gain = min(1.0, max(GOOD_MIN, raw))
         audit.append({"event_id": ev.get("event_id", 0), "stress": level,
                       "raw_multiplier": raw, "clamped_multiplier": gain,
-                      "push_before": list(before), "push_after": [x * gain for x in before]})
+                      "push_before": list(before), "push_after": [round(x * gain, 6) for x in before]})
     return audit
 
 
@@ -302,7 +303,7 @@ def _clamp(x, lim):
 def combine(pushes, t):
     """Adds every push from one message (or tick), holds each number to the limit. Returns (capped, raw, limited)."""
     raw = [round(sum(p[i] for p in pushes), 6) for i in range(3)]
-    capped = [round(_clamp(x, min(LIMIT, t["limit"])), 6) for x in raw]
+    capped = [round(_clamp(x, t["limit"]), 6) for x in raw]
     return tuple(capped), tuple(raw), capped != raw
 
 
