@@ -64,8 +64,8 @@ MIXED_FLASH_MIN = 0.33        # 7.8 the word list and Flash "disagree a lot" whe
                               #     rated at least 1 on its -3..3 scale
 
 # 7.10: halfway is enough for a single source unless there is an explicit ambiguity signal.
-LOW_CONFIDENCE = 0.5
-TINT_MAX = 0.1  # valence runs from -1 to +1
+LOW_CONFIDENCE = 0.5  # (fixed, not a card)
+TINT_MAX = 0.1  # valence runs from -1 to +1 (fixed, not a card)
 
 SITUATIONS = {
     "before_shift": "before an HMC shift",
@@ -139,7 +139,7 @@ create table if not exists reading_messages(
     words integer not null, gap_min real, terse integer not null, correction integer not null,
     lex_v real, lex_a real, lex_d real, lex_matched integer not null default 0,
     flash_v real, flash_a real, flash_d real, flash_status text not null default 'waiting',
-    personal integer not null default 0, other_reading integer, said text, received real not null,
+    personal integer not null default 0, other_reading integer, said text, tinted_v real, received real not null,
     text_hash text);
 create index if not exists reading_messages_at on reading_messages(at);
 create table if not exists reading_shifts(
@@ -504,7 +504,9 @@ def mood_of(m, *, raw=False):
         xs = [m[k] for k in (lk, fk) if m.get(k) is not None]
         out[ax] = round(sum(xs) / len(xs), 4) if xs else None
     if not raw and m.get("tinted_v") is not None:
-        out["valence"] = m["tinted_v"]
+        import rivia_toggles as toggles
+        if toggles.runs("l7.10"):
+            out["valence"] = m["tinted_v"]
     return out
 
 
@@ -520,7 +522,7 @@ def mixed(m, tune=None):
 
 
 def _confidence(m, tune):
-    # His own report wins. One ambiguity signal gives half the tint, both give the full cap.
+    # 1.0 for his own report or two clear scores, 0.5 for one clear score, 0.25 for one ambiguity flag, 0.0 for both.
     if m.get("said"):
         return 1.0
     flags = int(mixed(m, tune)) + int(bool(m.get("other_reading")))
@@ -552,10 +554,12 @@ def _apply_tint(con, mid, now, tune):
     except (sqlite3.Error, emotion.EmotionError):
         return
     limit = TINT_MAX * (1 - confidence / LOW_CONFIDENCE)
-    tint = max(-limit, min(limit, mood - before))
+    after = max(before - limit, min(before + limit, mood))
+    if before * after < 0:
+        after = 0.0
+    tint = after - before
     if not tint:
         return
-    after = before + tint
     reading_id = con.execute("select rowid from reading_messages where message_id = ?", (mid,)).fetchone()[0]
     con.execute("update reading_messages set tinted_v = ? where message_id = ?", (after, mid))
     _log(con, "tint", now, {"reading_id": reading_id, "confidence": confidence, "mood_valence": mood,

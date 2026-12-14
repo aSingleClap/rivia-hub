@@ -73,14 +73,41 @@ mods, tree = imports(_paths.src("rivia_emotion_app.py"))
 calls = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 ok("tool" not in calls and not {m for m in mods if m.startswith(("fastmcp", "mcp", "rivia_tools"))},
    "the button module registers no MCP tool and doesn't touch the tool table")
+
+
+def writes_button(tree):
+    writers = {"write", "nudge", "set", "set_anchor", "end_test", "_apply"}
+    modules, direct, doors = set(), set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.asname or a.name for a in node.names if a.name == "rivia_emotion")
+        elif isinstance(node, ast.ImportFrom) and node.module == "rivia_emotion":
+            direct.update(a.asname or a.name for a in node.names if a.name in writers)
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value == "app_button":
+            doors.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        f = call.func
+        if not ((isinstance(f, ast.Name) and f.id in direct) or
+                (isinstance(f, ast.Attribute) and f.attr in writers and
+                 isinstance(f.value, ast.Name) and f.value.id in modules)):
+            continue
+        for kw in call.keywords:
+            v = kw.value
+            if kw.arg == "door" and ((isinstance(v, ast.Constant) and v.value == "app_button") or
+                                     (isinstance(v, ast.Name) and v.id in doors)):
+                return True
+    return False
+
+
+sample = 'import rivia_emotion as emotion\nemotion.read()\ntoggles.set_switch("l7.10", False, door="app_button")'
+ok(not writes_button(ast.parse(sample)), "reading mood alongside a button toggle is safe")
+ok(writes_button(ast.parse(sample + '\nemotion.write(0, 0, 0, cause="test", door="app_button")',
+                           filename="rivia_reading.py")), "a button write in reading would be caught")
 code = _paths.code_files()  # raises if it finds fewer than 50 files
-users = [f for f in (os.path.basename(p) for p in code) if f.endswith(".py") and not f.startswith("test_")
-         and f != "rivia_emotion.py" and '"app_button"' in open(_paths.src(f)).read()
-         and "rivia_emotion" in {n for n in ast.walk(ast.parse(open(_paths.src(f)).read()))
-                                 for n in ([a.name for a in n.names] if isinstance(n, ast.Import) else
-                                           [n.module] if isinstance(n, ast.ImportFrom) else [])}]
-# 4.9 merge: Step 4.3's rivia_normal.py also names "app_button" (Jordan's reassure button), but it writes body.db
-# and never imports rivia_emotion, so it can't write her emotion. The guard is about emotion writers.
+users = [os.path.basename(p) for p in code if str(p).endswith(".py") and not os.path.basename(p).startswith("test_")
+         and writes_button(imports(p)[1])]
 ok(users == ["rivia_emotion_app.py"], "only rivia_emotion_app.py writes emotion as app_button (%s)" % users)
 server_src = open(_paths.src("rivia_server.py")).read()
 ok("emotion_routes()" in server_src and "extra_routes=phone" in server_src and "app_mcp.tool" not in server_src,
