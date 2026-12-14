@@ -9,6 +9,8 @@
 #   GET  /phone/v1/screens/plugin_rules?plugin=P — plugin rules, pending suggestions and last 20 log rows (or all plugin counts)
 #   POST /phone/v1/settings/plugin_rules — {"action", "plugin", "id"?, "kind"?, "text"?, "check"?, "note"?}
 #   POST /phone/v1/settings/plugin_rules/suggestion — {"plugin", "id", "decision": "accept"|"decline"}
+#   GET  /phone/v1/screens/blueprints — Rivia's blueprint requests with gates and status
+#   POST /phone/v1/settings/blueprints — {"id", "decision": "decline", "note"?} (door app_button)
 #
 # Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
 # Every write uses door "app_button"; Gemini and admin tokens cannot reach these routes.
@@ -23,6 +25,7 @@ from starlette.routing import Route
 
 import rivia_apps as apps
 import rivia_apps_settings as apps_settings
+import rivia_builder as builder
 import rivia_rules as rules
 import rivia_taint as taint_state
 
@@ -35,10 +38,13 @@ NOTIFICATIONS_NOTE_PATH = "/phone/v1/turn/notifications_note"
 PLUGIN_RULES_SCREEN_PATH = "/phone/v1/screens/plugin_rules"
 PLUGIN_RULES_SETTINGS_PATH = "/phone/v1/settings/plugin_rules"
 PLUGIN_RULES_SUGGESTION_PATH = "/phone/v1/settings/plugin_rules/suggestion"
+BLUEPRINTS_SCREEN_PATH = "/phone/v1/screens/blueprints"
+BLUEPRINTS_SETTINGS_PATH = "/phone/v1/settings/blueprints"
 DOOR = "app_button"
 MAX_BODY = 2048
 TAINT_MAX_BODY = 512
 RULES_MAX_BODY = 4096
+BLUEPRINTS_MAX_BODY = 2048
 TAINT_SOURCES = frozenset({"notification", "outside_text"})  # fixed allow-list, never a pattern
 NOTIF_MAX_COUNT = 200
 NOTIF_MAX_APPS = 8
@@ -460,6 +466,56 @@ async def plugin_rules_suggestion(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
+def handle_blueprints_settings(body, *, door=DOOR, now=None):
+    """Decline one blueprint request (Jordan only, door 'app_button'). Returns (status, reply)."""
+    if door != DOOR:
+        return 403, {"ok": False, "code": "not_allowed", "error": "only Jordan's app can decide blueprint requests"}
+    if not isinstance(body, dict):
+        return 400, {"ok": False, "code": "bad_request", "error": "send a JSON object with id and decision ('decline')"}
+    extra = sorted(set(body) - {"id", "decision", "note"})
+    if extra:
+        return 400, {"ok": False, "code": "bad_request", "error": "unknown key(s): %s" % ", ".join(extra)}
+    if "id" not in body or "decision" not in body:
+        return 400, {"ok": False, "code": "bad_request", "error": "send id and decision ('decline')"}
+    if body["decision"] != "decline":
+        return 400, {"ok": False, "code": "bad_value", "error": "decision must be 'decline'"}
+    try:
+        res = builder.decline_request(body["id"], door=door, note=body.get("note"), now=now)
+    except builder.BuilderError as e:
+        return e.status, {"ok": False, "code": e.code, "error": str(e)}
+    out = {"ok": True}
+    out.update(res)
+    return 200, out
+
+
+async def blueprints_screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        return JSONResponse(await asyncio.to_thread(builder.screen_view))
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
+async def blueprints_settings(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = await request.body()
+        if len(raw) > BLUEPRINTS_MAX_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % BLUEPRINTS_MAX_BODY)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = await asyncio.to_thread(handle_blueprints_settings, body, door=DOOR)
+        return JSONResponse(reply, status_code=status)
+    except OSError as e:
+        return _err(500, "write_failed", "the blueprint decision couldn't be saved (%s)" % type(e).__name__)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
 def routes():
     """What rivia_server hands build_app beside the other phone route groups. Every method lands here
     (405 for disallowed methods) so none falls through to the MCP mounts."""
@@ -473,4 +529,6 @@ def routes():
         Route(PLUGIN_RULES_SCREEN_PATH, plugin_rules_screen, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SETTINGS_PATH, plugin_rules_settings, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SUGGESTION_PATH, plugin_rules_suggestion, methods=ALL_METHODS),
+        Route(BLUEPRINTS_SCREEN_PATH, blueprints_screen, methods=ALL_METHODS),
+        Route(BLUEPRINTS_SETTINGS_PATH, blueprints_settings, methods=ALL_METHODS),
     ]

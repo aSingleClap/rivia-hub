@@ -336,6 +336,11 @@ def _rules_status():
     return rules.hub_status()
 
 
+def _builder_status():
+    import rivia_builder as builder
+    return builder.hub_status()
+
+
 def _commit_status():
     import rivia_ping_app as ping_app
     return ping_app.read_commit()
@@ -375,6 +380,7 @@ def status() -> dict:
     parts = _part("parts", _parts_status)
     skills = _part("skills", _skills_status)
     rules = _part("rules", _rules_status)
+    builder = _part("builder", _builder_status)
     installed_commit = _part("installed_commit", _commit_status)
     admin_token_expires = _part("admin_token_expires", _admin_token_expiry_status)
     last_restart = _part("last_restart", _last_restart_status)
@@ -404,6 +410,7 @@ def status() -> dict:
         "parts": parts,
         "skills": skills,
         "rules": rules,
+        "builder": builder,
         "installed_commit": installed_commit,
         "admin_token_expires": admin_token_expires,
         "last_restart": last_restart,

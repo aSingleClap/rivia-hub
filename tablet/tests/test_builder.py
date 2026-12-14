@@ -1,0 +1,963 @@
+"""Builder B1 (front door): capability catalog, request_blueprint/my_blueprints, Gate 1 (access +
+existing pieces), Gate 2 (reuse via bge-small + word-overlap fallback), ~/rivia/builder.db,
+tablet/ops/builder_intake.py, Jordan's /phone/v1/*/blueprints routes, Hub builder counts, Day Log,
+and isolation scan.
+
+Throwaway RIVIA_DIR, fake clock, fake embed runner; never touches ~/rivia, ~/.rivia or live code.
+    python test_builder.py
+"""
+import ast
+import asyncio
+import http.client as http_client
+import json
+import os
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import _paths  # tests/_paths.py: the one place tests learn where the code is
+_paths.add_code_to_path()
+
+TMP = tempfile.mkdtemp()
+DOT = os.path.join(TMP, "dot")
+os.makedirs(DOT, mode=0o700)
+RIVIA_DIR = os.path.join(TMP, "rivia")
+os.makedirs(os.path.join(RIVIA_DIR, "logs"), exist_ok=True)
+os.makedirs(os.path.join(RIVIA_DIR, "state"), exist_ok=True)
+SKILLS_DIR = os.path.join(TMP, "skills")
+os.makedirs(SKILLS_DIR, exist_ok=True)
+
+os.environ.update(
+    RIVIA_DIR=RIVIA_DIR,
+    RIVIA_HOME=RIVIA_DIR,
+    RIVIA_DOTDIR=DOT,
+    RIVIA_DB=os.path.join(TMP, "auth.db"),
+    HOME=TMP,
+    RIVIA_ISSUER="https://mcp.rivia.observer",
+    RIVIA_JWT_KEY=secrets.token_hex(32),
+    RIVIA_SIGNIN_CHECK="0",
+    RIVIA_BODY_COLLECTOR="0",
+    RIVIA_DREAM="0",
+    RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
+    RIVIA_EMBED_MODEL=os.path.join(TMP, "no-model.gguf"),
+    RIVIA_SKILLS_DIR=SKILLS_DIR,
+)
+
+import uvicorn  # noqa: E402
+from fastmcp import Client  # noqa: E402
+
+import rivia_apps as apps  # noqa: E402
+import rivia_apps_app as apps_app  # noqa: E402
+import rivia_apps_settings as apps_settings  # noqa: E402
+import rivia_auth as ra  # noqa: E402
+import rivia_builder as builder  # noqa: E402
+import rivia_embed as embed  # noqa: E402
+import rivia_gcal as gcal  # noqa: E402
+import rivia_google as google  # noqa: E402
+import rivia_memory as memory  # noqa: E402
+import rivia_registry as reg  # noqa: E402
+import rivia_server as rs  # noqa: E402
+import rivia_skillbook as skillbook  # noqa: E402
+import rivia_store as store  # noqa: E402
+import rivia_taint as taint  # noqa: E402
+import rivia_toggles as toggles  # noqa: E402
+
+TZ = ZoneInfo("America/New_York")
+FAILED = 0
+CHECKS = 0
+FAILURES = []
+
+
+def ok(cond, label):
+    global FAILED, CHECKS
+    CHECKS += 1
+    if cond:
+        print("  ok ·", label)
+    else:
+        print("FAIL ·", label)
+        FAILURES.append(label)
+        FAILED += 1
+
+
+def ny_ts(y, mo, d, h=12, mi=0):
+    return datetime(y, mo, d, h, mi, tzinfo=TZ).timestamp()
+
+
+def write_fake_scopes(scopes):
+    path = google.token_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({
+            "access_token": "fake-access-token",
+            "refresh_token": "fake-refresh-token",
+            "scope": " ".join(scopes),
+            "expiry": int(time.time()) + 3600,
+        }, fh)
+    os.chmod(path, 0o600)
+
+
+def clear_fake_scopes():
+    path = google.token_path()
+    if os.path.exists(path):
+        os.remove(path)
+
+
+def http(base, path, token=None, body=None, method=None, raw=None):
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    verb = method or ("POST" if data is not None else "GET")
+    u = urllib.parse.urlsplit(base)
+    headers = {}
+    if token:
+        headers["authorization"] = "Bearer " + token
+    if data is not None:
+        headers["content-type"] = "application/json"
+        headers["content-length"] = str(len(data))
+    conn = http_client.HTTPConnection(u.hostname, u.port, timeout=10)
+    try:
+        conn.putrequest(verb, path)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        conn.endheaders()
+        if data is not None:
+            try:
+                conn.send(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        resp = conn.getresponse()
+        text, status = resp.read().decode(), resp.status
+    finally:
+        conn.close()
+    try:
+        return status, json.loads(text)
+    except ValueError:
+        return status, text
+
+
+def fake_embed_runner(texts):
+    """Deterministic unit-length vectors along semantic axes (tests >= 0.85 without shared words)."""
+    out = []
+    for t in texts:
+        low = t.lower()
+        v = [0.0] * embed.DIM
+        if "maps_travel_time" in low:
+            v[0] = 1.0
+        elif "commute_eta" in low:
+            # Cosine similarity ~0.90 with maps_travel_time (v[0]=0.9, v[9]=sqrt(1-0.81))
+            v[0] = 0.90
+            v[9] = (1.0 - 0.81) ** 0.5
+        elif "morning_brief" in low or "sunrise_notes" in low:
+            v[4] = 1.0
+        elif any(w in low for w in ("calendar", "agenda", "appointment", "events")):
+            v[1] = 1.0
+        elif any(w in low for w in ("inbox", "email", "gmail", "sender")):
+            v[2] = 1.0
+        elif any(w in low for w in ("hydrate", "water", "glasses")):
+            v[3] = 1.0
+        else:
+            # Put unique orthogonal dimensions for unrelated strings
+            h = sum(ord(c) * (i + 1) for i, c in enumerate(low[:40]))
+            idx = 10 + (h % (embed.DIM - 10))
+            v[idx] = 1.0
+        norm = sum(x * x for x in v) ** 0.5
+        out.append([x / norm for x in v])
+    return out
+
+
+def tree_snapshot(root):
+    """Sorted list of relative file paths under root."""
+    out = []
+    if not os.path.isdir(root):
+        return out
+    for r, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for f in sorted(files):
+            out.append(os.path.relpath(os.path.join(r, f), root))
+    return sorted(out)
+
+
+# Add one valid test skill in temp SKILLS_DIR so Gate 1 existing-skill and Gate 2 skill-reuse are covered
+test_skill_dir = os.path.join(SKILLS_DIR, "morning_brief")
+os.makedirs(test_skill_dir, exist_ok=True)
+with open(os.path.join(test_skill_dir, "skill.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "name": "morning_brief",
+        "label": "Morning Brief",
+        "summary": "Briefing at dawn summarizing today's sunrise readiness.",
+        "version": "1.0.0",
+        "plugin": None,
+        "uses_tools": ["check_myself"],
+        "author": "claude-code",
+    }, fh)
+with open(os.path.join(test_skill_dir, "skill.md"), "w", encoding="utf-8") as fh:
+    fh.write("Call check_myself and give a brief morning readiness update.\n")
+
+# Install fake clock and fake embed runner
+FAKE_NOW = [ny_ts(2026, 12, 14, 10, 0)]
+builder.NOW = lambda: FAKE_NOW[0]
+builder.EMBED_RUNNER = lambda texts: None  # start with unavailable (word overlap), test fake_embed explicitly
+taint.NOW = lambda: FAKE_NOW[0]
+taint.clear()
+
+# Load real tablet/apps/ (calendar, gmail, maps) + temp skillbook
+apps.load_all()
+clear_fake_scopes()
+
+# =============================================================================
+print("1. Capability catalog: every tool + 12 fixed caps; granted/not-granted per condition")
+# =============================================================================
+cat0 = builder.build_catalog()
+for builtin in ("check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+                "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints"):
+    cid = "rivia.%s" % builtin
+    ok(cid in cat0 and cat0[cid]["granted"] is True and cat0[cid]["exists"] is True,
+       "catalog includes granted built-in %s" % cid)
+
+for app_cap in ("maps.maps_travel_time", "maps.maps_find_place",
+                "calendar.calendar_list_events", "calendar.calendar_add_event",
+                "gmail.gmail_check_important"):
+    ok(app_cap in cat0 and cat0[app_cap]["exists"] is True,
+       "catalog includes existing app tool %s" % app_cap)
+
+expected_fixed = (
+    "location.background", "location.live", "notifications.read", "texts.read", "contacts.read",
+    "sms.send", "email.send", "calendar.write", "money.move", "mood.change", "rules.change", "phone.settings",
+)
+for fcap in expected_fixed:
+    ok(fcap in cat0 and cat0[fcap]["granted"] is False and cat0[fcap]["exists"] is False,
+       "catalog includes fixed ungranted capability %s" % fcap)
+ok(cat0["mood.change"]["never_grantable"] is True and cat0["rules.change"]["never_grantable"] is True,
+   "mood.change and rules.change are marked never_grantable")
+ok(all(cat0[c]["never_grantable"] is False for c in expected_fixed if c not in ("mood.change", "rules.change")),
+   "other fixed capabilities are not never_grantable")
+
+# Condition: plugin switch off (maps is OFF by default)
+ok(cat0["maps.maps_travel_time"]["granted"] is False
+   and "plugin_switch_off" in cat0["maps.maps_travel_time"]["failed"]
+   and "app.maps" in cat0["maps.maps_travel_time"]["reason"],
+   "maps.maps_travel_time reports plugin_switch_off when app.maps is off: %s" % cat0["maps.maps_travel_time"]["reason"])
+
+# Turn app.maps ON -> maps.maps_travel_time becomes granted immediately (rebuilt live)
+toggles.set_switch("app.maps", True, door="app_button", note="catalog test")
+cat_maps_on = builder.build_catalog()
+ok(cat_maps_on["maps.maps_travel_time"]["granted"] is True and cat_maps_on["maps.maps_travel_time"]["failed"] == [],
+   "turning app.maps ON immediately grants maps.maps_travel_time in rebuilt catalog")
+toggles.set_switch("app.maps", False, door="app_button", note="restore maps off")
+
+# Condition: Google scope missing (app.calendar ON, no token -> missing readonly scope)
+toggles.set_switch("app.calendar", True, door="app_button", note="catalog test")
+cat_no_scope = builder.build_catalog()
+ok(cat_no_scope["calendar.calendar_list_events"]["granted"] is False
+   and "missing_scopes" in cat_no_scope["calendar.calendar_list_events"]["failed"]
+   and "calendar.events.readonly" in cat_no_scope["calendar.calendar_list_events"]["reason"],
+   "calendar_list_events reports missing_scopes when readonly scope is absent: %s"
+   % cat_no_scope["calendar.calendar_list_events"]["reason"])
+
+# Grant readonly scope -> calendar_list_events granted; calendar_add_event still locked AND missing owned scope
+SCOPE_CAL_READ = "https://www.googleapis.com/auth/calendar.events.readonly"
+SCOPE_CAL_OWNED = "https://www.googleapis.com/auth/calendar.events.owned"
+SCOPE_GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
+write_fake_scopes([SCOPE_CAL_READ, SCOPE_CAL_OWNED, SCOPE_GMAIL_READ])
+cat_locked = builder.build_catalog()
+ok(cat_locked["calendar.calendar_list_events"]["granted"] is True,
+   "calendar_list_events is granted once switch is ON and readonly scope is present")
+ok(cat_locked["calendar.calendar_add_event"]["granted"] is False
+   and "locked" in cat_locked["calendar.calendar_add_event"]["failed"]
+   and "missing_scopes" not in cat_locked["calendar.calendar_add_event"]["failed"],
+   "calendar_add_event reports locked when switch ON + scope granted + tool locked: %s"
+   % cat_locked["calendar.calendar_add_event"]["failed"])
+
+# Unlock calendar_add_event -> granted! Then re-lock it.
+apps_settings.set_unlocked("calendar", "calendar_add_event", True, door="app_button", note="catalog test")
+cat_unlocked = builder.build_catalog()
+ok(cat_unlocked["calendar.calendar_add_event"]["granted"] is True,
+   "unlocking calendar_add_event makes it granted in live catalog")
+apps_settings.set_unlocked("calendar", "calendar_add_event", False, door="app_button", note="relock")
+
+# =============================================================================
+print("2. Clean startup: no builder.db created by reads or failed validations")
+# =============================================================================
+ok(not os.path.exists(builder.db_path()), "builder.db does not exist at start")
+ok(builder.my_blueprints() == [], "my_blueprints returns [] without builder.db")
+ok(builder.screen_view() == {
+    "ok": True,
+    "requests": [],
+    "counts": {"checked": 0, "needs_jordan": 0, "reuse_suggested": 0, "imported": 0, "declined": 0, "done": 0},
+}, "screen_view returns empty list and zero counts without builder.db")
+ok("builder" not in gcal._top_backup_names(), "rivia_gcal skips builder when builder.db does not exist yet")
+
+GOOD_PIECE = {"type": "tool", "name": "water_tracker", "status": "to_build", "what": "Track daily glasses of water."}
+bad_cases = [
+    ("short goal", dict(goal="Too short", pieces=[GOOD_PIECE])),
+    ("long goal", dict(goal="G" * 501, pieces=[GOOD_PIECE])),
+    ("non-str goal", dict(goal=12345, pieces=[GOOD_PIECE])),
+    ("empty pieces", dict(goal="Valid goal for testing pieces.", pieces=[])),
+    ("too many pieces", dict(
+        goal="Valid goal with too many pieces.",
+        pieces=[{"type": "tool", "name": "piece_%02d" % i, "status": "to_build", "what": "Does item %d" % i} for i in range(21)],
+    )),
+    ("bad piece type", dict(
+        goal="Valid goal with bad piece type.",
+        pieces=[{"type": "widget", "name": "water_tracker", "status": "to_build", "what": "Bad type"}],
+    )),
+    ("bad piece name uppercase", dict(
+        goal="Valid goal with uppercase piece name.",
+        pieces=[{"type": "tool", "name": "WaterTracker", "status": "to_build", "what": "Bad name"}],
+    )),
+    ("bad piece name too short", dict(
+        goal="Valid goal with 2-char piece name.",
+        pieces=[{"type": "tool", "name": "ab", "status": "to_build", "what": "Too short"}],
+    )),
+    ("bad piece status", dict(
+        goal="Valid goal with bad piece status.",
+        pieces=[{"type": "tool", "name": "water_tracker", "status": "planned", "what": "Bad status"}],
+    )),
+    ("empty piece what", dict(
+        goal="Valid goal with empty what.",
+        pieces=[{"type": "tool", "name": "water_tracker", "status": "to_build", "what": "   "}],
+    )),
+    ("long piece what", dict(
+        goal="Valid goal with long what.",
+        pieces=[{"type": "tool", "name": "water_tracker", "status": "to_build", "what": "w" * 301}],
+    )),
+    ("extra piece key", dict(
+        goal="Valid goal with extra piece key.",
+        pieces=[{"type": "tool", "name": "water_tracker", "status": "to_build", "what": "ok", "extra": 1}],
+    )),
+    ("too many hard_rules", dict(
+        goal="Valid goal with 11 hard rules.",
+        pieces=[GOOD_PIECE],
+        hard_rules=["Rule %d" % i for i in range(11)],
+    )),
+    ("long hard_rule", dict(
+        goal="Valid goal with long hard rule.",
+        pieces=[GOOD_PIECE],
+        hard_rules=["r" * 201],
+    )),
+    ("empty soft_rule", dict(
+        goal="Valid goal with empty soft rule.",
+        pieces=[GOOD_PIECE],
+        soft_rules=[""],
+    )),
+    ("too many soft_rules", dict(
+        goal="Valid goal with 11 soft rules.",
+        pieces=[GOOD_PIECE],
+        soft_rules=["Soft %d" % i for i in range(11)],
+    )),
+    ("too many depends", dict(
+        goal="Valid goal with 11 depends.",
+        pieces=[GOOD_PIECE],
+        depends=["dep_%d" % i for i in range(11)],
+    )),
+    ("bad depend name", dict(
+        goal="Valid goal with bad depend name.",
+        pieces=[GOOD_PIECE],
+        depends=["bad name with spaces"],
+    )),
+    ("unknown reads cap", dict(
+        goal="Valid goal with unknown reads capability.",
+        pieces=[GOOD_PIECE],
+        reads=["madeup.capability"],
+    )),
+    ("empty other: in reads", dict(
+        goal="Valid goal with empty other: in reads.",
+        pieces=[GOOD_PIECE],
+        reads=["other:   "],
+    )),
+    ("too many reads", dict(
+        goal="Valid goal with 16 reads items.",
+        pieces=[GOOD_PIECE],
+        reads=["other:item %d" % i for i in range(16)],
+    )),
+    ("unknown changes cap", dict(
+        goal="Valid goal with unknown changes capability.",
+        pieces=[GOOD_PIECE],
+        changes=["nonexistent.write"],
+    )),
+    ("too many changes", dict(
+        goal="Valid goal with 16 changes items.",
+        pieces=[GOOD_PIECE],
+        changes=["other:change %d" % i for i in range(16)],
+    )),
+]
+for label, kwargs in bad_cases:
+    res = builder.submit_request(**kwargs)
+    ok(res.get("ok") is False and res.get("code") == "bad_request"
+       and isinstance(res.get("error"), str) and res["error"].endswith("."),
+       "validation rejects %s with plain sentence: %s" % (label, res.get("error")))
+
+ok(not os.path.exists(builder.db_path()),
+   "builder.db still does not exist after reads and failed validations")
+
+# =============================================================================
+print("3. Gate 1: never-grantable refused, all granted, maps off, calendar.write, other:, missing existing piece")
+# =============================================================================
+# 3a. mood.change & rules.change -> refused outright, never stored in builder.db
+for ng_cap in ("mood.change", "rules.change"):
+    r_ng = builder.submit_request(
+        goal="Try to request a forbidden capability (%s)" % ng_cap,
+        pieces=[GOOD_PIECE],
+        changes=[ng_cap],
+    )
+    ok(r_ng.get("ok") is False and r_ng.get("code") == "refused"
+       and r_ng.get("gate1", {}).get("refused") is True
+       and ng_cap in (r_ng.get("error") or ""),
+       "Gate 1 refuses %s outright with reason: %s" % (ng_cap, r_ng.get("error")))
+ok(not os.path.exists(builder.db_path()),
+   "refused requests (mood.change / rules.change) do NOT create builder.db")
+
+# 3b. Isolation check on a clean temp RIVIA_DIR (l9 OFF): ONLY builder.db is written!
+ISO_DIR = os.path.join(TMP, "iso_rivia")
+os.makedirs(ISO_DIR, exist_ok=True)
+orig_rivia_dir = os.environ["RIVIA_DIR"]
+orig_store_dir = store.RIVIA_DIR
+os.environ["RIVIA_DIR"] = ISO_DIR
+store.RIVIA_DIR = ISO_DIR
+try:
+    snap_rivia_before = tree_snapshot(ISO_DIR)
+    snap_skills_before = tree_snapshot(SKILLS_DIR)
+    snap_dot_before = tree_snapshot(DOT)
+    r_iso = builder.submit_request(
+        goal="Track daily hydration glasses with gentle reminders for Jordan.",
+        pieces=[
+            {"type": "plugin", "name": "hydration", "status": "to_build", "what": "Plugin to track hydration."},
+            {"type": "tool", "name": "hydration_log", "status": "to_build", "what": "Record glasses of water drank."},
+        ],
+        hard_rules=["Never remind after 21:00"],
+        soft_rules=["Keep water check-ins short"],
+        depends=["rivia"],
+        reads=["rivia.check_myself"],
+        changes=[],
+    )
+    _ = builder.my_blueprints()
+    _ = builder.screen_view()
+    _ = builder.hub_status()
+    snap_rivia_after = tree_snapshot(ISO_DIR)
+    snap_skills_after = tree_snapshot(SKILLS_DIR)
+    snap_dot_after = tree_snapshot(DOT)
+    ok(r_iso.get("ok") is True and r_iso.get("status") == "checked",
+       "isolated all-granted request passes both gates -> checked: %s" % r_iso)
+    ok(snap_rivia_before == [] and snap_rivia_after == ["builder.db"],
+       "ONLY builder.db was written in isolated temp RIVIA_DIR (nothing else built, switched or written): %s"
+       % snap_rivia_after)
+    ok(snap_skills_before == snap_skills_after and snap_dot_before == snap_dot_after,
+       "skills dir and dot dir untouched after filing blueprint request")
+    ok("builder" in gcal._top_backup_names() and gcal._drive_name("builder") == "rivia-builder.db",
+       "core/rivia_gcal.py automatically picks up builder.db as top-level DB 'builder' -> 'rivia-builder.db'")
+finally:
+    os.environ["RIVIA_DIR"] = orig_rivia_dir
+    store.RIVIA_DIR = orig_store_dir
+
+# 3c. All granted (including existing tool, plugin & skill) -> checked (Day 1, req #1)
+r_checked = builder.submit_request(
+    goal="Build a hydration tracker using calendar reads and morning brief skill.",
+    pieces=[
+        {"type": "tool", "name": "calendar_list_events", "status": "existing", "what": "Read today's events"},
+        {"type": "plugin", "name": "calendar", "status": "existing", "what": "Calendar plugin"},
+        {"type": "skill", "name": "morning_brief", "status": "existing", "what": "Existing readiness skill"},
+        {"type": "tool", "name": "hydration_count", "status": "to_build", "what": "Count glasses of water drank today"},
+    ],
+    reads=["calendar.calendar_list_events", "rivia.check_myself"],
+    changes=[],
+)
+ok(r_checked.get("ok") is True and r_checked["id"] == 1 and r_checked["status"] == "checked"
+   and r_checked["gate1"]["ok"] is True and r_checked["gate1"]["problems"] == []
+   and r_checked["gate2"] == [{"piece": "hydration_count", "matches": [], "advice": "new"}],
+   "all granted + valid existing pieces + new to_build -> checked: %s" % r_checked)
+
+# 3d. maps.* with maps OFF -> needs_jordan + question referencing request #2 (Day 1, req #2)
+ok(not toggles.runs("app.maps"), "app.maps is OFF")
+r_maps = builder.submit_request(
+    goal="Build a scheduler that checks travel times with maps before appointments.",
+    pieces=[
+        {"type": "plugin", "name": "scheduler", "status": "to_build", "what": "Personal daily scheduler plugin"},
+        {"type": "tool", "name": "scheduler_plan_day", "status": "to_build", "what": "Draft a daily time block plan"},
+        {"type": "tool", "name": "maps_travel_time", "status": "existing", "what": "Check drive time"},
+        {"type": "routine", "name": "scheduler_nightly", "status": "to_build", "what": "Nightly schedule review"},
+    ],
+    hard_rules=["Stay silent unless Jordan is on a live call or has audio on"],
+    soft_rules=["Leave 15 minutes of buffer before appointments"],
+    depends=["calendar", "maps"],
+    reads=["calendar.calendar_list_events", "maps.maps_travel_time"],
+    changes=[],
+)
+ok(r_maps.get("ok") is True and r_maps["id"] == 2 and r_maps["status"] == "needs_jordan"
+   and any("maps.maps_travel_time" in p and "app.maps" in p for p in r_maps["gate1"]["problems"])
+   and any("Rivia's request #2 needs maps.maps_travel_time" in q and "Grant it?" in q for q in r_maps["gate1"]["questions"]),
+   "maps.* with maps OFF -> needs_jordan + condition + question for Jordan (#2): %s" % r_maps["gate1"])
+
+# 3e. calendar.write in changes -> needs_jordan with exact lock reason (Day 1, req #3)
+r_calw = builder.submit_request(
+    goal="Schedule focus blocks directly onto Jordan's Google Calendar.",
+    pieces=[{"type": "tool", "name": "focus_blocker", "status": "to_build", "what": "Pick focus block hours"}],
+    reads=["calendar.calendar_list_events"],
+    changes=["calendar.write"],
+)
+ok(r_calw.get("ok") is True and r_calw["id"] == 3 and r_calw["status"] == "needs_jordan"
+   and any("calendar.write" in p and "calendar writes are locked until her level-up" in p for p in r_calw["gate1"]["problems"])
+   and any("calendar writes are locked until her level-up" in q for q in r_calw["gate1"]["questions"]),
+   "calendar.write -> needs_jordan with 'calendar writes are locked until her level-up': %s" % r_calw["gate1"])
+
+# 3f. other: capability -> needs_jordan with its text quoted (Day 1, req #4)
+r_other = builder.submit_request(
+    goal="Show resting heart rate summary from Jordan's wearable sensor.",
+    pieces=[{"type": "tool", "name": "wearable_summary", "status": "to_build", "what": "Summarize wearable metrics"}],
+    reads=["other:smartwatch heart rate"],
+)
+ok(r_other.get("ok") is True and r_other["id"] == 4 and r_other["status"] == "needs_jordan"
+   and any('"smartwatch heart rate"' in p for p in r_other["gate1"]["problems"])
+   and any('"smartwatch heart rate"' in q and "Rivia's request #4" in q for q in r_other["gate1"]["questions"]),
+   "other: capability -> needs_jordan with its text quoted: %s" % r_other["gate1"])
+
+# 3g. existing piece that doesn't exist -> Gate 1 problem (Day 1, req #5)
+r_missing_ex = builder.submit_request(
+    goal="Reuse an existing ghost tool and nonexistent routine for summaries.",
+    pieces=[
+        {"type": "tool", "name": "ghost_tool_xyz", "status": "existing", "what": "Does not exist"},
+        {"type": "routine", "name": "ghost_routine_xyz", "status": "existing", "what": "Does not exist"},
+        {"type": "tool", "name": "fresh_summary_tool", "status": "to_build", "what": "Summarize fresh items"},
+    ],
+)
+ok(r_missing_ex.get("ok") is True and r_missing_ex["id"] == 5 and r_missing_ex["status"] == "needs_jordan"
+   and r_missing_ex["gate1"]["ok"] is False
+   and any("ghost_tool_xyz" in p for p in r_missing_ex["gate1"]["problems"])
+   and any("ghost_routine_xyz" in p for p in r_missing_ex["gate1"]["problems"]),
+   "existing piece that doesn't exist -> Gate 1 problem: %s" % r_missing_ex["gate1"]["problems"])
+
+# =============================================================================
+print("4. Daily cap of 5 per New York day (6th refused, next NY day allowed)")
+# =============================================================================
+FAKE_NOW[0] = ny_ts(2026, 12, 14, 23, 59)
+r_cap6 = builder.submit_request(
+    goal="Sixth request on the same New York day should be capped.",
+    pieces=[{"type": "tool", "name": "sixth_piece", "status": "to_build", "what": "Sixth item today"}],
+)
+ok(r_cap6.get("ok") is False and r_cap6.get("code") == "daily_limit",
+   "6th request on same NY day (23:59 ET) is refused with daily_limit: %s" % r_cap6)
+
+# Advance to 00:01 ET next day -> allowed!
+FAKE_NOW[0] = ny_ts(2026, 12, 15, 0, 1)
+r_next_day = builder.submit_request(
+    goal="First request on the next New York day is allowed again.",
+    pieces=[{"type": "tool", "name": "next_day_widget", "status": "to_build", "what": "Fresh next day feature"}],
+)
+ok(r_next_day.get("ok") is True and r_next_day["id"] == 6 and r_next_day["status"] == "checked",
+   "next New York day (00:01 ET) resets the daily cap cleanly: %s" % r_next_day)
+
+# =============================================================================
+print("5. Gate 2: exact name, prefix, meaning >= 0.85, word-overlap fallback, and new")
+# =============================================================================
+# 5a. Exact name match (tool & plugin)
+g2_exact = builder.run_gate2({
+    "pieces": [
+        {"type": "tool", "name": "calendar_list_events", "status": "to_build", "what": "Completely different words"},
+        {"type": "plugin", "name": "maps", "status": "to_build", "what": "Something else"},
+    ],
+}, runner=lambda texts: None)
+ok(len(g2_exact) == 2
+   and g2_exact[0]["piece"] == "calendar_list_events"
+   and g2_exact[0]["advice"] == "use calendar_list_events"
+   and g2_exact[0]["matches"][0] == {"kind": "tool", "name": "calendar_list_events", "score": 1.0},
+   "Gate 2 exact tool name match -> duplicate ('use calendar_list_events'): %s" % g2_exact[0])
+ok(g2_exact[1]["piece"] == "maps"
+   and g2_exact[1]["advice"] == "use maps"
+   and any(m["kind"] == "plugin" and m["name"] == "maps" and m["score"] == 1.0 for m in g2_exact[1]["matches"]),
+   "Gate 2 exact plugin name match -> duplicate ('use maps'): %s" % g2_exact[1])
+
+# 5b. Prefix name match (both longer and shorter prefixes, plus plugin prefix for plugin piece;
+#     and verify <plugin>_<new_tool> does NOT falsely match the plugin name!)
+g2_prefix = builder.run_gate2({
+    "pieces": [
+        {"type": "tool", "name": "calendar_list_events_week", "status": "to_build", "what": "Unrelated words xyz"},
+        {"type": "tool", "name": "maps_travel", "status": "to_build", "what": "Unrelated words abc"},
+        {"type": "plugin", "name": "maps_pro", "status": "to_build", "what": "Unrelated words qrs"},
+        {"type": "tool", "name": "maps_parking_notes", "status": "to_build", "what": "Store personal parking garage level notes"},
+    ],
+}, runner=lambda texts: None)
+ok(g2_prefix[0]["advice"] == "extend calendar_list_events"
+   and any(m["name"] == "calendar_list_events" for m in g2_prefix[0]["matches"]),
+   "Gate 2 prefix match (piece extends existing tool) -> extend: %s" % g2_prefix[0])
+ok(g2_prefix[1]["advice"] == "extend maps_travel_time"
+   and any(m["name"] == "maps_travel_time" for m in g2_prefix[1]["matches"]),
+   "Gate 2 prefix match (piece is prefix of existing tool) -> extend: %s" % g2_prefix[1])
+ok(g2_prefix[2]["advice"] == "extend maps"
+   and any(m["kind"] == "plugin" and m["name"] == "maps" for m in g2_prefix[2]["matches"]),
+   "Gate 2 prefix match (plugin piece extends existing plugin) -> extend: %s" % g2_prefix[2])
+ok(g2_prefix[3]["advice"] == "new" and g2_prefix[3]["matches"] == [],
+   "Gate 2 does NOT falsely flag new tool '<plugin>_<new>' against plugin name: %s" % g2_prefix[3])
+
+# 5c. Meaning similarity >= 0.85 via fake embed runner (no shared words!)
+g2_meaning = builder.run_gate2({
+    "pieces": [
+        {"type": "tool", "name": "commute_eta", "status": "to_build", "what": "Estimate driving ETA on a commute"},
+        {"type": "skill", "name": "sunrise_notes", "status": "to_build", "what": "Dawn sunrise readiness briefing"},
+        {"type": "tool", "name": "guitar_tuner", "status": "to_build", "what": "Tune acoustic guitar strings accurately"},
+    ],
+}, runner=fake_embed_runner)
+ok(g2_meaning[0]["advice"] in ("use maps_travel_time", "extend maps_travel_time")
+   and any(m["kind"] == "tool" and m["name"] == "maps_travel_time" and m["score"] >= 0.85 for m in g2_meaning[0]["matches"]),
+   "Gate 2 meaning >= 0.85 catches semantic tool duplicate via rivia_embed: %s" % g2_meaning[0])
+ok(any(m["kind"] == "skill" and m["name"] == "morning_brief" and m["score"] >= 0.85 for m in g2_meaning[1]["matches"])
+   and g2_meaning[1]["advice"] != "new",
+   "Gate 2 meaning >= 0.85 catches semantic skill duplicate via rivia_embed: %s" % g2_meaning[1])
+ok(g2_meaning[2] == {"piece": "guitar_tuner", "matches": [], "advice": "new"},
+   "Gate 2 marks genuinely new piece as 'new' with fake embed runner: %s" % g2_meaning[2])
+
+# 5d. Word-overlap fallback (>= 0.6 on 'what' text) when embed returns None
+g2_fallback = builder.run_gate2({
+    "pieces": [
+        {"type": "tool", "name": "inbox_scanner", "status": "to_build", "what": "Check important emails in Jordan's Gmail inbox"},
+        {"type": "tool", "name": "guitar_tuner", "status": "to_build", "what": "Tune acoustic guitar strings accurately"},
+    ],
+}, runner=lambda texts: None)
+ok(g2_fallback[0]["advice"] != "new"
+   and any(m["kind"] == "tool" and m["name"] == "gmail_check_important" and m["score"] >= 0.6 for m in g2_fallback[0]["matches"]),
+   "Gate 2 word-overlap fallback (>= 0.6) catches duplicate when embed is unavailable: %s" % g2_fallback[0])
+ok(g2_fallback[1] == {"piece": "guitar_tuner", "matches": [], "advice": "new"},
+   "Gate 2 word-overlap fallback marks unrelated piece as 'new': %s" % g2_fallback[1])
+
+# 5e. End-to-end submit_request with duplicate -> status='reuse_suggested' (Day 2, req #7)
+builder.EMBED_RUNNER = fake_embed_runner
+r_reuse = builder.submit_request(
+    goal="Build a commute ETA estimator tool for driving durations.",
+    pieces=[{"type": "tool", "name": "commute_eta", "status": "to_build", "what": "Estimate driving ETA on a commute"}],
+    reads=["rivia.check_myself"],
+)
+ok(r_reuse.get("ok") is True and r_reuse["id"] == 7 and r_reuse["status"] == "reuse_suggested"
+   and r_reuse["gate1"]["ok"] is True
+   and r_reuse["gate2"][0]["advice"] != "new",
+   "Gate 1 pass + Gate 2 duplicate -> status='reuse_suggested': %s" % r_reuse)
+builder.EMBED_RUNNER = lambda texts: None
+
+# =============================================================================
+print("6. Day Log row on request_blueprint (l9 ON vs OFF)")
+# =============================================================================
+ok(not os.path.exists(os.path.join(RIVIA_DIR, "today.db")),
+   "today.db was not created while l9 was OFF")
+toggles.set_switch("l9", True, door="app_button", note="test builder day log")
+long_goal = "A" * 50 + " " + "B" * 60 + " tail that goes past 80 chars"
+r_logged = builder.submit_request(
+    goal=long_goal,
+    pieces=[{"type": "tool", "name": "day_log_probe", "status": "to_build", "what": "Check builder day log row"}],
+)
+ok(r_logged.get("ok") is True and r_logged["id"] == 8, "day-log test request stored as #8")
+tcon = memory.today_open()
+try:
+    trows = tcon.execute(
+        "select kind, text, meta from events where kind = 'tool' order by id desc limit 1"
+    ).fetchall()
+finally:
+    tcon.close()
+expected_log_text = "filed a builder request: %s" % long_goal[:80]
+ok(len(trows) == 1 and trows[0][0] == "tool" and trows[0][1] == expected_log_text
+   and json.loads(trows[0][2]).get("tool") == "request_blueprint",
+   "request_blueprint writes expected Day Log tool row (first 80 chars): %r" % (trows,))
+toggles.set_switch("l9", False, door="app_button", note="turn l9 back off")
+
+# =============================================================================
+print("7. Real HTTP server: MCP tools, descriptions, taint refusal, Jordan routes, Hub builder section")
+# =============================================================================
+# Add a sentinel request with unique secret-like wording to confirm Hub status leaks NO request text
+SENTINEL_TEXT = "ZYXWVU_UNIQUE_REQUEST_SENTINEL_9988"
+r_sent = builder.submit_request(
+    goal="Unique goal containing %s for Hub leak test." % SENTINEL_TEXT,
+    pieces=[{"type": "tool", "name": "sentinel_probe", "status": "to_build", "what": "Verify Hub leaks no text"}],
+)
+ok(r_sent.get("ok") is True and r_sent["id"] == 9, "sentinel request stored as #9")
+
+# Keep app.calendar ON, app.gmail ON, app.maps OFF, calendar acts locked (live state!)
+toggles.set_switch("app.calendar", True, door="app_button", note="live sim")
+toggles.set_switch("app.gmail", True, door="app_button", note="live sim")
+toggles.set_switch("app.maps", False, door="app_button", note="live sim")
+
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    PORT = s.getsockname()[1]
+
+server = uvicorn.Server(uvicorn.Config(rs.public_app(), host="127.0.0.1", port=PORT, log_level="warning"))
+threading.Thread(target=server.run, daemon=True).start()
+for _ in range(200):
+    if server.started:
+        break
+    time.sleep(0.05)
+ok(server.started, "real test server started")
+
+BASE = "http://127.0.0.1:%d" % PORT
+APP_TOK = ra.mint_door_token("app", 1)["token"]
+ADMIN_TOK = ra.mint_door_token("admin", 1)["token"]
+
+try:
+    async def run_mcp_checks():
+        RIVIA_URL = BASE + "/rivia/v1/mcp"
+        HUB_URL = BASE + "/hub/v1/mcp"
+
+        async with Client(RIVIA_URL, auth=APP_TOK) as c:
+            tool_objs = {t.name: t for t in await c.list_tools()}
+            expected_15 = {
+                "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+                "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+                "calendar_list_events", "calendar_find_free_time",
+                "gmail_check_important", "gmail_read_email", "gmail_search_email",
+            }
+            ok(set(tool_objs) == expected_15,
+               "tools/list grows by exactly 2 (request_blueprint, my_blueprints) -> 15: %s" % sorted(tool_objs))
+
+            for tname in ("request_blueprint", "my_blueprints"):
+                desc = (tool_objs[tname].description or "").lower()
+                ok("jordan" in desc and "builder" in desc and "nothing is built" in desc
+                   and "addresses" in desc and "keys" in desc and "private" in desc,
+                   "%s description has all required disclaimers: %s" % (tname, tool_objs[tname].description))
+
+            # my_blueprints lists her own requests newest first, goal <= 120 chars, exact keys
+            mb = await c.call_tool("my_blueprints", {}, raise_on_error=False)
+            mb_list = mb.data if isinstance(mb.data, list) else []
+            ok(len(mb_list) == 9 and mb_list[0]["id"] == 9 and mb_list[-1]["id"] == 1,
+               "my_blueprints returns all 9 requests newest first: ids=%s" % [x["id"] for x in mb_list])
+            ok(all(set(item.keys()) == {"id", "at", "goal", "status", "gate1", "gate2", "next"} for item in mb_list),
+               "my_blueprints items have exact keys {id, at, goal, status, gate1, gate2, next}")
+            goal8 = [x["goal"] for x in mb_list if x["id"] == 8][0]
+            ok(len(goal8) == 120 and goal8 == long_goal[:120],
+               "my_blueprints truncates long goal to first 120 chars")
+
+            # Outside-text taint refuses request_blueprint for 10 min, my_blueprints still works
+            taint.clear()
+            t0 = FAKE_NOW[0]
+            taint.mark("email", now=t0)
+            rb_t0 = (await c.call_tool("request_blueprint", {
+                "goal": "Tainted email trying to file a blueprint request.",
+                "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Should not file"}],
+            }, raise_on_error=False)).structured_content or {}
+            ok(rb_t0 == {"ok": False, "code": "after_untrusted", "say": reg.AFTER_UNTRUSTED_SAY},
+               "request_blueprint refused while tainted (after_untrusted): %s" % rb_t0)
+
+            mb_tainted = await c.call_tool("my_blueprints", {}, raise_on_error=False)
+            ok(isinstance(mb_tainted.data, list) and len(mb_tainted.data) == 9,
+               "my_blueprints still works while tainted and count did not grow")
+
+            FAKE_NOW[0] = t0 + 599.0
+            rb_599 = (await c.call_tool("request_blueprint", {
+                "goal": "Still tainted at 9m59s after reading email.",
+                "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Should not file"}],
+            }, raise_on_error=False)).structured_content or {}
+            ok(rb_599.get("code") == "after_untrusted", "request_blueprint still refused at 9m59s")
+
+            FAKE_NOW[0] = t0 + 600.0
+            rb_600 = (await c.call_tool("request_blueprint", {
+                "goal": "Untainted after 10 minutes: file a fresh valid request via MCP.",
+                "pieces": [{"type": "tool", "name": "post_taint_tool", "status": "to_build", "what": "Fresh tool after taint"}],
+            }, raise_on_error=False)).structured_content or {}
+            ok(rb_600.get("ok") is True and rb_600.get("id") == 10 and rb_600.get("status") == "checked",
+               "request_blueprint succeeds via MCP once 10-minute taint expires: %s" % rb_600)
+
+        # Hub status 'builder' section: counts by status, NO request text
+        async with Client(HUB_URL, auth=ADMIN_TOK) as hc:
+            hub_st = (await hc.call_tool("status", {}, raise_on_error=False)).structured_content or {}
+        ok(hub_st.get("ok") is True and isinstance(hub_st.get("builder"), dict),
+           "Hub status includes 'builder' dict")
+        # Requests 1..10: checked={1,6,8,9,10}=5, needs_jordan={2,3,4,5}=4, reuse_suggested={7}=1
+        ok(hub_st["builder"] == {
+            "checked": 5, "needs_jordan": 4, "reuse_suggested": 1,
+            "imported": 0, "declined": 0, "done": 0,
+        }, "Hub builder section reports exact counts by status: %s" % hub_st["builder"])
+        ok(SENTINEL_TEXT not in json.dumps(hub_st) and "hydration" not in json.dumps(hub_st),
+           "Hub status leaks zero request text")
+
+    asyncio.run(run_mcp_checks())
+
+    # 7b. Jordan's HTTP routes: GET /phone/v1/screens/blueprints & POST /phone/v1/settings/blueprints
+    for path, method in (
+        ("/phone/v1/screens/blueprints", "GET"),
+        ("/phone/v1/settings/blueprints", "POST"),
+    ):
+        st_no, _ = http(BASE, path, None, method=method, raw=b"{}" if method == "POST" else None)
+        st_adm, r_adm = http(BASE, path, ADMIN_TOK, method=method, raw=b"{}" if method == "POST" else None)
+        ok(st_no == 401 and st_adm == 403 and r_adm.get("code") == "wrong_door",
+           "%s %s requires app token (no token -> 401, admin -> 403 wrong_door)" % (method, path))
+
+    ok(http(BASE, "/phone/v1/screens/blueprints", APP_TOK, method="POST", raw=b"{}")[0] == 405,
+       "POST /phone/v1/screens/blueprints -> 405")
+    ok(http(BASE, "/phone/v1/settings/blueprints", APP_TOK, method="GET")[0] == 405,
+       "GET /phone/v1/settings/blueprints -> 405")
+
+    st_scr, r_scr = http(BASE, "/phone/v1/screens/blueprints", APP_TOK)
+    ok(st_scr == 200 and r_scr.get("ok") is True and len(r_scr.get("requests") or []) == 10
+       and r_scr["requests"][0]["id"] == 10 and "gate1" in r_scr["requests"][0]
+       and "gate2" in r_scr["requests"][0] and "status" in r_scr["requests"][0],
+       "GET /phone/v1/screens/blueprints returns list with gates and status")
+
+    # Non-app_button door refused on direct handler
+    st_door, r_door = apps_app.handle_blueprints_settings({"id": 9, "decision": "decline"}, door="rivia")
+    ok(st_door == 403 and r_door.get("code") == "not_allowed",
+       "non-app_button door refused on blueprints decline: %s" % r_door)
+
+    # Bad payloads -> 400 / 404
+    for payload, want_st, label in (
+        ({"id": 9, "decision": "approve"}, 400, "non-decline decision"),
+        ({"id": 9, "decision": "decline", "extra": 1}, 400, "unknown key"),
+        ({"id": "nine", "decision": "decline"}, 400, "non-int id"),
+        ({"id": 9999, "decision": "decline"}, 404, "missing id"),
+    ):
+        st_b, r_b = http(BASE, "/phone/v1/settings/blueprints", APP_TOK, payload)
+        ok(st_b == want_st and r_b.get("ok") is False, "POST settings/blueprints %s -> %d: %s" % (label, want_st, r_b))
+
+    # Decline request #9
+    st_d, r_d = http(BASE, "/phone/v1/settings/blueprints", APP_TOK, {
+        "id": 9, "decision": "decline", "note": "Not needed right now",
+    })
+    ok(st_d == 200 and r_d.get("ok") is True and r_d.get("id") == 9
+       and r_d.get("status") == "declined" and r_d.get("note") == "Not needed right now",
+       "POST /phone/v1/settings/blueprints declines request #9: %s" % r_d)
+
+    # Declining again -> 409 already_decided
+    st_d2, r_d2 = http(BASE, "/phone/v1/settings/blueprints", APP_TOK, {"id": 9, "decision": "decline"})
+    ok(st_d2 == 409 and r_d2.get("code") == "already_decided",
+       "declining an already-declined blueprint returns 409 already_decided: %s" % r_d2)
+
+finally:
+    server.should_exit = True
+
+# =============================================================================
+print("8. Intake CLI (tablet/ops/builder_intake.py): --list, --export, --mark, no network")
+# =============================================================================
+INTAKE_SCRIPT = os.path.join(str(_paths.CODE), "ops", "builder_intake.py")
+ok(os.path.isfile(INTAKE_SCRIPT), "tablet/ops/builder_intake.py exists")
+
+# AST check: builder_intake.py imports no network modules
+intake_tree = ast.parse(open(INTAKE_SCRIPT, encoding="utf-8").read())
+intake_imports = set()
+for node in ast.walk(intake_tree):
+    if isinstance(node, ast.Import):
+        intake_imports |= {a.name.split(".")[0] for a in node.names}
+    elif isinstance(node, ast.ImportFrom) and node.module:
+        intake_imports.add(node.module.split(".")[0])
+ok(not (intake_imports & {"urllib", "http", "socket", "requests", "httpx", "aiohttp"}),
+   "builder_intake.py imports no network modules: %s" % sorted(intake_imports))
+
+cli_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+cli_env["RIVIA_DIR"] = RIVIA_DIR
+cli_env["RIVIA_HOME"] = RIVIA_DIR
+cli_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+
+def run_intake(*args):
+    return subprocess.run(
+        [sys.executable, INTAKE_SCRIPT] + list(args),
+        cwd=TMP,  # run from outside tablet/ without PYTHONPATH to confirm self-bootstrapping
+        env=cli_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+# --list returns only open requests (9 open: #1..#8, #10; #9 was declined)
+r_list = run_intake("--list")
+ok(r_list.returncode == 0, "builder_intake.py --list exits 0 (%s)" % r_list.stderr)
+listed_items = json.loads(r_list.stdout)
+listed_ids = [x["id"] for x in listed_items]
+ok(9 not in listed_ids and set(listed_ids) == {1, 2, 3, 4, 5, 6, 7, 8, 10},
+   "builder_intake.py --list returns open requests as JSON (omitting declined #9): %s" % listed_ids)
+
+# --export 2 prints board-ready instructions draft with goal, pieces, gates, rules, reads/changes
+r_exp = run_intake("--export", "2")
+ok(r_exp.returncode == 0, "builder_intake.py --export 2 exits 0 (%s)" % r_exp.stderr)
+draft = r_exp.stdout
+ok("Blueprint Request #2" in draft
+   and "checks travel times with maps" in draft
+   and "scheduler_plan_day" in draft
+   and "maps.maps_travel_time" in draft
+   and "Stay silent unless Jordan is on a live call" in draft
+   and "Leave 15 minutes of buffer" in draft
+   and "Gate 1" in draft and "Gate 2" in draft
+   and "Rivia's request #2 needs maps.maps_travel_time" in draft,
+   "builder_intake.py --export outputs full board-ready draft")
+
+# --export missing ID exits non-zero
+r_exp_miss = run_intake("--export", "9999")
+ok(r_exp_miss.returncode != 0, "builder_intake.py --export 9999 exits non-zero")
+
+# --mark 2 imported --note "Added as T064"
+r_mk1 = run_intake("--mark", "2", "imported", "--note", "Added as T064")
+ok(r_mk1.returncode == 0, "builder_intake.py --mark 2 imported exits 0 (%s)" % r_mk1.stderr)
+mk1 = json.loads(r_mk1.stdout)
+ok(mk1.get("ok") is True and mk1.get("id") == 2 and mk1.get("status") == "imported"
+   and mk1.get("note") == "Added as T064",
+   "builder_intake.py --mark updates status and note: %s" % mk1)
+
+# --mark 1 done --note "Shipped"
+r_mk2 = run_intake("--mark", "1", "done", "--note", "Shipped")
+ok(r_mk2.returncode == 0 and json.loads(r_mk2.stdout).get("status") == "done",
+   "builder_intake.py --mark 1 done works")
+
+# Subsequent --list omits #1 (done), #2 (imported), and #9 (declined)
+r_list2 = run_intake("--list")
+listed_ids2 = [x["id"] for x in json.loads(r_list2.stdout)]
+ok(set(listed_ids2) == {3, 4, 5, 6, 7, 8, 10},
+   "--list omits imported, done and declined requests: %s" % listed_ids2)
+
+# Verify Hub counts reflect the marks and decline
+h_counts = builder.hub_status()
+ok(h_counts == {
+    "checked": 3, "needs_jordan": 3, "reuse_suggested": 1,
+    "imported": 1, "declined": 1, "done": 1,
+}, "hub_status counts reflect imported, declined and done marks: %s" % h_counts)
+
+# =============================================================================
+print("9. my_blueprints max 20 cap across multiple days")
+# =============================================================================
+for day_offset in range(1, 5):  # 4 more days * 4 requests = 16 more -> 26 total rows
+    for j in range(4):
+        FAKE_NOW[0] = ny_ts(2026, 12, 15 + day_offset, 10, j)
+        rr = builder.submit_request(
+            goal="Multi-day request day %d item %d for cap check." % (day_offset, j),
+            pieces=[{"type": "tool", "name": "cap_tool_%d_%d" % (day_offset, j), "status": "to_build", "what": "Cap check"}],
+        )
+        assert rr.get("ok") is True, rr
+
+mb_20 = builder.my_blueprints()
+ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
+   "my_blueprints caps at 20 newest-first items (got len=%d, first=%d, last=%d)"
+   % (len(mb_20), mb_20[0]["id"], mb_20[-1]["id"]))
+
+# =============================================================================
+print("10. Startup with empty RIVIA_DIR creates NO builder.db and my_blueprints == []")
+# =============================================================================
+FRESH_DIR = os.path.join(TMP, "fresh_startup")
+os.makedirs(FRESH_DIR, exist_ok=True)
+os.environ["RIVIA_DIR"] = FRESH_DIR
+os.environ["RIVIA_HOME"] = FRESH_DIR
+store.RIVIA_DIR = FRESH_DIR
+os.environ.pop("RIVIA_SKILLS_DIR", None)
+apps.load_all()
+rs.build_doors()
+ok(not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
+   "fresh startup creates NO builder.db")
+ok(reg.my_blueprints() == [] and not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
+   "my_blueprints() returns [] at fresh startup without creating builder.db")
+ok(builder.hub_status() == {
+    "checked": 0, "needs_jordan": 0, "reuse_suggested": 0,
+    "imported": 0, "declined": 0, "done": 0,
+} and not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
+   "hub_status() returns all zeros at fresh startup without creating builder.db")
+fresh_env = dict(cli_env, RIVIA_DIR=FRESH_DIR, RIVIA_HOME=FRESH_DIR)
+r_fresh_list = subprocess.run(
+    [sys.executable, INTAKE_SCRIPT, "--list"],
+    cwd=TMP, env=fresh_env, capture_output=True, text=True, timeout=30,
+)
+ok(r_fresh_list.returncode == 0 and json.loads(r_fresh_list.stdout) == []
+   and not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
+   "builder_intake.py --list on missing builder.db returns [] without creating builder.db")
+
+if FAILURES:
+    print("\nFAILURES:")
+    for item in FAILURES:
+        print("  -", item)
+print("\n%d checks, %d failed" % (CHECKS, FAILED))
+sys.exit(1 if FAILED else 0)
