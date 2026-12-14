@@ -100,7 +100,7 @@ def valid_meta(name="morning_brief", **overrides):
 
 VALID_MD = (
     "# Morning Brief\n\n"
-    "1. Best way to start is to check today's schedule.\n"
+    "1. Best way to start is to check the important emails.\n"
     "2. From the calendar, list the main blocks without guessing.\n"
     "3. Keep task-based reminders brief and wait for Jordan to confirm changes.\n"
 )
@@ -244,7 +244,7 @@ print("4. Loader, server start with broken skill.json, Hub status, switches, vis
 # =============================================================================
 # Populate temp SKILLS_DIR with:
 #   - standalone_skill (valid, plugin=null)
-#   - cal_skill (valid, plugin="calendar")
+#   - mail_skill (valid, plugin="gmail")
 #   - broken_json (invalid broken JSON)
 #   - banned_skill (invalid: contains key-like string)
 make_skill(
@@ -255,9 +255,9 @@ make_skill(
 )
 make_skill(
     SKILLS_DIR,
-    "cal_skill",
-    valid_meta("cal_skill", label="Calendar Guide", summary="How to look over today's schedule.", plugin="calendar", uses_tools=["calendar_list_events"]),
-    "Call calendar_list_events for today and group meetings by morning and afternoon.\n",
+    "mail_skill",
+    valid_meta("mail_skill", label="Inbox Guide", summary="How to look over important emails.", plugin="gmail", uses_tools=["gmail_check_important"]),
+    "Call gmail_check_important for recent mail and highlight items that need attention.\n",
 )
 make_skill(SKILLS_DIR, "broken_json", raw_json='{"name": "broken_json", bad json', md="Hello.\n")
 make_skill(
@@ -289,8 +289,8 @@ ok("skill.standalone_skill" in toggles.BY_ID and toggles.DEFAULTS["skill.standal
    and toggles.BY_ID["skill.standalone_skill"]["layer"] == 10
    and not toggles.runs("skill.standalone_skill"),
    "valid skill switch skill.standalone_skill registered at layer 10, OFF by default")
-ok("skill.cal_skill" in toggles.BY_ID and not toggles.runs("skill.cal_skill"),
-   "valid plugin skill switch skill.cal_skill registered OFF by default")
+ok("skill.mail_skill" in toggles.BY_ID and not toggles.runs("skill.mail_skill"),
+   "valid plugin skill switch skill.mail_skill registered OFF by default")
 ok("skill.broken_json" not in toggles.BY_ID and "skill.banned_skill" not in toggles.BY_ID,
    "invalid skills do NOT register switches")
 
@@ -349,26 +349,26 @@ async def run_mcp_checks():
         }, "read_skill returns full text and uses_tools for visible skill: %r" % (rs_on,))
         ok(not taint.is_tainted(), "reading a skill via my_skills/read_skill does NOT start the 10-minute taint")
 
-        # Plugin-backed skill: skill.cal_skill ON while app.calendar OFF -> STILL hidden!
-        toggles.set_switch("skill.cal_skill", True, door="app_button", note="turn on cal skill while app off")
-        ok(not toggles.runs("app.calendar"), "app.calendar is OFF")
+        # Plugin-backed skill: skill.mail_skill ON while app.gmail OFF -> STILL hidden!
+        toggles.set_switch("skill.mail_skill", True, door="app_button", note="turn on mail skill while app off")
+        ok(not toggles.runs("app.gmail"), "app.gmail is OFF")
         ms_plug_off = await c.call_tool("my_skills", {}, raise_on_error=False)
-        rs_plug_off = (await c.call_tool("read_skill", {"name": "cal_skill"}, raise_on_error=False)).structured_content or {}
+        rs_plug_off = (await c.call_tool("read_skill", {"name": "mail_skill"}, raise_on_error=False)).structured_content or {}
         ok([s["name"] for s in ms_plug_off.data] == ["standalone_skill"],
-           "with plugin app.calendar OFF, cal_skill stays hidden even though skill.cal_skill is ON")
+           "with plugin app.gmail OFF, mail_skill stays hidden even though skill.mail_skill is ON")
         ok(rs_plug_off == expected_na,
            "read_skill returns same not_available when plugin switch is off: %r" % (rs_plug_off,))
 
-        # Turn app.calendar ON -> both skills visible, sorted by name (cal_skill before standalone_skill)
-        toggles.set_switch("app.calendar", True, door="app_button", note="turn on calendar plugin")
+        # Turn app.gmail ON -> both skills visible, sorted by name (mail_skill before standalone_skill)
+        toggles.set_switch("app.gmail", True, door="app_button", note="turn on gmail plugin")
         ms_both = await c.call_tool("my_skills", {}, raise_on_error=False)
-        rs_cal = (await c.call_tool("read_skill", {"name": "cal_skill"}, raise_on_error=False)).structured_content or {}
-        ok([s["name"] for s in ms_both.data] == ["cal_skill", "standalone_skill"],
-           "turning app.calendar ON exposes cal_skill, sorted by name: %r" % (ms_both.data,))
-        ok(rs_cal.get("ok") is True and rs_cal.get("name") == "cal_skill"
-           and rs_cal.get("uses_tools") == ["calendar_list_events"]
-           and "calendar_list_events" in rs_cal.get("text", ""),
-           "read_skill returns cal_skill text once both skill and plugin switches are ON")
+        rs_mail = (await c.call_tool("read_skill", {"name": "mail_skill"}, raise_on_error=False)).structured_content or {}
+        ok([s["name"] for s in ms_both.data] == ["mail_skill", "standalone_skill"],
+           "turning app.gmail ON exposes mail_skill, sorted by name: %r" % (ms_both.data,))
+        ok(rs_mail.get("ok") is True and rs_mail.get("name") == "mail_skill"
+           and rs_mail.get("uses_tools") == ["gmail_check_important"]
+           and "gmail_check_important" in rs_mail.get("text", ""),
+           "read_skill returns mail_skill text once both skill and plugin switches are ON")
         ok(not taint.is_tainted(), "reading plugin-backed skill still does NOT start taint")
 
     # Hub status reports skills section (valid, on/off, problems, no echoed secrets)
@@ -377,14 +377,14 @@ async def run_mcp_checks():
     ok(hub_st.get("ok") is True and isinstance(hub_st.get("skills"), list),
        "Hub status includes top-level 'skills' list")
     by_skill = {s["name"]: s for s in hub_st["skills"]}
-    ok(set(by_skill) == {"standalone_skill", "cal_skill", "broken_json", "banned_skill"},
+    ok(set(by_skill) == {"standalone_skill", "mail_skill", "broken_json", "banned_skill"},
        "Hub status skills section lists all discovered skills (valid and invalid): %s" % sorted(by_skill))
     ok(by_skill["standalone_skill"]["valid"] is True and by_skill["standalone_skill"]["on"] is True
        and by_skill["standalone_skill"]["problems"] == [],
        "Hub status reports standalone_skill valid=True, on=True, problems=[]")
-    ok(by_skill["cal_skill"]["valid"] is True and by_skill["cal_skill"]["on"] is True
-       and by_skill["cal_skill"]["plugin"] == "calendar",
-       "Hub status reports cal_skill valid=True, on=True, plugin='calendar'")
+    ok(by_skill["mail_skill"]["valid"] is True and by_skill["mail_skill"]["on"] is True
+       and by_skill["mail_skill"]["plugin"] == "gmail",
+       "Hub status reports mail_skill valid=True, on=True, plugin='gmail'")
     ok(by_skill["broken_json"]["valid"] is False and by_skill["broken_json"]["on"] is False
        and bool(by_skill["broken_json"]["problems"]),
        "Hub status reports broken_json valid=False, on=False with problems: %s" % by_skill["broken_json"])
@@ -404,9 +404,9 @@ shutil.rmtree(os.path.join(SKILLS_DIR, "standalone_skill"))
 apps.load_all()
 ok("skill.standalone_skill" not in toggles.BY_ID and "skill.standalone_skill" not in toggles.SWITCHES,
    "removing a skill folder and reloading removes its switch")
-ok("skill.cal_skill" in toggles.BY_ID and toggles.runs("skill.cal_skill"),
+ok("skill.mail_skill" in toggles.BY_ID and toggles.runs("skill.mail_skill"),
    "remaining skill switch stays registered with its saved state")
-ok([s["name"] for s in reg.my_skills()] == ["cal_skill"],
+ok([s["name"] for s in reg.my_skills()] == ["mail_skill"],
    "my_skills reflects removed skill immediately after apps.load_all() reload")
 
 # =============================================================================

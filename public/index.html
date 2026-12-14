@@ -1027,11 +1027,19 @@
         const swText = 'switch ' + (a.switch ? 'on' : 'off');
         const toolsList = (Array.isArray(a.tools) && a.tools.length) ? a.tools.join(', ') : 'none';
         const sizeText = 'data ' + formatBytes(a.data_bytes);
+        const missingList = Array.isArray(a.missing) ? a.missing.filter(Boolean) : [];
         rows.push([
           title,
           stateText + ' · ' + swText + ' · tools: ' + toolsList + ' · ' + sizeText,
           a.ok ? '' : 'err-text'
         ]);
+        if (a.ok && a.depends_met === false) {
+          rows.push([
+            '',
+            'needs: ' + (missingList.length ? missingList.join(', ') : 'unmet dependencies'),
+            'warn-text'
+          ]);
+        }
       }
       empty.classList.add('hidden');
       kv.classList.remove('hidden');

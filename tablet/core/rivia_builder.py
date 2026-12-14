@@ -306,6 +306,7 @@ def _live_apps() -> list[dict]:
             "tool_defs": list(manifest["tools"]),
             "google_scopes": list(manifest["google_scopes"]),
             "remember_default": manifest["remember_default"],
+            "depends": list(manifest.get("depends") or ()),
         })
     return out
 
@@ -428,9 +429,10 @@ def _live_tool_records() -> list[dict]:
 def build_catalog() -> dict[str, dict]:
     """Build the live capability catalog keyed by capability id ('<plugin>.<tool>' + FIXED_CAPABILITIES).
 
-    GRANTED now means all four conditions hold:
+    GRANTED now means all five conditions hold:
       - the tool exists;
       - its plugin switch is ON (built-ins always);
+      - its plugin's dependencies are met;
       - for kind 'acts', the tool is unlocked;
       - its Google scopes are granted.
     """
@@ -464,6 +466,11 @@ def build_catalog() -> dict[str, dict]:
             if not _switch_is_on(sw):
                 failed.append("plugin_switch_off")
                 reasons.append("plugin switch %s is off" % sw)
+            dep_ok, dep_missing = apps.depends_status(plugin)
+            if not dep_ok:
+                failed.append("unmet_depends")
+                what = ", ".join(dep_missing) if dep_missing else "its dependencies"
+                reasons.append("%s needs %s" % (plugin, what))
 
         # Condition 3: for kind 'acts', the tool is unlocked.
         if kind == "acts":

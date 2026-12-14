@@ -663,8 +663,10 @@ def loaded_routines() -> list[dict]:
     return out
 
 
-def _is_enabled(rec: dict) -> bool:
-    """True only when routine.<name> is ON, its plugin switch (if any) is ON, and for skill routines the skill is visible."""
+def _is_enabled(rec: dict, *, _visiting: frozenset[str] | None = None) -> bool:
+    """True only when routine.<name> is ON, its plugin switch (if any) is ON with dependencies met,
+    and for skill routines the skill is visible."""
+    import rivia_apps as apps
     import rivia_skillbook as skillbook
     import rivia_toggles as toggles
 
@@ -676,12 +678,16 @@ def _is_enabled(rec: dict) -> bool:
         app_sw = "app.%s" % plugin
         if app_sw not in toggles.BY_ID or not toggles.runs(app_sw):
             return False
+        if _visiting is not None and plugin in _visiting:
+            return False
+        if not apps.depends_met(plugin, _visiting=_visiting):
+            return False
     runs = rec.get("runs") or {}
     if runs.get("type") == "skill":
         sname = runs.get("skill")
         if not isinstance(sname, str) or sname not in skillbook._SKILLS:
             return False
-        if not skillbook._is_visible(skillbook._SKILLS[sname]):
+        if not skillbook._is_visible(skillbook._SKILLS[sname], _visiting=_visiting):
             return False
     return True
 
@@ -1232,7 +1238,7 @@ def _execute_tool_step(
 
     if isinstance(res, dict) and res.get("ok") is False:
         code = res.get("code")
-        status = "blocked" if code in ("rule_blocked", "after_untrusted", "locked", "switched_off") else "failed"
+        status = "blocked" if code in ("rule_blocked", "after_untrusted", "locked", "switched_off", "needs") else "failed"
         return {
             "status": status,
             "calls": [call_rec],

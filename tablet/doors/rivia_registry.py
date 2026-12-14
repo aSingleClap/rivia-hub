@@ -611,9 +611,20 @@ def _gate_open(entry: ToolEntry) -> bool:
         return False
 
 
+def _app_depends_unmet(entry: ToolEntry) -> dict | None:
+    if not _is_app_entry(entry):
+        return None
+    app_name = entry.source[len("app:"):]
+    try:
+        import rivia_apps as apps
+        return apps.unmet_reply(app_name)
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "code": "needs", "say": "%s needs its dependencies" % app_name}
+
+
 def is_listed(entry: ToolEntry) -> bool:
-    """True when entry should appear on Rivia's door right now (its switch runs and optional gate is open)."""
-    return _switch_runs(entry) and _gate_open(entry)
+    """True when entry should appear on Rivia's door right now (its switch runs, gate is open, and plugin deps met)."""
+    return _switch_runs(entry) and _gate_open(entry) and (_app_depends_unmet(entry) is None)
 
 
 def listed_entries() -> list[ToolEntry]:
@@ -771,6 +782,10 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
         in_practice = _in_practice_mode()
         if not ignore_switch and not _switch_runs(live):
             return {"ok": False, "code": "switched_off"}
+        if not in_practice:
+            unmet = _app_depends_unmet(live)
+            if unmet is not None:
+                return unmet
         if not in_practice and not _gate_open(live):
             return {"ok": False, "code": "locked"}
         if not _is_app_entry(live):
