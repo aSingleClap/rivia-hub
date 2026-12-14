@@ -11,6 +11,7 @@ Shadow path (kept for going back; live is test_appraisal_live.py). Fake Gemini, 
     python test_appraisal.py
 """
 import json, os, sqlite3, sys, tempfile
+from unittest.mock import patch
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
 _paths.add_code_to_path()
@@ -28,6 +29,7 @@ import rivia_trust_shadow as tsh  # noqa: E402
 import rivia_body_shadow as bsh  # noqa: E402
 import rivia_expression as ex  # noqa: E402
 import rivia_time as rt  # noqa: E402
+import rivia_toggles as toggles
 
 COUNT = {"n": 0}
 
@@ -179,6 +181,9 @@ sat.add(c, "thumb", 1.0, door="app_button", day=rd._day(NOW), now=NOW + 40)
 sat.add(c, "words", 1.0, door="app_words", day=rd._day(NOW), now=NOW + 40, message_id="n9")
 res = ap.tick(c, NOW + 60, T, live=LIVE, rivia_dir=core)
 names = {e_["name"]: e_["strength"] for e_ in res["events"]}
+ok([a["event_id"] for a in res["push"]["reactivity"]] ==
+   [r[0] for r in c.execute("select id from appraisal_events where counted order by id")],
+   "tick pushes link to each counted event")
 ok(names.get("tool_worked") == 2 and names.get("tool_failed") == 1,
    "her tool calls: 2 worked, 1 failed (a refused bad input, the app's own routes and her health lookup don't count)")
 ok(names.get("thumbs_up") == 3 and names.get("thanked") == 2, "your thumbs up and your praise")
@@ -253,5 +258,56 @@ ok(rd.message(c, "f1")["flash_v"] == round(-2 / 3, 4), "Step 7's scores are stor
 dump = "".join(str(c.execute("select * from %s" % t_).fetchall()) for t_ in
                ("appraisal_events", "appraisal_log", "appraisal_state", "reading_messages"))
 ok("secretword" not in dump and "grandpa" not in dump, "your text isn't stored anywhere")
+
+print("9. stress scales each event before the message limit")
+c = db()
+
+
+def react(mid, *names):
+    take(c, mid, "privateword")
+    answer = flash_answer([{"event": name, "strength": 3} for name in names])
+    return ap.from_flash(c, mid, "ok", answer, now=NOW, tune=T, live=LIVE)
+
+
+ok(react("missing", "corrected")["push"][0] == -0.15, "no dial is neutral")
+cutoff = NOW - ap.rivia_stress.MAX_HOLD_S
+c.execute("insert into dials(at, stress) values(?, 1)", (cutoff - 1,))
+ok(react("stale", "corrected")["push"][0] == -0.15, "expired stress is neutral")
+c.execute("insert into dials(at, stress) values(?, 1)", (cutoff,))
+ok(react("boundary", "corrected")["push"][0] == -0.225, "stress at the hold boundary still counts")
+c.execute("insert into dials(at, stress) values(?, 0)", (NOW - 1,))
+ok(react("zero", "good_news")["push"][0] == 0.3, "calm is neutral")
+c.execute("insert into dials(at, stress) values(?, 1)", (NOW,))
+ok(react("bad", "corrected")["push"] == [-0.225, 0.1125, 0], "bad event scales every axis by 1.5")
+ok(react("good", "good_news")["push"][0] == 0.255, "good event keeps 85 percent")
+row = react("pair", "bad_news", "corrected")
+ok(row["raw"][0] == -0.525 and row["push"][0] == -0.3 and row["mood"][0] >= -1,
+   "the boosted sum still hits the message cap")
+bad = [{"name": "bad_news", "strength": 3}]
+row = ap.apply(c, bad, NOW, dict(T, limit=0.5, size_bad_news=1), live=LIVE)
+ok(row["raw"][0] < -0.5 and row["push"][0] == -0.5, "boost respects the configured 0.5 limit")
+c.execute("update appraisal_state set v = -0.99 where layer in ('emotion', 'mood')")
+row = ap.apply(c, bad, NOW, T, live=LIVE)
+ok(row["emotion"][0] == row["mood"][0] == -1, "both shadow layers stop at -1 under stress")
+with patch.object(ap.rivia_stress, "reactivity", return_value={"negative": 0.5, "positive": 1.5}):
+    row = react("reverse", "corrected", "good_news")
+ok([a["clamped_multiplier"] for a in row["reactivity"]] == [1.0, 1.0] and row["push"][0] == 0.15,
+   "bad gains clamp up to one and good gains clamp down to one")
+with patch.object(ap.rivia_stress, "reactivity", return_value={"negative": 2, "positive": 0.1}):
+    row = react("mixed", "corrected", "good_news")
+ok(row["push"][0] == 0.015, "opposing events clamp separately before addition")
+audit = ap.log_rows(c, NOW, ("push",))[-1]["reactivity"]
+ids = [r[0] for r in c.execute("select id from appraisal_events where message_id='mixed' order by id")]
+ok(audit == [{"event_id": eid, "stress": 1, "raw_multiplier": raw, "clamped_multiplier": gain,
+              "push_before": list(push), "push_after": [round(x * gain, 6) for x in push]}
+             for eid, raw, gain, push in zip(ids, [2, 0.1], [1.5, 0.8],
+                                            [ap.push_for(n, 3, T) for n in ("corrected", "good_news")])]
+   and len(audit) == 2, "only numeric inputs and results logged per event")
+with patch.dict(ap.EVENTS["personal"], dir=(0, 1, 0)):
+    ok(react("neutral", "personal")["push"] == [0, 0.1, 0], "zero valence leaves energy unchanged")
+for switch in ("l4.live", "l4.dials"):
+    toggles.set_switch(switch, False, door="app_button")
+    ok(react(switch, "corrected")["push"][0] == -0.15, switch + " off ignores stored stress")
+    toggles.set_switch(switch, True, door="app_button")
 
 print("\n%d checks passed" % COUNT["n"])
