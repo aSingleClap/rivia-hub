@@ -117,7 +117,7 @@ ok(hand1 == hand0, "a Step 3 push doesn't count as you changing her by hand")
 print("3. stress on the live layers")
 calm()
 c = db()
-c.execute("insert into dials(at, stress) values(?, 1)", (time.time(),))
+c.execute("insert into dials(at, stress) values(?, 1)", (int(time.time()),))
 correction = [{"name": "corrected", "strength": 3}]
 ap.apply(c, correction, time.time(), T)
 logged = ap.log_rows(c, 0, ("push",))[-1]
