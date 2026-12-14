@@ -323,7 +323,22 @@ def _live_skills() -> list[dict]:
 
 
 def _live_routines() -> list[dict]:
-    """Existing routines (none yet until R1 routine runner ships)."""
+    """Valid routines currently loaded in rivia_routines (on or off): [{name, label, summary}]."""
+    try:
+        import rivia_routines as routines
+        loaded = routines.loaded_routines()
+        if isinstance(loaded, list):
+            return [
+                {
+                    "name": str(r["name"]),
+                    "label": str(r.get("label") or r["name"]),
+                    "summary": str(r.get("summary") or ""),
+                }
+                for r in loaded
+                if isinstance(r, dict) and isinstance(r.get("name"), str)
+            ]
+    except Exception:  # noqa: BLE001
+        pass
     return []
 
 
@@ -884,7 +899,7 @@ def _word_overlap(what_text: str, target_text: str) -> float:
 
 
 def _reuse_targets() -> list[dict]:
-    """Existing tools (name + description), skills (name + summary) and plugins (name + description)."""
+    """Existing tools (name + description), skills (name + summary), routines (name + summary) and plugins (name + description)."""
     targets: list[dict] = []
     for tool in _live_tool_records():
         name = tool["name"]
@@ -899,6 +914,14 @@ def _reuse_targets() -> list[dict]:
         summary = sk.get("summary") or ""
         targets.append({
             "kind": "skill",
+            "name": name,
+            "text": "%s: %s" % (name, summary) if summary else name,
+        })
+    for rt in _live_routines():
+        name = rt["name"]
+        summary = rt.get("summary") or ""
+        targets.append({
+            "kind": "routine",
             "name": name,
             "text": "%s: %s" % (name, summary) if summary else name,
         })

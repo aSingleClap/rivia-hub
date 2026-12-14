@@ -41,7 +41,7 @@ def ok(cond, label):
 LAYOUT = {
     "core": ["rivia_store", "rivia_time", "rivia_tools", "rivia_toggles", "rivia_auth", "rivia_applogin",
              "rivia_google", "rivia_gcal", "rivia_apps", "rivia_appkit", "rivia_apps_settings", "rivia_taint",
-             "rivia_skillbook", "rivia_rules", "rivia_builder"],
+             "rivia_skillbook", "rivia_rules", "rivia_builder", "rivia_routines"],
     "doors": ["rivia_registry", "rivia_admin", "rivia_phone_paths", "rivia_ping_app", "rivia_turn_app",
               "rivia_appraisal_app", "rivia_apps_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
               "rivia_reading_app", "rivia_style_app", "rivia_toggles_app", "rivia_trust_app"],
@@ -106,6 +106,14 @@ ok(os.path.isfile(skills_readme) and os.path.getsize(skills_readme) > 0, "skills
 ok(not os.path.exists(os.path.join(skills_folder, "__init__.py")), "skills/ has no __init__.py")
 ok("skills" not in rivia_paths.FOLDERS and skills_folder not in rivia_paths.dirs(),
    "skills/ is NOT added to rivia_paths.FOLDERS or sys.path")
+
+routines_folder = os.path.join(CODE, "routines")
+ok(os.path.isdir(routines_folder), "routines/ folder exists at CODE_ROOT")
+routines_readme = os.path.join(routines_folder, "README.md")
+ok(os.path.isfile(routines_readme) and os.path.getsize(routines_readme) > 0, "routines/README.md is present")
+ok(not os.path.exists(os.path.join(routines_folder, "__init__.py")), "routines/ has no __init__.py")
+ok("routines" not in rivia_paths.FOLDERS and routines_folder not in rivia_paths.dirs(),
+   "routines/ is NOT added to rivia_paths.FOLDERS or sys.path")
 
 # ── 2. rivia_paths.add() ──
 saved = sys.path[:]

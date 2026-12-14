@@ -77,7 +77,8 @@ by_name = {e.name: e for e in reg.REGISTRY}
 ok(list(by_name.keys()) == [
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-], "default REGISTRY has all 10 built-in tools")
+    "my_routine_notes",
+], "default REGISTRY has all 11 built-in tools")
 ok(by_name["check_myself"].label == "Self" and by_name["check_myself"].kind == "reads"
    and by_name["check_myself"].time_budget_s == 10 and by_name["check_myself"].skill_id == "tool:check_myself"
    and by_name["check_myself"].switch is None,
@@ -126,6 +127,11 @@ ok(by_name["my_blueprints"].label == "Self" and by_name["my_blueprints"].kind ==
    and by_name["my_blueprints"].skill_id == "tool:my_blueprints"
    and by_name["my_blueprints"].switch is None,
    "my_blueprints entry metadata matches spec")
+ok(by_name["my_routine_notes"].label == "Self" and by_name["my_routine_notes"].kind == "reads"
+   and by_name["my_routine_notes"].time_budget_s == 5
+   and by_name["my_routine_notes"].skill_id == "tool:my_routine_notes"
+   and by_name["my_routine_notes"].switch is None,
+   "my_routine_notes entry metadata matches spec")
 
 for bad_name in ("app_emotion", "/phone/v1/ping", "status", "doors", "calls", "restart", "restart_server"):
     rejected = False
@@ -260,7 +266,7 @@ async def run_http_checks():
     ok(listed1 == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "test_switched_probe",
+        "my_routine_notes", "test_switched_probe",
     }, "tools/list matches registry's listed tools (l4.8 on, l9 off): %s" % sorted(listed1))
     ok(not ({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"} & listed1),
        "none of the five old tool names appear on Rivia's door")
@@ -269,8 +275,8 @@ async def run_http_checks():
 
     st_p1, p1 = get_json("/phone/v1/ping", APP_TOK)
     ok(st_p1 == 200 and p1["tool_budgets"] == {
-        "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_skills": 5,
-        "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5,
+        "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5,
+        "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5,
         "test_switched_probe": 7,
     }, "ping tool_budgets matches registry: %s" % p1["tool_budgets"])
     ver1 = p1["tools_version"]
@@ -286,6 +292,7 @@ async def run_http_checks():
     ok(listed2 == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+        "my_routine_notes",
     }, "flipping l4.8 off updates tools/list immediately without restart: %s" % sorted(listed2))
     ok(off_call == {"ok": False, "code": "switched_off"},
        "calling a switched-off tool returns {ok: false, code: 'switched_off'}: %s" % off_call)
@@ -303,8 +310,8 @@ async def run_http_checks():
     st_p2, p2 = get_json("/phone/v1/ping", APP_TOK)
     ok(st_p2 == 200 and p2["tools_version"] != ver1
        and p2["tool_budgets"] == {
-           "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_skills": 5,
-           "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5,
+           "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5,
+           "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5,
        },
        "ping tools_version and tool_budgets update live when a switch flips")
 
@@ -312,6 +319,7 @@ async def run_http_checks():
     ok([t["name"] for t in mt_off["tools"]] == [
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+        "my_routine_notes",
     ], "my_tools omits switched-off tools")
 
     # 2c. Flip l4.8 back ON without restart: tool returns, tools_version returns, check_myself populates health!
@@ -356,7 +364,7 @@ async def run_http_checks():
 
     async with Client(RIVIA_URL, auth=APP_TOK) as c:
         mt = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
-    ok(mt.get("ok") is True and len(mt.get("tools") or []) == 10, "my_tools returns the 10 listed built-in tools")
+    ok(mt.get("ok") is True and len(mt.get("tools") or []) == 11, "my_tools returns the 11 listed built-in tools")
     mt_by = {t["name"]: t for t in mt["tools"]}
     ok(mt_by["check_myself"]["label"] == "Self" and mt_by["check_myself"]["kind"] == "reads"
        and mt_by["check_myself"]["mode"] == 2 and mt_by["check_myself"]["mode_words"] == sk.MODES[2]
@@ -403,9 +411,9 @@ async def run_http_checks():
         drs = (await hc.call_tool("doors", {}, raise_on_error=False)).structured_content or {}
     rivia_door_names = [x["name"] for x in drs["doors"]["rivia"]["items"]]
     ok(rivia_door_names == [
-        "check_my_plan", "check_myself", "my_blueprints", "my_recent_tool_use", "my_skills", "my_tools",
-        "read_skill", "request_blueprint", "search_rules", "suggest_rule",
-    ], "hub doors lists Rivia's ten built-in tools from the registry: %s" % rivia_door_names)
+        "check_my_plan", "check_myself", "my_blueprints", "my_recent_tool_use", "my_routine_notes",
+        "my_skills", "my_tools", "read_skill", "request_blueprint", "search_rules", "suggest_rule",
+    ], "hub doors lists Rivia's eleven built-in tools from the registry: %s" % rivia_door_names)
 
 
 asyncio.run(run_http_checks())
@@ -537,8 +545,8 @@ sf = mapp.SELF_FACTS
 ok("check_myself" in sf and "my_tools" in sf and "my_recent_tool_use" in sf
    and "my_skills" in sf and "read_skill" in sf
    and "check_my_plan" in sf and "search_rules" in sf and "suggest_rule" in sf
-   and "request_blueprint" in sf and "my_blueprints" in sf,
-   "SELF_FACTS names all 10 built-in tools")
+   and "request_blueprint" in sf and "my_blueprints" in sf and "my_routine_notes" in sf,
+   "SELF_FACTS names all 11 built-in tools")
 ok("get_tablet_battery" not in sf and "hub_status" not in sf and "list_tools" not in sf
    and "list_calls" not in sf and "health_status" not in sf
    and "the battery, the hub's status" not in sf,

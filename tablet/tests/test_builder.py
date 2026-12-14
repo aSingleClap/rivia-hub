@@ -215,7 +215,8 @@ print("1. Capability catalog: every tool + 12 fixed caps; granted/not-granted pe
 # =============================================================================
 cat0 = builder.build_catalog()
 for builtin in ("check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-                "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints"):
+                "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+                "my_routine_notes"):
     cid = "rivia.%s" % builtin
     ok(cid in cat0 and cat0[cid]["granted"] is True and cat0[cid]["exists"] is True,
        "catalog includes granted built-in %s" % cid)
@@ -700,14 +701,15 @@ try:
 
         async with Client(RIVIA_URL, auth=APP_TOK) as c:
             tool_objs = {t.name: t for t in await c.list_tools()}
-            expected_15 = {
+            expected_16 = {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+                "my_routine_notes",
                 "calendar_list_events", "calendar_find_free_time",
                 "gmail_check_important", "gmail_read_email", "gmail_search_email",
             }
-            ok(set(tool_objs) == expected_15,
-               "tools/list grows by exactly 2 (request_blueprint, my_blueprints) -> 15: %s" % sorted(tool_objs))
+            ok(set(tool_objs) == expected_16,
+               "tools/list matches live built-ins + calendar/gmail reads (16): %s" % sorted(tool_objs))
 
             for tname in ("request_blueprint", "my_blueprints"):
                 desc = (tool_objs[tname].description or "").lower()

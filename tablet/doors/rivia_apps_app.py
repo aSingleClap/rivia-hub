@@ -6,6 +6,7 @@
 #   POST /phone/v1/settings/apps/confirm   {"id", "decision": "confirm"|"decline"} — completes a pending acting tool
 #   POST /phone/v1/settings/apps/taint     {"source": "notification"|"outside_text"} — starts the 10-minute outside-text taint (never clears)
 #   POST /phone/v1/turn/notifications_note {"count", "apps", "at"?} — starts notification taint and logs a note-only tool row
+#   POST /phone/v1/turn/presence           {"live": bool, "audio_on": bool} — stores phone presence in memory for 2 minutes (<=256 bytes)
 #   GET  /phone/v1/screens/plugin_rules?plugin=P — plugin rules, pending suggestions and last 20 log rows (or all plugin counts)
 #   POST /phone/v1/settings/plugin_rules — {"action", "plugin", "id"?, "kind"?, "text"?, "check"?, "note"?}
 #   POST /phone/v1/settings/plugin_rules/suggestion — {"plugin", "id", "decision": "accept"|"decline"}
@@ -26,6 +27,7 @@ from starlette.routing import Route
 import rivia_apps as apps
 import rivia_apps_settings as apps_settings
 import rivia_builder as builder
+import rivia_routines as routines
 import rivia_rules as rules
 import rivia_taint as taint_state
 
@@ -35,6 +37,7 @@ SETTINGS_PATH = "/phone/v1/settings/apps"
 CONFIRM_PATH = "/phone/v1/settings/apps/confirm"
 TAINT_PATH = "/phone/v1/settings/apps/taint"
 NOTIFICATIONS_NOTE_PATH = "/phone/v1/turn/notifications_note"
+PRESENCE_PATH = "/phone/v1/turn/presence"
 PLUGIN_RULES_SCREEN_PATH = "/phone/v1/screens/plugin_rules"
 PLUGIN_RULES_SETTINGS_PATH = "/phone/v1/settings/plugin_rules"
 PLUGIN_RULES_SUGGESTION_PATH = "/phone/v1/settings/plugin_rules/suggestion"
@@ -43,6 +46,7 @@ BLUEPRINTS_SETTINGS_PATH = "/phone/v1/settings/blueprints"
 DOOR = "app_button"
 MAX_BODY = 2048
 TAINT_MAX_BODY = 512
+PRESENCE_MAX_BODY = 256
 RULES_MAX_BODY = 4096
 BLUEPRINTS_MAX_BODY = 2048
 TAINT_SOURCES = frozenset({"notification", "outside_text"})  # fixed allow-list, never a pattern
@@ -516,6 +520,44 @@ async def blueprints_settings(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
+def handle_presence(body, *, door=DOOR, now=None):
+    """Store phone live/audio_on presence in memory for 2 minutes (door 'app_button'). Returns (status, reply)."""
+    if door != DOOR:
+        return 403, {"ok": False, "code": "not_allowed", "error": "only Jordan's app can set presence"}
+    if not isinstance(body, dict) or set(body) != {"live", "audio_on"}:
+        return 400, {
+            "ok": False,
+            "code": "bad_request",
+            "error": "send only live (bool) and audio_on (bool)",
+        }
+    live = body["live"]
+    audio_on = body["audio_on"]
+    if not isinstance(live, bool) or not isinstance(audio_on, bool):
+        return 400, {
+            "ok": False,
+            "code": "bad_value",
+            "error": "live and audio_on must be true or false",
+        }
+    return 200, routines.set_presence(live, audio_on, door=door, now=now)
+
+
+async def presence(request: Request):
+    if request.method != "POST":
+        return _err(405, "method_not_allowed", "use POST")
+    try:
+        raw = await request.body()
+        if len(raw) > PRESENCE_MAX_BODY:
+            return _err(413, "too_big", "body is over %d bytes" % PRESENCE_MAX_BODY)
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            return _err(400, "bad_json", "body must be JSON")
+        status, reply = await asyncio.to_thread(handle_presence, body, door=DOOR)
+        return JSONResponse(reply, status_code=status)
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
+
+
 def routes():
     """What rivia_server hands build_app beside the other phone route groups. Every method lands here
     (405 for disallowed methods) so none falls through to the MCP mounts."""
@@ -526,6 +568,7 @@ def routes():
         Route(CONFIRM_PATH, confirm, methods=ALL_METHODS),
         Route(TAINT_PATH, taint, methods=ALL_METHODS),
         Route(NOTIFICATIONS_NOTE_PATH, notifications_note, methods=ALL_METHODS),
+        Route(PRESENCE_PATH, presence, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SCREEN_PATH, plugin_rules_screen, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SETTINGS_PATH, plugin_rules_settings, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SUGGESTION_PATH, plugin_rules_suggestion, methods=ALL_METHODS),

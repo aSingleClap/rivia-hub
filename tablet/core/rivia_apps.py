@@ -784,6 +784,15 @@ def _format_log_text(remember: str, note: str | None, details: str | None) -> st
     return ""
 
 
+def _in_practice_mode() -> bool:
+    """True when Gate 5 practice_mode is active in the current execution context."""
+    try:
+        import rivia_routines as routines
+        return routines.in_practice_mode()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _write_tool_log(
     app_name: str,
     tool_name: str,
@@ -796,6 +805,8 @@ def _write_tool_log(
     now=None,
 ) -> int:
     """Write a kind='tool' row to today.db via rivia_memory.log_tool under l9 and the app's remember setting."""
+    if _in_practice_mode():
+        return 0
     try:
         remember = _effective_remember(app_name, default=remember_default)
         text = _format_log_text(remember, note, details)
@@ -1162,7 +1173,7 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
             now=now,
         )
 
-    if starts_taint:
+    if starts_taint and not _in_practice_mode():
         record_taint(taint_source, now=now)
 
     return out, logged_note
@@ -1180,7 +1191,8 @@ def _make_tool_wrapper(runner: dict):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         live = _TOOL_RUNNERS.get(tool_name) or runner
-        if kind == "acts" and not is_tool_unlocked(app_name, tool_name):
+        in_practice = _in_practice_mode()
+        if kind == "acts" and not in_practice and not is_tool_unlocked(app_name, tool_name):
             return {"ok": False, "code": "locked"}
         try:
             bound_for_rules = live["fn_sig"].bind(*args, **kwargs)
@@ -1191,7 +1203,11 @@ def _make_tool_wrapper(runner: dict):
         needs_confirm_rule = False
         try:
             import rivia_rules as rules
-            ev = rules.evaluate([{"tool": tool_name, "args": rule_args}], origin=rules.current_origin(), count=True)
+            ev = rules.evaluate(
+                [{"tool": tool_name, "args": rule_args}],
+                origin=rules.current_origin(),
+                count=(not in_practice),
+            )
             if not isinstance(ev, dict) or "allowed" not in ev:
                 raise RuntimeError("invalid rules checker reply")
             if not ev.get("allowed"):
@@ -1212,6 +1228,34 @@ def _make_tool_wrapper(runner: dict):
                     "code": "rule_blocked",
                     "say": "rules could not be checked",
                 }
+        if kind == "acts" and in_practice:
+            would_do = ""
+            try:
+                bound = live["fn_sig"].bind(*args, **kwargs)
+                bound.apply_defaults()
+                summary_fn = live["summary_fn"]
+                cv_tok = _CURRENT_APP.set(app_name)
+                try:
+                    would_do = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
+                finally:
+                    _CURRENT_APP.reset(cv_tok)
+            except Exception:  # noqa: BLE001
+                would_do = ""
+            if not would_do:
+                try:
+                    args_str = json.dumps(rule_args, sort_keys=True, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    args_str = str(rule_args)
+                would_do = "%s %s" % (tool_name, args_str)
+            reply = {
+                "ok": True,
+                "practice": True,
+                "would_do": would_do,
+            }
+            if not is_tool_unlocked(app_name, tool_name):
+                # Locked in real use: say so, so the practice log shows it would be refused for real.
+                reply["locked"] = True
+            return reply
         miss_reply = _missing_scopes_reply(app_name, live.get("needs_scopes"))
         if miss_reply is not None:
             return miss_reply
@@ -1579,6 +1623,18 @@ def _reload_skillbook() -> None:
         )
 
 
+def _reload_routines() -> None:
+    """Reload routines alongside apps and skillbook load/reload. Never raises."""
+    try:
+        import rivia_routines as routines
+        routines.load_routines()
+    except Exception as e:  # noqa: BLE001
+        print(
+            "rivia: routines did not load (%s); everything else keeps running." % type(e).__name__,
+            file=sys.stderr,
+        )
+
+
 def load_all() -> list[dict]:
     """Discover, validate and load every app under apps_dir(). Never raises."""
     _cleanup_all_apps()
@@ -1612,6 +1668,7 @@ def load_all() -> list[dict]:
         return loaded()
     finally:
         _reload_skillbook()
+        _reload_routines()
 
 
 def loaded() -> list[dict]:

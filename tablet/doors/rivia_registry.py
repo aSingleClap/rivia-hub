@@ -332,6 +332,15 @@ def my_blueprints() -> list[dict]:
     return builder.my_blueprints()
 
 
+# Notes from untrusted tools start the 10-minute outside-text taint inside read_waiting_notes().
+def my_routine_notes() -> list[dict]:
+    """Read-only. Returns waiting notes left by your routines (newest first, max 10) and marks them seen.
+    A note from an untrusted outside-text tool starts the 10-minute safety rule when read."""
+    import rivia_routines as routines
+
+    return routines.read_waiting_notes()
+
+
 # ---------- The registry (single source of truth) ----------
 
 REGISTRY: list[ToolEntry] = [
@@ -474,6 +483,19 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=my_blueprints,
         summary="check your blueprint requests",
+    ),
+    ToolEntry(
+        name="my_routine_notes",
+        description=(
+            "Read-only. Returns waiting notes left by your routines (newest first, max 10) and marks them seen. "
+            "A note from an untrusted outside-text tool starts the 10-minute safety rule when read."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_routine_notes,
+        summary="check waiting notes from your routines",
     ),
 ]
 
@@ -716,8 +738,25 @@ def _check_rules_for_entry(entry: ToolEntry, call_args: dict, *, count: bool = T
         return None
 
 
-def _wrap_entry_fn(entry: ToolEntry, door: str):
-    """Wrap a built-in/app tool function with live switch/gate/rules/taint checking and call logging."""
+def _in_practice_mode() -> bool:
+    """True when Gate 5 practice_mode is active in the current execution context."""
+    try:
+        import rivia_routines as routines
+        return routines.in_practice_mode()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _practice_would_do(tool_name: str, call_args: dict) -> str:
+    try:
+        args_str = json.dumps(call_args or {}, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError):
+        args_str = str(call_args or {})
+    return "%s %s" % (tool_name, args_str)
+
+
+def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, log_calls: bool = True):
+    """Wrap a built-in/app tool function with live switch/gate/rules/taint/practice checking and call logging."""
     import rivia_tools as tools
 
     fn = entry.fn
@@ -729,9 +768,10 @@ def _wrap_entry_fn(entry: ToolEntry, door: str):
     @functools.wraps(fn)
     def guarded(*args, **kwargs):
         live = entry_by_name(entry.name) or entry
-        if not _switch_runs(live):
+        in_practice = _in_practice_mode()
+        if not ignore_switch and not _switch_runs(live):
             return {"ok": False, "code": "switched_off"}
-        if not _gate_open(live):
+        if not in_practice and not _gate_open(live):
             return {"ok": False, "code": "locked"}
         if not _is_app_entry(live):
             if fn_sig is not None:
@@ -743,22 +783,63 @@ def _wrap_entry_fn(entry: ToolEntry, door: str):
                     call_args = dict(kwargs)
             else:
                 call_args = dict(kwargs)
+            if in_practice and live.kind == "acts":
+                blocked_reply = _check_rules_for_entry(live, call_args, count=False)
+                if blocked_reply is not None:
+                    return blocked_reply
+                practice_reply = {
+                    "ok": True,
+                    "practice": True,
+                    "would_do": _practice_would_do(live.name, call_args),
+                }
+                if not _gate_open(live):
+                    # Locked in real use: say so, so the practice log shows it would be refused for real.
+                    practice_reply["locked"] = True
+                return practice_reply
             is_tainted_act = False
             if live.kind == "acts":
                 import rivia_taint as taint
                 is_tainted_act = taint.is_tainted()
-            blocked_reply = _check_rules_for_entry(live, call_args, count=not is_tainted_act)
+            blocked_reply = _check_rules_for_entry(live, call_args, count=(not is_tainted_act and not in_practice))
             if blocked_reply is not None:
                 return blocked_reply
             if is_tainted_act:
                 return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
         return fn(*args, **kwargs)
 
+    if not log_calls:
+        return guarded
     return tools.log_fixed(guarded, door=door, name=entry.name)
 
 
+def call_tool_guarded(
+    name: str,
+    args: dict | None = None,
+    *,
+    door: str = "app",
+    ignore_switch: bool = False,
+):
+    """Call a registered tool in-process through the same guarded path Rivia's door uses."""
+    entry = entry_by_name(name)
+    if entry is None:
+        return {"ok": False, "code": "unknown_tool", "error": "unknown tool %r" % (name,)}
+    if entry.fn is None:
+        return {"ok": False, "code": "not_callable", "error": "tool %r is not directly callable" % (name,)}
+    kwargs = dict(args) if isinstance(args, dict) else {}
+    wrapped = _wrap_entry_fn(
+        entry,
+        door=door,
+        ignore_switch=ignore_switch,
+        log_calls=(not _in_practice_mode()),
+    )
+    try:
+        return wrapped(**kwargs)
+    except TypeError as e:
+        return {"ok": False, "code": "bad_args", "error": str(e)}
+
+
 def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
-    """Wrap a core.db row Tool with live switch/gate/rules/taint checking and call logging."""
+    """Wrap a core.db row Tool with live switch/gate/rules/taint/practice checking and call logging."""
     import rivia_tools as tools
 
     logged = tools._wrap_logged(tool_obj, door, entry.name, entry.row["action"])
@@ -766,8 +847,10 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
 
     async def run(arguments):
         live = entry_by_name(entry.name) or entry
+        in_practice = _in_practice_mode()
         sw_ok = _switch_runs(live)
-        if not sw_ok or not _gate_open(live):
+        gate_ok = True if in_practice else _gate_open(live)
+        if not sw_ok or not gate_ok:
             code = "switched_off" if not sw_ok else "locked"
             payload = {"ok": False, "code": code}
             try:
@@ -793,11 +876,32 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
                 call_args.update(raw_preset)
             if isinstance(arguments, dict):
                 call_args.update(arguments)
+            if in_practice and live.kind == "acts":
+                blocked_payload = _check_rules_for_entry(live, call_args, count=False)
+                if blocked_payload is not None:
+                    try:
+                        from fastmcp.tools import ToolResult
+                    except ImportError:
+                        from fastmcp.tools.base import ToolResult
+                    return ToolResult(content=json.dumps(blocked_payload), structured_content=blocked_payload)
+                practice_payload = {
+                    "ok": True,
+                    "practice": True,
+                    "would_do": _practice_would_do(live.name, call_args),
+                }
+                if not _gate_open(live):
+                    # Locked in real use: say so, so the practice log shows it would be refused for real.
+                    practice_payload["locked"] = True
+                try:
+                    from fastmcp.tools import ToolResult
+                except ImportError:
+                    from fastmcp.tools.base import ToolResult
+                return ToolResult(content=json.dumps(practice_payload), structured_content=practice_payload)
             is_tainted_act = False
             if live.kind == "acts":
                 import rivia_taint as taint
                 is_tainted_act = taint.is_tainted()
-            blocked_payload = _check_rules_for_entry(live, call_args, count=not is_tainted_act)
+            blocked_payload = _check_rules_for_entry(live, call_args, count=(not is_tainted_act and not in_practice))
             if blocked_payload is not None:
                 try:
                     tools.log_call(door, entry.name, entry.row["action"], False,
