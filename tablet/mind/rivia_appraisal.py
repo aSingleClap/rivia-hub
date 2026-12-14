@@ -42,6 +42,8 @@ import sys
 import time
 
 import rivia_reading as reading
+import rivia_live
+import rivia_stress
 
 SHADOW = False  # False (Nov 26): pushes move her real mood via rivia_emotion.nudge(door="code"). True: would-be copy
                 #   and logs only. No tool, door or switch changes this at runtime; back to shadow is a code edit.
@@ -50,6 +52,9 @@ CAUTION_SHADOW = False  # 3.5 live (Jordan, Dec 4: "Yes go ahead with all of it"
 
 # ---------- starting numbers (all adjustable in the Layer 3 card, rivia_appraisal_settings) ----------
 LIMIT = 0.30            # 3.3 most any one message (or tick) can move each mood number on the fast layer
+# Dec 14 decision 8, Jordan: "Your suggestion is fine" (cap both gains and log every application).
+BAD_MAX = 1.5
+GOOD_MIN = 0.8
 MOOD_SOAK = 0.10        # 3.3 the slow layer takes this share of each push
 SHARE_1 = 1.0 / 3       # 3.2 strength 1 = this share of the event's push
 SHARE_2 = 2.0 / 3       # 3.2 strength 2 (strength 3 is always the whole push)
@@ -207,6 +212,29 @@ def push_for(name, strength, t):
     return tuple(round(x * k, 6) for x in e["dir"])
 
 
+def _reactivity(con, counted, now, t):
+    """One dial sample per batch. Valence chooses the gain for the whole VAD vector."""
+    rows = _rows(con, "select stress from dials where at <= ? order by at desc limit 1", (now,))
+    level = rows[0][0] if rows else None
+    if not isinstance(level, (float, int)) or not 0 <= level <= 1:
+        level = 0.0
+    gains = rivia_stress.reactivity(level) if level and rivia_live.body_on() else None
+    audit = []
+    for ev in counted:
+        before = push_for(ev["name"], ev["strength"], t)
+        raw = gain = 1.0
+        if gains and before[0] < 0:
+            raw = gains["negative"]
+            gain = max(1.0, min(BAD_MAX, raw))
+        elif gains and before[0] > 0:
+            raw = gains["positive"]
+            gain = min(1.0, max(GOOD_MIN, raw))
+        audit.append({"event_id": ev.get("event_id", 0), "stress": level,
+                      "raw_multiplier": raw, "clamped_multiplier": gain,
+                      "push_before": list(before), "push_after": [x * gain for x in before]})
+    return audit
+
+
 def no_fear(direction):
     """The fear corner: less pleasant, more energy, less in control at once. No event may point there."""
     dv, da, dd = direction
@@ -274,7 +302,7 @@ def _clamp(x, lim):
 def combine(pushes, t):
     """Adds every push from one message (or tick), holds each number to the limit. Returns (capped, raw, limited)."""
     raw = [round(sum(p[i] for p in pushes), 6) for i in range(3)]
-    capped = [round(_clamp(x, t["limit"]), 6) for x in raw]
+    capped = [round(_clamp(x, min(LIMIT, t["limit"])), 6) for x in raw]
     return tuple(capped), tuple(raw), capped != raw
 
 
@@ -301,10 +329,10 @@ def apply(con, events, now, t, message_id=None, live=None, cause="message"):
     if synced:
         _log(con, "sync", now, {"why": "started from her real mood (first push, or her mood was changed by hand)"},
              message_id)
-    pushes = [push_for(ev["name"], ev["strength"], t) for ev in counted]
-    capped, raw, limited = combine(pushes, t)
+    audit = _reactivity(con, counted, now, t)
+    capped, raw, limited = combine([entry["push_after"] for entry in audit], t)
     if not SHADOW:
-        return _apply_live(con, counted, capped, raw, limited, now, t, message_id, cause)
+        return _apply_live(con, counted, capped, raw, limited, now, t, message_id, cause, audit)
     before = outward(state, t)
     new = {layer: dict(state[layer]) for layer in state}
     for i, k in enumerate("vad"):
@@ -316,6 +344,7 @@ def apply(con, events, now, t, message_id=None, live=None, cause="message"):
            "push": list(capped), "raw": list(raw), "limited": limited, "before": before["words"],
            "after": after["words"], "shown_capped": after["capped"],
            "emotion": [new["emotion"][k] for k in "vad"], "mood": [new["mood"][k] for k in "vad"], "shadow": SHADOW}
+    row["reactivity"] = audit
     _log(con, "push", now, row, message_id)
     return row
 
@@ -334,7 +363,7 @@ def _real_now(now):
     return _decayed(rows, now), hand
 
 
-def _apply_live(con, counted, capped, raw, limited, now, t, message_id, cause):
+def _apply_live(con, counted, capped, raw, limited, now, t, message_id, cause, audit):
     """Live 3.3: the same capped push, on her real mood. Fast layer takes it, slow layer its share. Returns the row
     logged, or None when Layer 1 is off (nothing moves)."""
     import rivia_emotion as emo
@@ -368,21 +397,21 @@ def _apply_live(con, counted, capped, raw, limited, now, t, message_id, cause):
            "push": list(capped), "raw": list(raw), "limited": limited, "before": before["words"],
            "after": after["words"], "shown_capped": after["capped"], "mood_moved": mood_moved,
            "emotion": [new["emotion"][k] for k in "vad"], "mood": [new["mood"][k] for k in "vad"],
-           "log_ids": ids, "shadow": False}
+           "log_ids": ids, "shadow": False, "reactivity": audit}
     _log(con, "push", now, row, message_id)
     return row
 
 
 def _record(con, now, name, strength, ref, message_id=None, counted=True, why=None, at=None):
-    """One event row. ref is unique, so the same thing is never counted twice. Returns False if already seen."""
+    """Return the inserted event id, or False if this unique ref was already seen."""
     at = now if at is None else at
     try:
-        con.execute("insert into appraisal_events(at, day, name, kind, strength, ref, message_id, counted, why) "
+        cur = con.execute("insert into appraisal_events(at, day, name, kind, strength, ref, message_id, counted, why) "
                     "values(?,?,?,?,?,?,?,?,?)", (at, reading._day(at), name, EVENTS[name]["kind"], int(strength), ref,
                                                   message_id, 1 if counted else 0, why))
     except sqlite3.IntegrityError:
         return False
-    return True
+    return cur.lastrowid
 
 
 # ---------- 3.4 the message read (Flash, inside Step 7's call) ----------
@@ -447,6 +476,7 @@ def from_flash(con, message_id, status, raw_text, now=None, tune=None, live=None
             ev["counted"] = not dup
             fresh = _record(con, now, ev["name"], ev["strength"], "msg:%s:%s" % (message_id, ev["name"]), message_id,
                             counted=not dup, why="Step 6 already heard this in your words" if dup else None, at=at)
+            ev["event_id"] = fresh
             if not fresh:
                 ev["counted"] = False
             if dup:
@@ -567,7 +597,11 @@ def tick(con, now=None, tune=None, live=None, rivia_dir=None):
         # Dec 6 (refactor piece 2): her day plans held / missed went with scheduling
         for mid in _unanswered(con, now, t):
             evs.append({"name": "unanswered", "strength": 1, "ref": "ask:%s" % mid, "message_id": mid})
-        kept = [ev for ev in evs if _record(con, now, ev["name"], ev["strength"], ev["ref"], ev.get("message_id"))]
+        kept = []
+        for ev in evs:
+            event_id = _record(con, now, ev["name"], ev["strength"], ev["ref"], ev.get("message_id"))
+            if event_id:
+                kept.append(dict(ev, event_id=event_id))
         _set_meta(con, "tick_at", now)
         _set_meta(con, "feedback_id", fb_last)
         out["events"] = [{"name": e["name"], "strength": e["strength"]} for e in kept]
