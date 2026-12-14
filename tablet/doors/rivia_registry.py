@@ -13,9 +13,11 @@
 from dataclasses import dataclass
 import functools
 import hashlib
+import inspect
 import json
 import os
 import sqlite3
+import sys
 from typing import Callable
 
 import rivia_store as store
@@ -248,6 +250,52 @@ def read_skill(name: str) -> dict:
     return skillbook.read_visible_skill(name)
 
 
+# Carries only Jordan's own rules (no outside text), so this does not start the 10-minute rule.
+def check_my_plan(steps: list[dict]) -> dict:
+    """Read-only. Checks a list of planned tool steps against Jordan's rules without counting toward daily limits.
+    Rules are Jordan's: you can check and search them, and only suggest new ones.
+    A hard rule always wins over a skill or a request."""
+    import rivia_rules as rules
+
+    return rules.evaluate(steps, origin=rules.current_origin(), count=False)
+
+
+# Carries only Jordan's own rules (no outside text), so this does not start the 10-minute rule.
+def search_rules(query: str, plugin: str | None = None) -> dict:
+    """Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally for one plugin.
+    Rules are Jordan's: you can check and search them, and only suggest new ones.
+    A hard rule always wins over a skill or a request."""
+    import rivia_rules as rules
+
+    return {"ok": True, "rules": rules.search_rules(query, plugin=plugin)}
+
+
+# Acting tool: stores a pending rule suggestion only (never activates anything; refused while tainted).
+def suggest_rule(
+    plugin: str,
+    kind: str,
+    text: str,
+    why: str,
+    check: dict | None = None,
+) -> dict:
+    """Suggests a new rule for Jordan to review for a plugin (stores a pending suggestion only; never activates a rule).
+    Rules are Jordan's: you can check and search them, and only suggest new ones.
+    A hard rule always wins over a skill or a request."""
+    import rivia_rules as rules
+
+    try:
+        item = rules.add_suggestion(plugin, kind, text, why, check=check)
+    except rules.RuleError as e:
+        return {"ok": False, "code": e.code, "error": str(e)}
+    return {
+        "ok": True,
+        "status": "pending",
+        "plugin": item["plugin"],
+        "id": item["id"],
+        "say": "Suggested to Jordan for review; nothing is active until he accepts it.",
+    }
+
+
 # ---------- The registry (single source of truth) ----------
 
 REGISTRY: list[ToolEntry] = [
@@ -318,6 +366,49 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=read_skill,
         summary="read a skill's instructions",
+    ),
+    ToolEntry(
+        name="check_my_plan",
+        description=(
+            "Read-only. Checks a list of planned tool steps ([{\"tool\", \"args\", \"when\"?}]) against Jordan's "
+            "rules without counting toward daily limits, returning whether the plan is allowed, any blocked steps, "
+            "steps that ask Jordan first, and relevant soft-rule reminders. Rules are Jordan's: you can check and "
+            "search them, and only suggest new ones. A hard rule always wins over a skill or a request."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=10,
+        fn=check_my_plan,
+        summary="check a plan against Jordan's rules",
+    ),
+    ToolEntry(
+        name="search_rules",
+        description=(
+            "Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally filtered "
+            "to one plugin. Rules are Jordan's: you can check and search them, and only suggest new ones. "
+            "A hard rule always wins over a skill or a request."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=10,
+        fn=search_rules,
+        summary="search Jordan's rules",
+    ),
+    ToolEntry(
+        name="suggest_rule",
+        description=(
+            "Suggests a new rule for Jordan to review for a plugin (stores a pending suggestion only; never "
+            "activates a rule). Rules are Jordan's: you can check and search them, and only suggest new ones. "
+            "A hard rule always wins over a skill or a request."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=5,
+        fn=suggest_rule,
+        summary="suggest a new rule for Jordan to review",
     ),
 ]
 
@@ -498,26 +589,70 @@ def self_facts_tools_clause() -> str:
     if all(e.kind == "reads" for e in entries):
         return "right now they only read things: %s." % _join_phrases(phrases)
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
-    acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "acts"]
+    acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+            for e in entries if e.kind == "acts" and e.name != "suggest_rule"]
+    suggest = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+               for e in entries if e.kind == "acts" and e.name == "suggest_rule"]
     parts = []
     if reads:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    if suggest:
+        # suggest_rule has no Confirm card: it only files a pending suggestion (Claude review of PR #102).
+        parts.append("one acting tool, %s, which only files a suggestion for Jordan and never changes anything"
+                     % suggest[0])
     return "right now you have %s." % " and ".join(parts)
 
 
 # ---------- FastMCP door wiring with per-call switch filtering ----------
 
+_NEVER_BLOCKED_TOOLS = frozenset({"check_my_plan", "search_rules"})
+
+
 def _is_app_entry(entry: ToolEntry) -> bool:
     return isinstance(entry.source, str) and entry.source.startswith("app:")
 
 
+def _check_rules_for_entry(entry: ToolEntry, call_args: dict, *, count: bool = True) -> dict | None:
+    """Enforce hard rules for non-app tools (built-ins and core.db rows). Returns blocking reply dict or None."""
+    if entry.name in _NEVER_BLOCKED_TOOLS:
+        return None
+    try:
+        import rivia_rules as rules
+        ev = rules.evaluate([{"tool": entry.name, "args": call_args}], origin=rules.current_origin(), count=count)
+        if not isinstance(ev, dict) or "allowed" not in ev:
+            raise RuntimeError("invalid rules checker reply")
+        if not ev.get("allowed"):
+            blocked = ev.get("blocked") or []
+            first = blocked[0] if blocked and isinstance(blocked[0], dict) else {}
+            rule_text = str(first.get("rule") or first.get("why") or "blocked by a rule").strip()
+            return {
+                "ok": False,
+                "code": "rule_blocked",
+                "say": "Jordan's rule: %s" % rule_text,
+            }
+        return None
+    except Exception as e:  # noqa: BLE001
+        print("rivia rules: check failed for %s (%s)" % (entry.name, type(e).__name__), file=sys.stderr)
+        if entry.kind == "acts":
+            return {
+                "ok": False,
+                "code": "rule_blocked",
+                "say": "rules could not be checked",
+            }
+        return None
+
+
 def _wrap_entry_fn(entry: ToolEntry, door: str):
-    """Wrap a built-in/app tool function with live switch/gate/taint checking and call logging."""
+    """Wrap a built-in/app tool function with live switch/gate/rules/taint checking and call logging."""
     import rivia_tools as tools
 
     fn = entry.fn
+    try:
+        fn_sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        fn_sig = None
 
     @functools.wraps(fn)
     def guarded(*args, **kwargs):
@@ -526,9 +661,24 @@ def _wrap_entry_fn(entry: ToolEntry, door: str):
             return {"ok": False, "code": "switched_off"}
         if not _gate_open(live):
             return {"ok": False, "code": "locked"}
-        if live.kind == "acts" and not _is_app_entry(live):
-            import rivia_taint as taint
-            if taint.is_tainted():
+        if not _is_app_entry(live):
+            if fn_sig is not None:
+                try:
+                    bound = fn_sig.bind(*args, **kwargs)
+                    bound.apply_defaults()
+                    call_args = dict(bound.arguments)
+                except TypeError:
+                    call_args = dict(kwargs)
+            else:
+                call_args = dict(kwargs)
+            is_tainted_act = False
+            if live.kind == "acts":
+                import rivia_taint as taint
+                is_tainted_act = taint.is_tainted()
+            blocked_reply = _check_rules_for_entry(live, call_args, count=not is_tainted_act)
+            if blocked_reply is not None:
+                return blocked_reply
+            if is_tainted_act:
                 return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
         return fn(*args, **kwargs)
 
@@ -536,7 +686,7 @@ def _wrap_entry_fn(entry: ToolEntry, door: str):
 
 
 def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
-    """Wrap a core.db row Tool with live switch/gate/taint checking and call logging."""
+    """Wrap a core.db row Tool with live switch/gate/rules/taint checking and call logging."""
     import rivia_tools as tools
 
     logged = tools._wrap_logged(tool_obj, door, entry.name, entry.row["action"])
@@ -557,9 +707,37 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
             except ImportError:
                 from fastmcp.tools.base import ToolResult
             return ToolResult(content=json.dumps(payload), structured_content=payload)
-        if live.kind == "acts" and not _is_app_entry(live):
-            import rivia_taint as taint
-            if taint.is_tainted():
+        if not _is_app_entry(live):
+            call_args = {}
+            raw_preset = (entry.row or {}).get("preset")
+            if isinstance(raw_preset, str) and raw_preset.strip():
+                try:
+                    parsed_preset = json.loads(raw_preset)
+                    if isinstance(parsed_preset, dict):
+                        call_args.update(parsed_preset)
+                except ValueError:
+                    pass
+            elif isinstance(raw_preset, dict):
+                call_args.update(raw_preset)
+            if isinstance(arguments, dict):
+                call_args.update(arguments)
+            is_tainted_act = False
+            if live.kind == "acts":
+                import rivia_taint as taint
+                is_tainted_act = taint.is_tainted()
+            blocked_payload = _check_rules_for_entry(live, call_args, count=not is_tainted_act)
+            if blocked_payload is not None:
+                try:
+                    tools.log_call(door, entry.name, entry.row["action"], False,
+                                   blocked_payload.get("code") or "rule_blocked", 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    from fastmcp.tools import ToolResult
+                except ImportError:
+                    from fastmcp.tools.base import ToolResult
+                return ToolResult(content=json.dumps(blocked_payload), structured_content=blocked_payload)
+            if is_tainted_act:
                 payload = {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
                 try:
                     tools.log_call(door, entry.name, entry.row["action"], False, "after_untrusted", 0)

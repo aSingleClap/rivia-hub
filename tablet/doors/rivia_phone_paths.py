@@ -41,6 +41,7 @@ ROUTE_MAP = (
     ("/phone/v1/screens/reading", ("GET",), "rivia_reading_app.screen"),
     ("/phone/v1/screens/apps", ("GET",), "rivia_apps_app.screen"),
     ("/phone/v1/screens/apps/pending", ("GET",), "rivia_apps_app.pending"),
+    ("/phone/v1/screens/plugin_rules", ("GET",), "rivia_apps_app.plugin_rules_screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
     ("/phone/v1/settings/progress", ("POST",), "rivia_progress_app.settings"),
@@ -58,6 +59,8 @@ ROUTE_MAP = (
     ("/phone/v1/settings/apps", ("POST",), "rivia_apps_app.settings"),
     ("/phone/v1/settings/apps/confirm", ("POST",), "rivia_apps_app.confirm"),
     ("/phone/v1/settings/apps/taint", ("POST",), "rivia_apps_app.taint"),
+    ("/phone/v1/settings/plugin_rules", ("POST",), "rivia_apps_app.plugin_rules_settings"),
+    ("/phone/v1/settings/plugin_rules/suggestion", ("POST",), "rivia_apps_app.plugin_rules_suggestion"),
 )
 
 PATHS = frozenset(path for path, _, _ in ROUTE_MAP)

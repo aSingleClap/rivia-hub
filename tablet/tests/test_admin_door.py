@@ -305,8 +305,10 @@ async def main():
     # Hub door has only status, doors, calls, restart; Rivia's door has her three registry tools
     ok(set(dt) == {"status", "doors", "calls", "restart"},
        "hub door lists exactly status, doors, calls, restart")
-    ok(set(at) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
-       "Rivia's door lists exactly check_myself, my_tools, my_recent_tool_use, my_skills, read_skill")
+    ok(set(at) == {
+        "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+        "check_my_plan", "search_rules", "suggest_rule",
+    }, "Rivia's door lists exactly the 8 built-in tools")
     for name in admin.ADMIN_TOOLS:
         ok(name not in at, "hub tool %s is off Rivia's door" % name)
     for name in ("get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"):
@@ -362,7 +364,7 @@ async def main():
             "ok", "time", "tz", "clock_ok", "clock_gap_s", "uptime_s", "started_at",
             "restarts_today", "recent_errors", "temperature_c", "memory_used_pct", "storage_free_pct",
             "battery", "tunnel", "tailscale", "reading", "reading_age_s", "google",
-            "last_backup", "last_dream", "last_drift_check", "parts", "skills",
+            "last_backup", "last_dream", "last_drift_check", "parts", "skills", "rules",
             "installed_commit", "admin_token_expires", "last_restart", "errors",
         }
         ok(expected_keys <= set(st.keys()), "status includes all required fields")
@@ -380,9 +382,14 @@ async def main():
         ok(isinstance(st["parts"], dict)
            and "ping" in st["parts"]["phone_groups"]
            and "emotion" in st["parts"]["phone_groups"]
-           and set(st["parts"]["rivia_tools"]) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
-           "status reports loaded phone route groups and Rivia's five registry built-ins")
+           and set(st["parts"]["rivia_tools"]) == {
+               "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+               "check_my_plan", "search_rules", "suggest_rule",
+           },
+           "status reports loaded phone route groups and Rivia's eight registry built-ins")
         ok(st["skills"] == [], "status reports empty skills list when no skills are shipped")
+        ok(isinstance(st["rules"], dict) and "rivia" in st["rules"],
+           "status reports per-plugin rules counts")
         ok(st["installed_commit"] == "a1b2c3d",
            "status reuses piece 5's INSTALLED_COMMIT reader (got %r)" % st["installed_commit"])
         ok(isinstance(st["admin_token_expires"], str) and st["admin_token_expires"].startswith(ADMIN2_EXP_DATE),
@@ -457,8 +464,10 @@ async def main():
         rivia_map = {x["name"]: x for x in drs["doors"]["rivia"]["items"]}
         phone_map = {x["name"]: x for x in drs["doors"]["phone"]["items"]}
         hub_map = {x["name"]: x for x in drs["doors"]["hub"]["items"]}
-        ok(set(rivia_map.keys()) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
-           "doors rivia lists Rivia's five built-in tools from the registry: %s" % sorted(rivia_map.keys()))
+        ok(set(rivia_map.keys()) == {
+            "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+            "check_my_plan", "search_rules", "suggest_rule",
+        }, "doors rivia lists Rivia's eight built-in tools from the registry: %s" % sorted(rivia_map.keys()))
         ok(rivia_map.get("check_myself") == {"name": "check_myself", "uses": 3, "failures": 1, "median_ms": 20.0},
            "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("check_myself"))
         ok(phone_map.get("/phone/v1/ping") == {"name": "/phone/v1/ping", "uses": 2, "failures": 0, "median_ms": 15.0},

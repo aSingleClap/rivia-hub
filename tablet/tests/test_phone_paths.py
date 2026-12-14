@@ -223,19 +223,22 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 6 apps new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 9 apps/rules new + 3 stay paths
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
+        "/phone/v1/screens/plugin_rules",
         "/phone/v1/settings/apps",
         "/phone/v1/settings/apps/confirm",
         "/phone/v1/settings/apps/taint",
+        "/phone/v1/settings/plugin_rules",
+        "/phone/v1/settings/plugin_rules/suggestion",
         "/phone/v1/turn/notifications_note",
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 36,
-       "ROUTE_MAP has 36 unique entries (27 + 6 apps + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 39,
+       "ROUTE_MAP has 39 unique entries (27 + 9 apps/rules + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -478,6 +481,30 @@ try:
         ok(st_ann == 200 and r_ann == {"ok": True, "tainted": True, "logged": True},
            "POST /phone/v1/turn/notifications_note -> 200")
         tested_new.add("/phone/v1/turn/notifications_note")
+
+        # 3b-rules. Plugin rules routes (GET screens/plugin_rules, POST settings/plugin_rules, POST settings/plugin_rules/suggestion)
+        st_pr_scr, r_pr_scr = http(BASE, "/phone/v1/screens/plugin_rules", APP)
+        st_pr_scrh, _ = http(BASE, "/phone/v1/screens/plugin_rules", APP, method="HEAD")
+        ok(st_pr_scr == 200 and r_pr_scr.get("ok") is True and isinstance(r_pr_scr.get("plugins"), list)
+           and st_pr_scrh == 200,
+           "GET & HEAD /phone/v1/screens/plugin_rules -> 200")
+        tested_new.add("/phone/v1/screens/plugin_rules")
+
+        st_pr_add, r_pr_add = http(BASE, "/phone/v1/settings/plugin_rules", APP, {
+            "action": "add", "plugin": "hello", "kind": "soft", "text": "Keep greetings friendly",
+        })
+        ok(st_pr_add == 200 and r_pr_add.get("ok") is True and r_pr_add.get("action") == "add",
+           "POST /phone/v1/settings/plugin_rules -> 200")
+        tested_new.add("/phone/v1/settings/plugin_rules")
+
+        import rivia_rules as _rules  # noqa: E402
+        _sg = _rules.add_suggestion("hello", "soft", "Suggested soft rule", "phone paths test")
+        st_pr_sg, r_pr_sg = http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP, {
+            "plugin": "hello", "id": _sg["id"], "decision": "decline",
+        })
+        ok(st_pr_sg == 200 and r_pr_sg.get("ok") is True and r_pr_sg.get("status") == "declined",
+           "POST /phone/v1/settings/plugin_rules/suggestion -> 200")
+        tested_new.add("/phone/v1/settings/plugin_rules/suggestion")
     finally:
         _apps.clear_taint()
         if _prev_apps_dir is None:
@@ -564,6 +591,8 @@ try:
         ("POST", "/phone/v1/settings/apps/taint", {"source": "notification", "clear": True}, None, 400),
         ("POST", "/phone/v1/turn/notifications_note", {"count": -1, "apps": ["Messages"]}, None, 400),
         ("POST", "/phone/v1/turn/notifications_note", {"count": 1, "apps": ["Messages"], "extra": 1}, None, 400),
+        ("POST", "/phone/v1/settings/plugin_rules", {"action": "bad", "plugin": "rivia"}, None, 400),
+        ("POST", "/phone/v1/settings/plugin_rules/suggestion", {"plugin": "rivia", "id": 999999, "decision": "decline"}, None, 404),
         ("GET", "/phone/v1/screens/progress/usage?days=abc", None, None, 400),
         ("POST", "/phone/v1/ping", {}, None, 405),
         ("POST", "/phone/v1/turn/context", {}, None, 405),
@@ -586,6 +615,8 @@ try:
         ("POST", "/phone/v1/settings/apps", APP),
         ("POST", "/phone/v1/settings/apps/confirm", APP),
         ("POST", "/phone/v1/settings/apps/taint", APP),
+        ("POST", "/phone/v1/settings/plugin_rules", APP),
+        ("POST", "/phone/v1/settings/plugin_rules/suggestion", APP),
         ("POST", "/phone/v1/turn/notifications_note", APP),
         ("POST", "/phone/v1/login", None),
         ("GET", "/phone/v1/screens/emotion", APP),
@@ -671,8 +702,10 @@ try:
     app_tools, hub_tools = asyncio.run(list_mcp_tools())
     all_mcp_names = set(app_tools) | set(hub_tools)
 
-    ok(set(app_tools) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
-       "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
+    ok(set(app_tools) == {
+        "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+        "check_my_plan", "search_rules", "suggest_rule",
+    }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
 
