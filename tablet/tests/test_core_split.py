@@ -165,8 +165,10 @@ r = run_py(DOORS, os.path.join(TMP, "doors"))
 ok(r.returncode == 0, "the doors build")
 ns = json.loads(r.stdout.strip().splitlines()[-1])
 ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling is gone")
-ok(set(ns["names"]) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
-   "Rivia's door has her five registry built-ins: %s" % ns["names"])
+ok(set(ns["names"]) == {
+    "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+    "check_my_plan", "search_rules", "suggest_rule",
+}, "Rivia's door has her eight registry built-ins: %s" % ns["names"])
 ok(set(ns["admin"]) == {"status", "doors", "calls", "restart"},
    "the admin door has its four new tools (piece 8): %s" % ns["admin"])
 ok(ns["cm"].get("ok") is True and "uptime_s" in ns["cm"],
@@ -208,7 +210,10 @@ ok(server.started and PORT != 8787, "a test server is up on port %d (not the liv
 APP_TOKEN = ra.mint_door_token("app")["token"]
 ADMIN_TOKEN = ra.mint_door_token("admin")["token"]
 # Refactor piece 9: Rivia's three registry tools plus test_echo (this file's own row tool via the core.db adapter)
-EXPECTED = {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill", "test_echo"}
+EXPECTED = {
+    "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+    "check_my_plan", "search_rules", "suggest_rule", "test_echo",
+}
 
 
 async def over_http():

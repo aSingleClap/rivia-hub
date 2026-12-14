@@ -184,8 +184,9 @@ tg.set_switch("l9.recall", True, door="app_button", note="test")
 # 5b. Dec 4: what Jordan tells her about herself, and the facts that are always true
 ok(ctx["text"].startswith(mapp.SELF_FACTS), "the always-true facts about herself come first")
 ok("not on the tablet" in mapp.SELF_FACTS and "Gemini" in mapp.SELF_FACTS, "she runs on Gemini, not the tablet")
-ok("only read things" in mapp.SELF_FACTS and "can't open files, change settings, restart or fix anything"
-   in mapp.SELF_FACTS, "Dec 4: she knows her tools only read, and says she can't when asked to change or fix things")
+ok(("only read things" in mapp.SELF_FACTS or ("reading tools" in mapp.SELF_FACTS and "acting tools" in mapp.SELF_FACTS))
+   and "can't open files, change settings, restart or fix anything"
+   in mapp.SELF_FACTS, "Dec 4: she knows her tools and says she can't when asked to change or fix things")
 ok("sends a photo or a screenshot" in mapp.SELF_FACTS and "say what you actually see" in mapp.SELF_FACTS,
    "Dec 6: she knows she can see the photos and screenshots Jordan sends")
 mcon = memory.memory_open()

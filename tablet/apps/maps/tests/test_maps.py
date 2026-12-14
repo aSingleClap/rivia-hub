@@ -255,13 +255,18 @@ try:
            "maps_geocode": False,
        },
        "maps loads cleanly with switch OFF by default and expected metadata: %s" % by_app.get("maps"))
-    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"},
-       "tools/list is unchanged (5 built-ins only) while maps is OFF")
+    ok(set(reg.listed_names()) == {
+        "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+        "check_my_plan", "search_rules", "suggest_rule",
+    }, "tools/list is unchanged (8 built-ins only) while maps is OFF")
 
     # Turn app.maps and l9 ON for wrapped tool tests
     toggles.set_switch("app.maps", True, door="app_button", note="maps test on")
     toggles.set_switch("l9", True, door="app_button", note="day log on for maps test")
-    ok(set(reg.listed_names()) == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill"} | set(expected_tools),
+    ok(set(reg.listed_names()) == {
+        "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
+        "check_my_plan", "search_rules", "suggest_rule",
+    } | set(expected_tools),
        "turning app.maps ON exposes all 5 Maps tools")
 
     def call_tool(name, **kwargs):

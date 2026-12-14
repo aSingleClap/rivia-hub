@@ -1182,11 +1182,41 @@ def _make_tool_wrapper(runner: dict):
         live = _TOOL_RUNNERS.get(tool_name) or runner
         if kind == "acts" and not is_tool_unlocked(app_name, tool_name):
             return {"ok": False, "code": "locked"}
+        try:
+            bound_for_rules = live["fn_sig"].bind(*args, **kwargs)
+            bound_for_rules.apply_defaults()
+            rule_args = dict(bound_for_rules.arguments)
+        except TypeError:
+            rule_args = dict(kwargs)
+        needs_confirm_rule = False
+        try:
+            import rivia_rules as rules
+            ev = rules.evaluate([{"tool": tool_name, "args": rule_args}], origin=rules.current_origin(), count=True)
+            if not isinstance(ev, dict) or "allowed" not in ev:
+                raise RuntimeError("invalid rules checker reply")
+            if not ev.get("allowed"):
+                blocked = ev.get("blocked") or []
+                first = blocked[0] if blocked and isinstance(blocked[0], dict) else {}
+                rule_text = str(first.get("rule") or first.get("why") or "blocked by a rule").strip()
+                return {
+                    "ok": False,
+                    "code": "rule_blocked",
+                    "say": "Jordan's rule: %s" % rule_text,
+                }
+            needs_confirm_rule = bool(ev.get("needs_confirm"))
+        except Exception as e:  # noqa: BLE001
+            print("rivia rules: check failed for %s (%s)" % (tool_name, type(e).__name__), file=sys.stderr)
+            if kind == "acts":
+                return {
+                    "ok": False,
+                    "code": "rule_blocked",
+                    "say": "rules could not be checked",
+                }
         miss_reply = _missing_scopes_reply(app_name, live.get("needs_scopes"))
         if miss_reply is not None:
             return miss_reply
         tainted = is_tainted() if kind == "acts" else False
-        if kind == "acts" and (tainted or _tool_mode(tool_name) == 1):
+        if kind == "acts" and (tainted or needs_confirm_rule or _tool_mode(tool_name) == 1):
             bound = live["fn_sig"].bind(*args, **kwargs)
             bound.apply_defaults()
             summary_fn = live["summary_fn"]
