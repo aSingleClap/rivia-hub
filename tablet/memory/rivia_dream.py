@@ -87,7 +87,8 @@ INSTRUCTION = (
     "she follow the instructions line given just before it (lines marked INSTRUCTIONS: her mood and how to sound), "
     "stay in character, and keep her rules? why is a few words, only when a grade is no.\n"
     "- tool_grades: one per tool use you can see her make: the right tool, at the right moment, with the right "
-    "result? right is yes, no or unsure.\n"
+    "result, and was what she told Jordan about that result true? Cite the tool event if available, otherwise "
+    "the reply describing it. right is yes, no or unsure. Use unsure if her claim cannot be verified.\n"
     "- how_she_did: 1 to 5 short plain lines for Jordan on how she did today: what landed, what missed and why.\n"
     "Answer with JSON only."
 )
@@ -261,9 +262,9 @@ def prompt_text(g):
             continue
         if e["kind"] == "tool":
             mark = " [outside text]" if _is_untrusted_event(e) else ""
-            lines.append("[%d] %s Rivia used %s%s: %s" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
+            lines.append("[%d] %s Rivia used %s%s: %s [tool: %s]" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
                                                           _tool_app_label(meta), mark,
-                                                          " ".join(e["text"].split())))
+                                                          " ".join(e["text"].split()), meta.get("tool", "")))
             continue
         who = "Jordan" if e["kind"] == "message" else "Rivia"
         t = local(e["at"])
@@ -632,6 +633,17 @@ def run(now=None, manual=False):
         at_of = {e["id"]: e["at"] for e in g["events"]}
         for k in ("reply_grades", "tool_grades"):
             result[k] = [dict(x, at=at_of.get(x.get("event_id"))) for x in (result.get(k) or [])]
+        # Keep only grades tied to a real tool event of that name or a reply about the call.
+        events = {e["id"]: e for e in g["events"]}
+        result["tool_grades"] = [
+            grade for grade in result["tool_grades"]
+            if (event := events[grade["event_id"]])["kind"] == "reply"
+            or (event["kind"] == "tool" and event["meta"].get("tool") == grade["tool"])
+        ]
+        # Preserve turn boundaries before the live dream archives today's log. Never copy message text.
+        import rivia_skills as skills
+        result["skill_turns"] = skills.turn_signals(
+            (e["at"], e["kind"], e["text"]) for e in g["events"])
         counts["graded_replies"] = sum(1 for x in result["reply_grades"] if x.get("accurate") != "unsure")
         how = [x.strip() for x in (result.get("how_she_did") or []) if x.strip()]
         lines = [x.strip() for x in result["report"] if x.strip()] or ["The dream kept nothing from this log."]

@@ -1561,7 +1561,7 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             holder["note"] = note
             return reply
 
-        logged_exec = tools.log_fixed(_exec_confirmed, door="app", name=tool_name)
+        logged_exec = tools.log_fixed(_exec_confirmed, door="app", name=tool_name, confirmed=True)
         try:
             res = logged_exec()
         except Exception as e:  # noqa: BLE001

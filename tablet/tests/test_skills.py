@@ -3,7 +3,7 @@ and HOME; made-up data only; never touches ~/rivia.
   1. evidence from every source: thumbs, his words, the Flash read, the dream's grades, her tools, Layer 8 reactions,
      Layer 7 patterns; one message counts once; ticking twice adds nothing twice
   2. scores: a skill starts at 0.20; a miss costs more than a hit earns; old evidence fades
-  3. levels need the score AND the chat days
+  3. levels need accuracy and both trust scores
   4. modes: only Jordan's app button sets them, only tool skills have them, never past the level or a hard limit's
      cap
   9. what Layer 6 scores (Dec 7, D3 follow-up): only making things up and following rules; the rest is collected
@@ -187,14 +187,19 @@ h_old = sk.score_rows([(NOW - 30 * DAY, "hit", 1.0)], NOW)[1]
 ok(abs(h_old - h_new / 2) < 1e-9, "a 30-day-old hit counts half")
 
 # 3. levels
-ok(sk.level_of(0.95, 10) == 1, "a high score alone isn't enough: chat days too")
-ok(sk.level_of(0.80, 14) == 2 and sk.level_of(0.95, 30) == 3 and sk.level_of(0.74, 40) == 1, "the level lines")
+ok(sk.wilson(3, 0) < .75 and sk.wilson(48, 2) > .75, "Wilson bounds for sparse and steady accuracy")
+ok(sk.level_of(0.80) == 2 and sk.level_of(0.95) == 3 and sk.level_of(0.74) == 1, "the level lines")
 
 # 4. modes
-for k in range(16):   # 16 days of good ride_time use: level 2
-    t = NOW - (k + 1) * DAY
-    for j in range(3):
-        sk._add(con, t + j, "tool:ride_time", "test", "good:%d:%d" % (k, j), "hit", 1.0)
+for k in range(48):
+    sk._add(con, NOW, "tool:ride_time", "accuracy", "good:%d" % k, "hit", 1.0)
+for k in range(2):
+    sk._add(con, NOW, "tool:ride_time", "accuracy", "miss:%d" % k, "miss", 1.0)
+ok(not sk.compute(con, NOW)["offers"], "tool accuracy alone cannot earn an offer")
+for s in ("conversation", "instructions"):
+    sk._add(con, NOW, s, "dream", "trusted", "hit", 65)
+    if s == "conversation":
+        ok(not sk.compute(con, NOW)["offers"], "both trust scores required")
 for k in range(10):
     sk._add(con, NOW - k * 3600, "satisfaction", "test", "sat:%d" % k, "hit", 1.0)
 state = sk.tick(con, NOW + 120, force=True)
@@ -208,7 +213,7 @@ for args, code in ((("tool:ride_time", 2), "wrong_door"),):
         ok(False, "refused")
     except sk.SkillError as e:
         ok(e.code == code, "only Jordan's app button sets a mode")
-for skill, mode, code, label in (("conversation", 2, "not_earned", "a core skill opens only at level 2"),
+for skill, mode, code, label in (("memory", 2, "not_earned", "a core skill opens only at level 2"),
                                  ("conversation", 3, "bad_value", "core skills are closed or opened, nothing more"),
                                  ("tool:ride_time", 3, "not_earned", "never past the level"),
                                  ("tool:nope", 2, "unknown", "unknown skills refused"),
@@ -222,7 +227,7 @@ ok(sk.set_mode(con, "tool:ride_time", 2, door="app_button", note="test") == 2, "
 sk._add(con, NOW, "tool:delete_pin", "test", "hard:1", "hit", 1.0)
 for k in range(16):
     for j in range(4):
-        sk._add(con, NOW - (k + 1) * DAY + j, "tool:delete_pin", "test", "hard:%d:%d" % (k, j), "hit", 1.0)
+        sk._add(con, NOW - (k + 1) * DAY + j, "tool:delete_pin", "accuracy", "hard:%d:%d" % (k, j), "hit", 1.0)
 state = sk.tick(con, NOW + 180, force=True)
 dp = next(r for r in state["skills"] if r["skill"] == "tool:delete_pin")
 ok(dp["hard_limit"] and dp["cap"] == 1 and dp["next_mode"] is None, "a hard limit never leaves mode 1")
@@ -234,7 +239,7 @@ except sk.SkillError as e:
 
 # 5. drop-back and the off switch
 for k in range(25):
-    sk._add(con, NOW + 200 + k, "tool:ride_time", "test", "bad:%d" % k, "miss", 1.0)
+    sk._add(con, NOW + 200 + k, "tool:ride_time", "accuracy", "bad:%d" % k, "miss", 1.0)
 state = sk.tick(con, NOW + 300, force=True)
 rt = next(r for r in state["skills"] if r["skill"] == "tool:ride_time")
 ok(rt["score"] < sk.DROP[2] and rt["mode"] == 1, "under 0.65: back to mode 1 on its own")
@@ -284,6 +289,11 @@ cg = progress.conversation_gaps(c5, NOW)
 ok(len(cg) == 6 and cg[-1][0] == (progress._today(NOW) - progress.timedelta(days=1)).isoformat(),
    "chat days are laid end to end, ending yesterday")
 ok(cg[0][1] == 0.25 and cg[-1][1] < 0.01, "each day's gap is its share of misses")
+sk._add(c5, t, "tool:ride_time", "tool", "raw", "hit", .5)
+before = progress.recent_days(c5), progress.conversation_gaps(c5, NOW)
+sk._add(c5, t, "tool:ride_time", "accuracy", "graded", "miss", 1)
+ok(before == (progress.recent_days(c5), progress.conversation_gaps(c5, NOW))
+   and before[0][0]["hits"] == 3.5, "grading leaves Layer 5 tool weight and gaps unchanged")
 c5.executescript(progress.SCHEMA)   # the tick's own tables first
 series, goal = progress.goal_gaps(c5, NOW)
 ok(goal == "conversation" and series == cg, "no graded plans: the trend reads chat days")
@@ -306,7 +316,7 @@ c9 = normal.db_open()
 sk.prepare(c9)
 c9.execute("delete from skill_evidence")
 st0 = sk.compute(c9, NOW)
-ok([r["skill"] for r in st0["skills"]] == ["conversation", "instructions"], "only those two are in the state")
+ok([r["skill"] for r in st0["skills"] if r["core"]] == ["conversation", "instructions"], "two trust skills")
 ok(set(st0["scores"]) == {"hallucination", "rule_following"} and "satisfaction" not in st0
    and not any("satisfaction" in k for r in st0["skills"] for k in r), "the state has the two scores and no satisfaction")
 ok(st0["scores"]["hallucination"]["score"] == 0.2 and st0["scores"]["rule_following"]["evidence"] == 0,
@@ -368,6 +378,161 @@ sk._add(c9, NOW - 30 * DAY, "conversation", "dream", "old", "miss", 1.0, "inaccu
 slow = sk.compute(c9, NOW, half_life_days=300)["scores"]["hallucination"]["misses"]
 fast = sk.compute(c9, NOW, half_life_days=3)["scores"]["hallucination"]["misses"]
 ok(slow > 0.8 and fast < 0.01, "the fade days setting changes how long an old miss counts")
+# 10. One outcome per real attempt, including decisions made outside the call log.
+import rivia_apps as apps  # noqa: E402
+import rivia_apps_settings as settings  # noqa: E402
+c9.execute("delete from skill_evidence")
+c9.execute("delete from skill_attempts")
+core = tools.open_db()
+core.executescript(apps.PENDING_SCHEMA)
+core.execute("delete from calls")
+base = int(NOW) - 11000
+grades = []
+today = memory.today_open()
+for i, (code, grade, response) in enumerate((
+        (None, "yes", None), (None, "no", None), (None, "yes", "No, not that"),
+        (None, "yes", "Undo that"), ("bad_args", None, None), ("network", None, None),
+        ("needs_confirm", None, None), ("confirmed", "yes", None), ("declined", None, None),
+        (None, "unsure", None), (None, "yes", None))):
+    t = base + i * 1000
+    if code in ("confirmed", "declined"):
+        pid = apps.create_pending("test", "ride_time", {}, "test", now=t-1)
+        core.execute("update app_pending set state=?, decided_at=? where id=?", (code, t, pid))
+        if code == "confirmed":
+            core.execute("insert into calls values(?,?,?,?,?,?,?)",
+                         (iso(t), "app", "ride_time", "confirmed.ride_time", 1, None, 1))
+    else:
+        core.execute("insert into calls values(?,?,?,?,?,?,?)",
+                     (iso(t), "app", "ride_time", "test", int(code in (None, "needs_confirm")), code, 1))
+    if grade:
+        grades.append(dict(at=t+1, tool="ride_time", right=grade))
+    if response:
+        memory.add_event(today, "message", response, at=t+3, now=NOW)
+core.commit()
+core.close()
+today.close()
+mem = memory.memory_open()
+rid = mem.execute("insert into dream_reports(night,mode,status,model,lines,counts,started_at) "
+                  "values('2026-12-06','shadow','ok','test','[]','{}',?)", (NOW-500,)).lastrowid
+mem.execute("insert into dream_shadow values(?,?)", (rid, json.dumps({"tool_grades": grades})))
+mem.commit()
+mem.close()
+sk._accuracy(c9, NOW-DAY, NOW-401)
+def outcomes():
+    return [r[0] for r in c9.execute("select why from skill_evidence where source='accuracy' order by at")]
+ok(outcomes() == ["verified", "dream found false", "corrected", "undone", "bad_args", "verified", "declined"],
+   "confirmed and direct calls need truth, no double credit, corrections, undo, declines and bad args win")
+sk._accuracy(c9, NOW-DAY, NOW)
+sk._accuracy(c9, NOW-DAY, NOW)
+ok(len(outcomes()) == 8 and outcomes()[-1] == "verified", "ten minute wait, replay safe")
+
+own = ["bad_request", "bad_value", "bad_check", "unknown_plugin", "not_found"]
+external = ["network", "calendar_http", "gmail_http", "maps_http", "timeout"]
+core = tools.open_db()
+core.execute("delete from calls")
+for i, code in enumerate(own + external):
+    core.execute("insert into calls values(?,?,?,?,?,?,?)",
+                 (iso(base + i), "app", "ride_time", "test", 0, code, 1))
+ok(sorted(code for ref, _, _, code in sk._attempts(core, NOW-DAY) if ref.startswith("call:")) == sorted(own),
+   "only argument and invented ID errors count")
+core.close()
+
+c9.execute("delete from skill_attempts")
+c9.execute("delete from skill_evidence")
+turns, grades, replies = {}, {}, {}
+for i, right in enumerate(("yes", "yes", "unsure", None)):
+    t = base + 1000 * i
+    c9.execute("insert into skill_attempts(ref,tool,at) values(?,'ride_time',?)", (str(i), t))
+    turns[t + .1] = "undone" if i == 0 else "corrected" if i == 1 else None
+    turns[t + 3] = "corrected" if i == 0 else None
+    if right:
+        grades["ride_time", t + .6] = right
+    replies[t + 2] = "yes" if i < 2 else "no"
+sk._grade_attempts(c9, NOW, turns, grades, replies)
+ok(outcomes() == ["corrected", "verified", "dream found false", "dream found false"],
+   "T.100 prompt precedes T.600 call logged at T.000, later correction and false replies count")
+
+# A clean call stays pending without a dream. A false reply defeats a positive tool grade.
+c9.execute("delete from skill_attempts")
+c9.execute("delete from skill_evidence")
+c9.executemany("insert into skill_attempts(ref, tool, at) values(?, 'ride_time', ?)",
+               [("one", base), ("two", base + 100), ("three", base + 1000)])
+sk._grade_attempts(c9, NOW, {base + 10: None, base + 110: "undone"},
+                   {("ride_time", base): "yes", ("ride_time", base + 100): "yes"}, {base + 1: "no"})
+ok(outcomes() == ["dream found false", "undone"], "one undo, false claim, ungraded call pending")
+sk._grade_attempts(c9, NOW, {base + 1010: None, base + 1020: "corrected"},
+                   {("ride_time", base + 1000): "yes"}, {})
+ok(outcomes()[-1] == "verified", "a correction two turns later is not attributed to the call")
+
+# 11. Exercise the production score set, the screen, the actual settings file and her read-only view.
+c9.execute("delete from skill_evidence")
+for s in sk.SCORED:
+    sk._add(c9, NOW, s, "dream", "trust", "hit", 200)
+for i in range(3):
+    sk._add(c9, NOW, "tool:ride_time", "accuracy", i, "hit", 1)
+ok(not sk.view(c9, NOW)["offers"], "3/3 on the actual screen earns nothing")
+for i in range(3, 100):
+    sk._add(c9, NOW, "tool:ride_time", "accuracy", i, "hit" if i < 98 else "miss", 1)
+ok(next(t for t in reg.my_tools()["tools"] if t["name"] == "ride_time")["offer"], "waiting in my_tools")
+os.environ["RIVIA_TRUST_KILL"] = "1"
+try:
+    ok(not sk.view(c9, NOW)["offers"] and
+       tapp.handle_skill({"skill": "tool:ride_time", "mode": 2}, c9, NOW)[0] == 403,
+       "the kill switch blocks an offer even if the screen was already open")
+finally:
+    del os.environ["RIVIA_TRUST_KILL"]
+ok(tapp.handle_skill({"skill": "tool:ride_time", "mode": 3}, c9, NOW)[0] == 403, "no jumping to 3")
+for mode in (2, 3):
+    if mode == 3:
+        for s in sk.SCORED:
+            for weight, expected in ((69, False), (70, True)):
+                c9.execute("update skill_evidence set weight=? where skill=? and ref='trust'", (weight, s))
+                offered = any(o["tool"] == "ride_time" for o in sk.view(c9, NOW)["offers"])
+                ok(offered == expected, "%s must reach .90 for mode 3" % s)
+            c9.execute("update skill_evidence set weight=200 where skill=? and ref='trust'", (s,))
+    ok(tapp.handle_skill({"skill": "tool:ride_time", "mode": mode}, c9, NOW)[0] == 200,
+       "one switch per step")
+ok(not next(t for t in reg.my_tools()["tools"] if t["name"] == "ride_time")["offer"], "offer consumed")
+cal = "calendar_add_event"
+entry = reg.ToolEntry(name=cal, description="test", label="Calendar", switch=None, kind="acts",
+                      time_budget_s=5, fn=lambda: None, source="app:calendar",
+                      gate=lambda: settings.is_unlocked("calendar", cal))
+reg.REGISTRY.append(entry)
+delete_entry = reg.ToolEntry(name="calendar_delete_event", description="test", label="Delete", switch=None,
+                             kind="acts", time_budget_s=5, fn=lambda: None, source="app:calendar", gate=lambda: False)
+reg.REGISTRY.append(delete_entry)
+try:
+    body = {"skill": "tool:" + cal, "mode": 1}
+    for s in sk.SCORED:
+        c9.execute("update skill_evidence set weight=21 where skill=? and ref='trust'", (s,))
+        ok(not any(o["tool"] == cal for o in sk.view(c9, NOW)["offers"])
+           and tapp.handle_skill(body, c9, NOW)[0] == 403, "%s below .75 blocks unlock" % s)
+        c9.execute("update skill_evidence set weight=200 where skill=? and ref='trust'", (s,))
+    delete_row = next(r for r in sk.view(c9, NOW)["state"]["skills"] if r["skill"] == "tool:calendar_delete_event")
+    ok(delete_row["mode"] == 0 and delete_row["next_mode"] is None and delete_row["hard_limit"],
+       "locked calendar delete never offered")
+    offer = next(o for o in tapp.view(c9, NOW)["skills"]["offers"] if o["tool"] == cal)
+    ok(offer["mode"] == 1 and offer["unlock"] and cal not in reg.listed_names(), "offer leaves lock closed")
+    body["note"] = "x" * 201
+    ok(tapp.handle_skill(dict(body, mode=2), c9, NOW)[0] == 403 and cal not in reg.listed_names(),
+       "cannot bypass the lock")
+    ok(tapp.handle_skill(body, c9, NOW)[0] == 200 and cal in reg.listed_names() and apps._tool_mode(cal) == 1,
+       "Jordan accepts and calendar asks first")
+    ok(c9.execute("select note from skill_modes where skill=?", (body["skill"],)).fetchone()[0] == "x" * 200,
+       "unlock note truncated")
+    settings.set_unlocked("calendar", cal, False, door="app_button", note="test", now=NOW)
+    sk._add(c9, NOW, body["skill"], "accuracy", "bad", "miss", 1)
+    ok(not any(o["tool"] == cal for o in sk.view(c9, NOW)["offers"])
+       and tapp.handle_skill(body, c9, NOW)[0] == 403, "one miss prevents bootstrap after re-lock")
+    for i in range(30):
+        sk._add(c9, NOW, body["skill"], "accuracy", i, "hit", 1)
+    ok(any(o["tool"] == cal for o in sk.view(c9, NOW)["offers"]), "Wilson accuracy earns re-unlock")
+    ok(tapp.handle_skill(dict(body, right=100), c9, NOW)[0] == 400, "no evidence in the POST")
+    ok(not any("evidence" in r.path for r in tapp.routes()) and
+       not any(t.fn in (sk._add, sk.set_mode, sk._accuracy) for t in reg.all_entries()), "no write tool or evidence route")
+finally:
+    reg.REGISTRY.remove(delete_entry)
+    reg.REGISTRY.remove(entry)
 c9.close()
 
 # 8. never a tool

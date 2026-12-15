@@ -122,7 +122,8 @@ def conversation_gaps(con, now):
     dates ending yesterday. [] until CHAT_DAYS_MIN such days exist. Reads only."""
     today = _today(now)
     try:
-        rows = con.execute("select day, kind, sum(weight) from skill_evidence where day < ? group by day, kind",
+        rows = con.execute("select day, kind, sum(weight) from skill_evidence "
+                           "where source != 'accuracy' and day < ? group by day, kind",
                            (today.isoformat(),)).fetchall()
     except Exception:  # noqa: BLE001  (no skill tree yet)
         return []
@@ -199,7 +200,8 @@ def recent_days(con, limit=14):
     """The newest chat days, newest first, for `rivia body plan` and the review: each day's gap and its weighted
     hits and misses from the skill tree's evidence. Read-only."""
     try:
-        rows = con.execute("select day, kind, sum(weight) from skill_evidence group by day, kind").fetchall()
+        rows = con.execute("select day, kind, sum(weight) from skill_evidence "
+                           "where source != 'accuracy' group by day, kind").fetchall()
     except Exception:  # noqa: BLE001  (no skill tree yet)
         return []
     per = {}

@@ -169,6 +169,7 @@ def my_tools() -> dict:
     import rivia_skills as skills
 
     stored_modes = skills.read_modes()
+    waiting = skills.read_offers()
     items = []
     for entry in listed_entries():
         mode = stored_modes.get(entry.skill_id, 1)
@@ -178,6 +179,7 @@ def my_tools() -> dict:
             "label": entry.label,
             "kind": entry.kind,
             "mode": mode,
+            "offer": entry.skill_id in waiting,
             "mode_words": skills.MODES.get(mode, skills.MODES[1]),
         })
     return {"ok": True, "tools": items}
@@ -369,7 +371,7 @@ REGISTRY: list[ToolEntry] = [
         name="my_tools",
         description=(
             "Read-only. Lists every tool Rivia can use right now, with its description, label, whether it reads "
-            "or acts, and its skill mode (so she knows whether to ask first)."
+            "or acts, its skill mode and whether a level-up offer is waiting for Jordan."
         ),
         label="Self",
         switch=None,
