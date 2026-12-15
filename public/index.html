@@ -1211,7 +1211,7 @@
         else if (lastRun === 'missed' || lastRun === 'blocked') cls = 'warn-text';
         rows.push([
           name,
-          onText + ' · ' + validText + ' · next due: ' + nextDue + ' · last run: ' + lastRun,
+          onText + ' · ' + validText + ' · next due: ' + nextDue + ' · last run: ' + lastRun + ' · rejected notes: ' + Number(r.note_rejections || 0),
           cls
         ]);
       }

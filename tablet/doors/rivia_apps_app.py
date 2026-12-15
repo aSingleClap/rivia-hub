@@ -471,18 +471,30 @@ async def plugin_rules_suggestion(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
+async def jobs_screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        import rivia_jobs
+        return JSONResponse(await asyncio.to_thread(rivia_jobs.screen))
+    except Exception as exc:
+        return _err(500, "internal", type(exc).__name__)
+
+
 async def jobs_settings(request: Request):
-    import rivia_jobs
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
-    raw = await request.body()
-    if len(raw) > RULES_MAX_BODY:
-        return _err(413, "too_big", "job is too large")
     try:
+        import rivia_jobs
+        raw = await request.body()
+        if len(raw) > RULES_MAX_BODY:
+            return _err(413, "too_big", "job is too large")
         reply = await asyncio.to_thread(rivia_jobs.settings, json.loads(raw), door=DOOR)
+        return JSONResponse(reply)
     except ValueError as exc:
         return _err(400, "bad_job", str(exc))
-    return JSONResponse(reply)
+    except Exception as exc:
+        return _err(500, "internal", type(exc).__name__)
 
 
 def handle_blueprints_settings(body, *, door=DOOR, now=None):
@@ -608,6 +620,7 @@ def routes():
         Route(TALK_PATH, talk, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SCREEN_PATH, plugin_rules_screen, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SETTINGS_PATH, plugin_rules_settings, methods=ALL_METHODS),
+        Route("/phone/v1/screens/jobs", jobs_screen, methods=ALL_METHODS),
         Route("/phone/v1/settings/jobs", jobs_settings, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SUGGESTION_PATH, plugin_rules_suggestion, methods=ALL_METHODS),
         Route(BLUEPRINTS_SCREEN_PATH, blueprints_screen, methods=ALL_METHODS),

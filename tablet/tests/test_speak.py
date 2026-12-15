@@ -183,7 +183,11 @@ assert registry.my_talk_queue()[0]["source"] == "goal"
 routines.load_routines(tmp.name)
 with patch.object(routines, "_local_completion", return_value="news"), \
         patch.object(registry, "call_tool_guarded", return_value={"ok": True, "data": "news"}):
-    routines._execute_routine(routines._ROUTINES[folder.name], now_ts=now)
+    routines.clear_presence()
+    with patch.object(routines, "_is_enabled", return_value=True):
+        assert routines.tick(datetime(2026, 12, 15, 10))[0]["status"] == "ok"
+    assert not registry.my_talk_queue()
+    routines.write_notes()
 with speak.rules.origin_context("routine"):
     assert registry.my_talk_queue() == []
 assert registry.my_talk_queue()[0]["source"] == "routine"

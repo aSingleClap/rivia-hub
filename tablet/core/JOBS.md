@@ -25,7 +25,7 @@ require a separate phone tap.
   a trusted tool's structured `passed` list or numeric `gap`.
 - Only explicit reasoning steps call Gemini. Jobs share 15% of the Layer 5
   Hydrogen requests per day, rounded down and reset at Pacific midnight. An
-  unset daily limit leaves no requests available. Layer 5 tracks tokens by
+  unset daily limit gives jobs 30 requests per day. Layer 5 tracks tokens by
   minute. Each goal also counts its own input, output and thinking tokens.
 - `RIVIA_LOCAL_MODEL` overrides the default Hermes GGUF. Local completion failures
   use a short extract of the results. The `speak` flag adds the note to the talk
