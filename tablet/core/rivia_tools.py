@@ -3,6 +3,7 @@
 # rows here when it loads; core never imports them, so a part that fails to load only loses its own tools. (None
 # does since Dec 6, when scheduling and places were deleted; RETIRED below purges their old rows.)
 import functools
+import inspect
 import json
 import time
 from datetime import datetime, timedelta
@@ -288,10 +289,11 @@ def log_call(door, tool, action, ok, code, ms):
         con.close()
 
 
-def log_fixed(fn, door, name=None):
+def log_fixed(fn, door, name=None, *, confirmed=False):
     """Wrap a fixed tool (not a row) so its calls go in the call log like row tools: ok, error code and ms.
     Emotion spec Step 4.1 (Jordan, Nov 22: "They can be logged especially for response time and failures").
-    The action is "fixed.<name>". A reply with ok=false logs its error code; an error that isn't a
+    The action is "fixed.<name>" or "confirmed.<name>" for execution of a Confirm card.
+    A reply with ok=false logs its error code; an error that isn't a
     {"code": ...} dict logs "unreadable"; an exception logs "internal" and is raised as before. Logging
     never changes the reply and never raises."""
     name = name or fn.__name__
@@ -317,9 +319,18 @@ def log_fixed(fn, door, name=None):
             else:
                 ok, code = True, None
             return result
+        except TypeError:
+            try:
+                inspect.signature(fn).bind(*args, **kwargs)
+            except TypeError:
+                code = "bad_args"
+            except ValueError:
+                pass
+            raise
         finally:
             try:
-                log_call(door, name, "fixed." + name, ok, code, int((time.perf_counter() - t0) * 1000))
+                action = ("confirmed." if confirmed else "fixed.") + name
+                log_call(door, name, action, ok, code, int((time.perf_counter() - t0) * 1000))
             except Exception:  # noqa: BLE001
                 pass
 

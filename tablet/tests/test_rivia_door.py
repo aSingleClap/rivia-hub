@@ -506,10 +506,10 @@ sk.SCORED = None
 try:
     acon = sqlite3.connect(":memory:", isolation_level=None)
     sk.prepare(acon)
-    # Give enough hits across 16 days to reach level 2
-    for d in range(16):
-        for j in range(3):
-            sk._add(acon, NOW - (d + 1) * DAY + j, "tool:test_do_thing", "test", "a:%d:%d" % (d, j), "hit", 1.0)
+    for i in range(48):
+        sk._add(acon, NOW, "tool:test_do_thing", "accuracy", i, "hit", 1.0)
+        for skill in ("conversation", "instructions"):
+            sk._add(acon, NOW, skill, "dream", i, "hit", 1.0)
     st_a = sk.compute(acon, NOW)
     row_a = next(r for r in st_a["skills"] if r["skill"] == "tool:test_do_thing")
     ok(row_a["mode"] == 1 and row_a["mode_words"] == sk.MODES[1],

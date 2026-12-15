@@ -19,7 +19,8 @@
 # below, a words correction is split by kind in _from_feedback: wrong or made up -> conversation, forgot or ignored a
 # rule -> instructions, any other complaint -> conversation but not scored.
 #
-# SHADOW: nothing here changes what she does yet. Modes are stored and shown; nothing reads them to act.
+# Phase 2c: only adjudicated attempts count for tool modes. Raw signals still feed Layer 5.
+# A verified attempt counts once at full weight regardless of age. The trust pair above keeps its own scoring.
 #
 # Evidence (one row per signal, re-read idempotently from what the tablet already logs; back-fills 14 days):
 #   source        from                                   skill / weight
@@ -38,9 +39,12 @@
 #   memory        (after M5: memories he confirms or corrects, 1.5)
 #
 # Never an MCP tool. She never writes any of this; only code and Jordan's app button do.
+from bisect import bisect_right
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -65,7 +69,7 @@ CORE_OPENS = {   # what a core skill's level 2 can open (switched on by hand, li
     "reading": "Adjust to his state without checking first",
 }
 MODES = {1: "when told, or asks first", 2: "does it and says so", 3: "does it quietly"}
-LEVELS = ((3, 0.90, 30), (2, 0.75, 14))   # (level, score at least, chat days using the skill)
+LEVELS = {2: 0.75, 3: 0.90}
 DROP = {2: 0.65, 3: 0.80}                 # a mode drops back one step under this score (0.10 under its line)
 PRIOR_HIT, PRIOR_TOTAL = 2.0, 10.0        # a skill starts at 0.20: score = (hits + 2) / (hits + 1.5 misses + 10)
 # What Layer 6 scores (Dec 7). None means every skill (the old behaviour, used by the tests of the machinery).
@@ -96,6 +100,10 @@ create table if not exists skill_evidence(
   unique(source, ref, skill)
 );
 create index if not exists skill_evidence_skill on skill_evidence(skill, at);
+create index if not exists skill_accuracy on skill_evidence(skill,kind) where source='accuracy';
+create table if not exists skill_attempts(
+  ref text primary key, tool text not null, at real not null, grade text, reason text
+);
 create table if not exists skill_modes(
   skill text primary key, mode integer not null check (mode between 1 and 3),
   set_at real not null, door text not null, note text
@@ -160,7 +168,7 @@ def collect(con, now):
     since = now - BACKFILL_DAYS * 86400
     seen = {}
     for name, fn in (("words", _from_feedback), ("flash", _from_flash), ("dream", _from_dream),
-                     ("tool", _from_tools), ("style", _from_style), ("pattern", _from_patterns)):
+                     ("tool", _from_tools), ("accuracy", _accuracy), ("style", _from_style), ("pattern", _from_patterns)):
         try:
             seen[name] = fn(con, since, now)
         except Exception as e:  # noqa: BLE001
@@ -301,6 +309,145 @@ def _from_tools(con, since, now):
     return n
 
 
+WINDOW = 600
+ARG_ERRORS = {"bad_args", "bad_input", "invalid_args", "invalid_arguments", "validation_error"}
+
+
+def turn_signals(events):
+    """Only the first Jordan message after a call can correct that turn."""
+    import rivia_satisfaction as sat
+    signals = []
+    for at, kind, text in events:
+        if kind != "message":
+            continue
+        words = " ".join(re.findall(r"\w+", (text or "").lower()))
+        reason = None
+        if re.match(r"^(?:please )?(?:undo|revert|take that back)\b", words):
+            reason = "undone"
+        elif (re.match(r"^(?:no not|not that|that s wrong|that is wrong|wrong|i meant|no i meant)\b", words)
+              or sat.read_words(text, after_reply=True)[0] == -1):
+            reason = "corrected"
+        signals.append((at, reason))
+    return signals
+
+
+def _attempts(core, since):
+    # Confirm requests are logged as successful calls. Only the card's final disposition counts.
+    for rid, ts, tool, ok, code in core.execute(
+            "select rowid, ts, tool, ok, code from calls where door='app' and tool not like 'app_%' "
+            "and action not like 'confirmed.%'"):
+        try:
+            at = datetime.fromisoformat(ts).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if at < since or code in ("needs_confirm", "needs_google_permission"):
+            continue
+        if ok or code in ARG_ERRORS or code == "undone":
+            yield "call:%s:%s" % (ts, rid), tool, at, None if ok else code
+    if _table(core, "app_pending"):
+        for pid, tool, at, state, result in core.execute(
+                "select id, tool, decided_at, state, result_json from app_pending where decided_at >= ?", (since,)):
+            code = json.loads(result or "{}").get("code")
+            if state in ("confirmed", "declined", "undone") or code in ARG_ERRORS:
+                yield "card:" + pid, tool, at, None if state == "confirmed" else code or state
+
+
+def _turns_and_grades(since):
+    """Today's messages, plus turn boundaries and grades saved before the dream archived older messages."""
+    turns, grades, replies = {}, {}, {}
+    today = _ro("today")
+    if today is not None:
+        try:
+            turns.update(turn_signals(today.execute(
+                "select at, kind, text from events where kind='message' and at >= ?", (since,))))
+        finally:
+            today.close()
+    mem = _ro("memory")
+    if mem is not None:
+        try:
+            if _table(mem, "dream_shadow"):
+                for (raw,) in mem.execute("select s.result from dream_shadow s join dream_reports r "
+                                          "on r.id=s.report_id where r.status='ok' and r.started_at >= ?", (since,)):
+                    report = json.loads(raw or "{}")
+                    turns.update(report.get("skill_turns", []))
+                    for g in report.get("reply_grades", []):
+                        if isinstance(g.get("at"), (int, float)):
+                            if replies.get(g["at"]) != "no":
+                                replies[g["at"]] = g.get("accurate")
+                    for g in report.get("tool_grades", []):
+                        if isinstance(g.get("at"), (int, float)) and g.get("right") in ("yes", "no"):
+                            key = (g["tool"], g["at"])
+                            if grades.get(key) != "no":
+                                grades[key] = g["right"]
+        finally:
+            mem.close()
+    return turns, grades, replies
+
+
+def _accuracy(con, since, now):
+    """Keep a stable attempt across call-log rotation and nightly grading. A miss always wins."""
+    active = tool_names() | _locked_calendar()
+    core = _ro("core")
+    calls = []
+    if core is not None:
+        try:
+            calls = [a for a in _attempts(core, since) if a[1] in active]
+        finally:
+            core.close()
+    signals = _turns_and_grades(since)
+    # body.db is normally in autocommit. Batch the replay into one atomic write.
+    con.execute("savepoint accuracy")
+    try:
+        con.executemany("insert or ignore into skill_attempts(ref,tool,at,reason) values(?,?,?,?)", calls)
+        count = _grade_attempts(con, now, *signals)
+        con.execute("delete from skill_attempts where at < ?", (since,))
+        return count
+    except Exception:
+        con.execute("rollback to accuracy")
+        raise
+    finally:
+        con.execute("release accuracy")
+
+
+def _grade_attempts(con, now, turns, grades, replies):
+    messages = sorted(turns)
+    undos = [t for t in messages if turns[t] == "undone"]
+    reply_times = sorted(replies)
+    attempts = con.execute("select ref,tool,at,reason,grade from skill_attempts order by at desc,rowid desc").fetchall()
+    # A tool event is logged at execution, a reply shortly afterwards. Never reuse a grade.
+    for ref, tool, at, reason, grade in attempts:
+        i = bisect_right(undos, at)
+        if i < len(undos) and undos[i] <= at + WINDOW and reason not in ARG_ERRORS | {"declined"}:
+            # An unqualified undo refers to the most recent completed call, not every call in the window.
+            undos.pop(i)
+            reason = reason or "undone"
+        i = bisect_right(messages, at)
+        end = messages[i] if i < len(messages) else at + WINDOW
+        if end <= at + WINDOW and turns.get(end) == "corrected":
+            reason = reason or "corrected"
+        end = min(end, at + WINDOW)
+        match = min((k for k in grades if k[0] == tool and at - 1 <= k[1] <= end),
+                    key=lambda k: abs(k[1] - at), default=None)
+        if match:
+            grade = grades.pop(match)
+            j = bisect_right(reply_times, at)
+            if match[1] in replies and grade != "no":
+                grade = replies[match[1]]
+            elif j < len(reply_times) and reply_times[j] <= end and grade != "no":
+                grade = replies[reply_times[j]]
+        if grade == "no":
+            reason = reason or "dream found false"
+        con.execute("update skill_attempts set grade=?, reason=? where ref=? and (grade is not ? or reason is not ?)",
+                    (grade, reason, ref, grade, reason))
+        if reason or (grade == "yes" and now >= at + WINDOW):
+            skill = "tool:" + tool
+            _add(con, at, skill, "accuracy", ref, "miss" if reason else "hit", 1, reason or "verified")
+            if reason:
+                con.execute("update skill_evidence set kind='miss',why=? where source='accuracy' "
+                            "and skill=? and ref=? and kind='hit'", (reason, skill, ref))
+    return len(attempts)
+
+
 def _from_style(con, since, now):
     if not (_table(con, "style_messages") and _table(con, "style_log")):
         return 0
@@ -342,16 +489,24 @@ def score_rows(rows, now, prior_hit=PRIOR_HIT, prior_total=PRIOR_TOTAL, half_lif
     return (h + prior_hit) / (h + MISS_COST * m + prior_total), h, m
 
 
-def level_of(score, days):
-    for lvl, line, need_days in LEVELS:
-        if score >= line and days >= need_days:
-            return lvl
-    return 1
+def level_of(score):
+    return max((level for level, line in LEVELS.items() if score >= line), default=1)
+
+
+def wilson(right, wrong):
+    """Lower endpoint of the two-sided 90% Wilson score interval."""
+    n = right + wrong
+    if not n:
+        return 0.0
+    z = 1.6448536269514722
+    p = right / n
+    return (right + z*z / 2 - z * math.sqrt(n*p*(1-p) + z*z / 4)) / (n + z*z)
 
 
 def hard(skill):
     name = skill.split(":", 1)[-1].lower()
-    return skill.startswith("tool:") and any(w in name for w in HARD_WORDS)
+    import rivia_trust as trust
+    return skill.startswith("tool:") and (name in trust.HARD_LIMITS or any(w in name for w in HARD_WORDS))
 
 
 # Refactor piece 9: one-time migration from the five old Rivia-door tool skills to the three new ones.
@@ -440,11 +595,31 @@ def tool_names():
     return set(registry.listed_names())
 
 
+def _locked_calendar():
+    import rivia_registry as registry
+    import rivia_apps_settings as settings
+    return {e.name for e in registry.all_entries()
+            if e.source == "app:calendar" and e.kind == "acts" and registry._switch_runs(e)
+            and registry._app_depends_unmet(e) is None and not settings.is_unlocked("calendar", e.name)}
+
+
+def read_offers():
+    con = _ro("body")
+    if con is None:
+        return set()
+    try:
+        return {o["skill"] for o in view(con)["offers"]}
+    except sqlite3.Error:
+        return set()
+    finally:
+        con.close()
+
+
 def modes(con):
     out = {}
     for s, m, door in con.execute("select skill, mode, door from skill_modes"):
         # Acting tools start at mode 1 ("asks first") and only Jordan (app_button) can move them up.
-        if m > 1 and is_acting_tool(s) and door != DOOR:
+        if hard(s) or (m > 1 and is_acting_tool(s) and door != DOOR):
             out[s] = 1
         else:
             out[s] = m
@@ -454,6 +629,9 @@ def modes(con):
 def read_modes():
     """Read-only {skill: mode} from body.db without creating it. Honors the acting-tool guard
     and folds un-migrated old tool skills in memory if the one-time migration hasn't run yet."""
+    import rivia_trust as trust
+    if trust.kill_state()["killed"]:
+        return {}
     con = _ro("body")
     if con is None:
         return {}
@@ -483,63 +661,78 @@ def counts_for_score(skill, source, why):
     return source != "words" or str(why or "").startswith(WORDS_SCORED)
 
 
-def compute(con, now, half_life_days=None):
+def compute(con, now, half_life_days=None, *, readonly=False, killed=False):
     """The score, level, mode and next step of each scored skill. Applies automatic drop-backs (logged). Returns the
     state row, with "scores": {"hallucination", "rule_following"} for the two things Layer 6 scores."""
-    migrate_tool_skills(con, now)
+    import rivia_trust as trust
+    if not readonly:
+        migrate_tool_skills(con, now)
+    killed = killed or trust.kill_state()["killed"]
     hl = float(half_life_days) if half_life_days else HALF_LIFE_DAYS
     ev = {}
-    days = {}
-    for skill, at, kind, w, day, source, why in con.execute(
-            "select skill, at, kind, weight, day, source, why from skill_evidence"):
+    for skill, at, kind, w, source, why in con.execute(
+            "select skill, at, kind, weight, source, why from skill_evidence where skill not like 'tool:%'"):
         if not counts_for_score(skill, source, why):
             continue
         ev.setdefault(skill, []).append((at, kind, w))
-        days.setdefault(skill, set()).add(day)
+    counts = {s: (h, m) for s, h, m in con.execute(
+        "select skill,sum(kind='hit'),sum(kind='miss') from skill_evidence where source='accuracy' group by skill")}
     md = modes(con)
-    if SCORED is None:
-        skills = list(CORE) + sorted("tool:%s" % t for t in tool_names())   # only her active tools
-    else:
-        skills = [s for s in CORE if s in SCORED]
+    locked = _locked_calendar()
+    skills = [s for s in CORE if SCORED is None or s in SCORED]
+    skills += sorted("tool:" + t for t in tool_names() | locked)
+    trust_scores = {}
+    offers = []
     out = []
     for s in skills:
-        sc, h, m = score_rows(ev.get(s, []), now, half_life_days=hl)
-        nd = len(days.get(s, ()))
-        lvl = level_of(sc, nd)
+        if s in CORE:
+            sc, h, m = score_rows(ev.get(s, []), now, half_life_days=hl)
+            trust_scores[s] = sc
+        else:
+            h, m = counts.get(s, (0, 0))
+            sc = wilson(h, m)
+        lvl = level_of(sc)
         row = {"skill": s, "core": s in CORE, "score": round(sc, 3), "hits": round(h, 2), "misses": round(m, 2),
-               "chat_days": nd, "level": lvl, "evidence": len(ev.get(s, []))}
+               "level": lvl, "evidence": len(ev.get(s, [])) if s in CORE else h + m}
         if s in CORE:
             opened = md.get(s, 1) == 2
-            if opened and sc < DROP[2]:   # falls under its line: closes again on its own (logged)
+            if not readonly and opened and sc < DROP[2]:
                 con.execute("update skill_modes set mode = 1, set_at = ?, door = 'code', note = ? where skill = ?",
                             (now, "closed: score %.2f under %.2f" % (sc, DROP[2]), s))
                 con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
                             (now, s, "dropped", 2, 1, "score %.2f fell under %.2f" % (sc, DROP[2])))
                 opened = False
             row.update(name=CORE[s][0], question=CORE[s][1], opens=CORE_OPENS[s], mode=2 if opened else 1,
-                       open_ready=lvl >= 2 and not opened, opened=opened)
+                       open_ready=not killed and lvl >= 2 and not opened, opened=opened)
         else:
-            mode = md.get(s, 1)
+            mode = 0 if s[5:] in locked else md.get(s, 1)
             cap = 1 if hard(s) else 3
-            if mode > 1 and sc < DROP[mode]:
+            if not readonly and mode > 1 and sc < DROP[mode]:
                 new = mode - 1
-                con.execute("update skill_modes set mode = ?, set_at = ?, door = 'code', note = ? where skill = ?",
+                con.execute("update skill_modes set mode = ?, set_at = ?, note = ? where skill = ?",
                             (new, now, "dropped back: score %.2f under %.2f" % (sc, DROP[mode]), s))
                 con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
                             (now, s, "dropped", mode, new, "score %.2f fell under %.2f" % (sc, DROP[mode])))
                 mode = new
-            ready = mode < min(cap, lvl)
-            row.update(name=s.split(":", 1)[1], mode=mode, mode_words=MODES[mode], cap=cap, hard_limit=cap == 1,
+            # Locked calendar tools cannot run yet. Mode 1 needs the entry trust line only.
+            line = LEVELS[3] if mode == 2 else LEVELS[2]
+            ready = (not killed and cap > 1 and mode < lvl and
+                     all(trust_scores.get(k, 0) >= line for k in ("conversation", "instructions")))
+            row.update(name=s[5:], mode=mode, mode_words=MODES.get(mode, "locked"), cap=cap, hard_limit=cap == 1,
+                       right=h, wrong=m, lower_bound=sc,
                        next_mode=(mode + 1) if ready else None)
+            if ready:
+                offers.append(dict(skill=s, tool=s[5:], from_mode=mode, mode=mode + 1, right=h, wrong=m,
+                                   lower_bound=sc, unlock=mode == 0))
         out.append(row)
-    keys = ("score", "hits", "misses", "chat_days", "level", "evidence")
+    keys = ("score", "hits", "misses", "level", "evidence")
     by = {r["skill"]: {k: r[k] for k in keys} for r in out}
     scores = {}
     if "conversation" in by:
         scores["hallucination"] = by["conversation"]    # 1 is she never makes things up; low means she often does
     if "instructions" in by:
         scores["rule_following"] = by["instructions"]
-    return {"at": now, "scores": scores, "skills": out, "shadow": True}
+    return {"at": now, "scores": scores, "skills": out, "offers": offers, "shadow": False}
 
 
 def tick(con, now=None, force=False, killed=False, half_life_days=None):
@@ -559,21 +752,21 @@ def tick(con, now=None, force=False, killed=False, half_life_days=None):
         if not force and last and now - float(last) < TICK_EVERY_S:
             return None
         collect(con, now)
-        active = {"tool:%s" % t for t in tool_names()}
+        active = {"tool:%s" % t for t in tool_names() | _locked_calendar()}
         for (s,) in con.execute("select distinct skill from skill_evidence where skill like 'tool:%'").fetchall():
             if s not in active:   # evidence for a tool that isn't hers (or no longer active) isn't kept
-                con.execute("delete from skill_evidence where skill = ?", (s,))
-        state = compute(con, now, half_life_days)
+                con.execute("delete from skill_evidence where skill = ? and source != 'accuracy'", (s,))
+        state = compute(con, now, half_life_days, killed=killed)
         prev = latest(con) or {}
         prev_ready = {r["skill"] for r in prev.get("skills", []) if r.get("next_mode")}
         for r in state["skills"]:
             if r.get("next_mode") and r["skill"] not in prev_ready:
                 con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
                             (now, r["skill"], "ready", r["mode"], r["next_mode"],
-                             "level %d, score %.2f, %d chat days" % (r["level"], r["score"], r["chat_days"])))
+                             "level %d, lower bound %.3f" % (r["level"], r["score"])))
         con.execute("insert or replace into skill_state values (?,?)", (now, json.dumps(state)))
         con.execute("delete from skill_state where at < ?", (now - KEEP_DAYS * 86400,))
-        con.execute("delete from skill_evidence where at < ?", (now - KEEP_DAYS * 86400,))
+        con.execute("delete from skill_evidence where at < ? and source != 'accuracy'", (now - KEEP_DAYS * 86400,))
         _meta(con, "last_tick", now)
         return state
     except Exception as e:  # noqa: BLE001
@@ -596,24 +789,31 @@ def set_mode(con, skill, mode, *, door, note=None, now=None):
         raise SkillError("wrong_door", "only Jordan's app button sets a skill's mode")
     if not isinstance(skill, str) or not (skill.startswith("tool:") or skill in CORE):
         raise SkillError("bad_value", "no such skill")
-    if mode not in ((1, 2) if skill in CORE else (1, 2, 3)):
+    if type(mode) is not int or mode not in ((1, 2) if skill in CORE else (1, 2, 3)):
         raise SkillError("bad_value", "core skills are 1 (closed) or 2 (opened); tools are 1, 2 or 3")
+    if note is not None and not isinstance(note, str):
+        raise SkillError("bad_value", "note must be text")
     prepare(con)
     migrate_tool_skills(con, now)
-    if SCORED is not None and skill not in SCORED and mode > 1:
-        # Dec 7 (D3 follow-up): Layer 6 scores only making things up and following rules, so no other skill is earned
-        raise SkillError("not_earned", "Layer 6 only scores her hallucinations and rule-following, so this can't be earned")
-    state = latest(con) or compute(con, now)
+    state = _current(con, now)
     row = next((r for r in state["skills"] if r["skill"] == skill), None)
-    if row is None and SCORED is not None:
+    if row is None and skill in CORE:
         row = {"skill": skill, "mode": (modes(con).get(skill, 1)), "level": 1}   # unscored: can only be set back to 1
     if row is None:
         raise SkillError("unknown", "no such skill")
     if mode > row.get("cap", 2):
         raise SkillError("hard_limit", "this is a hard limit: it stays at mode 1")
-    if mode > row["mode"] and mode > row["level"]:
-        raise SkillError("not_earned", "level %d: it can go up to mode %d" % (row["level"], row["level"]))
     old = row["mode"]
+    if mode > old and not (row.get("open_ready") or row.get("next_mode") == mode):
+        raise SkillError("not_earned", "this step is not available")
+    if old == 0:
+        # Reset a previously re-locked tool before exposing it on her door.
+        import rivia_apps_settings as settings
+        con.execute("delete from skill_modes where skill=?", (skill,))
+        try:
+            settings.set_unlocked("calendar", skill[5:], True, door=door, note=note, now=now)
+        except settings.AppSettingsError as exc:
+            raise SkillError("unlock_failed", str(exc)) from exc
     con.execute("insert or replace into skill_modes values (?,?,?,?,?)", (skill, mode, now, door,
                                                                            (note or "").strip()[:NOTE_MAX] or None))
     con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
@@ -643,11 +843,12 @@ def for_line(con=None):
             con, own = reading._open(None)
         try:
             prepare(con)
-            st = latest(con)
+            st = _current(con, None)
         finally:
             if own:
                 con.close()
-        if not st:
+        import rivia_trust as trust
+        if not st or trust.kill_state()["killed"]:
             return ""
         rows = {r["skill"]: r for r in st["skills"]}
         says = []
@@ -668,12 +869,19 @@ def for_line(con=None):
         return ""
 
 
+def _current(con, now):
+    import rivia_trust_settings as settings
+    hl = settings.sat_tune(settings.effective()["values"])["half_life_days"]
+    return compute(con, time.time() if now is None else now, hl, readonly=True)
+
+
 def view(con, now=None):
     """What the Layer 6 card shows: the newest state plus the last 20 log lines. Reads only."""
     if not _table(con, "skill_state"):
-        return {"state": None, "log": [], "note": "no skill reading yet"}
+        return {"state": None, "offers": [], "log": [], "note": "no skill reading yet"}
     log = [dict(zip(("at", "skill", "event", "from_mode", "to_mode", "why"), r)) for r in con.execute(
         "select at, skill, event, from_mode, to_mode, why from skill_log order by id desc limit 20")]
-    return {"state": latest(con), "log": log, "modes": MODES,
-            "levels": [{"level": l, "score": s, "chat_days": d} for l, s, d in sorted(LEVELS)],
+    state = _current(con, now)
+    return {"state": state, "offers": state["offers"], "log": log, "modes": MODES,
+            "levels": [{"level": l, "score": s} for l, s in LEVELS.items()],
             "drop": DROP}

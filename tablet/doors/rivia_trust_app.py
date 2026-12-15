@@ -304,8 +304,7 @@ def handle_skill(body, con=None, now=None):
     finally:
         if own:
             con.close()
-    return 200, {"ok": True, "skill": body["skill"], "mode": m,
-                 "note": "shadow: the mode is saved and shown; nothing she does changes yet"}
+    return 200, {"ok": True, "skill": body["skill"], "mode": m}
 
 
 def handle_kill(body, con=None, now=None):
