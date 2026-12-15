@@ -1621,7 +1621,8 @@ def evaluate(
                     "why": "daily limit reached (%d/%d today)" % (limit_n, limit_n),
                 })
 
-    reminders = _soft_reminders(
+    # The proactive speech gate uses hard checks only. Never embed or rank soft rules here.
+    reminders = [] if origin == "proactive" else _soft_reminders(
         touched_plugins,
         _step_query_text(steps),
         limit=MAX_REMINDERS,

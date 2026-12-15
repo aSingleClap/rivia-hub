@@ -209,8 +209,9 @@ try:
     r_mem = asyncio.run(mapp.context_after("m-turn-1", record=True))
 
     ok(st_t == 200, "with ?after: turn/context returns 200")
-    ok(set(r_turn) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory", "actions", "routine_notes_waiting"},
+    ok(set(r_turn) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory", "actions", "routine_notes_waiting", "talk"},
        "with ?after: exact keys %r" % sorted(r_turn))
+    ok(r_turn["talk"] == {"waiting": 0, "held": 0, "mode": "wait"}, "empty queue waits")
     ok(r_turn["actions"] == [] and r_turn["routine_notes_waiting"] == 0,
        "with ?after: actions is empty list and routine_notes_waiting is 0")
     ok(r_turn["ok"] is True and r_turn["line"] != "" and r_turn["style"] == "Keep it brief and steady."
@@ -231,7 +232,7 @@ try:
 
     ok(st_tn == 200 and took_no < 0.5,
        "without ?after: 200 and fast (%.2fs, no waits)" % took_no)
-    ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting"},
+    ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk"},
        "without ?after: exact keys (no read/waited_ms): %r" % sorted(r_turn_no))
     ok(r_turn_no["actions"] == [] and r_turn_no["routine_notes_waiting"] == 0,
        "without ?after: actions is empty list and routine_notes_waiting is 0")
@@ -406,6 +407,23 @@ try:
            "l9.recall off gives memory matching context_after exactly: %r" % r_ro["memory"])
     finally:
         toggles.set_switch("l9.recall", True, door="app_button", note="restore recall")
+
+    import rivia_speak as speak
+    from unittest.mock import patch
+    noon = 1797354000  # Dec 15, 2026 at noon in New York
+    with patch.object(speak.routines, "NOW", return_value=noon):
+        speak.routines.set_presence(live=False, audio_on=False, headphones=True, app_open=True)
+        held = speak.enqueue("held", "reason", "goal", 1)
+        speak.acknowledge("ignored", [held], now=noon - 1800)
+        http(BASE, "/phone/v1/turn/context", APP, method="HEAD")
+        st, body = http(BASE, "/phone/v1/turn/context?preview=1", APP)
+        ok(st == 200 and body["talk"]["mode"] == "speak", "HEAD preserves retry")
+        st, body = http(BASE, "/phone/v1/turn/context", APP)
+        ok(st == 200 and body["talk"] == {"waiting": 0, "held": 1, "mode": "speak"}, "preview preserves retry")
+        ok(speak._summary() == (1, 0), "GET consumes the retry: the topic is now waiting to be said once")
+        speak.enqueue("fresh", "reason", "goal", 2)
+        st, body = http(BASE, "/phone/v1/turn/context", APP)
+        ok(st == 200 and body["talk"] == {"waiting": 2, "held": 0, "mode": "speak"}, "the claimed topic and the fresh one both wait to be said")
 
     style_mod.for_line = orig_style_for_line
     ap.for_answer = orig_ap_for_answer

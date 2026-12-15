@@ -21,6 +21,7 @@ Each routine lives in `tablet/routines/<name>/` (or `$RIVIA_ROUTINES_DIR/<name>/
     - `{"daily_at": "HH:MM"}` (`00:00`–`23:59`);
     - or `{"weekly": {"days": ["mon", ...], "at": "HH:MM"}}` (weekdays `mon`..`sun`);
     - or `{"every_min": 60..1440}` (integer minutes).
+  - Set `speak` to `true` to queue a topic with each note. It defaults to `false`. The server checks current presence, hard rules and switches when the phone requests turn context. The stored `speak_ok` flag cannot authorize speech.
   - Unknown keys anywhere in `routine.json` are rejected.
 - `routine.md` (optional): extra plain-Markdown instruction for a skill routine (UTF-8, non-empty, at most 6,000 characters).
 

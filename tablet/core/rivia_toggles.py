@@ -175,6 +175,8 @@ _p("l9.dream_live", 9, "9.4", "Dream saves memories and clears the day", "switch
 _p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch", needs=[("l9.recall", H)],
    default=True)
 
+_p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
+
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
 DEFAULTS = {i: BY_ID[i]["default"] for i in SWITCHES}

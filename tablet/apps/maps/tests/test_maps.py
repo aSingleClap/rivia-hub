@@ -258,8 +258,8 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "my_routine_notes",
-    }, "tools/list is unchanged (11 built-ins only) while maps is OFF")
+        "my_routine_notes", "my_talk_queue",
+    }, "tools/list is unchanged (12 built-ins only) while maps is OFF")
 
     # Turn app.maps and l9 ON for wrapped tool tests
     toggles.set_switch("app.maps", True, door="app_button", note="maps test on")
@@ -267,7 +267,7 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "my_routine_notes",
+        "my_routine_notes", "my_talk_queue",
     } | set(expected_tools),
        "turning app.maps ON exposes all 5 Maps tools")
 

@@ -86,6 +86,11 @@ async def context(request: Request):
         out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
         out["actions"] = await _run_actions(record)
         out["routine_notes_waiting"] = await _run_routine_notes_waiting()
+        try:
+            import rivia_speak
+            out["talk"] = await asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD")
+        except Exception:
+            out["talk"] = {"waiting": 0, "held": 0, "mode": "wait"}
         return JSONResponse(out)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

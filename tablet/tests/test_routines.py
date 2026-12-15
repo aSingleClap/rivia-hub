@@ -859,15 +859,15 @@ try:
         ok(br["valid"] is False and br["on"] is False and bool(br["problems"]) and br["next_due"] is None,
            "Hub routine entry reports broken routine invalid with problems: %s" % br)
 
-        # Verify Rivia's door tools/list grew by exactly 1 (my_routine_notes) -> 11 built-ins + weather reads
+        # Verify the built-in tool list
         toggles.set_switch("app.weather", False, door="app_button", note="check exact built-in count")
         async with Client(BASE + "/rivia/v1/mcp", auth=APP_TOK) as c:
             listed_bi = {t.name for t in await c.list_tools()}
             ok(listed_bi == {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-                "my_routine_notes",
-            }, "tools/list grew by exactly 1 built-in (my_routine_notes -> 11): %s" % sorted(listed_bi))
+                "my_routine_notes", "my_talk_queue",
+            }, "tools/list includes both note tools: %s" % sorted(listed_bi))
 
             # Call my_routine_notes: returns newest 10 and marks them seen
             r1 = await c.call_tool("my_routine_notes", {}, raise_on_error=False)
