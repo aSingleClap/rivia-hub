@@ -223,7 +223,7 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 12 apps/rules/blueprints/presence new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 13 apps/rules/blueprints/presence new + 3 stay paths
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
@@ -237,11 +237,12 @@ try:
         "/phone/v1/settings/blueprints",
         "/phone/v1/turn/notifications_note",
         "/phone/v1/turn/presence",
+        "/phone/v1/turn/talk",
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 42,
-       "ROUTE_MAP has 42 unique entries (27 + 12 apps/rules/blueprints/presence + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 43,
+       "ROUTE_MAP has 43 unique entries (27 + 13 apps/rules/blueprints/presence + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -489,6 +490,12 @@ try:
         ok(st_prs == 200 and r_prs.get("ok") is True and r_prs.get("audio_on") is True,
            "POST /phone/v1/turn/presence -> 200")
         tested_new.add("/phone/v1/turn/presence")
+        st_talk, _ = http(BASE, "/phone/v1/turn/talk", APP, {"action": "told", "ids": [1]})
+        ok(st_talk == 200, "app token can acknowledge talk")
+        for token, expected in ((None, 401), (ADMIN, 403)):
+            st_denied, _ = http(BASE, "/phone/v1/turn/talk", token, {"action": "told", "ids": [1]})
+            ok(st_denied == expected, "talk requires an app token")
+        tested_new.add("/phone/v1/turn/talk")
 
         # 3b-rules. Plugin rules routes (GET screens/plugin_rules, POST settings/plugin_rules, POST settings/plugin_rules/suggestion)
         st_pr_scr, r_pr_scr = http(BASE, "/phone/v1/screens/plugin_rules", APP)
@@ -657,6 +664,7 @@ try:
         ("POST", "/phone/v1/settings/blueprints", APP),
         ("POST", "/phone/v1/turn/notifications_note", APP),
         ("POST", "/phone/v1/turn/presence", APP),
+        ("POST", "/phone/v1/turn/talk", APP),
         ("POST", "/phone/v1/login", None),
         ("GET", "/phone/v1/screens/emotion", APP),
     ):
@@ -744,7 +752,7 @@ try:
     ok(set(app_tools) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "my_routine_notes",
+        "my_routine_notes", "my_talk_queue",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -762,6 +770,7 @@ try:
             seg in n.lower()
             and not (seg in ("skill", "kill") and n in ("my_skills", "read_skill"))
             and not (seg == "blueprints" and n == "my_blueprints")
+            and not (seg == "talk" and n == "my_talk_queue")
             for seg in phone_segments
         )
         or "phone" in n.lower()

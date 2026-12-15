@@ -161,8 +161,8 @@ KEYS = {"id", "layer", "step", "title", "where", "switchable", "value", "state",
         "would_also_turn_off"}
 ok(all(set(p) == KEYS for p in r["pieces"]), "every piece has exactly the contract's fields, step included")
 ok(all(p["step"] is None or isinstance(p["step"], str) for p in r["pieces"]), "step is a string or null")
-ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and p["id"].startswith(("app.", "skill."))))
-       for p in r["pieces"]), "layer is 1 to 9, or 10 only for ids starting 'app.' or 'skill.'")
+ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] == "speak.on_own" or p["id"].startswith(("app.", "skill.")))))
+       for p in r["pieces"]), "layer is 1 to 9, or 10 for apps, skills and speak.on_own")
 layers = [p["layer"] for p in r["pieces"]]
 ok(layers == sorted(layers) and set(range(1, 10)) <= set(layers) <= set(range(1, 11)),
    "screen order, Layers 1 to 9 (and optional Layer 10 Apps)")
@@ -670,8 +670,8 @@ try:
     s_, r = http("/phone/v1/screens/toggles", APP)
     ok(s_ == 200 and piece(r, "app.demo")["layer"] == 10 and piece(r, "app.demo")["state"] == "off",
        "GET /phone/v1/screens/toggles includes layer-10 app.demo (off)")
-    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and p["id"].startswith(("app.", "skill."))))
-           for p in r["pieces"]), "with app.demo loaded, layer 10 is still only for ids starting 'app.' or 'skill.'")
+    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] == "speak.on_own" or p["id"].startswith(("app.", "skill.")))))
+           for p in r["pieces"]), "with app.demo loaded, layer 10 is still for apps, skills and speak.on_own")
     layers_with_app = [p["layer"] for p in r["pieces"]]
     ok(layers_with_app == sorted(layers_with_app) and set(layers_with_app) == set(range(1, 11)),
        "screen order stays non-decreasing with layer 10 at the end")

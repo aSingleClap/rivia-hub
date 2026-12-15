@@ -38,6 +38,7 @@ CONFIRM_PATH = "/phone/v1/settings/apps/confirm"
 TAINT_PATH = "/phone/v1/settings/apps/taint"
 NOTIFICATIONS_NOTE_PATH = "/phone/v1/turn/notifications_note"
 PRESENCE_PATH = "/phone/v1/turn/presence"
+TALK_PATH = "/phone/v1/turn/talk"
 PLUGIN_RULES_SCREEN_PATH = "/phone/v1/screens/plugin_rules"
 PLUGIN_RULES_SETTINGS_PATH = "/phone/v1/settings/plugin_rules"
 PLUGIN_RULES_SUGGESTION_PATH = "/phone/v1/settings/plugin_rules/suggestion"
@@ -524,35 +525,56 @@ def handle_presence(body, *, door=DOOR, now=None):
     """Store phone live/audio_on presence in memory for 2 minutes (door 'app_button'). Returns (status, reply)."""
     if door != DOOR:
         return 403, {"ok": False, "code": "not_allowed", "error": "only Jordan's app can set presence"}
-    if not isinstance(body, dict) or set(body) != {"live", "audio_on"}:
+    required = {"live", "audio_on"}
+    if not isinstance(body, dict) or not required <= body.keys() or body.keys() - required - routines.PRESENCE_FLAGS:
         return 400, {
             "ok": False,
             "code": "bad_request",
-            "error": "send only live (bool) and audio_on (bool)",
+            "error": "send live, audio_on and optional presence flags only",
         }
-    live = body["live"]
-    audio_on = body["audio_on"]
-    if not isinstance(live, bool) or not isinstance(audio_on, bool):
+
+    if not all(isinstance(v, bool) for v in body.values()):
         return 400, {
             "ok": False,
             "code": "bad_value",
-            "error": "live and audio_on must be true or false",
+            "error": "presence flags must be true or false",
         }
-    return 200, routines.set_presence(live, audio_on, door=door, now=now)
+    return 200, routines.set_presence(**body, door=door, now=now)
+
+
+async def talk(request: Request):
+    return await _post_turn(request, handle_talk, 16384)
+
+
+def handle_talk(body, *, door=DOOR, now=None):
+    import rivia_speak
+    if door != DOOR:
+        return 403, {"ok": False, "code": "not_allowed", "error": "app only"}
+    try:
+        if not isinstance(body, dict) or set(body) != {"action", "ids"}:
+            raise ValueError("send action and ids")
+        changed = rivia_speak.acknowledge(**body, now=now)
+        return 200, {"ok": True, "updated": changed}
+    except ValueError as exc:
+        return 400, {"ok": False, "code": "bad_request", "error": str(exc)}
 
 
 async def presence(request: Request):
+    return await _post_turn(request, handle_presence, PRESENCE_MAX_BODY)
+
+
+async def _post_turn(request, handler, limit):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
         raw = await request.body()
-        if len(raw) > PRESENCE_MAX_BODY:
-            return _err(413, "too_big", "body is over %d bytes" % PRESENCE_MAX_BODY)
+        if len(raw) > limit:
+            return _err(413, "too_big", "body is over %d bytes" % limit)
         try:
             body = json.loads(raw or b"null")
         except ValueError:
             return _err(400, "bad_json", "body must be JSON")
-        status, reply = await asyncio.to_thread(handle_presence, body, door=DOOR)
+        status, reply = await asyncio.to_thread(handler, body, door=DOOR)
         return JSONResponse(reply, status_code=status)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
@@ -569,6 +591,7 @@ def routes():
         Route(TAINT_PATH, taint, methods=ALL_METHODS),
         Route(NOTIFICATIONS_NOTE_PATH, notifications_note, methods=ALL_METHODS),
         Route(PRESENCE_PATH, presence, methods=ALL_METHODS),
+        Route(TALK_PATH, talk, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SCREEN_PATH, plugin_rules_screen, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SETTINGS_PATH, plugin_rules_settings, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SUGGESTION_PATH, plugin_rules_suggestion, methods=ALL_METHODS),

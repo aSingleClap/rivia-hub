@@ -16,7 +16,7 @@
 #     while the server was down are NOT caught up, only logged as "missed".
 #   - A run never sends anything anywhere; its only output is a note (<=600 chars) in ~/rivia/routines.db.
 #   - ~/rivia/routines.db is created ONLY on the first run/note/practice_run; read-only calls never create it.
-#   - Presence (live/audio_on) lives in memory for 2 minutes and only marks speak_ok on stored notes.
+#   - Presence lives in memory for 2 minutes. Legacy speak_ok is independent of the talk queue.
 #   - Reading waiting notes via my_routine_notes() marks them seen; any untrusted=1 note starts the 10-min taint.
 #   - Gate 5 practice_mode fakes every "acts" tool without running, confirming, writing Google, or logging day-log rows.
 import contextlib
@@ -459,7 +459,9 @@ def check_routine(
         missing = sorted(ROUTINE_KEYS - keys)
         if missing:
             problems.append("Missing required key(s) in routine.json: %s." % ", ".join(missing))
-        extra = sorted(keys - ROUTINE_KEYS)
+        extra = sorted(keys - ROUTINE_KEYS - {"speak"})
+        if not isinstance(meta.get("speak", False), bool):
+            problems.append("speak must be a boolean.")
         if extra:
             problems.append("Unknown key(s) in routine.json: %s." % ", ".join(extra))
 
@@ -611,6 +613,7 @@ def load_routines(
 
             toggles.add_routine_switch(name, label)
             _ROUTINES[name] = {
+                "speak": meta.get("speak", False),
                 "name": name,
                 "label": label,
                 "summary": summary,
@@ -779,7 +782,10 @@ def next_due(schedule: dict, *, now=None) -> datetime | None:
 
 # ---------- 5. Presence (in memory, 2-minute TTL) & Notes ----------
 
-def set_presence(live: bool, audio_on: bool, *, door: str = PRESENCE_DOOR, now=None) -> dict:
+PRESENCE_FLAGS = frozenset({"app_open", "live_open", "headphones", "in_call", "dnd", "ringer_silent", "quiet_place"})
+
+
+def set_presence(live: bool, audio_on: bool, *, door: str = PRESENCE_DOOR, now=None, **flags) -> dict:
     """Store the phone's live/audio_on state in memory for 2 minutes (door app_button only)."""
     global _PRESENCE
     if door != PRESENCE_DOOR:
@@ -787,7 +793,9 @@ def set_presence(live: bool, audio_on: bool, *, door: str = PRESENCE_DOOR, now=N
     if not isinstance(live, bool) or not isinstance(audio_on, bool):
         raise ValueError("live and audio_on must be booleans")
     ts = _now(now)
-    rec = {"live": live, "audio_on": audio_on, "at": ts}
+    if flags.keys() - PRESENCE_FLAGS or not all(isinstance(v, bool) for v in flags.values()):
+        raise ValueError("invalid presence flags")
+    rec = {**flags, "live": live, "audio_on": audio_on, "at": ts}
     with _PRESENCE_LOCK:
         _PRESENCE = rec
     return {
@@ -809,12 +817,7 @@ def get_presence(*, now=None) -> dict | None:
     ts = _now(now)
     if ts >= rec["at"] + PRESENCE_TTL_S:
         return None
-    return {
-        "live": bool(rec["live"]),
-        "audio_on": bool(rec["audio_on"]),
-        "at": float(rec["at"]),
-        "expires_at": float(rec["at"]) + PRESENCE_TTL_S,
-    }
+    return {**rec, "expires_at": rec["at"] + PRESENCE_TTL_S}
 
 
 def presence_speak_ok(*, now=None) -> bool:
@@ -847,9 +850,13 @@ def add_note(
     *,
     untrusted: bool = False,
     speak_ok: bool | None = None,
+    speak: bool = False,
+    source: str = "routine",
     now=None,
 ) -> dict:
-    """Store one waiting note in ~/rivia/routines.db (never pushes anywhere)."""
+    """Store a note and its optional talk topic atomically."""
+    if not isinstance(speak, bool):
+        raise ValueError("speak must be a boolean")
     ts = _now(now)
     clean_text = _cap_note(text, NOTE_MAX)
     unt = 1 if untrusted else 0
@@ -864,6 +871,9 @@ def add_note(
                 (ts, str(routine), clean_text, unt, spk),
             )
             nid = int(cur.lastrowid)
+            if speak:
+                import rivia_speak
+                rivia_speak.enqueue(clean_text, str(routine), source, nid, now=ts, con=con, untrusted=bool(unt))
             con.execute("commit")
         except Exception:
             con.execute("rollback")
@@ -1198,6 +1208,7 @@ def _execute_tool_step(
     now_ts: float,
     practice: bool = False,
     ignore_switch: bool = False,
+    speak: bool = False,
     origin: str = "routine",
 ) -> dict:
     import rivia_registry as registry
@@ -1263,7 +1274,7 @@ def _execute_tool_step(
             "note": note_obj,
             "note_id": None,
         }
-    saved = add_note(routine_name, note_text, untrusted=is_unt, speak_ok=spk, now=now_ts)
+    saved = add_note(routine_name, note_text, untrusted=is_unt, speak_ok=spk, speak=speak, now=now_ts)
     return {
         "status": "ok",
         "calls": [call_rec],
@@ -1282,6 +1293,7 @@ def _execute_skill_step(
     now_ts: float,
     practice: bool = False,
     ignore_switch: bool = False,
+    speak: bool = False,
     origin: str = "routine",
     allow_practice_acts: bool = False,
 ) -> dict:
@@ -1354,7 +1366,7 @@ def _execute_skill_step(
                 },
                 "note_id": None,
             }
-        saved = add_note(routine_name, final_text, untrusted=any_untrusted, speak_ok=spk, now=now_ts)
+        saved = add_note(routine_name, final_text, untrusted=any_untrusted, speak_ok=spk, speak=speak, now=now_ts)
         return {
             "status": status,
             "calls": calls,
@@ -1418,7 +1430,7 @@ def _execute_routine(
             now_ts=now_ts,
             practice=practice,
             ignore_switch=ignore_switch,
-            origin="routine",
+            origin="routine", speak=rec.get("speak", False),
         )
     return _execute_skill_step(
         rec["name"],
@@ -1428,7 +1440,7 @@ def _execute_routine(
         now_ts=now_ts,
         practice=practice,
         ignore_switch=ignore_switch,
-        origin="routine",
+        origin="routine", speak=rec.get("speak", False),
     )
 
 

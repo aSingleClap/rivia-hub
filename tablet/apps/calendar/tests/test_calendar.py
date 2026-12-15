@@ -159,8 +159,8 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "my_routine_notes",
-    }, "with app.calendar OFF (default), Rivia's door still lists only the 11 built-ins")
+        "my_routine_notes", "my_talk_queue",
+    }, "with app.calendar OFF (default), Rivia's door still lists only the 12 built-ins")
 
     # =========================================================================
     print("2. calendar_list_events: single day, range, normalization, log, no raw JSON/descriptions")
@@ -519,7 +519,7 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "my_routine_notes", "calendar_list_events", "calendar_find_free_time",
+        "my_routine_notes", "my_talk_queue", "calendar_list_events", "calendar_find_free_time",
     }, "turning app.calendar ON on fresh install lists only built-ins + calendar reads tools: %s" % reg.listed_names())
 
     # Direct calls to locked acting tools return code 'locked' and make NO Google call
@@ -550,8 +550,8 @@ try:
     # Unlock the 3 acting tools via app_button (as POST /phone/v1/settings/apps does after a level-up)
     for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event"):
         apps_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
-    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 16,
-       "unlocking calendar acting tools lists all 5 calendar tools alongside the 11 built-ins")
+    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 17,
+       "unlocking calendar acting tools lists all 5 calendar tools alongside the 12 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
     add_wrapped = add_entry.fn

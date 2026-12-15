@@ -333,6 +333,12 @@ def my_blueprints() -> list[dict]:
 
 
 # Notes from untrusted tools start the 10-minute outside-text taint inside read_waiting_notes().
+def my_talk_queue() -> list[dict]:
+    """Read waiting topics when Jordan asks and mark them told."""
+    import rivia_speak
+    return rivia_speak.read_waiting()
+
+
 def my_routine_notes() -> list[dict]:
     """Read-only. Returns waiting notes left by your routines (newest first, max 10) and marks them seen.
     A note from an untrusted outside-text tool starts the 10-minute safety rule when read."""
@@ -496,6 +502,16 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=my_routine_notes,
         summary="check waiting notes from your routines",
+    ),
+    ToolEntry(
+        name="my_talk_queue",
+        description="When Jordan asks what you wanted to talk about, read waiting topics and mark them told.",
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_talk_queue,
+        summary="read waiting talk topics when Jordan asks",
     ),
 ]
 

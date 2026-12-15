@@ -308,8 +308,8 @@ async def main():
     ok(set(at) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-        "my_routine_notes",
-    }, "Rivia's door lists exactly the 11 built-in tools")
+        "my_routine_notes", "my_talk_queue",
+    }, "Rivia's door lists exactly the 12 built-in tools")
     for name in admin.ADMIN_TOOLS:
         ok(name not in at, "hub tool %s is off Rivia's door" % name)
     for name in ("get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"):
@@ -386,9 +386,9 @@ async def main():
            and set(st["parts"]["rivia_tools"]) == {
                "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-               "my_routine_notes",
+               "my_routine_notes", "my_talk_queue",
            },
-           "status reports loaded phone route groups and Rivia's eleven registry built-ins")
+           "status reports loaded phone route groups and Rivia's twelve registry built-ins")
         ok(st["skills"] == [], "status reports empty skills list when no skills are shipped")
         ok(isinstance(st["rules"], dict) and "rivia" in st["rules"],
            "status reports per-plugin rules counts")
@@ -474,8 +474,8 @@ async def main():
         ok(set(rivia_map.keys()) == {
             "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
             "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
-            "my_routine_notes",
-        }, "doors rivia lists Rivia's eleven built-in tools from the registry: %s" % sorted(rivia_map.keys()))
+            "my_routine_notes", "my_talk_queue",
+        }, "doors rivia lists Rivia's twelve built-in tools from the registry: %s" % sorted(rivia_map.keys()))
         ok(rivia_map.get("check_myself") == {"name": "check_myself", "uses": 3, "failures": 1, "median_ms": 20.0},
            "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("check_myself"))
         ok(phone_map.get("/phone/v1/ping") == {"name": "/phone/v1/ping", "uses": 2, "failures": 0, "median_ms": 15.0},
