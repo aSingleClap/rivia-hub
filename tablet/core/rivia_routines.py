@@ -1366,7 +1366,8 @@ def _execute_skill_step(
                 },
                 "note_id": None,
             }
-        saved = add_note(routine_name, final_text, untrusted=any_untrusted, speak_ok=spk, speak=speak, now=now_ts)
+        saved = add_note(routine_name, final_text, untrusted=any_untrusted, speak_ok=spk,
+                         speak=(speak and status == "ok"), now=now_ts)
         return {
             "status": status,
             "calls": calls,

@@ -15,6 +15,7 @@ import rivia_apps_app as phone
 import rivia_registry as registry
 import rivia_routines as routines
 import rivia_speak as speak
+import rivia_taint as taint
 
 now = routines._now(datetime(2026, 12, 15, 12))
 
@@ -28,7 +29,7 @@ def mode(at=now):
     return speak.may_speak(at)["mode"]
 
 
-assert speak.context(now=now) == {"waiting": 0, "mode": "wait"}
+assert speak.context(now=now) == {"waiting": 0, "held": 0, "mode": "wait"}
 assert not registry.my_talk_queue()
 assert mode() == "wait"
 for key in ("location", "ssid", "wifi", "latitude", "unknown"):
@@ -45,17 +46,32 @@ present()
 assert mode(now + 119) == "speak" and mode(now + 120) == "wait"
 with patch.dict(os.environ, RIVIA_TRUST_KILL="1"):
     assert mode() == "wait"
-with patch.object(speak.toggles, "runs", return_value=False):
-    assert mode() == "wait"
+speak.toggles.set_switch("speak.on_own", False, door="app_button")
+assert mode() == "wait"
+speak.toggles.set_switch("speak.on_own", True, door="app_button")
+assert mode() == "speak"
 assert set(speak.NEVER_WITHOUT_JORDAN) == {
     "send_as_jordan", "spend_money", "delete_data", "calendar_change",
     "edit_code", "edit_settings", "edit_rules", "edit_mood",
 }
 for action in speak.NEVER_WITHOUT_JORDAN:
-    assert speak.may_speak(now, action=action)["mode"] == "wait"
+    assert speak.may_speak(now, action=action) == {
+        "mode": "wait", "why": speak.NEVER_WITHOUT_JORDAN[action] + " requires Jordan"}
+assert speak.may_speak(now, action="unknown") == {"mode": "wait", "why": "unknown action"}
+with patch.object(speak.rules, "evaluate", side_effect=RuntimeError):
+    assert mode() == "wait"
 rule = dict(id=1, kind="hard", text="Only when asked", check={"type": "only_when_asked", "tool": "my_talk_queue"})
 with patch.object(speak.rules, "list_rules", return_value=[rule]):
     assert mode() == "wait"
+rule["check"]["type"] = "needs_confirm"
+with patch.object(speak.rules, "list_rules", return_value=[rule]):
+    assert mode() == "wait"
+for why in ("", "   "):
+    try:
+        speak.enqueue("topic", why, "goal", 1)
+        raise AssertionError("blank reason accepted")
+    except ValueError:
+        pass
 try:
     speak.enqueue("topic", "reason", "", 1)
     raise AssertionError("missing source accepted")
@@ -76,7 +92,7 @@ for extra in ({}, {"speak": False}, {"speak": True}, {"speak": 1}):
 routines.add_note("silent", "silent", speak_ok=True)
 assert not registry.my_talk_queue()
 routines.add_note("daily", "a" * 150, speak=True, now=now)
-assert speak.context(now=now) == {"waiting": 1, "mode": "speak"}
+assert speak.context(now=now) == {"waiting": 1, "held": 0, "mode": "speak"}
 assert phone.handle_talk({"action": "ignored", "ids": [1]}, door="chat")[0] == 403
 assert phone.handle_talk({"action": "ignored", "ids": [True]})[0] == 400
 assert phone.handle_talk({"action": "ignored", "ids": [1]}, now=now)[1]["updated"] == 1
@@ -87,13 +103,72 @@ assert mode(now + 1800) == "notify"
 present(now + 1800, live_open=True)
 assert speak.context(now=now + 1800, preview=True)["mode"] == "speak"
 assert mode(now + 1800) == "speak" and mode(now + 1801) == "notify"
-assert len(registry.my_talk_queue()[0]["topic"]) == 120
 assert not registry.my_talk_queue()
-for action in ("asked", "told"):
-    topic = speak.enqueue("topic", "reason", "reminder", "abc")
-    speak.acknowledge("ignored", [topic])
-    assert speak.acknowledge(action, [topic]) == 1
+speak.acknowledge("asked", [1])
+assert len(registry.my_talk_queue()[0]["topic"]) == 120
+
+
+def ignored_topic():
+    topic = speak.enqueue("topic", "reason", "reminder", "abc", now=now)
+    speak.acknowledge("ignored", [topic], now=now)
+    return topic
+
+
+def test_fresh_after_retry():
+    old = ignored_topic()
+    present(now + 1800, app_open=True)
+    assert mode(now + 1800) == "speak"
+    fresh = speak.enqueue("fresh", "reason", "goal", 1)
+    present(now + 1801)
+    assert speak.context(now=now + 1801) == {"waiting": 1, "held": 1, "mode": "speak"}
+    assert [row["id"] for row in registry.my_talk_queue()] == [fresh]
+    assert speak.acknowledge("told", [old]) == 1
+    assert not any(speak._summary())
+
+
+def test_asked_then_read():
+    topic = ignored_topic()
     assert not registry.my_talk_queue()
+    assert speak.acknowledge("asked", [topic]) == 1
+    assert [row["id"] for row in registry.my_talk_queue()] == [topic]
+    assert not registry.my_talk_queue()
+
+
+def test_reignore_keeps_retry():
+    topic = ignored_topic()
+    present(now + 1800, app_open=True)
+    assert mode(now + 1800) == "speak"
+    speak.acknowledge("ignored", [topic], now=now + 1800)
+    present(now + 3600, app_open=True)
+    assert mode(now + 3600) == "notify"
+    speak.acknowledge("asked", [topic])
+    speak.acknowledge("ignored", [topic], now=now + 1800)
+    assert mode(now + 3600) == "notify"
+    speak.acknowledge("told", [topic])
+
+
+def test_independent_retries():
+    first, second = ignored_topic(), ignored_topic()
+    speak.acknowledge("ignored", [second], now=now + 60)
+    present(now + 1800, live_open=True)
+    assert mode(now + 1800) == "speak"
+    assert mode(now + 1801) == "notify"
+    assert mode(now + 1860) == "speak"
+    assert mode(now + 1861) == "notify"
+    speak.acknowledge("told", [first, second])
+
+
+test_fresh_after_retry()
+test_asked_then_read()
+test_reignore_keeps_retry()
+test_independent_retries()
+taint.clear()
+speak.enqueue("outside", "reason", "routine", 1, untrusted=True)
+assert not taint.is_tainted(now)
+with patch.object(routines, "NOW", return_value=now):
+    assert registry.my_talk_queue()[0]["untrusted"]
+assert taint.is_tainted(now + 599) and not taint.is_tainted(now + 600)
+taint.clear()
 routines.add_note("goal", "progress", speak=True, source="goal")
 assert registry.my_talk_queue()[0]["source"] == "goal"
 (folder / "routine.json").write_text(json.dumps({**meta, "speak": True}))
