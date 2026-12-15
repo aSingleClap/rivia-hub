@@ -289,6 +289,11 @@ cg = progress.conversation_gaps(c5, NOW)
 ok(len(cg) == 6 and cg[-1][0] == (progress._today(NOW) - progress.timedelta(days=1)).isoformat(),
    "chat days are laid end to end, ending yesterday")
 ok(cg[0][1] == 0.25 and cg[-1][1] < 0.01, "each day's gap is its share of misses")
+sk._add(c5, t, "tool:ride_time", "tool", "raw", "hit", .5)
+before = progress.recent_days(c5), progress.conversation_gaps(c5, NOW)
+sk._add(c5, t, "tool:ride_time", "accuracy", "graded", "miss", 1)
+ok(before == (progress.recent_days(c5), progress.conversation_gaps(c5, NOW))
+   and before[0][0]["hits"] == 3.5, "grading leaves Layer 5 tool weight and gaps unchanged")
 c5.executescript(progress.SCHEMA)   # the tick's own tables first
 series, goal = progress.goal_gaps(c5, NOW)
 ok(goal == "conversation" and series == cg, "no graded plans: the trend reads chat days")
@@ -421,6 +426,32 @@ sk._accuracy(c9, NOW-DAY, NOW)
 sk._accuracy(c9, NOW-DAY, NOW)
 ok(len(outcomes()) == 8 and outcomes()[-1] == "verified", "ten minute wait, replay safe")
 
+own = ["bad_request", "bad_value", "bad_check", "unknown_plugin", "not_found"]
+external = ["network", "calendar_http", "gmail_http", "maps_http", "timeout"]
+core = tools.open_db()
+core.execute("delete from calls")
+for i, code in enumerate(own + external):
+    core.execute("insert into calls values(?,?,?,?,?,?,?)",
+                 (iso(base + i), "app", "ride_time", "test", 0, code, 1))
+ok(sorted(code for ref, _, _, code in sk._attempts(core, NOW-DAY) if ref.startswith("call:")) == sorted(own),
+   "only argument and invented ID errors count")
+core.close()
+
+c9.execute("delete from skill_attempts")
+c9.execute("delete from skill_evidence")
+turns, grades, replies = {}, {}, {}
+for i, right in enumerate(("yes", "yes", "unsure", None)):
+    t = base + 1000 * i
+    c9.execute("insert into skill_attempts(ref,tool,at) values(?,'ride_time',?)", (str(i), t))
+    turns[t + .1] = "undone" if i == 0 else "corrected" if i == 1 else None
+    turns[t + 3] = "corrected" if i == 0 else None
+    if right:
+        grades["ride_time", t + .6] = right
+    replies[t + 2] = "yes" if i < 2 else "no"
+sk._grade_attempts(c9, NOW, turns, grades, replies)
+ok(outcomes() == ["corrected", "verified", "dream found false", "dream found false"],
+   "T.100 prompt precedes T.600 call logged at T.000, later correction and false replies count")
+
 # A clean call stays pending without a dream. A false reply defeats a positive tool grade.
 c9.execute("delete from skill_attempts")
 c9.execute("delete from skill_evidence")
@@ -452,6 +483,13 @@ finally:
     del os.environ["RIVIA_TRUST_KILL"]
 ok(tapp.handle_skill({"skill": "tool:ride_time", "mode": 3}, c9, NOW)[0] == 403, "no jumping to 3")
 for mode in (2, 3):
+    if mode == 3:
+        for s in sk.SCORED:
+            for weight, expected in ((69, False), (70, True)):
+                c9.execute("update skill_evidence set weight=? where skill=? and ref='trust'", (weight, s))
+                offered = any(o["tool"] == "ride_time" for o in sk.view(c9, NOW)["offers"])
+                ok(offered == expected, "%s must reach .90 for mode 3" % s)
+            c9.execute("update skill_evidence set weight=200 where skill=? and ref='trust'", (s,))
     ok(tapp.handle_skill({"skill": "tool:ride_time", "mode": mode}, c9, NOW)[0] == 200,
        "one switch per step")
 ok(not next(t for t in reg.my_tools()["tools"] if t["name"] == "ride_time")["offer"], "offer consumed")
@@ -460,18 +498,40 @@ entry = reg.ToolEntry(name=cal, description="test", label="Calendar", switch=Non
                       time_budget_s=5, fn=lambda: None, source="app:calendar",
                       gate=lambda: settings.is_unlocked("calendar", cal))
 reg.REGISTRY.append(entry)
+delete_entry = reg.ToolEntry(name="calendar_delete_event", description="test", label="Delete", switch=None,
+                             kind="acts", time_budget_s=5, fn=lambda: None, source="app:calendar", gate=lambda: False)
+reg.REGISTRY.append(delete_entry)
 try:
+    body = {"skill": "tool:" + cal, "mode": 1}
+    for s in sk.SCORED:
+        c9.execute("update skill_evidence set weight=21 where skill=? and ref='trust'", (s,))
+        ok(not any(o["tool"] == cal for o in sk.view(c9, NOW)["offers"])
+           and tapp.handle_skill(body, c9, NOW)[0] == 403, "%s below .75 blocks unlock" % s)
+        c9.execute("update skill_evidence set weight=200 where skill=? and ref='trust'", (s,))
+    delete_row = next(r for r in sk.view(c9, NOW)["state"]["skills"] if r["skill"] == "tool:calendar_delete_event")
+    ok(delete_row["mode"] == 0 and delete_row["next_mode"] is None and delete_row["hard_limit"],
+       "locked calendar delete never offered")
     offer = next(o for o in tapp.view(c9, NOW)["skills"]["offers"] if o["tool"] == cal)
     ok(offer["mode"] == 1 and offer["unlock"] and cal not in reg.listed_names(), "offer leaves lock closed")
-    body = {"skill": "tool:" + cal, "mode": 1}
+    body["note"] = "x" * 201
     ok(tapp.handle_skill(dict(body, mode=2), c9, NOW)[0] == 403 and cal not in reg.listed_names(),
        "cannot bypass the lock")
     ok(tapp.handle_skill(body, c9, NOW)[0] == 200 and cal in reg.listed_names() and apps._tool_mode(cal) == 1,
        "Jordan accepts and calendar asks first")
+    ok(c9.execute("select note from skill_modes where skill=?", (body["skill"],)).fetchone()[0] == "x" * 200,
+       "unlock note truncated")
+    settings.set_unlocked("calendar", cal, False, door="app_button", note="test", now=NOW)
+    sk._add(c9, NOW, body["skill"], "accuracy", "bad", "miss", 1)
+    ok(not any(o["tool"] == cal for o in sk.view(c9, NOW)["offers"])
+       and tapp.handle_skill(body, c9, NOW)[0] == 403, "one miss prevents bootstrap after re-lock")
+    for i in range(30):
+        sk._add(c9, NOW, body["skill"], "accuracy", i, "hit", 1)
+    ok(any(o["tool"] == cal for o in sk.view(c9, NOW)["offers"]), "Wilson accuracy earns re-unlock")
     ok(tapp.handle_skill(dict(body, right=100), c9, NOW)[0] == 400, "no evidence in the POST")
     ok(not any("evidence" in r.path for r in tapp.routes()) and
        not any(t.fn in (sk._add, sk.set_mode, sk._accuracy) for t in reg.all_entries()), "no write tool or evidence route")
 finally:
+    reg.REGISTRY.remove(delete_entry)
     reg.REGISTRY.remove(entry)
 c9.close()
 

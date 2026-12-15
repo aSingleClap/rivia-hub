@@ -310,7 +310,8 @@ def _from_tools(con, since, now):
 
 
 WINDOW = 600
-ARG_ERRORS = {"bad_args", "bad_input", "invalid_args", "invalid_arguments", "validation_error"}
+ARG_ERRORS = {"bad_args", "bad_input", "invalid_args", "invalid_arguments", "validation_error",
+              "bad_request", "bad_value", "bad_check", "unknown_plugin", "not_found"}
 
 
 def turn_signals(events):
@@ -416,12 +417,14 @@ def _grade_attempts(con, now, turns, grades, replies):
     attempts = con.execute("select ref,tool,at,reason,grade from skill_attempts order by at desc,rowid desc").fetchall()
     # A tool event is logged at execution, a reply shortly afterwards. Never reuse a grade.
     for ref, tool, at, reason, grade in attempts:
-        i = bisect_right(undos, at)
+        # calls.ts drops fractional seconds. The last message through this cutoff is the prompt.
+        cutoff = at + 1.0
+        i = bisect_right(undos, cutoff)
         if i < len(undos) and undos[i] <= at + WINDOW and reason not in ARG_ERRORS | {"declined"}:
             # An unqualified undo refers to the most recent completed call, not every call in the window.
             undos.pop(i)
             reason = reason or "undone"
-        i = bisect_right(messages, at)
+        i = bisect_right(messages, cutoff)
         end = messages[i] if i < len(messages) else at + WINDOW
         if end <= at + WINDOW and turns.get(end) == "corrected":
             reason = reason or "corrected"
@@ -430,10 +433,13 @@ def _grade_attempts(con, now, turns, grades, replies):
                     key=lambda k: abs(k[1] - at), default=None)
         if match:
             grade = grades.pop(match)
-            j = bisect_right(reply_times, at)
-            if match[1] in replies and grade != "no":
+        j = bisect_right(reply_times, max(at, messages[i - 1]) if i else at)
+        if j < len(reply_times) and reply_times[j] <= end and replies[reply_times[j]] == "no":
+            grade = "no"
+        elif match and grade != "no":
+            if match[1] in replies:
                 grade = replies[match[1]]
-            elif j < len(reply_times) and reply_times[j] <= end and grade != "no":
+            elif j < len(reply_times) and reply_times[j] <= end:
                 grade = replies[reply_times[j]]
         if grade == "no":
             reason = reason or "dream found false"
@@ -714,9 +720,10 @@ def compute(con, now, half_life_days=None, *, readonly=False, killed=False):
                 con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
                             (now, s, "dropped", mode, new, "score %.2f fell under %.2f" % (sc, DROP[mode])))
                 mode = new
-            # Locked calendar tools cannot run yet. Mode 1 needs the entry trust line only.
+            # Only a first unlock can bypass the Wilson threshold.
             line = LEVELS[3] if mode == 2 else LEVELS[2]
-            ready = (not killed and cap > 1 and mode < lvl and
+            bootstrap = mode == 0 and h + m == 0
+            ready = (not killed and cap > 1 and mode < cap and (bootstrap or sc >= line) and
                      all(trust_scores.get(k, 0) >= line for k in ("conversation", "instructions")))
             row.update(name=s[5:], mode=mode, mode_words=MODES.get(mode, "locked"), cap=cap, hard_limit=cap == 1,
                        right=h, wrong=m, lower_bound=sc,
@@ -806,18 +813,16 @@ def set_mode(con, skill, mode, *, door, note=None, now=None):
     old = row["mode"]
     if mode > old and not (row.get("open_ready") or row.get("next_mode") == mode):
         raise SkillError("not_earned", "this step is not available")
+    note = (note or "").strip()[:NOTE_MAX] or None
     if old == 0:
-        # Reset a previously re-locked tool before exposing it on her door.
         import rivia_apps_settings as settings
-        con.execute("delete from skill_modes where skill=?", (skill,))
         try:
             settings.set_unlocked("calendar", skill[5:], True, door=door, note=note, now=now)
         except settings.AppSettingsError as exc:
             raise SkillError("unlock_failed", str(exc)) from exc
-    con.execute("insert or replace into skill_modes values (?,?,?,?,?)", (skill, mode, now, door,
-                                                                           (note or "").strip()[:NOTE_MAX] or None))
+    con.execute("insert or replace into skill_modes values (?,?,?,?,?)", (skill, mode, now, door, note))
     con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",
-                (now, skill, "set_by_jordan", old, mode, (note or "").strip()[:NOTE_MAX] or None))
+                (now, skill, "set_by_jordan", old, mode, note))
     return mode
 
 
