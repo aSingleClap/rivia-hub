@@ -223,7 +223,7 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 13 apps/rules/blueprints/presence new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 15 apps/rules/blueprints/presence/jobs new + 3 stay paths
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
@@ -234,6 +234,8 @@ try:
         "/phone/v1/settings/apps/taint",
         "/phone/v1/settings/plugin_rules",
         "/phone/v1/settings/plugin_rules/suggestion",
+        "/phone/v1/screens/jobs",
+        "/phone/v1/settings/jobs",
         "/phone/v1/settings/blueprints",
         "/phone/v1/turn/notifications_note",
         "/phone/v1/turn/presence",
@@ -241,8 +243,8 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 43,
-       "ROUTE_MAP has 43 unique entries (27 + 13 apps/rules/blueprints/presence + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 45,
+       "ROUTE_MAP has 45 unique entries (27 + 15 apps/rules/blueprints/presence/jobs + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -496,6 +498,23 @@ try:
             st_denied, _ = http(BASE, "/phone/v1/turn/talk", token, {"action": "told", "ids": [1]})
             ok(st_denied == expected, "talk requires an app token")
         tested_new.add("/phone/v1/turn/talk")
+
+        st, job = http(BASE, "/phone/v1/settings/jobs", APP, {
+            "action": "add", "name": "check", "steps": [{"tool": "check_myself"}]})
+        ok(st == 200 and job["status"] == "ready", "Jordan can add a goal")
+        st, view = http(BASE, "/phone/v1/screens/jobs", APP)
+        ok(st == 200 and not view["pending"] and view["active"][0]["id"] == job["id"]
+           and view["active"][0]["progress"] == {"completed": 0, "total": 1}, "app can list active goals")
+        tested_new.add("/phone/v1/screens/jobs")
+        stop = {"action": "stop", "id": job["id"]}
+        for token, expected in ((None, 401), (ADMIN, 403)):
+            st, _ = http(BASE, "/phone/v1/settings/jobs", token, stop)
+            ok(st == expected, "job changes require an app token")
+            st, _ = http(BASE, "/phone/v1/screens/jobs", token)
+            ok(st == expected, "jobs screen requires an app token")
+        st, reply = http(BASE, "/phone/v1/settings/jobs", APP, stop)
+        ok(st == 200 and reply["status"] == "stopped", "Jordan can stop the job")
+        tested_new.add("/phone/v1/settings/jobs")
 
         # 3b-rules. Plugin rules routes (GET screens/plugin_rules, POST settings/plugin_rules, POST settings/plugin_rules/suggestion)
         st_pr_scr, r_pr_scr = http(BASE, "/phone/v1/screens/plugin_rules", APP)
@@ -751,7 +770,7 @@ try:
 
     ok(set(app_tools) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-        "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+        "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "my_routine_notes", "my_talk_queue",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
