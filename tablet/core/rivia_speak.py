@@ -137,7 +137,7 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
                     eligible = db.execute("select 1 from talk_queue " + where, cutoff).fetchone()
             else:
                 with closing(routines._open_rw()) as db:
-                    eligible = db.execute("update talk_queue set retried=1 " + where, cutoff).rowcount
+                    eligible = db.execute("update talk_queue set retried=1, ignored_at=null " + where, cutoff).rowcount
         if not fresh and not eligible:
             return {"mode": "notify", "why": "ignored"}
     return {"mode": "speak", "why": "headphones"}

@@ -420,10 +420,10 @@ try:
         ok(st == 200 and body["talk"]["mode"] == "speak", "HEAD preserves retry")
         st, body = http(BASE, "/phone/v1/turn/context", APP)
         ok(st == 200 and body["talk"] == {"waiting": 0, "held": 1, "mode": "speak"}, "preview preserves retry")
-        ok(speak.may_speak()["mode"] == "notify", "GET consumes retry")
+        ok(speak._summary() == (1, 0), "GET consumes the retry: the topic is now waiting to be said once")
         speak.enqueue("fresh", "reason", "goal", 2)
         st, body = http(BASE, "/phone/v1/turn/context", APP)
-        ok(st == 200 and body["talk"] == {"waiting": 1, "held": 1, "mode": "speak"}, "fresh and held counts")
+        ok(st == 200 and body["talk"] == {"waiting": 2, "held": 0, "mode": "speak"}, "the claimed topic and the fresh one both wait to be said")
 
     style_mod.for_line = orig_style_for_line
     ap.for_answer = orig_ap_for_answer
