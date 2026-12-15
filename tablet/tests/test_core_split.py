@@ -167,9 +167,9 @@ ns = json.loads(r.stdout.strip().splitlines()[-1])
 ok(ns["loaded"]["loaded"] is False, "the server notes that scheduling is gone")
 ok(set(ns["names"]) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "my_routine_notes", "my_talk_queue",
-}, "Rivia's door has her twelve registry built-ins: %s" % ns["names"])
+}, "Rivia's door has her thirteen registry built-ins: %s" % ns["names"])
 ok(set(ns["admin"]) == {"status", "doors", "calls", "restart"},
    "the admin door has its four new tools (piece 8): %s" % ns["admin"])
 ok(ns["cm"].get("ok") is True and "uptime_s" in ns["cm"],
@@ -213,7 +213,7 @@ ADMIN_TOKEN = ra.mint_door_token("admin")["token"]
 # Refactor piece 9: Rivia's three registry tools plus test_echo (this file's own row tool via the core.db adapter)
 EXPECTED = {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "my_routine_notes", "my_talk_queue", "test_echo",
 }
 

@@ -62,7 +62,8 @@ create table if not exists app_pending(
     result_json text,
     decided_at real,
     reported_at real,
-    started_at real
+    started_at real,
+    origin text default 'chat'
 );
 create index if not exists app_pending_state on app_pending(state, expires_at);
 create index if not exists app_pending_created on app_pending(created_at);
@@ -985,6 +986,8 @@ def _pending_open() -> sqlite3.Connection:
         con.execute("alter table app_pending add column reported_at real")
     if "started_at" not in cols:
         con.execute("alter table app_pending add column started_at real")
+    if "origin" not in cols:
+        con.execute("alter table app_pending add column origin text default 'chat'")
     return con
 
 
@@ -1085,6 +1088,7 @@ def _log_expired_rows(expired: list[tuple[str, str, str]], now: float) -> None:
 
 def create_pending(app_name: str, tool_name: str, args_dict: dict, summary: str, *, now=None) -> str:
     """Create a pending action row in core.db app_pending and return its 16-hex id."""
+    import rivia_rules as rules
     ts = _now(now)
     pid = secrets.token_hex(8)
     args_json = json.dumps(args_dict, sort_keys=True)
@@ -1094,8 +1098,9 @@ def create_pending(app_name: str, tool_name: str, args_dict: dict, summary: str,
         try:
             con.execute(
                 "insert into app_pending(id, app, tool, args_json, summary, created_at, expires_at, state, "
-                "result_json, decided_at, reported_at, started_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, app_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending", None, None, None, None),
+                "result_json, decided_at, reported_at, started_at, origin) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, app_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending",
+                 None, None, None, None, rules.current_origin()),
             )
             _prune_pending(con, ts)
             con.execute("commit")
@@ -1355,7 +1360,7 @@ def _make_tool_wrapper(runner: dict):
                     "code": "rule_blocked",
                     "say": "Jordan's rule: %s" % rule_text,
                 }
-            needs_confirm_rule = bool(ev.get("needs_confirm"))
+            needs_confirm_rule = rules.current_origin() == "goal" or bool(ev.get("needs_confirm"))
         except Exception as e:  # noqa: BLE001
             print("rivia rules: check failed for %s (%s)" % (tool_name, type(e).__name__), file=sys.stderr)
             if kind == "acts":
@@ -1451,7 +1456,7 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
         try:
             n_stuck = _fail_stuck_running_locked(con, ts)
             row = con.execute(
-                "select app, tool, args_json, summary, expires_at, state from app_pending where id = ?",
+                "select app, tool, args_json, summary, expires_at, state, origin from app_pending where id = ?",
                 (pid,),
             ).fetchone()
             if row is None:
@@ -1461,7 +1466,7 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
                 else:
                     con.execute("rollback")
                 return 404, {"ok": False, "code": "not_found", "error": "no such pending action"}
-            app_name, tool_name, args_json, summary, expires_at, state = row
+            app_name, tool_name, args_json, summary, expires_at, state, origin = row
             if state == "expired":
                 if n_stuck:
                     _prune_pending(con, ts)
@@ -1552,6 +1557,13 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             _finalize_pending(pid, "failed", fail_res, ts)
             finalized = True
             return 200, {"ok": True, "state": "failed", "result_summary": "Failed (bad_args)"}
+
+        if origin == "goal":
+            import rivia_jobs
+            if not rivia_jobs.may_confirm(pid, tool_name, stored_args, ts):
+                _finalize_pending(pid, "failed", {"ok": False, "code": "goal_blocked"}, ts)
+                finalized = True
+                return 409, {"ok": False, "code": "goal_blocked", "error": "Goal no longer allowed."}
 
         holder = {"note": None}
 

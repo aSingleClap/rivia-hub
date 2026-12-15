@@ -158,9 +158,9 @@ try:
        "loader loads calendar from tablet/apps with switch off and 5 tools: %s" % by_app.get("calendar"))
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-        "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+        "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "my_routine_notes", "my_talk_queue",
-    }, "with app.calendar OFF (default), Rivia's door still lists only the 12 built-ins")
+    }, "with app.calendar OFF (default), Rivia's door still lists only the 13 built-ins")
 
     # =========================================================================
     print("2. calendar_list_events: single day, range, normalization, log, no raw JSON/descriptions")
@@ -518,7 +518,7 @@ try:
     toggles.set_switch("app.calendar", True, door="app_button", note="calendar test")
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-        "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+        "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "my_routine_notes", "my_talk_queue", "calendar_list_events", "calendar_find_free_time",
     }, "turning app.calendar ON on fresh install lists only built-ins + calendar reads tools: %s" % reg.listed_names())
 
@@ -550,8 +550,8 @@ try:
     # Unlock the 3 acting tools via app_button (as POST /phone/v1/settings/apps does after a level-up)
     for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event"):
         apps_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
-    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 17,
-       "unlocking calendar acting tools lists all 5 calendar tools alongside the 12 built-ins")
+    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 18,
+       "unlocking calendar acting tools lists all 5 calendar tools alongside the 13 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
     add_wrapped = add_entry.fn

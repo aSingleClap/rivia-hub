@@ -662,9 +662,9 @@ for name in ("calendar", "gmail", "maps"):
 
 ok(set(reg.listed_names()) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-    "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+    "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "my_routine_notes", "my_talk_queue",
-}, "with real apps off by default, Rivia's door still lists only the 12 built-ins")
+}, "with real apps off by default, Rivia's door still lists only the 13 built-ins")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d checks, %d failed" % (CHECKS, FAILED))

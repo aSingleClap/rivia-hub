@@ -272,6 +272,12 @@ def search_rules(query: str, plugin: str | None = None) -> dict:
     return {"ok": True, "rules": rules.search_rules(query, plugin=plugin)}
 
 
+def suggest_goal(name: str, steps: list[dict], why: str) -> dict:
+    """Propose a one-off job for Jordan to approve."""
+    import rivia_jobs
+    return rivia_jobs.suggest(name, steps, why)
+
+
 # Acting tool: stores a pending rule suggestion only (never activates anything; refused while tainted).
 def suggest_rule(
     plugin: str,
@@ -462,6 +468,12 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=suggest_rule,
         summary="suggest a new rule for Jordan to review",
+    ),
+    ToolEntry(
+        name="suggest_goal",
+        description="Propose a goal for Jordan to approve. Steps are {tool,args}, {skill}, or {reason}.",
+        label="Self", switch=None, kind="acts", time_budget_s=5, fn=suggest_goal,
+        summary="suggest a goal for Jordan to review",
     ),
     ToolEntry(
         name="request_blueprint",
@@ -693,7 +705,7 @@ def _join_phrases(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
-_REQUEST_ONLY_ACTS = frozenset({"suggest_rule", "request_blueprint"})
+_REQUEST_ONLY_ACTS = frozenset({"suggest_goal", "suggest_rule", "request_blueprint"})
 
 
 def self_facts_tools_clause() -> str:

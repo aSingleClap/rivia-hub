@@ -64,6 +64,7 @@ ROUTE_MAP = (
     ("/phone/v1/settings/apps/taint", ("POST",), "rivia_apps_app.taint"),
     ("/phone/v1/settings/plugin_rules", ("POST",), "rivia_apps_app.plugin_rules_settings"),
     ("/phone/v1/settings/plugin_rules/suggestion", ("POST",), "rivia_apps_app.plugin_rules_suggestion"),
+    ("/phone/v1/settings/jobs", ("POST",), "rivia_apps_app.jobs_settings"),
     ("/phone/v1/settings/blueprints", ("POST",), "rivia_apps_app.blueprints_settings"),
 )
 

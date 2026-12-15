@@ -181,7 +181,8 @@ routines.add_note("goal", "progress", speak=True, source="goal")
 assert registry.my_talk_queue()[0]["source"] == "goal"
 (folder / "routine.json").write_text(json.dumps({**meta, "speak": True}))
 routines.load_routines(tmp.name)
-with patch.object(registry, "call_tool_guarded", return_value={"ok": True, "data": "news"}):
+with patch.object(routines, "_local_completion", return_value="news"), \
+        patch.object(registry, "call_tool_guarded", return_value={"ok": True, "data": "news"}):
     routines._execute_routine(routines._ROUTINES[folder.name], now_ts=now)
 with speak.rules.origin_context("routine"):
     assert registry.my_talk_queue() == []

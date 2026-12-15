@@ -1424,6 +1424,7 @@ def evaluate(
     now=None,
     origin: str = "chat",
     count: bool = False,
+    already_counted: bool = False,
 ) -> dict:
     """Evaluate a list of planned tool steps against active hard rules (and collect soft-rule reminders).
 
@@ -1553,6 +1554,9 @@ def evaluate(
                     step_blocked = True
 
             elif ctype == "max_per_day":
+                # A queued Confirm card consumed its slot when the tool was requested.
+                if already_counted and not count:
+                    continue
                 if chk.get("tool") == tool_name:
                     limit_n = int(chk["n"])
                     step_max_rules.append((rid, rtext, limit_n))

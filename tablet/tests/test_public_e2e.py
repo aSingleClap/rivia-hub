@@ -54,9 +54,9 @@ async def main():
         names = {t.name for t in await client.list_tools()}
         ok(names == {
             "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-            "check_my_plan", "search_rules", "suggest_rule", "request_blueprint", "my_blueprints",
+            "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
             "my_routine_notes", "my_talk_queue",
-        }, f"tools/list through the gate lists exactly Rivia's twelve built-in tools: {sorted(names)}")
+        }, f"tools/list through the gate lists exactly Rivia's thirteen built-in tools: {sorted(names)}")
         ok(not ({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"} & names),
            "old five tool names are gone from Rivia's door")
         ok(not ({"ask_bot", "check_reply", "post_reply", "set_setting", "restart_server",
