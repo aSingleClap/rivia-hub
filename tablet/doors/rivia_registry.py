@@ -481,7 +481,13 @@ REGISTRY: list[ToolEntry] = [
             "Files a blueprint request for a new tool, skill, routine or plugin (goal, pieces marked existing or "
             "to_build, proposed hard_rules/soft_rules, depends, reads and changes) and runs Gate 1 (access) and "
             "Gate 2 (reuse) right away. You only file requests; Jordan and the builder decide. Nothing is built or "
-            "turned on by filing. Never include addresses, keys or other people's private details. Max 5 per day."
+            "turned on by filing. Never include addresses, keys or other people's private details. Max 5 per day. "
+            "Piece types: tool = one action you call (reads or changes one thing); skill = written instructions only, "
+            "no code, telling you how to use tools you already have; routine = a read-only tool or skill set to run by "
+            "itself on a time schedule (it can only read and leave you a note); plugin = a bundle for one job made of "
+            "tools you already have plus new or existing skills and routines; it adds no new tools. If the job needs a "
+            "new service, sign-in or data store, that is a new tool piece, not a plugin. Use the smallest type that "
+            "does the job, and mark a piece existing if one already does it."
         ),
         label="Self",
         switch=None,
