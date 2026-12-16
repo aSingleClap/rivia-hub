@@ -1,0 +1,36 @@
+"""Read-only approvals shared by the phone screen and its polling endpoints."""
+import rivia_builder as builder
+import rivia_jobs as jobs
+
+
+def waiting_count():
+    counts = builder.hub_status()
+    return sum(counts[status] for status in builder.WAITING_STATUSES) + jobs.pending_suggestions(count_only=True)
+
+
+def screen():
+    items = []
+    for blueprint in builder.list_requests(statuses=builder.WAITING_STATUSES, limit=None):
+        blocked = blueprint["status"] == "needs_jordan"
+        problems = blueprint["gate1"].get("problems", [])
+        why = " ".join(problems) if blocked else "Both blueprint checks passed."
+        items.append({
+            "kind": "blueprint",
+            "id": blueprint["id"],
+            "title": blueprint["goal"][:120],
+            "why": why[:200],
+            "created": blueprint["at"],
+            "approve_effect": ("Shows the outstanding grants and review issues." if blocked else
+                               "Marks the blueprint approved for builder intake."),
+        })
+    for jid, name, why, created in jobs.pending_suggestions():
+        items.append({
+            "kind": "goal_suggestion",
+            "id": jid,
+            "title": name[:120],
+            "why": (why or "")[:200],
+            "created": created,
+            "approve_effect": "Makes the goal eligible to run under its configured limits.",
+        })
+    items.sort(key=lambda item: (item["created"], item["id"]), reverse=True)
+    return {"ok": True, "items": items, "agent_jobs": [], "approvals_waiting": len(items)}

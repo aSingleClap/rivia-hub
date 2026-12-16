@@ -49,6 +49,12 @@ def button(action, **fields):
 steps = [{"tool": "check_myself"}]
 pending = jobs.suggest("check", steps, "test")
 assert pending["status"] == "pending"
+try:
+    jobs.settings(dict(action="approve", id=pending["id"]), door="rivia")
+except ValueError:
+    pass
+else:
+    raise AssertionError("Rivia approved a goal suggestion")
 assert jobs.screen()["pending"] == [dict(id=pending["id"], name="check", why="test", steps=["check_myself"])]
 import rivia_apps_app as routes
 from unittest.mock import AsyncMock

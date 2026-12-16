@@ -11,7 +11,8 @@
 #   POST /phone/v1/settings/plugin_rules — {"action", "plugin", "id"?, "kind"?, "text"?, "check"?, "note"?}
 #   POST /phone/v1/settings/plugin_rules/suggestion — {"plugin", "id", "decision": "accept"|"decline"}
 #   GET  /phone/v1/screens/blueprints — Rivia's blueprint requests with gates and status
-#   POST /phone/v1/settings/blueprints — {"id", "decision": "decline", "note"?} (door app_button)
+#   POST /phone/v1/settings/blueprints — {"id", "decision": "approve"|"decline", "note"?} (door app_button)
+#   GET  /phone/v1/screens/approvals — blueprints and goal suggestions waiting for Jordan
 #
 # Plain HTTP behind the app token, never MCP tools, never in /rivia/v1/mcp's tools/list.
 # Every write uses door "app_button"; Gemini and admin tokens cannot reach these routes.
@@ -498,25 +499,33 @@ async def jobs_settings(request: Request):
 
 
 def handle_blueprints_settings(body, *, door=DOOR, now=None):
-    """Decline one blueprint request (Jordan only, door 'app_button'). Returns (status, reply)."""
+    """Record Jordan's decision on a blueprint. Returns (status, reply)."""
     if door != DOOR:
         return 403, {"ok": False, "code": "not_allowed", "error": "only Jordan's app can decide blueprint requests"}
     if not isinstance(body, dict):
-        return 400, {"ok": False, "code": "bad_request", "error": "send a JSON object with id and decision ('decline')"}
+        return 400, {"ok": False, "code": "bad_request", "error": "send a JSON object with id and decision"}
     extra = sorted(set(body) - {"id", "decision", "note"})
     if extra:
         return 400, {"ok": False, "code": "bad_request", "error": "unknown key(s): %s" % ", ".join(extra)}
     if "id" not in body or "decision" not in body:
-        return 400, {"ok": False, "code": "bad_request", "error": "send id and decision ('decline')"}
-    if body["decision"] != "decline":
-        return 400, {"ok": False, "code": "bad_value", "error": "decision must be 'decline'"}
+        return 400, {"ok": False, "code": "bad_request", "error": "send id and decision"}
     try:
-        res = builder.decline_request(body["id"], door=door, note=body.get("note"), now=now)
+        res = builder.decide_request(body["id"], body["decision"], door=door, note=body.get("note"), now=now)
     except builder.BuilderError as e:
         return e.status, {"ok": False, "code": e.code, "error": str(e)}
     out = {"ok": True}
     out.update(res)
     return 200, out
+
+
+async def approvals_screen(request: Request):
+    if request.method not in ("GET", "HEAD"):
+        return _err(405, "method_not_allowed", "use GET")
+    try:
+        import rivia_approvals
+        return JSONResponse(await asyncio.to_thread(rivia_approvals.screen))
+    except Exception as e:  # noqa: BLE001
+        return _err(500, "internal", type(e).__name__)
 
 
 async def blueprints_screen(request: Request):
@@ -624,5 +633,6 @@ def routes():
         Route("/phone/v1/settings/jobs", jobs_settings, methods=ALL_METHODS),
         Route(PLUGIN_RULES_SUGGESTION_PATH, plugin_rules_suggestion, methods=ALL_METHODS),
         Route(BLUEPRINTS_SCREEN_PATH, blueprints_screen, methods=ALL_METHODS),
+        Route("/phone/v1/screens/approvals", approvals_screen, methods=ALL_METHODS),
         Route(BLUEPRINTS_SETTINGS_PATH, blueprints_settings, methods=ALL_METHODS),
     ]
