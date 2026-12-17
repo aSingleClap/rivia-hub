@@ -1,8 +1,9 @@
-"""Tablet heat guard: read temperature via body_signals (pure file reads), expose is_hot(), and warn at >= 45 C.
+"""Tablet heat detector: read temperature via body_signals (pure file reads), expose is_hot(), and warn at >= 45 C.
 
+- Detect and tell Jordan only (Decision 31): never skips, pauses, delays, or throttles any work.
 - Reads battery temperature and/or /sys/class/thermal zones the same way body_collect / body_signals does.
 - No subprocesses: plain sysfs file reads only.
-- When temperature >= HOT_TEMP_C (45 C), enqueues one talk topic (source "reminder") at most once per hour.
+- When temperature >= HOT_TEMP_C (45 C), enqueues one talk topic (source "reminder") at most once every 3 hours.
 - Designed to run cheaply from the routine runner's minute tick (at most once per minute).
 """
 import math
@@ -11,7 +12,7 @@ import threading
 import rivia_body_signals as body
 
 HOT_TEMP_C = 45.0
-WARN_COOLDOWN_S = 3600
+WARN_COOLDOWN_S = 10800
 MIN_CHECK_INTERVAL_S = 60
 META_WARNED_KEY = "heat.warned_at"
 
@@ -55,15 +56,15 @@ def read_temperature(*, power=None, thermal=None, reader=None) -> dict:
 
 
 def is_hot(now=None, *, power=None, thermal=None, reader=None) -> bool:
-    """True when the tablet temperature is >= HOT_TEMP_C (45 C). Read-only, never raises."""
-    del now  # accepted for a uniform (now) call signature from job runners
+    """True when the tablet temperature is >= HOT_TEMP_C (45 C). Read-only, informational only, never raises."""
+    del now  # accepted for a uniform (now) call signature
     reading = read_temperature(power=power, thermal=thermal, reader=reader)
     temp_c = reading["temperature_c"]
     return bool(temp_c is not None and temp_c >= HOT_TEMP_C)
 
 
 def _maybe_enqueue_hot_warning(temp_c: float, now_ts: float) -> bool:
-    """Enqueue ONE hot-tablet reminder talk topic at most once per hour. Returns True if enqueued."""
+    """Enqueue ONE hot-tablet reminder talk topic at most once every 3 hours. Returns True if enqueued."""
     import rivia_routines as routines
     import rivia_speak as speak
 
@@ -107,8 +108,8 @@ def _maybe_enqueue_hot_warning(temp_c: float, now_ts: float) -> bool:
 
 
 def check(now=None, *, power=None, thermal=None, reader=None) -> dict:
-    """Read temperature; if >= HOT_TEMP_C, enqueue a reminder (at most once per hour).
-    Never creates routines.db when below threshold or unreadable."""
+    """Read temperature; if >= HOT_TEMP_C, enqueue a reminder (at most once every 3 hours).
+    Never creates routines.db when below threshold or unreadable; never skips or delays work."""
     import rivia_routines as routines
 
     now_ts = routines._now(now)

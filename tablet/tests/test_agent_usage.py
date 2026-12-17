@@ -5,6 +5,7 @@ RIVIA_ADMIN_TOKEN_PATH) before any Rivia import. Never touches ~/rivia, ~/.rivia
     python tests/test_agent_usage.py
 """
 import ast
+import inspect
 import json
 import os
 import sqlite3
@@ -120,6 +121,36 @@ class NoDecodeBytes(bytes):
 
     def __str__(self):
         raise AssertionError("whole record must never be converted to str")
+
+
+class TrackedNoDecodeBytes(NoDecodeBytes):
+    """NoDecodeBytes that tracks how many record objects/bytes are alive simultaneously."""
+
+    alive_count = 0
+    alive_bytes = 0
+    max_alive_count = 0
+    max_alive_bytes = 0
+
+    def __new__(cls, data):
+        obj = super().__new__(cls, data)
+        cls.alive_count += 1
+        cls.alive_bytes += len(obj)
+        if cls.alive_count > cls.max_alive_count:
+            cls.max_alive_count = cls.alive_count
+        if cls.alive_bytes > cls.max_alive_bytes:
+            cls.max_alive_bytes = cls.alive_bytes
+        return obj
+
+    def __del__(self):
+        type(self).alive_count -= 1
+        type(self).alive_bytes -= len(self)
+
+    @classmethod
+    def reset_tracking(cls):
+        cls.alive_count = 0
+        cls.alive_bytes = 0
+        cls.max_alive_count = 0
+        cls.max_alive_bytes = 0
 
 
 # ── 0. Test isolation check ──
@@ -412,10 +443,49 @@ ok(est_alt["claude"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7
    and est_alt["codex"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7d": 0},
    "alternative Claude (top-level usage / role-only) and Codex (top-level tokens) paths count ZERO: %s" % est_alt)
 
-# Huge valid JSON record (200 KB of text) is NEVER decoded to str:
-#   - NoDecodeBytes passed directly to _parse_claude_line / _parse_codex_line
-#   - os.read returns NoDecodeBytes AND usage.str is patched to fail during estimate()
-#   - AST check confirms zero .decode() and zero .splitlines() calls in log-scanning functions
+# Duplicate-key strict-path regressions (later duplicate key must overwrite earlier nested state!)
+dup_dir = os.path.join(TMP, "dup_keys")
+ts_iso = _iso_utc(NOW - 20).encode("ascii")
+_write(
+    os.path.join(dup_dir, "codex", "dup.jsonl"),
+    b"\n".join([
+        # Duplicate payload: first payload has info with 99999, second payload has type=token_count and NO info -> 0!
+        (b'{"timestamp":"' + ts_iso + b'","type":"event_msg",'
+         b'"payload":{"type":"other","info":{"last_token_usage":{"total_tokens":99999}}},'
+         b'"payload":{"type":"token_count"}}'),
+        # Duplicate info: first info has 99999, second info is null -> 0!
+        (b'{"timestamp":"' + ts_iso + b'","type":"event_msg",'
+         b'"payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":99999}},"info":null}}'),
+        # Duplicate top-level type: event_msg overwritten by response_item -> 0!
+        (b'{"timestamp":"' + ts_iso + b'","type":"event_msg","type":"response_item",'
+         b'"payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":99999}}}}'),
+    ]) + b"\n",
+    mtime=NOW - 5,
+)
+_write(
+    os.path.join(dup_dir, "claude", "dup.jsonl"),
+    b"\n".join([
+        # Duplicate message: first message has usage 99999, second message has no usage -> 0!
+        (b'{"type":"assistant","timestamp":"' + ts_iso + b'",'
+         b'"message":{"usage":{"input_tokens":99999}},"message":{"content":"hi"}}'),
+        # Duplicate usage inside message: first has 99999, second is null -> 0!
+        (b'{"type":"assistant","timestamp":"' + ts_iso + b'",'
+         b'"message":{"usage":{"input_tokens":99999},"usage":null}}'),
+        # Duplicate top-level type: assistant overwritten by user -> 0!
+        (b'{"type":"assistant","type":"user","timestamp":"' + ts_iso + b'",'
+         b'"message":{"usage":{"input_tokens":99999}}}'),
+    ]) + b"\n",
+    mtime=NOW - 5,
+)
+est_dup = usage.estimate(NOW, claude_dir=os.path.join(dup_dir, "claude"), codex_dir=os.path.join(dup_dir, "codex"))
+ok(est_dup["claude"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7d": 0}
+   and est_dup["codex"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7d": 0},
+   "duplicate payload/info/message/usage/type keys never combine stale state across duplicates: %s" % est_dup)
+
+# Streaming generator + max-alive-record regression + end-to-end NoDecodeBytes guard + whole-module AST check
+ok(inspect.isgeneratorfunction(usage._tail_lines),
+   "_tail_lines is a generator function (streams one line at a time, never returns a list)")
+
 huge_text = (SECRET_HUGE + " ") * 4000  # ~116 KB
 huge_claude_bytes = NoDecodeBytes(json.dumps({
     "type": "assistant",
@@ -441,19 +511,38 @@ p_hx = usage._parse_codex_line(huge_codex_bytes)
 ok(p_hc is not None and p_hc[1] == 50 and p_hx is not None and p_hx[1] == 40,
    "NoDecodeBytes huge records parse cleanly without calling .decode() or str()")
 
-huge_dir = os.path.join(TMP, "huge_nodecode")
-_write(os.path.join(huge_dir, "claude", "big.jsonl"), bytes(huge_claude_bytes) + b"\n", mtime=NOW - 5)
-# Also a single-chunk (< 64 KiB) 40 KiB record so raw itself remains a NoDecodeBytes instance inside _tail_lines
-med_claude_bytes = json.dumps({
-    "type": "assistant",
-    "timestamp": _iso_utc(NOW - 12),
-    "message": {
-        "content": [{"type": "text", "text": (SECRET_HUGE + " ") * 1200}],
-        "usage": {"input_tokens": 18, "output_tokens": 7},
-    },
-}).encode("utf-8") + b"\n"
-_write(os.path.join(huge_dir, "claude", "med.jsonl"), med_claude_bytes, mtime=NOW - 4)
+# Multi-record streaming file (20 x ~20 KiB = ~400 KiB Claude + 10 x ~20 KiB = ~200 KiB Codex):
+# verifies _tail_lines yields a real generator, at most 1 record is alive at a time, and NoDecodeBytes
+# stays enforced both on os.read chunks AND on every yielded record entering the parsers.
+stream_dir = os.path.join(TMP, "stream_nodecode")
+pad_20k = (SECRET_HUGE + " ") * 700  # ~20.3 KiB per line
+claude_20_lines = b"".join(
+    json.dumps({
+        "type": "assistant",
+        "timestamp": _iso_utc(NOW - 10 - i),
+        "message": {
+            "content": [{"type": "text", "text": pad_20k}],
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        },
+    }).encode("utf-8") + b"\n"
+    for i in range(20)
+)
+codex_10_lines = b"".join(
+    json.dumps({
+        "timestamp": _iso_utc(NOW - 10 - i),
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "note": pad_20k,
+            "info": {"last_token_usage": {"input_tokens": 4, "output_tokens": 3, "total_tokens": 7}},
+        },
+    }).encode("utf-8") + b"\n"
+    for i in range(10)
+)
+_write(os.path.join(stream_dir, "claude", "stream.jsonl"), claude_20_lines, mtime=NOW - 5)
+_write(os.path.join(stream_dir, "codex", "stream.jsonl"), codex_10_lines, mtime=NOW - 4)
 _orig_os_read = os.read
+_orig_tail_lines = usage._tail_lines
 
 
 def _nodecode_os_read(fd, n):
@@ -465,25 +554,65 @@ class _FailStr(str):
         raise AssertionError("str() must not be called during estimate")
 
 
-usage.reset_state()
-with patch.object(os, "read", side_effect=_nodecode_os_read), \
-        patch.object(usage, "str", _FailStr, create=True):
-    est_huge = usage.estimate(NOW, claude_dir=os.path.join(huge_dir, "claude"), codex_dir=os.path.join(TMP, "empty_x0"))
-ok(est_huge["claude"] == {"tokens_5h": 75, "turns_5h": 2, "tokens_7d": 75, "turns_7d": 2},
-   "estimate() parses single- and multi-chunk huge JSON records from disk without decoding to str: %s" % est_huge["claude"])
+tail_was_generator: list[bool] = []
+parsed_alive_peaks: list[tuple[int, int]] = []
 
+
+def _tracked_tail_lines(*args, **kwargs):
+    gen = _orig_tail_lines(*args, **kwargs)
+    tail_was_generator.append(inspect.isgenerator(gen))
+    for rec in gen:
+        tracked = TrackedNoDecodeBytes(rec)
+        rec = b""
+        yield tracked
+        tracked = b""
+
+
+def _guard_parse_claude(line):
+    assert isinstance(line, TrackedNoDecodeBytes), "parser must receive TrackedNoDecodeBytes"
+    parsed_alive_peaks.append((TrackedNoDecodeBytes.alive_count, TrackedNoDecodeBytes.alive_bytes))
+    return _orig_parse_claude(line)
+
+
+def _guard_parse_codex(line):
+    assert isinstance(line, TrackedNoDecodeBytes), "parser must receive TrackedNoDecodeBytes"
+    parsed_alive_peaks.append((TrackedNoDecodeBytes.alive_count, TrackedNoDecodeBytes.alive_bytes))
+    return _orig_parse_codex(line)
+
+
+TrackedNoDecodeBytes.reset_tracking()
+usage.reset_state()
+with patch.object(os, "read", new=_nodecode_os_read), \
+        patch.object(usage, "_tail_lines", new=_tracked_tail_lines), \
+        patch.object(usage, "_parse_claude_line", new=_guard_parse_claude), \
+        patch.object(usage, "_parse_codex_line", new=_guard_parse_codex), \
+        patch.object(usage, "str", _FailStr, create=True):
+    est_huge = usage.estimate(
+        NOW,
+        claude_dir=os.path.join(stream_dir, "claude"),
+        codex_dir=os.path.join(stream_dir, "codex"),
+    )
+
+ok(est_huge["claude"] == {"tokens_5h": 100, "turns_5h": 20, "tokens_7d": 100, "turns_7d": 20}
+   and est_huge["codex"] == {"tokens_5h": 70, "turns_5h": 10, "tokens_7d": 70, "turns_7d": 10},
+   "streaming estimate() parses 20 Claude + 10 Codex huge records without decoding to str: %s" % est_huge)
+ok(len(tail_was_generator) == 2 and all(tail_was_generator),
+   "_tail_lines returned a true generator for every file scanned")
+ok(len(parsed_alive_peaks) == 30
+   and TrackedNoDecodeBytes.max_alive_count == 1
+   and TrackedNoDecodeBytes.max_alive_bytes < len(claude_20_lines) // 10
+   and TrackedNoDecodeBytes.alive_count == 0,
+   "at most 1 record alive at once during streaming (max_count=%d, max_bytes=%d vs file=%d, end_alive=%d)"
+   % (TrackedNoDecodeBytes.max_alive_count, TrackedNoDecodeBytes.max_alive_bytes,
+      len(claude_20_lines), TrackedNoDecodeBytes.alive_count))
+
+# Whole-module AST check (no helper function anywhere in rivia_agent_usage.py may call .decode, .splitlines, or json.loads)
 src_tree = ast.parse(open(usage.__file__, encoding="utf-8").read())
-log_fns = {
-    "_tail_lines", "_parse_claude_line", "_parse_codex_line",
-    "_parse_claude_file", "_parse_codex_file", "estimate",
-}
 bad_attrs = []
-for node in src_tree.body:
-    if isinstance(node, ast.FunctionDef) and node.name in log_fns:
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Attribute) and sub.attr in ("decode", "splitlines"):
-                bad_attrs.append((node.name, sub.attr))
-ok(not bad_attrs, "AST check: log-reading functions contain zero .decode() or .splitlines() calls: %s" % bad_attrs)
+for node in ast.walk(src_tree):
+    if isinstance(node, ast.Attribute) and node.attr in ("decode", "splitlines", "loads"):
+        bad_attrs.append(node.attr)
+ok(not bad_attrs, "whole-module AST check: rivia_agent_usage.py has zero .decode/.splitlines/.loads calls: %s" % bad_attrs)
 
 # ── 3. Integers > 15 digits skipped (never raise) & split strictly on b"\n" (U+2028/U+2029 safe) ──
 edge_dir = os.path.join(TMP, "int_and_sep_test")
@@ -880,8 +1009,9 @@ ok(len(conc_calls) == 1,
 ok(len(conc_rows) == 1,
    "two concurrent high-usage ticks enqueue only ONE reminder (got %d)" % len(conc_rows))
 
-# ── 12. Heat: above/below 45 C, thermal zone fallback, hourly cooldown, routine tick hook ──
+# ── 12. Heat (Decision 31): detect & tell only, >= 45 C, 3-hour cooldown (10800 s), never skips work ──
 ok(heat.HOT_TEMP_C == 45.0, "heat threshold constant is 45.0 C")
+ok(heat.WARN_COOLDOWN_S == 10800, "heat cooldown constant is 10800 s (3 hours, Decision 31)")
 
 _write(os.path.join(POWER_DIR, "temp"), "365\n")
 _write(os.path.join(THERMAL_DIR, "thermal_zone0", "temp"), "42000\n")
@@ -910,15 +1040,17 @@ ok(rows[-1]["source"] == "reminder"
    "hot reminder topic & source match spec: %r" % rows[-1]["topic"])
 
 _write(os.path.join(POWER_DIR, "temp"), "474\n")
-hc2 = heat.check(t_warn + 1800, power=POWER_DIR, thermal=THERMAL_DIR)
-ok(hc2["hot"] is True and hc2["warned"] is False and len(_talk_rows()) == 4,
-   "hot reminder suppressed within 1 hour")
+hc2a = heat.check(t_warn + 3600, power=POWER_DIR, thermal=THERMAL_DIR)
+hc2b = heat.check(t_warn + 10799, power=POWER_DIR, thermal=THERMAL_DIR)
+ok(hc2a["hot"] is True and hc2a["warned"] is False
+   and hc2b["hot"] is True and hc2b["warned"] is False and len(_talk_rows()) == 4,
+   "hot reminder suppressed within 3 hours (at +1h and +2h59m59s)")
 
-hc3 = heat.check(t_warn + 3600, power=POWER_DIR, thermal=THERMAL_DIR)
+hc3 = heat.check(t_warn + 10800, power=POWER_DIR, thermal=THERMAL_DIR)
 rows = _talk_rows()
 ok(hc3["hot"] is True and hc3["warned"] is True and len(rows) == 5
    and rows[-1]["topic"] == "The tablet is hot (47 \u00b0C). I'll go easy on jobs.",
-   "hot reminder enqueues again after 1 hour: %r" % rows[-1]["topic"])
+   "hot reminder enqueues again after 3 hours (10800 s): %r" % rows[-1]["topic"])
 
 missing_power = os.path.join(TMP, "no_power")
 _write(os.path.join(THERMAL_DIR, "thermal_zone0", "temp"), "46200\n")
@@ -936,14 +1068,26 @@ def _fake_temp(power=body_signals.POWER, thermal=body_signals.THERMAL):
     return {"temperature": 48.0, "hottest_zone_c": 48.0}
 
 
-t_tick = t_warn + 7200
+t_tick = t_warn + 21600  # 3h past hc3 (t_warn + 10800) so cooldown is open
+import rivia_jobs as _jobs  # noqa: E402
+job_ticks_while_hot = []
+
+
+def _spy_jobs_tick(now=None):
+    job_ticks_while_hot.append(now)
+    return []
+
+
 with patch.object(body_signals, "temperature", side_effect=_fake_temp), \
+        patch.object(_jobs, "tick", side_effect=_spy_jobs_tick), \
         patch.object(subprocess, "Popen", side_effect=AssertionError("no subprocess")) as mock_popen, \
         patch.object(subprocess, "run", side_effect=AssertionError("no subprocess")) as mock_run:
     routines.tick(t_tick)
     routines.tick(t_tick + 30)
     routines.tick(t_tick + 60)
 ok(len(read_calls) == 2, "routine tick runs heat check at most once per minute (got %d reads for 3 ticks)" % len(read_calls))
+ok(len(job_ticks_while_hot) == 3,
+   "heat is detect+tell only: routines.tick() still runs jobs on every tick while hot (got %d/3)" % len(job_ticks_while_hot))
 ok(mock_popen.call_count == 0 and mock_run.call_count == 0,
    "zero subprocesses invoked during routine tick heat/usage checks (Popen=%d, run=%d)" % (mock_popen.call_count, mock_run.call_count))
 ok(len(_talk_rows()) == 6 and _talk_rows()[-1]["topic"] == "The tablet is hot (48 \u00b0C). I'll go easy on jobs.",

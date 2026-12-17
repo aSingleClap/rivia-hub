@@ -6,7 +6,8 @@ Read-only log scanner:
   - Codex session logs: ~/.codex/sessions/**/*.jsonl
     Exact path only: top-level "type" == "event_msg" AND payload["type"] == "token_count"
     AND payload["info"]["last_token_usage" | "total_token_usage"] integers.
-  - Strict bytes-only reader: never .decode()s or str()s whole records, splits only on b"\\n",
+  - Strict bytes-only streaming reader: never .decode()s or str()s whole records, streams tail
+    records one line at a time via a generator split only on b"\\n" (never holds a list of lines),
     skips non-usage values directly, rejects >15-digit integer runs, keeps only numeric timestamps/counts.
   - Aggregate read budget (4 MiB total across recent <= 8d regular files, newest first), charging probe bytes
     and partial reads before OSError; regular-file + O_NONBLOCK open (never blocks on FIFOs);
@@ -38,6 +39,7 @@ RECENT_FILE_DAYS = 8
 RECENT_FILE_S = RECENT_FILE_DAYS * 86400
 MAX_TAIL_BYTES = 2 * 1024 * 1024        # tail cap per file (2 MiB)
 MAX_ESTIMATE_BYTES = 4 * 1024 * 1024    # aggregate read budget across all files per estimate (4 MiB)
+_READ_CHUNK_BYTES = 16384               # stream reads in 16 KiB chunks, yielding one line at a time
 TICK_ESTIMATE_INTERVAL_S = 10 * 60      # minute tick runs full estimate at most every 10 min
 MAX_FILE_CACHE_ENTRIES = 512
 MAX_INT_DIGITS = 15                     # reject digit runs > 15 chars (skip record, never raise)
@@ -461,20 +463,18 @@ def _parse_claude_line(line: bytes) -> tuple[float, int, int | None] | None:
         nonlocal msg_key, msg_usage
         if key == b"id":
             raw, end = _read_short_bytes(line, val_pos, n, max_len=96)
-            if raw is not None and raw.startswith(b"msg_"):
-                msg_key = zlib.crc32(raw)
+            msg_key = zlib.crc32(raw) if (raw is not None and raw.startswith(b"msg_")) else None
             return end
         if key == b"usage":
             u, end = _read_int_dict_bytes(line, val_pos, n, _CLAUDE_USAGE_KEYS)
             if end < 0:
                 return -1
-            if u:
-                msg_usage = u
+            msg_usage = u if u else None
             return end
         return None  # skips "content", "role", "text", "thinking", etc. untouched
 
     def _on_top_field(key: bytes | None, val_pos: int) -> int | None:
-        nonlocal ts, top_type_assistant
+        nonlocal ts, top_type_assistant, msg_key, msg_usage
         if key == b"type":
             raw, end = _read_short_bytes(line, val_pos, n, max_len=24)
             top_type_assistant = (raw == b"assistant")
@@ -483,6 +483,8 @@ def _parse_claude_line(line: bytes) -> tuple[float, int, int | None] | None:
             ts, end = _read_ts_bytes(line, val_pos, n)
             return end
         if key == b"message":
+            msg_key = None
+            msg_usage = None
             pos = _skip_ws_bytes(line, val_pos, n)
             if pos < n and line[pos] == _B_LBRACE:
                 return _walk_object_bytes(line, pos, n, _on_message_field)
@@ -518,25 +520,25 @@ def _parse_codex_line(line: bytes) -> tuple[float, int | None, int | None] | Non
             u, end = _read_int_dict_bytes(line, val_pos, n, _CODEX_USAGE_KEYS)
             if end < 0:
                 return -1
-            if u:
-                payload_last = u
+            payload_last = u if u else None
             return end
         if key == b"total_token_usage":
             u, end = _read_int_dict_bytes(line, val_pos, n, _CODEX_USAGE_KEYS)
             if end < 0:
                 return -1
-            if u:
-                payload_total = u
+            payload_total = u if u else None
             return end
         return None
 
     def _on_payload_field(key: bytes | None, val_pos: int) -> int | None:
-        nonlocal payload_type_token_count
+        nonlocal payload_type_token_count, payload_last, payload_total
         if key == b"type":
             raw, end = _read_short_bytes(line, val_pos, n, max_len=24)
             payload_type_token_count = (raw == b"token_count")
             return end
         if key == b"info":
+            payload_last = None
+            payload_total = None
             pos = _skip_ws_bytes(line, val_pos, n)
             if pos < n and line[pos] == _B_LBRACE:
                 return _walk_object_bytes(line, pos, n, _on_info_field)
@@ -544,7 +546,7 @@ def _parse_codex_line(line: bytes) -> tuple[float, int | None, int | None] | Non
         return None
 
     def _on_top_field(key: bytes | None, val_pos: int) -> int | None:
-        nonlocal ts, top_type_event_msg
+        nonlocal ts, top_type_event_msg, payload_type_token_count, payload_last, payload_total
         if key == b"timestamp":
             ts, end = _read_ts_bytes(line, val_pos, n)
             return end
@@ -553,6 +555,9 @@ def _parse_codex_line(line: bytes) -> tuple[float, int | None, int | None] | Non
             top_type_event_msg = (raw == b"event_msg")
             return end
         if key == b"payload":
+            payload_type_token_count = False
+            payload_last = None
+            payload_total = None
             pos = _skip_ws_bytes(line, val_pos, n)
             if pos < n and line[pos] == _B_LBRACE:
                 return _walk_object_bytes(line, pos, n, _on_payload_field)
@@ -594,63 +599,107 @@ def _tail_lines(
     path: str,
     max_tail_bytes: int = MAX_TAIL_BYTES,
     max_read_bytes: int | None = None,
-) -> tuple[list[bytes], bool, int, bool]:
-    """Read only the tail of a regular file as raw bytes, using O_NONBLOCK + fstat(S_ISREG).
-    - Splits records strictly on b'\\n' (never splitlines(), never .decode()).
-    - Charges the boundary-probe byte AND every byte actually read before any OSError.
-    - Keeps the first line when the seek lands exactly on a line start (probe byte == b'\\n').
-    Returns (lines_bytes, started_mid_file, bytes_read, read_ok)."""
+    *,
+    state: dict | None = None,
+):
+    """Stream tail records of a regular file one line at a time as raw bytes, split strictly on b'\\n'.
+    - Never builds or returns a list of records; drops each line before yielding the next.
+    - Uses O_NONBLOCK + fstat(S_ISREG), never .decode()s, never uses splitlines().
+    - Charges the boundary-probe byte AND every byte actually read before any OSError in state['bytes_read'].
+    - Keeps the first line when the seek lands exactly on a line start (probe byte == b'\\n')."""
+    meta = state if state is not None else {}
+    meta["bytes_read"] = 0
+    meta["started_mid_file"] = False
+    meta["read_ok"] = False
+
     cap_tail = max(0, int(max_tail_bytes))
     cap_read = cap_tail + 1 if max_read_bytes is None else max(0, int(max_read_bytes))
     if cap_tail <= 0 or cap_read <= 0:
-        return [], False, 0, True
+        meta["read_ok"] = True
+        return
 
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
-        return [], False, 0, False
+        return
 
-    total_read = 0
-    started_mid_file = False
     try:
-        st = os.fstat(fd)
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            return
         if not stat.S_ISREG(st.st_mode):
-            return [], False, 0, False
+            return
         size = int(st.st_size)
         started_mid_file, want = _plan_read(size, cap_tail, cap_read)
+        meta["started_mid_file"] = started_mid_file
         if want <= 0:
-            return [], started_mid_file, 0, True
+            meta["read_ok"] = True
+            return
         seek_pos = (size - want) if started_mid_file else 0
-        os.lseek(fd, seek_pos, os.SEEK_SET)
-        chunks: list[bytes] = []
+        try:
+            os.lseek(fd, seek_pos, os.SEEK_SET)
+        except OSError:
+            return
+
+        buf = bytearray()
         left = want
+        need_probe = started_mid_file
+        drop_first_partial = False
+
         while left > 0:
-            chunk = os.read(fd, min(left, 65536))
+            try:
+                chunk = os.read(fd, min(left, _READ_CHUNK_BYTES))
+            except OSError:
+                return
             if not chunk:
                 break
-            total_read += len(chunk)
-            chunks.append(chunk)
+            meta["bytes_read"] += len(chunk)
             left -= len(chunk)
-    except OSError:
-        return [], started_mid_file, total_read, False
+
+            if need_probe:
+                drop_first_partial = (chunk[0] != _B_NL)
+                need_probe = False
+                view = chunk[1:]
+            else:
+                view = chunk
+            chunk = b""
+
+            if drop_first_partial:
+                nl = view.find(b"\n")
+                if nl < 0:
+                    view = b""
+                    continue
+                drop_first_partial = False
+                buf.extend(view[nl + 1:])
+            else:
+                buf.extend(view)
+            view = b""
+
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                record = bytes(buf[:nl])
+                del buf[:nl + 1]
+                if record:
+                    yield record
+                record = b""
+
+        if buf and not drop_first_partial:
+            record = bytes(buf)
+            buf.clear()
+            yield record
+            record = b""
+        else:
+            buf.clear()
+        meta["read_ok"] = True
     finally:
         try:
             os.close(fd)
         except OSError:
             pass
-
-    if not chunks:
-        return [], started_mid_file, total_read, True
-    raw = chunks[0] if len(chunks) == 1 else b"".join(chunks)
-    if started_mid_file:
-        drop_first_partial = (raw[0] != _B_NL)
-        lines = raw[1:].split(b"\n")
-        if drop_first_partial and lines:
-            lines = lines[1:]
-    else:
-        lines = raw.split(b"\n")
-    return lines, started_mid_file, total_read, True
 
 
 def _recent_jsonl_files(root: str, now_ts: float) -> list[tuple[str, float, int, int]]:
@@ -679,15 +728,12 @@ def _recent_jsonl_files(root: str, now_ts: float) -> list[tuple[str, float, int,
 
 
 def _parse_claude_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> tuple[int, tuple[tuple[float, int], ...], bool]:
-    lines, _started_mid, bytes_read, read_ok = _tail_lines(path, max_tail_bytes, max_read_bytes)
-    if not read_ok:
-        return bytes_read, (), False
+    state: dict = {}
     by_msg_key: dict[int, tuple[float, int]] = {}
     standalone: list[tuple[float, int]] = []
-    for line in lines:
-        if not line:
-            continue
+    for line in _tail_lines(path, max_tail_bytes, max_read_bytes, state=state):
         parsed = _parse_claude_line(line)
+        line = b""
         if parsed is None:
             continue
         ts, tok, mkey = parsed
@@ -697,20 +743,19 @@ def _parse_claude_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> t
                 by_msg_key[mkey] = (ts, tok)
         else:
             standalone.append((ts, tok))
+    if not state.get("read_ok"):
+        return int(state.get("bytes_read", 0)), (), False
     entries = tuple(list(by_msg_key.values()) + standalone)
-    return bytes_read, entries, True
+    return int(state.get("bytes_read", 0)), entries, True
 
 
 def _parse_codex_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> tuple[int, tuple[tuple[float, int], ...], bool]:
-    lines, started_mid, bytes_read, read_ok = _tail_lines(path, max_tail_bytes, max_read_bytes)
-    if not read_ok:
-        return bytes_read, (), False
+    state: dict = {}
     entries: list[tuple[float, int]] = []
     prev_total: int | None = None
-    for line in lines:
-        if not line:
-            continue
+    for line in _tail_lines(path, max_tail_bytes, max_read_bytes, state=state):
         parsed = _parse_codex_line(line)
+        line = b""
         if parsed is None:
             continue
         ts, last_tok, total_tok = parsed
@@ -722,7 +767,7 @@ def _parse_codex_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> tu
                 delta = last_tok
             elif prev_total is not None:
                 delta = (total_tok - prev_total) if total_tok > prev_total else 0
-            elif started_mid:
+            elif state.get("started_mid_file"):
                 # Truncated tail: first cumulative sample is a baseline only; never count its full total.
                 prev_total = total_tok
                 continue
@@ -733,7 +778,9 @@ def _parse_codex_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> tu
             delta = last_tok
         if delta > 0:
             entries.append((ts, delta))
-    return bytes_read, tuple(entries), True
+    if not state.get("read_ok"):
+        return int(state.get("bytes_read", 0)), (), False
+    return int(state.get("bytes_read", 0)), tuple(entries), True
 
 
 def _read_cached_file(
