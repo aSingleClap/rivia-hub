@@ -1612,6 +1612,11 @@ def reset_tick_state() -> None:
         rivia_heat.reset_state()
     except Exception:  # noqa: BLE001
         pass
+    try:
+        import rivia_agent_usage
+        rivia_agent_usage.reset_state()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def tick(now=None) -> list[dict]:
@@ -1624,6 +1629,11 @@ def tick(now=None) -> list[dict]:
         rivia_heat.tick_check(now_ts)
     except Exception as exc:  # noqa: BLE001
         _log("heat check failed (%s)" % type(exc).__name__)
+    try:
+        import rivia_agent_usage
+        rivia_agent_usage.tick_check(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("agent usage check failed (%s)" % type(exc).__name__)
     try:
         events = rivia_jobs.tick(now)
     except Exception as exc:

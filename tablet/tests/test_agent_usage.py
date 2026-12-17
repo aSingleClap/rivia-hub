@@ -1,4 +1,4 @@
-"""Tests for core/rivia_agent_usage.py, body/rivia_heat.py, routine-tick heat hook, and Hub agents section.
+"""Tests for core/rivia_agent_usage.py, body/rivia_heat.py, routine-tick hooks, and Hub agents section.
 
 Throwaway temp dirs only; never touches real ~/rivia, ~/.claude, ~/.codex, or live code.
     python tests/test_agent_usage.py
@@ -74,34 +74,49 @@ def _talk_rows() -> list[dict]:
         con.close()
 
 
+def _has_string(obj) -> bool:
+    if isinstance(obj, str):
+        return True
+    if isinstance(obj, dict):
+        return any(_has_string(k) or _has_string(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple, set)):
+        return any(_has_string(v) for v in obj)
+    return False
+
+
 NOW = float(datetime(2026, 12, 16, 18, 0, 0, tzinfo=timezone.utc).timestamp())
 SECRET_CLAUDE = "SUPER_SECRET_CLAUDE_MESSAGE_9911"
 SECRET_CODEX = "SUPER_SECRET_CODEX_PROMPT_8822"
 SECRET_USER = "PRIVATE_USER_DIARY_ENTRY_7733"
 
 # ── 1. Sum fake Claude transcripts + Codex sessions across 5h and 7d windows ──
-# Claude project 1: normal session with 5h turn (deduped streaming msg_01), 3-day turn, and 8-day turn (outside 7d)
 claude_file_1 = os.path.join(CLAUDE_DIR, "project-main", "sess1.jsonl")
 _write(
     claude_file_1,
     "\n".join([
-        # User line with secret text and an escaped "usage" trap inside the JSON string (must be ignored!)
+        # User line with secret text, fake "input_tokens": 999999 string, AND look-alike usage object -> ignored!
         json.dumps({
             "type": "user",
             "timestamp": _iso_utc(NOW - 120),
             "message": {
                 "role": "user",
-                "content": SECRET_USER + ' {"type":"assistant","usage":{"input_tokens":999999,"output_tokens":999999}}',
+                "content": SECRET_USER + ' "input_tokens": 999999 {"usage":{"input_tokens":999999,"output_tokens":999999}}',
+                "usage": {"input_tokens": 777777, "output_tokens": 111111},
             },
         }),
-        # Streaming chunk 1 for msg_01 (2 hours ago -> in 5h and 7d)
+        # Assistant line whose message.content holds fake "input_tokens": 999999 AND a nested look-alike usage object,
+        # plus real record["message"]["usage"] (chunk 1 of msg_01) -> ONLY real usage counted!
         json.dumps({
             "type": "assistant",
             "timestamp": _iso_utc(NOW - 2 * 3600),
+            "toolUseResult": {"usage": {"input_tokens": 666666, "output_tokens": 666666}},
             "message": {
                 "id": "msg_01",
                 "role": "assistant",
-                "content": [{"type": "text", "text": SECRET_CLAUDE}],
+                "content": [
+                    {"type": "text", "text": SECRET_CLAUDE + ' "input_tokens": 999999'},
+                    {"type": "tool_use", "input": {"usage": {"input_tokens": 888888, "output_tokens": 111111}}},
+                ],
                 "usage": {"input_tokens": 100, "output_tokens": 20, "cache_creation_input_tokens": 50, "cache_read_input_tokens": 30},
             },
         }),
@@ -114,6 +129,18 @@ _write(
                 "role": "assistant",
                 "content": [{"type": "text", "text": SECRET_CLAUDE}],
                 "usage": {"input_tokens": 100, "output_tokens": 70, "cache_creation_input_tokens": 50, "cache_read_input_tokens": 30},
+            },
+        }),
+        # Assistant line with ONLY a nested look-alike usage inside content (no real message.usage) -> ignored!
+        json.dumps({
+            "type": "assistant",
+            "timestamp": _iso_utc(NOW - 1800),
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": '"input_tokens": 999999'},
+                    {"type": "tool_use", "input": {"usage": {"input_tokens": 555555, "output_tokens": 444444}}},
+                ],
             },
         }),
         # Turn 6 hours ago -> outside 5h, inside 7d: total = 400 + 100 = 500
@@ -167,16 +194,31 @@ _write(
     mtime=NOW - 9 * 86400,
 )
 
-# Codex session 1: real rollout format with info=null, two turns in 5h (plus duplicate status refresh), one turn at 3d
+# Codex session 1: real rollout format with look-alike response_item, info=null, 3 turns + duplicate refresh
 codex_file_1 = os.path.join(CODEX_DIR, "2026", "12", "16", "rollout-1.jsonl")
 _write(
     codex_file_1,
     "\n".join([
-        # Response message line containing secret prompt (must not be parsed or leaked)
+        # Response message line containing secret prompt + fake "input_tokens": 999999 + nested token_count look-alike
         json.dumps({
             "timestamp": _iso_utc(NOW - 3600),
             "type": "response_item",
-            "payload": {"role": "user", "content": [{"type": "input_text", "text": SECRET_CODEX}]},
+            "payload": {
+                "type": "token_count",
+                "role": "user",
+                "content": [{"type": "input_text", "text": SECRET_CODEX + ' "input_tokens": 999999'}],
+                "info": {"last_token_usage": {"input_tokens": 999999, "output_tokens": 999999, "total_tokens": 1999998}},
+            },
+        }),
+        # event_msg with payload.type != token_count carrying a nested look-alike info -> ignored!
+        json.dumps({
+            "timestamp": _iso_utc(NOW - 3550),
+            "type": "event_msg",
+            "payload": {
+                "type": "agent_message",
+                "message": SECRET_CODEX + ' "token_count" "input_tokens": 999999',
+                "info": {"last_token_usage": {"total_tokens": 888888}},
+            },
         }),
         # Empty token_count event (info is null)
         json.dumps({
@@ -196,12 +238,13 @@ _write(
                 },
             },
         }),
-        # Turn 2 (1 hour ago -> in 5h and 7d): delta = 300
+        # Turn 2 (1 hour ago -> in 5h and 7d): delta = 300; also carries fake sibling "extra" look-alike
         json.dumps({
             "timestamp": _iso_utc(NOW - 3600),
             "type": "event_msg",
             "payload": {
                 "type": "token_count",
+                "extra": {"last_token_usage": {"total_tokens": 999999}},
                 "info": {
                     "total_token_usage": {"input_tokens": 850, "cached_input_tokens": 300, "output_tokens": 150, "total_tokens": 1000},
                     "last_token_usage": {"input_tokens": 250, "cached_input_tokens": 100, "output_tokens": 50, "total_tokens": 300},
@@ -247,40 +290,204 @@ _write(
     mtime=NOW - 30,
 )
 
-est = usage.estimate(NOW)
+# Monkeypatch parsers + block json.loads to prove:
+#   - whole records are NEVER json.loads-decoded,
+#   - parsers return ONLY numeric values (zero strings),
+#   - file cache stores ONLY numeric entries (zero strings).
+parser_returns: list[object] = []
+_orig_parse_claude = usage._parse_claude_line
+_orig_parse_codex = usage._parse_codex_line
+
+
+def _spy_claude(line: str):
+    r = _orig_parse_claude(line)
+    if r is not None:
+        parser_returns.append(r)
+    return r
+
+
+def _spy_codex(line: str):
+    r = _orig_parse_codex(line)
+    if r is not None:
+        parser_returns.append(r)
+    return r
+
+
+usage.reset_state()
+with patch.object(usage, "_parse_claude_line", side_effect=_spy_claude), \
+        patch.object(usage, "_parse_codex_line", side_effect=_spy_codex), \
+        patch.object(json, "loads", side_effect=AssertionError("json.loads must never decode log records")):
+    est = usage.estimate(NOW)
+
 ok(est["as_of"] == NOW, "estimate returns as_of matching now")
 ok(est["claude"] == {"tokens_5h": 550, "turns_5h": 2, "tokens_7d": 1050, "turns_7d": 3},
-   "claude sums 5h (250+300=550, 2 turns) and 7d (+500=1050, 3 turns), including rivia-agent-work, skipping >7d & >8d files: %s" % est["claude"])
+   "claude sums 5h (250+300=550, 2 turns) and 7d (+500=1050, 3 turns), ignoring fake text & look-alike nested usage: %s" % est["claude"])
 ok(est["codex"] == {"tokens_5h": 500, "turns_5h": 2, "tokens_7d": 1200, "turns_7d": 3},
-   "codex sums 5h (300+200=500, 2 turns) and 7d (+700=1200, 3 turns), deduping unchanged totals: %s" % est["codex"])
+   "codex sums 5h (300+200=500, 2 turns) and 7d (+700=1200, 3 turns), ignoring response_item/non-token_count/siblings: %s" % est["codex"])
+ok(len(parser_returns) >= 6 and not any(_has_string(r) for r in parser_returns),
+   "monkeypatched parsers returned strictly numeric tuples (zero string fields from any record)")
+ok(all(not _has_string(val) for val in usage._FILE_CACHE.values()),
+   "file cache values hold strictly numeric entries (zero strings stored)")
 
-# ── 2. Tail huge files (never read whole huge files) ──
+# ── 2. Tail reader: exact line-start preservation, mid-line drop, and huge-file tailing ──
 tail_dir = os.path.join(TMP, "tail_test")
-huge_file = os.path.join(tail_dir, "proj", "huge.jsonl")
-early_line = json.dumps({
+line_a = json.dumps({
+    "type": "assistant",
+    "timestamp": _iso_utc(NOW - 120),
+    "message": {"role": "assistant", "usage": {"input_tokens": 80000, "output_tokens": 10000}},
+}) + "\n"
+line_b = json.dumps({
     "type": "assistant",
     "timestamp": _iso_utc(NOW - 60),
-    "usage": {"input_tokens": 88888, "output_tokens": 11111},
+    "message": {"role": "assistant", "usage": {"input_tokens": 70, "output_tokens": 30}},
 }) + "\n"
-padding_line = json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 200}}) + "\n"
-late_line = json.dumps({
-    "type": "assistant",
-    "timestamp": _iso_utc(NOW - 30),
-    "usage": {"input_tokens": 70, "output_tokens": 30},
-}) + "\n"
-_write(huge_file, early_line + (padding_line * 40) + late_line, mtime=NOW - 10)
-est_tail = usage.estimate(NOW, claude_dir=tail_dir, codex_dir=os.path.join(TMP, "empty_codex"), max_tail_bytes=512)
-ok(est_tail["claude"] == {"tokens_5h": 100, "turns_5h": 1, "tokens_7d": 100, "turns_7d": 1},
-   "huge file is tailed (only final window read, early prefix skipped): %s" % est_tail["claude"])
+exact_file = os.path.join(tail_dir, "proj", "exact.jsonl")
+_write(exact_file, line_a + line_b, mtime=NOW - 10)
+line_b_bytes = len(line_b.encode("utf-8"))
 
-# ── 3. Missing config -> always 'unknown' (never guesses limits, never creates routines.db) ──
+# Seek lands EXACTLY on the start of line_b (byte before seek_offset is '\n') -> line_b MUST be kept!
+usage.reset_state()
+est_exact = usage.estimate(NOW, claude_dir=tail_dir, codex_dir=os.path.join(TMP, "empty_codex"), max_tail_bytes=line_b_bytes)
+ok(est_exact["claude"] == {"tokens_5h": 100, "turns_5h": 1, "tokens_7d": 100, "turns_7d": 1},
+   "tail reader keeps first line when seek lands exactly on a line start (byte before == '\\n'): %s" % est_exact["claude"])
+
+# Seek lands 1 byte INSIDE line_b (byte before seek_offset is '{', != '\n') -> partial line_b dropped!
+usage.reset_state()
+est_mid = usage.estimate(NOW, claude_dir=tail_dir, codex_dir=os.path.join(TMP, "empty_codex"), max_tail_bytes=line_b_bytes - 1)
+ok(est_mid["claude"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7d": 0},
+   "tail reader drops partial first line when seek lands mid-line: %s" % est_mid["claude"])
+
+# ── 3. Correctness: missing/invalid timestamp skipped (never file mtime); Codex truncated cumulative baseline ──
+ts_dir = os.path.join(TMP, "no_ts_test")
+_write(
+    os.path.join(ts_dir, "claude", "notime.jsonl"),
+    "\n".join([
+        # Missing timestamp -> MUST be skipped, NOT given file mtime!
+        json.dumps({"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": 500, "output_tokens": 500}}}),
+        # Malformed timestamp -> MUST be skipped!
+        json.dumps({"type": "assistant", "timestamp": "not-a-timestamp", "message": {"role": "assistant", "usage": {"input_tokens": 400, "output_tokens": 400}}}),
+        # Valid timestamp -> counted
+        json.dumps({"type": "assistant", "timestamp": _iso_utc(NOW - 30), "message": {"role": "assistant", "usage": {"input_tokens": 12, "output_tokens": 8}}}),
+    ]) + "\n",
+    mtime=NOW - 5,
+)
+_write(
+    os.path.join(ts_dir, "codex", "notime.jsonl"),
+    "\n".join([
+        json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 999}}}}),
+        json.dumps({"timestamp": "bad-date", "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 888}}}}),
+        json.dumps({"timestamp": _iso_utc(NOW - 20), "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 25}}}}),
+    ]) + "\n",
+    mtime=NOW - 5,
+)
+est_nots = usage.estimate(NOW, claude_dir=os.path.join(ts_dir, "claude"), codex_dir=os.path.join(ts_dir, "codex"))
+ok(est_nots["claude"] == {"tokens_5h": 20, "turns_5h": 1, "tokens_7d": 20, "turns_7d": 1},
+   "claude records without a valid timestamp are skipped (never given file mtime): %s" % est_nots["claude"])
+ok(est_nots["codex"] == {"tokens_5h": 25, "turns_5h": 1, "tokens_7d": 25, "turns_7d": 1},
+   "codex records without a valid timestamp are skipped (never given file mtime): %s" % est_nots["codex"])
+
+# Codex cumulative-only (total_token_usage without last_token_usage) in a TRUNCATED tail:
+# first cumulative sample in the tail MUST be a baseline only (only deltas after it count!).
+codex_trunc_dir = os.path.join(TMP, "codex_trunc")
+pad = json.dumps({"timestamp": _iso_utc(NOW - 1000), "type": "response_item", "payload": {"text": "p" * 400}}) + "\n"
+c_turn1 = json.dumps({
+    "timestamp": _iso_utc(NOW - 200),
+    "type": "event_msg",
+    "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 5000}}},
+}) + "\n"
+c_turn2 = json.dumps({
+    "timestamp": _iso_utc(NOW - 100),
+    "type": "event_msg",
+    "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 5350}}},
+}) + "\n"
+c_turn3 = json.dumps({
+    "timestamp": _iso_utc(NOW - 50),
+    "type": "event_msg",
+    "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 5500}}},
+}) + "\n"
+_write(os.path.join(codex_trunc_dir, "rollout-cum.jsonl"), pad + c_turn1 + c_turn2 + c_turn3, mtime=NOW - 5)
+tail_cap = len((c_turn1 + c_turn2 + c_turn3).encode("utf-8"))
+est_ct = usage.estimate(NOW, claude_dir=os.path.join(TMP, "empty_c"), codex_dir=codex_trunc_dir, max_tail_bytes=tail_cap)
+# Baseline=5000 (not counted!), delta1=350 (turn), delta2=150 (turn) -> total 500, 2 turns!
+ok(est_ct["codex"] == {"tokens_5h": 500, "turns_5h": 2, "tokens_7d": 500, "turns_7d": 2},
+   "codex truncated tail treats first cumulative total (5000) as baseline only, counting deltas 350+150=500: %s" % est_ct["codex"])
+
+# ── 4. Budget, newest-first order, FIFO safety, and (path, size, mtime) cache ──
+budget_dir = os.path.join(TMP, "budget_test")
+newest_f = os.path.join(budget_dir, "newest.jsonl")
+older_f = os.path.join(budget_dir, "older.jsonl")
+newest_line = json.dumps({
+    "type": "assistant",
+    "timestamp": _iso_utc(NOW - 10),
+    "message": {"role": "assistant", "content": "a" * 300, "usage": {"input_tokens": 60, "output_tokens": 40}},
+}) + "\n"
+older_line = json.dumps({
+    "type": "assistant",
+    "timestamp": _iso_utc(NOW - 20),
+    "message": {"role": "assistant", "content": "b" * 300, "usage": {"input_tokens": 900, "output_tokens": 100}},
+}) + "\n"
+_write(newest_f, newest_line, mtime=NOW - 10)
+_write(older_f, older_line, mtime=NOW - 500)
+
+# Create a real FIFO (named pipe) inside budget_dir with .jsonl suffix: must NEVER block!
+fifo_path = os.path.join(budget_dir, "trap.jsonl")
+os.mkfifo(fifo_path)
+os.utime(fifo_path, (NOW - 1, NOW - 1))
+
+# Budget allows reading newest_f (~410 bytes) but exhausts before older_f
+newest_size = os.path.getsize(newest_f)
+usage.reset_state()
+est_bud = usage.estimate(
+    NOW,
+    claude_dir=budget_dir,
+    codex_dir=os.path.join(TMP, "empty_x"),
+    max_total_bytes=newest_size,
+)
+ok(est_bud["claude"] == {"tokens_5h": 100, "turns_5h": 1, "tokens_7d": 100, "turns_7d": 1},
+   "FIFO skipped without blocking, and aggregate budget stops reading after newest file: %s" % est_bud["claude"])
+
+# Cache hit: second estimate() on unchanged files does NOT call _tail_lines again
+with patch.object(usage, "_tail_lines", side_effect=AssertionError("cache hit must not reread unchanged file")):
+    est_cached = usage.estimate(
+        NOW + 15,
+        claude_dir=budget_dir,
+        codex_dir=os.path.join(TMP, "empty_x"),
+        max_total_bytes=newest_size,
+    )
+ok(est_cached["claude"] == {"tokens_5h": 100, "turns_5h": 1, "tokens_7d": 100, "turns_7d": 1},
+   "unchanged file hits (path, size, mtime) cache without rereading from disk")
+
+# Modifying the file invalidates the cache and triggers a reread
+_write(newest_f, newest_line + json.dumps({
+    "type": "assistant",
+    "timestamp": _iso_utc(NOW - 5),
+    "message": {"role": "assistant", "usage": {"input_tokens": 30, "output_tokens": 20}},
+}) + "\n", mtime=NOW - 2)
+est_updated = usage.estimate(NOW, claude_dir=budget_dir, codex_dir=os.path.join(TMP, "empty_x"))
+ok(est_updated["claude"]["tokens_5h"] == 1150,
+   "modified file invalidates cache and rereads updated usage (+50 on newest + 1000 on older): %s" % est_updated["claude"])
+
+# ── 5. Missing config -> always 'unknown' (never guesses limits, never creates routines.db) ──
 ok(not os.path.exists(usage.config_path()), "no agent_usage.json exists yet")
 ok(usage.level(est) == "unknown", "missing config -> overall level is 'unknown'")
 ok(usage.level(est, tool="claude") == "unknown" and usage.level(est, tool="codex") == "unknown",
    "missing config -> both tools are 'unknown'")
 ok(not os.path.exists(routines.db_path()), "read-only estimate/level never creates routines.db")
 
-# ── 4. Local config ~/rivia/agent_usage.json controls ok vs high (>= 80%) ──
+# ── 6. Threshold rounding: compare UNROUNDED percent to 80 (79.96 -> ok, NO warning!) ──
+est_7996 = {
+    "claude": {"tokens_5h": 7996, "turns_5h": 10, "tokens_7d": 7996, "turns_7d": 10},
+    "codex": {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7d": 0},
+    "as_of": NOW,
+}
+lim_10k = {"claude_5h_tokens": 10000, "claude_week_tokens": 50000, "codex_5h_tokens": 10000, "codex_week_tokens": 50000}
+ok(usage.level(est_7996, limits=lim_10k, tool="claude") == "ok",
+   "79.96% unrounded (rounds to 80.0 at 1 decimal) is STILL 'ok', not 'high'")
+chk_7996 = usage.check(now=NOW, estimate_data=est_7996, limits=lim_10k)
+ok(chk_7996["warned"] == [] and not os.path.exists(routines.db_path()),
+   "79.96% does NOT enqueue any warning and does not create routines.db")
+
+# ── 7. Local config ~/rivia/agent_usage.json controls ok vs high (>= 80%) ──
 os.makedirs(RIVIA_DIR, exist_ok=True)
 with open(usage.config_path(), "w", encoding="utf-8") as fh:
     json.dump({
@@ -292,9 +499,8 @@ with open(usage.config_path(), "w", encoding="utf-8") as fh:
 ok(usage.level(est) == "ok" and usage.level(est, tool="claude") == "ok" and usage.level(est, tool="codex") == "ok",
    "both tools below 80% of configured limits -> 'ok'")
 
-# Claude hits 80% on 5h limit (550 / 680 = 80.9%)
 high_limits = {
-    "claude_5h_tokens": 680,
+    "claude_5h_tokens": 680,           # 550 / 680 = 80.88% (high)
     "claude_week_tokens": 5000,
     "codex_5h_tokens": 1000,
     "codex_week_tokens": 5000,
@@ -304,24 +510,26 @@ ok(usage.level(est, limits=high_limits, tool="claude") == "high"
    and usage.level(est, limits=high_limits) == "high",
    "claude >= 80% -> claude 'high', codex 'ok', overall 'high'")
 
-# ── 5. Fresh screen numbers (< 30 min) win over estimate; stale (>= 30 min) fall back ──
-# Low screen reading overrides high estimate for claude
+# ── 8. Fresh screen numbers (< 30 min) win over estimate; stale (>= 30 min) fall back ──
+scr_7996 = usage.record_screen("claude", 79.96, 10.0, now=NOW)
+ok(scr_7996["level"] == "ok" and scr_7996["warned"] is False and len(_talk_rows()) == 0,
+   "screen reading at 79.96% -> 'ok', no warning")
+
 usage.record_screen("claude", 25, 15, now=NOW, warn=False)
 ok(usage.level(est, limits=high_limits, tool="claude", now=NOW + 60) == "ok",
-   "fresh low screen reading (25%) overrides high estimate (80.9%) -> 'ok'")
+   "fresh low screen reading (25%) overrides high estimate (80.88%) -> 'ok'")
 ok(usage.level(est, limits=high_limits, tool="claude", now=NOW + 1799) == "ok",
    "screen reading at 29m59s is still fresh")
 ok(usage.level(est, limits=high_limits, tool="claude", now=NOW + 1800) == "high",
    "screen reading at 30m00s is stale -> falls back to high estimate")
 
-# High screen reading overrides low estimate (and works even when config is missing!)
 usage.record_screen("codex", 86, 40, now=NOW + 2000, warn=False)
 ok(usage.level(est, limits={}, tool="codex", now=NOW + 2010) == "high",
    "fresh high screen reading (86%) wins even when config is empty -> 'high'")
 ok(usage.level(est, limits={}, tool="codex", now=NOW + 2000 + 1800) == "unknown",
    "once screen reading expires with empty config -> falls back to 'unknown'")
 
-# ── 6. High level enqueues ONE talk topic (source 'reminder', <= 1 per 6h per tool) ──
+# ── 9. High level enqueues ONE talk topic (source 'reminder', <= 1 per 6h per tool) ──
 t_warn = NOW + 5000  # all earlier screen readings are stale
 res1 = usage.check(now=t_warn, estimate_data=est, limits=high_limits)
 rows = _talk_rows()
@@ -331,12 +539,10 @@ ok(rows[0]["source"] == "reminder"
    and rows[0]["topic"] == "Claude Code usage is high (~81%). Check the app before more agent jobs.",
    "claude reminder topic & source match spec: %r" % rows[0]["topic"])
 
-# Second check 1 hour later -> still in 6h cooldown -> does NOT enqueue again
 res2 = usage.check(now=t_warn + 3600, estimate_data=est, limits=high_limits)
 ok(res2["warned"] == [] and len(_talk_rows()) == 1,
    "second high check within 6 hours does not enqueue again")
 
-# Fresh high screen reading for codex -> enqueues codex warning independently of claude's cooldown
 scr_codex = usage.record_screen("codex", 50, 92, now=t_warn + 3600)
 rows = _talk_rows()
 ok(scr_codex["warned"] is True and len(rows) == 2
@@ -344,20 +550,55 @@ ok(scr_codex["warned"] is True and len(rows) == 2
    and rows[1]["topic"] == "Codex usage is high (~92%). Check the app before more agent jobs.",
    "codex high screen reading enqueues its own reminder independently: %r" % rows[1]["topic"])
 
-# Calling check() immediately after record_screen does not double-enqueue codex
 res3 = usage.check(now=t_warn + 3660, estimate_data=est, limits=high_limits)
 ok(res3["warned"] == [] and len(_talk_rows()) == 2,
    "check() after high record_screen respects 6h cooldown (no duplicate)")
 
-# After 6 hours, claude can warn again
 res4 = usage.check(now=t_warn + 6 * 3600, estimate_data=est, limits=high_limits)
 ok(res4["warned"] == ["claude"] and len(_talk_rows()) == 3,
    "claude warns again once 6-hour cooldown elapses")
 
-# ── 7. Heat: above/below 45 C, thermal zone fallback, hourly cooldown, routine tick hook ──
+# ── 10. Routine runner minute tick calls BOTH usage check (10-min estimate cache) and heat check ──
+tick_rivia = os.path.join(TMP, "tick_usage_rivia")
+os.makedirs(tick_rivia, exist_ok=True)
+with open(os.path.join(tick_rivia, "agent_usage.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "claude_5h_tokens": 680,   # claude 550/680 = 80.88% -> HIGH
+        "claude_week_tokens": 5000,
+        "codex_5h_tokens": 1000,   # codex 500/1000 = 50% -> OK
+        "codex_week_tokens": 5000,
+    }, fh)
+
+est_calls = []
+_orig_estimate = usage.estimate
+
+
+def _count_estimate(*args, **kwargs):
+    est_calls.append(kwargs.get("now") if "now" in kwargs else (args[0] if args else None))
+    return _orig_estimate(*args, **kwargs)
+
+
+t_utick = NOW + 60
+with patch.dict(os.environ, RIVIA_DIR=tick_rivia, RIVIA_HOME=tick_rivia), \
+        patch.object(body_signals, "temperature", return_value={"temperature": 32.0, "hottest_zone_c": 35.0}), \
+        patch.object(usage, "estimate", side_effect=_count_estimate):
+    routines.reset_tick_state()
+    routines.tick(t_utick)
+    routines.tick(t_utick + 60)       # 1 min later -> reuses cached estimate!
+    routines.tick(t_utick + 599)      # 9m59s later -> STILL reuses cached estimate!
+    routines.tick(t_utick + 600)      # 10m00s later -> runs full estimate again!
+    tick_rows = _talk_rows()
+
+ok(len(est_calls) == 2,
+   "routines.tick() runs full usage estimate at most every 10 minutes (got %d calls across 4 ticks)" % len(est_calls))
+ok(len(tick_rows) == 1
+   and tick_rows[0]["source"] == "reminder"
+   and tick_rows[0]["topic"] == "Claude Code usage is high (~81%). Check the app before more agent jobs.",
+   "routines.tick() itself enqueues the high-usage reminder once: %s" % tick_rows)
+
+# ── 11. Heat: above/below 45 C, thermal zone fallback, hourly cooldown, routine tick hook ──
 ok(heat.HOT_TEMP_C == 45.0, "heat threshold constant is 45.0 C")
 
-# Cool battery (36.5 C) -> not hot, no talk topic
 _write(os.path.join(POWER_DIR, "temp"), "365\n")
 _write(os.path.join(THERMAL_DIR, "thermal_zone0", "temp"), "42000\n")
 ok(not heat.is_hot(t_warn, power=POWER_DIR, thermal=THERMAL_DIR), "36.5 C is below 45 C threshold")
@@ -365,14 +606,16 @@ hc_cool = heat.check(t_warn, power=POWER_DIR, thermal=THERMAL_DIR)
 ok(hc_cool["hot"] is False and hc_cool["warned"] is False and len(_talk_rows()) == 3,
    "cool reading does not enqueue a heat warning")
 
-# Cool check with fresh RIVIA_DIR must NOT create routines.db
+# Cool check + tick with missing agent_usage.json must NEVER create routines.db
 cool_rivia = os.path.join(TMP, "cool_rivia")
-with patch.dict(os.environ, RIVIA_DIR=cool_rivia, RIVIA_HOME=cool_rivia):
+with patch.dict(os.environ, RIVIA_DIR=cool_rivia, RIVIA_HOME=cool_rivia), \
+        patch.object(body_signals, "temperature", return_value={"temperature": 33.0, "hottest_zone_c": 36.0}):
+    routines.reset_tick_state()
     hc_clean = heat.check(t_warn, power=POWER_DIR, thermal=THERMAL_DIR)
+    routines.tick(t_warn)
     ok(hc_clean["hot"] is False and not os.path.exists(routines.db_path()),
-       "cool heat.check never creates routines.db")
+       "cool heat.check and idle routines.tick without config never create routines.db")
 
-# Hot battery (45.0 C exact threshold) -> hot, enqueues ONE reminder
 _write(os.path.join(POWER_DIR, "temp"), "450\n")
 ok(heat.is_hot(t_warn, power=POWER_DIR, thermal=THERMAL_DIR), "45.0 C is at threshold -> is_hot True")
 hc1 = heat.check(t_warn, power=POWER_DIR, thermal=THERMAL_DIR)
@@ -383,20 +626,17 @@ ok(rows[-1]["source"] == "reminder"
    and rows[-1]["topic"] == "The tablet is hot (45 \u00b0C). I'll go easy on jobs.",
    "hot reminder topic & source match spec: %r" % rows[-1]["topic"])
 
-# Hot again 30 min later (47.4 C) -> cooldown holds (at most once per hour)
 _write(os.path.join(POWER_DIR, "temp"), "474\n")
 hc2 = heat.check(t_warn + 1800, power=POWER_DIR, thermal=THERMAL_DIR)
 ok(hc2["hot"] is True and hc2["warned"] is False and len(_talk_rows()) == 4,
    "hot reminder suppressed within 1 hour")
 
-# Hot again 1 hour later (47.4 C) -> enqueues once more
 hc3 = heat.check(t_warn + 3600, power=POWER_DIR, thermal=THERMAL_DIR)
 rows = _talk_rows()
 ok(hc3["hot"] is True and hc3["warned"] is True and len(rows) == 5
    and rows[-1]["topic"] == "The tablet is hot (47 \u00b0C). I'll go easy on jobs.",
    "hot reminder enqueues again after 1 hour: %r" % rows[-1]["topic"])
 
-# Missing battery sensor falls back to /sys/class/thermal zone
 missing_power = os.path.join(TMP, "no_power")
 _write(os.path.join(THERMAL_DIR, "thermal_zone0", "temp"), "46200\n")
 ok(heat.is_hot(t_warn, power=missing_power, thermal=THERMAL_DIR),
@@ -404,7 +644,6 @@ ok(heat.is_hot(t_warn, power=missing_power, thermal=THERMAL_DIR),
 ok(not heat.is_hot(t_warn, power=missing_power, thermal=os.path.join(TMP, "no_thermal")),
    "unreadable sensors -> is_hot False (never guesses)")
 
-# Routine runner's minute tick runs heat check at most once per minute and uses no subprocess
 heat.reset_state()
 read_calls = []
 
@@ -425,7 +664,7 @@ ok(len(read_calls) == 2, "routine tick runs heat check at most once per minute (
 ok(len(_talk_rows()) == 6 and _talk_rows()[-1]["topic"] == "The tablet is hot (48 \u00b0C). I'll go easy on jobs.",
    "routine tick enqueued hot warning once with zero subprocesses")
 
-# ── 8. Hub status 'agents' section (numbers/codes only, no secret text) ──
+# ── 12. Hub status 'agents' section (numbers/codes only, no secret text) ──
 with patch.object(body_signals, "temperature", return_value={"temperature": 33.4, "hottest_zone_c": 38.0}):
     hub_st = admin.status()
 agents = hub_st.get("agents")
@@ -436,7 +675,7 @@ ok(agents["claude"]["level"] in ("ok", "high", "unknown")
    and agents["heat"] == {"temperature_c": 33.4, "hot": False, "threshold_c": 45.0},
    "Hub agents section reports per-tool usage levels and heat numbers: %s" % agents)
 
-# ── 9. No message text ever leaks into any result or database ──
+# ── 13. No message text ever leaks into any result or database ──
 all_outputs = json.dumps({
     "est": est,
     "levels": usage.tool_levels(est, limits=high_limits, now=t_warn),
@@ -447,18 +686,6 @@ all_outputs = json.dumps({
 })
 for secret in (SECRET_CLAUDE, SECRET_CODEX, SECRET_USER):
     ok(secret not in all_outputs, "secret text %s is completely absent from all outputs and talk_queue" % secret)
-
-# Even corrupt JSON inside message content does not stop usage extraction (proves content is never decoded)
-corrupt_dir = os.path.join(TMP, "corrupt_content")
-_write(
-    os.path.join(corrupt_dir, "p", "s.jsonl"),
-    '{"type":"assistant","timestamp":"' + _iso_utc(NOW - 10) + '","message":{"role":"assistant","content":UNPARSABLE_SECRET_TEXT,"usage":{"input_tokens":12,"output_tokens":8}}}\n',
-    mtime=NOW - 5,
-)
-est_corrupt = usage.estimate(NOW, claude_dir=corrupt_dir, codex_dir=os.path.join(TMP, "empty_codex2"))
-ok(est_corrupt["claude"]["tokens_5h"] == 20 and est_corrupt["claude"]["turns_5h"] == 1
-   and "UNPARSABLE_SECRET_TEXT" not in json.dumps(est_corrupt),
-   "message content is never decoded; only usage numbers are parsed")
 
 print("\nAGENT USAGE & HEAT PASS" if failed == 0 else "\nAGENT USAGE & HEAT FAIL (%d)" % failed)
 sys.exit(1 if failed else 0)
