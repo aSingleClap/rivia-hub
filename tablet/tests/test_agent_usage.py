@@ -1123,8 +1123,8 @@ ok(len(_talk_rows()) == 6 and _talk_rows()[-1]["topic"] == "The tablet is hot (4
 with patch.object(body_signals, "temperature", return_value={"temperature": 33.4, "hottest_zone_c": 38.0}):
     hub_st = admin.status()
 agents = hub_st.get("agents")
-ok(isinstance(agents, dict) and set(agents) == {"claude", "codex", "heat"},
-   "Hub status includes agents section with claude, codex, heat: %s" % agents)
+ok(isinstance(agents, dict) and set(agents) == {"claude", "codex", "heat", "scores"},
+   "Hub status includes agents section with claude, codex, heat and scores (T101): %s" % agents)
 ok(agents["claude"]["level"] in ("ok", "high", "unknown")
    and agents["codex"]["level"] in ("ok", "high", "unknown")
    and agents["heat"] == {"temperature_c": 33.4, "hot": False, "threshold_c": 45.0},
