@@ -12,21 +12,27 @@ import _paths
 
 _paths.add_code_to_path()
 
-with tempfile.TemporaryDirectory() as import_root:
-    root = Path(import_root)
-    with patch.dict(os.environ, {
-        "HOME": import_root,
-        "RIVIA_DIR": str(root / "rivia"),
-        "RIVIA_DOTDIR": str(root / "dot"),
-        "RIVIA_DB": str(root / "auth.db"),
-        "RIVIA_ADMIN_TOKEN_PATH": str(root / "dot" / "admin.token"),
-    }):
-        import rivia_connector_compat as compat
-        import rivia_connectors as connectors
-        import rivia_paths
-        import rivia_store as store
-        import rivia_toggles  # decide_pending imports this on first use
-        import rivia_tools
+# Temp paths for the WHOLE run, set before any rivia import (WORKER-RULES test isolation): code that reads these
+# variables at call time must never see the live ~/rivia. Inherited folder overrides are removed.
+TMP = tempfile.mkdtemp(prefix="rivia-connector-data-")
+for _name in ("RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR", "RIVIA_CONNECTORS", "RIVIA_APPS", "RIVIA_HOME"):
+    os.environ.pop(_name, None)
+os.environ.update(
+    HOME=TMP,
+    RIVIA_DIR=os.path.join(TMP, "rivia"),
+    RIVIA_DOTDIR=os.path.join(TMP, "dot"),
+    RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(TMP, "dot", "admin.token"),
+)
+
+import rivia_connector_compat as compat  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
+import rivia_paths  # noqa: E402
+import rivia_store as store  # noqa: E402
+import rivia_toggles  # noqa: E402  (decide_pending imports this on first use)
+import rivia_tools  # noqa: E402
+
+assert os.path.realpath(store.RIVIA_DIR).startswith(os.path.realpath(TMP)), store.RIVIA_DIR
 
 
 # Legacy schema from main 04ca2c5, including the indexes that follow a rename.
