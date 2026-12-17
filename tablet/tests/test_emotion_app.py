@@ -249,10 +249,10 @@ st, r = http(BASE, "/phone/v1/turn/context", APP)
 ok(st == 200 and {k: r[k] for k in ("ok", "line", "shadow", "style", "caution", "permissions")} ==
    {"ok": True, "line": "", "shadow": False, "style": "", "caution": "", "permissions": ""},
    "neutral: %s" % json.dumps(r))
-ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk"} and isinstance(r["ok"], bool)
+ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"} and isinstance(r["ok"], bool)
    and isinstance(r["line"], str) and isinstance(r["shadow"], bool) and isinstance(r["style"], str)
    and isinstance(r["actions"], list) and isinstance(r["routine_notes_waiting"], int),
-   "shape: ok, line, shadow, style, caution, permissions, memory, actions, routine_notes_waiting and talk")
+   "shape: ok, line, shadow, style, caution, permissions, memory, actions, routine_notes_waiting, talk and approvals_waiting")
 ok(inject_rows() == n0 + 1, "the call wrote one inject_log row")
 emo.write(*(0.5 * x for x in emo.REFERENCE_POINTS["annoyance"]), cause="line test", door="code")
 L_ = emo.read_all()
@@ -308,7 +308,7 @@ if Client is not None:
     st, r = http(BASE, "/phone/v1/screens/emotion", APP)
     ok(st == 200 and r.get("ok"), "the real server answers GET /phone/v1/screens/emotion with the app token")
     st, r = http(BASE, "/phone/v1/turn/context", APP)
-    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk"},
+    ok(st == 200 and set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"},
        "and GET /phone/v1/turn/context")
     ok(http(BASE, "/phone/v1/turn/context", ADMIN)[0] == 403 and http(BASE, "/phone/v1/turn/context")[0] == 401,
        "the real server's turn/context route: admin 403, no token 401")

@@ -275,7 +275,8 @@ def _from_tools(con, since, now):
         return 0
     try:
         rows = core.execute("select ts, tool, action, ok, code from calls where door = 'app' and tool not like 'app_%' "
-                            "and ts >= ?", (datetime.fromtimestamp(since).astimezone().isoformat(),)).fetchall()
+                            "and action not like 'agent.%' and ts >= ?",
+                            (datetime.fromtimestamp(since).astimezone().isoformat(),)).fetchall()
     finally:
         core.close()
     try:
@@ -336,7 +337,7 @@ def _attempts(core, since):
     # Confirm requests are logged as successful calls. Only the card's final disposition counts.
     for rid, ts, tool, ok, code in core.execute(
             "select rowid, ts, tool, ok, code from calls where door='app' and tool not like 'app_%' "
-            "and action not like 'confirmed.%'"):
+            "and action not like 'confirmed.%' and action not like 'agent.%'"):
         try:
             at = datetime.fromisoformat(ts).timestamp()
         except (TypeError, ValueError):
@@ -346,8 +347,11 @@ def _attempts(core, since):
         if ok or code in ARG_ERRORS or code == "undone":
             yield "call:%s:%s" % (ts, rid), tool, at, None if ok else code
     if _table(core, "app_pending"):
+        cols = {row[1] for row in core.execute("pragma table_info(app_pending)")}
+        origin_filter = " and coalesce(origin, 'chat') != 'agent'" if "origin" in cols else ""
         for pid, tool, at, state, result in core.execute(
-                "select id, tool, decided_at, state, result_json from app_pending where decided_at >= ?", (since,)):
+                "select id, tool, decided_at, state, result_json from app_pending where decided_at >= ?"
+                + origin_filter, (since,)):
             code = json.loads(result or "{}").get("code")
             if state in ("confirmed", "declined", "undone") or code in ARG_ERRORS:
                 yield "card:" + pid, tool, at, None if state == "confirmed" else code or state

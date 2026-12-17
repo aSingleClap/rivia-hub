@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--list",
         action="store_true",
-        help="List new blueprint requests (checked, needs_jordan, reuse_suggested) as JSON.",
+        help="List open blueprint requests as JSON, with approved requests first.",
     )
     mode.add_argument(
         "--export",
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list:
         statuses = None if args.all else builder.OPEN_STATUSES
-        items = builder.list_requests(statuses=statuses, limit=200)
+        items = builder.list_requests(statuses=statuses, limit=200, approved_first=True)
         print(json.dumps(items, indent=2, sort_keys=True))
         return 0
 

@@ -28,6 +28,7 @@ import time
 
 import rivia_paths
 import rivia_store as store
+import rivia_agent_pause as agent_pause
 import rivia_taint as taint
 
 APP_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
@@ -1401,7 +1402,8 @@ def _make_tool_wrapper(runner: dict):
         if miss_reply is not None:
             return miss_reply
         tainted = is_tainted() if kind == "acts" else False
-        if kind == "acts" and (tainted or needs_confirm_rule or _tool_mode(tool_name) == 1):
+        if kind == "acts" and (tainted or agent_pause.is_paused() or needs_confirm_rule
+                               or _tool_mode(tool_name) == 1):
             bound = live["fn_sig"].bind(*args, **kwargs)
             bound.apply_defaults()
             summary_fn = live["summary_fn"]
@@ -1575,7 +1577,9 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
 
         logged_exec = tools.log_fixed(_exec_confirmed, door="app", name=tool_name, confirmed=True)
         try:
-            res = logged_exec()
+            import rivia_rules as rules
+            with rules.origin_context(origin):
+                res = logged_exec()
         except Exception as e:  # noqa: BLE001
             fail_res = {"ok": False, "code": "internal"}
             _finalize_pending(pid, "failed", fail_res, ts)

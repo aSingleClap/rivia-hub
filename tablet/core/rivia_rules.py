@@ -156,7 +156,7 @@ def current_origin() -> str:
 
 @contextlib.contextmanager
 def origin_context(origin: str):
-    """Run a block with a specific rules evaluation origin (e.g. 'routine')."""
+    """Run a block with a rules evaluation origin such as 'chat', 'routine', 'goal', or 'agent'."""
     tok = _ORIGIN.set(str(origin or "chat"))
     try:
         yield
