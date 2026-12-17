@@ -771,6 +771,14 @@ def validate_request(
 
 def _existing_names_by_type() -> dict[str, set[str]]:
     tools_set = {t["name"] for t in _live_tool_records()}
+    # Spec 3.6: an existing connector tool is also referenced in the dotted form '<connector>.<tool>'
+    # (e.g. 'calendar.list_events' for calendar_list_events, or 'calendar.calendar_list_events').
+    for t in _live_tool_records():
+        cname = t.get("connector")
+        if cname:
+            tools_set.add("%s.%s" % (cname, t["name"]))
+            if t["name"].startswith(cname + "_"):
+                tools_set.add("%s.%s" % (cname, t["name"][len(cname) + 1:]))
     skills_set = {s["name"] for s in _live_skills()}
     # A blueprint piece of type 'plugin' is a BUNDLE (not a connector); no bundles exist yet.
     bundles_set: set[str] = set()

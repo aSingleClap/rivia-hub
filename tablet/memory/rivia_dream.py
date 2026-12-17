@@ -454,7 +454,7 @@ def check(result, g):
         return p
 
     # Outside-text guard: skip any memory creation or change whose ONLY cited event ids are
-    # after_untrusted rows or tool rows from untrusted apps, and record each skip in the report
+    # after_untrusted rows or tool rows from untrusted connectors, and record each skip in the report
     # (not a failed dream).
     untrusted_ids = {e["id"] for e in g["events"] if _is_untrusted_event(e)}
     if untrusted_ids:

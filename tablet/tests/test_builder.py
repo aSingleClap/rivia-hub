@@ -472,6 +472,19 @@ finally:
     os.environ["RIVIA_DIR"] = orig_rivia_dir
     store.RIVIA_DIR = orig_store_dir
 
+# 3b2. Spec 3.6: the dotted existing-connector-tool form is accepted by gate 1
+r_dotted = builder.run_gate1({
+    "reads": [], "changes": [],
+    "pieces": [{"type": "tool", "name": "calendar.list_events", "status": "existing", "what": "Read events"}],
+})
+ok(r_dotted.get("ok") is True and not r_dotted.get("problems"),
+   "Gate 1 accepts dotted existing tool calendar.list_events: %s" % r_dotted)
+r_dotted_bad = builder.run_gate1({
+    "reads": [], "changes": [],
+    "pieces": [{"type": "tool", "name": "calendar.no_such_tool", "status": "existing", "what": "x"}],
+})
+ok(r_dotted_bad.get("ok") is False, "Gate 1 still rejects a dotted name that does not exist")
+
 # 3c. All granted (including existing tool & skill) -> checked (Day 1, req #1)
 r_checked = builder.submit_request(
     goal="Build a hydration tracker using calendar reads and morning brief skill.",
