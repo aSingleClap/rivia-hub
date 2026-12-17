@@ -748,7 +748,8 @@ def self_facts_tools_clause() -> str:
         return "right now they only read things: %s." % _join_phrases(phrases)
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
     acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
-            for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS]
+            for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS
+            and e.name != "request_agent_job"]
     request_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
                     for e in entries if e.kind == "acts" and e.name in _REQUEST_ONLY_ACTS]
     parts = []
@@ -756,6 +757,8 @@ def self_facts_tools_clause() -> str:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    if any(e.name == "request_agent_job" for e in entries):
+        parts.append("request_agent_job (files a request that goes through the risk check and Jordan's approval when required)")
     if request_acts:
         # suggest_rule and request_blueprint have no Confirm card: they only file a request/suggestion for Jordan.
         if len(request_acts) == 1:

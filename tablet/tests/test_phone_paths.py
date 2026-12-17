@@ -800,7 +800,7 @@ try:
             seg in n.lower()
             and not (seg in ("skill", "kill") and n in ("my_skills", "read_skill"))
             and not (seg == "blueprints" and n == "my_blueprints")
-            and not (seg == "agent_jobs" and n == "my_agent_jobs")
+            and not (seg in ("agent_jobs", "jobs") and n == "my_agent_jobs")
             and not (seg == "talk" and n == "my_talk_queue")
             for seg in phone_segments
         )

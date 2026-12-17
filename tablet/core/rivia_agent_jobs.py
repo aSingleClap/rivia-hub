@@ -5,7 +5,6 @@ import threading
 import time
 from contextlib import closing
 from datetime import datetime, timedelta
-from pathlib import PurePosixPath
 from zoneinfo import ZoneInfo
 
 import rivia_agent_pause
@@ -18,6 +17,7 @@ SWITCH = "agent.jobs.on"
 AGENTS = ("claude", "codex", "antigravity")
 LIMITS = {"code": 1800, "test": 900, "read": 900}
 _ANSWER_LOCK = threading.Lock()
+_ANSWER_TTL_S = 24 * 60 * 60
 SCHEMA = """
 create table if not exists agent_jobs(
     id integer primary key, created real not null, by text not null,
@@ -83,8 +83,9 @@ def _risk(job):
 
 
 def _relative_path(target):
-    path = PurePosixPath(target)
-    return bool(target.strip() and "\x00" not in target and not path.is_absolute() and ".." not in path.parts)
+    return (bool(target) and target == target.strip() and not target.startswith(("~", "/"))
+            and not any(char in target for char in "\n\r\x00\\")
+            and not any(part in (".", "..") for part in target.split("/")))
 
 
 def request_agent_job(agent, kind, goal, targets, capabilities):
@@ -93,13 +94,14 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
     if not rivia_toggles.runs(SWITCH):
         return {"ok": False, "code": "disabled"}
     if (agent not in AGENTS or not isinstance(kind, str) or kind not in LIMITS
-            or not isinstance(goal, str) or not goal.strip() or len(goal) > 1000
+            or not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 1000
             or not isinstance(targets, list) or len(targets) > 20
             or any(not isinstance(t, str) or not _relative_path(t) for t in targets)
             or not isinstance(capabilities, list)
             or any(not isinstance(c, str) or not c.strip() for c in capabilities)):
         return {"ok": False, "code": "bad_job"}
 
+    goal = goal.strip()
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
         if not _enabled(db):
@@ -146,7 +148,10 @@ def settings(body, *, door):
 
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
-        status = db.execute("select status from agent_jobs where id=?", (job_id,)).fetchone()[0]
+        row = db.execute("select status from agent_jobs where id=?", (job_id,)).fetchone()
+        if row is None:
+            raise ValueError("unknown agent job")
+        status = row[0]
         if action == "verdict" and status == "done":
             db.execute("update agent_jobs set jordan_verdict=?, verdict_at=? where id=?",
                        (verdict, time.time(), job_id))
@@ -195,7 +200,7 @@ def waiting(count_only=False):
         return rows[0]["total"] if rows else 0
     rows = _rows("select id,created,agent,kind,goal,risk_json,status" + query + " order by id desc")
     for row in rows:
-        row["risk"] = json.loads(row.pop("risk_json"))
+        row["risk"] = json.loads(row.pop("risk_json") or "{}")
     return rows
 
 
@@ -209,25 +214,43 @@ def agent_scores():
     scores = {agent: {"approved": 0, "rejected": 0} for agent in AGENTS}
     for row in _rows("select agent,jordan_verdict,count(*) as total from agent_jobs where status='done' "
                      "and jordan_verdict in ('approved','rejected') group by agent,jordan_verdict"):
-        scores[row["agent"]][row["jordan_verdict"]] = row["total"]
+        if row["agent"] in scores:
+            scores[row["agent"]][row["jordan_verdict"]] = row["total"]
     return scores
 
 
+def _answer_first_read(job_id, now):
+    key = "agent_answer_seen:%s" % job_id
+    with _ANSWER_LOCK:
+        seen = rt._read_db_meta(key)
+        if seen is None:
+            # The pause API owns its connection. Only the reader that
+            # persisted the marker can apply the pause.
+            with closing(rt._open_rw()) as db:
+                inserted = db.execute(
+                    "insert or ignore into meta(key,value) values(?,?)", (key, str(now)))
+                first_reader = inserted.rowcount == 1
+            if first_reader:
+                rivia_agent_pause.note_agent_answer()
+                return now
+            seen = rt._read_db_meta(key)
+    try:
+        return float(seen)
+    except (TypeError, ValueError):
+        return None
+
+
 def my_agent_jobs():
-    rows = _rows("select id,agent,kind,goal,status,answer from agent_jobs "
-                 "where by='rivia' order by id desc")
+    rows = _rows("select id,agent,kind,goal,status,pr_url,substr(answer,1,4000) as answer "
+                 "from agent_jobs where by='rivia' order by id desc limit 20")
+    now = time.time()
     for row in rows:
         answer = row["answer"]
         row["answer"] = None
         if row["status"] == "done" and answer:
-            key = "agent_answer_seen:%s" % row["id"]
-            with _ANSWER_LOCK:
-                with closing(rt._open_ro()) as db:
-                    seen = db.execute("select 1 from meta where key=?", (key,)).fetchone()
-                if not seen:
-                    rivia_agent_pause.note_agent_answer()
-                    with closing(rt._open_rw()) as db:
-                        db.execute("insert or ignore into meta(key,value) values(?,'1')", (key,))
-            rivia_taint.mark("agent_answer")
-            row["answer"] = rt.fence(answer[:4000], True)
+            seen = _answer_first_read(row["id"], now)
+            if seen is not None and now - seen < _ANSWER_TTL_S:
+                row["answer"] = rt.fence(answer, True)
+    if any(row["answer"] is not None for row in rows):
+        rivia_taint.mark("agent_answer")
     return rows

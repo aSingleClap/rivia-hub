@@ -552,7 +552,7 @@ try:
     # Unlock the 3 acting tools via app_button (as POST /phone/v1/settings/apps does after a level-up)
     for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event"):
         apps_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
-    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 18,
+    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 20,
        "unlocking calendar acting tools lists all 5 calendar tools alongside the 15 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
