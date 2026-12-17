@@ -1036,7 +1036,7 @@ rows = _talk_rows()
 ok(hc1["hot"] is True and hc1["warned"] is True and len(rows) == 4,
    "hot tablet (>= 45 C) enqueues one talk topic")
 ok(rows[-1]["source"] == "reminder"
-   and rows[-1]["topic"] == "The tablet is hot (45 \u00b0C). I'll go easy on jobs.",
+   and rows[-1]["topic"] == "The tablet is hot (45 \u00b0C). Just letting you know.",
    "hot reminder topic & source match spec: %r" % rows[-1]["topic"])
 
 _write(os.path.join(POWER_DIR, "temp"), "474\n")
@@ -1049,7 +1049,7 @@ ok(hc2a["hot"] is True and hc2a["warned"] is False
 hc3 = heat.check(t_warn + 10800, power=POWER_DIR, thermal=THERMAL_DIR)
 rows = _talk_rows()
 ok(hc3["hot"] is True and hc3["warned"] is True and len(rows) == 5
-   and rows[-1]["topic"] == "The tablet is hot (47 \u00b0C). I'll go easy on jobs.",
+   and rows[-1]["topic"] == "The tablet is hot (47 \u00b0C). Just letting you know.",
    "hot reminder enqueues again after 3 hours (10800 s): %r" % rows[-1]["topic"])
 
 missing_power = os.path.join(TMP, "no_power")
@@ -1090,7 +1090,7 @@ ok(len(job_ticks_while_hot) == 3,
    "heat is detect+tell only: routines.tick() still runs jobs on every tick while hot (got %d/3)" % len(job_ticks_while_hot))
 ok(mock_popen.call_count == 0 and mock_run.call_count == 0,
    "zero subprocesses invoked during routine tick heat/usage checks (Popen=%d, run=%d)" % (mock_popen.call_count, mock_run.call_count))
-ok(len(_talk_rows()) == 6 and _talk_rows()[-1]["topic"] == "The tablet is hot (48 \u00b0C). I'll go easy on jobs.",
+ok(len(_talk_rows()) == 6 and _talk_rows()[-1]["topic"] == "The tablet is hot (48 \u00b0C). Just letting you know.",
    "routine tick enqueued hot warning once with zero subprocesses")
 
 # ── 13. Hub status 'agents' section (numbers/codes only, no secret text) ──

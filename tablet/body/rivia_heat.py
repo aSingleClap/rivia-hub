@@ -69,7 +69,7 @@ def _maybe_enqueue_hot_warning(temp_c: float, now_ts: float) -> bool:
     import rivia_speak as speak
 
     temp_int = int(round(temp_c))
-    topic = "The tablet is hot (%d \u00b0C). I'll go easy on jobs." % temp_int
+    topic = "The tablet is hot (%d \u00b0C). Just letting you know." % temp_int
 
     con = routines._open_rw()
     try:
