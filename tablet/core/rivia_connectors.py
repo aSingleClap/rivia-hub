@@ -1017,13 +1017,23 @@ def _pending_open() -> sqlite3.Connection:
             legacy_cols = {row[1] for row in con.execute(f"pragma table_info({legacy})")}
             pairs = [(name, legacy_owner if name == "connector" else name) for name in cols]
             dest, source = zip(*((name, old) for name, old in pairs if old in legacy_cols))
-            # Preserve the new table's state for IDs it already knows.
+            # Preserve the new table's state for IDs it already knows. A legacy row whose id is already in
+            # connector_pending is never discarded: when any id collides, the legacy table is kept, renamed to
+            # <legacy>_unmerged, so nothing is lost (it is only read by a person, never by the code).
+            collisions = con.execute(
+                f"select count(*) from {legacy} where id in (select id from connector_pending)"
+            ).fetchone()[0]
             con.execute(
                 f"insert into connector_pending ({', '.join(dest)}) "
                 f"select {', '.join(source)} from {legacy} where true order by rowid "
                 "on conflict(id) do nothing"
             )
-            con.execute(f"drop table {legacy}")
+            if collisions:
+                con.execute(f"drop index if exists {legacy}_state")
+                con.execute(f"drop index if exists {legacy}_created")
+                con.execute(f"alter table {legacy} rename to {legacy}_unmerged")
+            else:
+                con.execute(f"drop table {legacy}")
         con.commit()
     except BaseException:
         con.close()

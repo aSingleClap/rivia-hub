@@ -88,6 +88,9 @@ class ConnectorDataTests(unittest.TestCase):
     def test_renames_legacy_pending_on_first_read(self):
         self.seed_pending()
         self.assert_migrated(["old-id"])
+        with closing(sqlite3.connect(store.db_path("core"))) as db:
+            self.assertIsNone(db.execute(
+                "select name from sqlite_master where name = 'app_pending_unmerged'").fetchone())
 
     def test_merges_both_tables_without_reopening_decided_ids(self):
         self.seed_pending(with_new_table=True)
@@ -96,6 +99,10 @@ class ConnectorDataTests(unittest.TestCase):
             self.assertEqual(db.execute(
                 "select state from connector_pending where id = 'duplicate-id'"
             ).fetchone(), ("confirmed",))
+            # The colliding legacy row is kept (never discarded) in app_pending_unmerged.
+            self.assertEqual(db.execute(
+                "select state from app_pending_unmerged where id = 'duplicate-id'"
+            ).fetchone(), ("pending",))
 
     def test_uses_one_folder_for_all_files_of_a_connector(self):
         legacy = self.root / "apps" / "gmail"

@@ -44,6 +44,9 @@ PIECE_STATUSES = ("existing", "to_build")
 PIECE_KEYS = frozenset({"type", "name", "status", "what"})
 
 PIECE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
+# Spec 3.6: an EXISTING connector tool may be named <connector>.<tool> (e.g. calendar.list_events). Gate 1 then checks
+# it against the live catalog; new pieces keep the plain name rule.
+EXISTING_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,23}\.[a-z][a-z0-9_]{2,40}$")
 DEPEND_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,60}$")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -692,7 +695,9 @@ def validate_request(
                 continue
 
             pname = p["name"]
-            if not isinstance(pname, str) or not PIECE_NAME_RE.match(pname):
+            dotted_ok = (ptype == "tool" and p.get("status") == "existing" and isinstance(pname, str)
+                         and EXISTING_TOOL_NAME_RE.match(pname))
+            if not isinstance(pname, str) or not (PIECE_NAME_RE.match(pname) or dotted_ok):
                 errors.append(
                     "Piece #%d name must start with a lowercase letter and be 3 to 41 lowercase letters, digits or underscores."
                     % (idx + 1)

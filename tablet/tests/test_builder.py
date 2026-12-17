@@ -484,6 +484,17 @@ r_dotted_bad = builder.run_gate1({
     "pieces": [{"type": "tool", "name": "calendar.no_such_tool", "status": "existing", "what": "x"}],
 })
 ok(r_dotted_bad.get("ok") is False, "Gate 1 still rejects a dotted name that does not exist")
+# The real front-door path (validate_request, used by request_blueprint) accepts the dotted EXISTING tool name too,
+# but not for new pieces or other piece types.
+_body, _errs = builder.validate_request(
+    "Read my calendar", [{"type": "tool", "name": "calendar.list_events", "status": "existing", "what": "Read events"}])
+ok(not _errs and _body is not None, "validate_request accepts the dotted existing tool calendar.list_events: %s" % _errs)
+_body2, _errs2 = builder.validate_request(
+    "Make a tool", [{"type": "tool", "name": "calendar.new_thing", "status": "new", "what": "x"}])
+ok(_errs2 and any("name must" in e for e in _errs2), "validate_request still refuses a dotted NEW piece name: %s" % _errs2)
+_body3, _errs3 = builder.validate_request(
+    "Use a skill", [{"type": "skill", "name": "calendar.list_events", "status": "existing", "what": "x"}])
+ok(_errs3 and any("name must" in e for e in _errs3), "validate_request refuses a dotted name for non-tool pieces: %s" % _errs3)
 
 # 3c. All granted (including existing tool & skill) -> checked (Day 1, req #1)
 r_checked = builder.submit_request(

@@ -847,6 +847,7 @@ COMPAT_ONLY_PLUGIN_FILES = {
     # Phase-1 compatibility shim and its tests
     "core/rivia_connector_compat.py",
     "tests/test_connector_compat.py",
+    "tests/test_connector_data.py",  # old-key read tests (spec 3.4: old "plugin" key still read)
     # This grep check itself
     "tests/test_connectors.py",
 }
