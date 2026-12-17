@@ -20,7 +20,9 @@ import sqlite3
 import sys
 from typing import Callable
 
+import rivia_agent_pause as agent_pause
 import rivia_store as store
+import rivia_taint as taint
 
 LABELS = ("Self", "Tablet")
 KINDS = ("reads", "acts")
@@ -796,6 +798,16 @@ def _practice_would_do(tool_name: str, call_args: dict) -> str:
     return "%s %s" % (tool_name, args_str)
 
 
+def _acting_pause_reply(entry):
+    if entry.kind != "acts":
+        return None
+    if agent_pause.is_paused():
+        return {"ok": False, "code": "agent_pause", "say": agent_pause.SAY}
+    if taint.is_tainted():
+        return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+    return None
+
+
 def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, log_calls: bool = True):
     """Wrap a built-in/app tool function with live switch/gate/rules/taint/practice checking and call logging."""
     import rivia_tools as tools
@@ -841,15 +853,12 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
                     # Locked in real use: say so, so the practice log shows it would be refused for real.
                     practice_reply["locked"] = True
                 return practice_reply
-            is_tainted_act = False
-            if live.kind == "acts":
-                import rivia_taint as taint
-                is_tainted_act = taint.is_tainted()
-            blocked_reply = _check_rules_for_entry(live, call_args, count=(not is_tainted_act and not in_practice))
+            pause_reply = _acting_pause_reply(live)
+            blocked_reply = _check_rules_for_entry(live, call_args, count=(pause_reply is None and not in_practice))
             if blocked_reply is not None:
                 return blocked_reply
-            if is_tainted_act:
-                return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+            if pause_reply is not None:
+                return pause_reply
         return fn(*args, **kwargs)
 
     if not log_calls:
@@ -942,11 +951,8 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
                 except ImportError:
                     from fastmcp.tools.base import ToolResult
                 return ToolResult(content=json.dumps(practice_payload), structured_content=practice_payload)
-            is_tainted_act = False
-            if live.kind == "acts":
-                import rivia_taint as taint
-                is_tainted_act = taint.is_tainted()
-            blocked_payload = _check_rules_for_entry(live, call_args, count=(not is_tainted_act and not in_practice))
+            pause_reply = _acting_pause_reply(live)
+            blocked_payload = _check_rules_for_entry(live, call_args, count=(pause_reply is None and not in_practice))
             if blocked_payload is not None:
                 try:
                     tools.log_call(door, entry.name, entry.row["action"], False,
@@ -958,10 +964,10 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
                 except ImportError:
                     from fastmcp.tools.base import ToolResult
                 return ToolResult(content=json.dumps(blocked_payload), structured_content=blocked_payload)
-            if is_tainted_act:
-                payload = {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+            if pause_reply is not None:
+                payload = pause_reply
                 try:
-                    tools.log_call(door, entry.name, entry.row["action"], False, "after_untrusted", 0)
+                    tools.log_call(door, entry.name, entry.row["action"], False, payload["code"], 0)
                 except Exception:  # noqa: BLE001
                     pass
                 try:

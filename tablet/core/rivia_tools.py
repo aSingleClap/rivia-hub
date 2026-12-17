@@ -275,6 +275,10 @@ def rows_since(table, days=7, now=None):
 
 
 def log_call(door, tool, action, ok, code, ms):
+    import rivia_rules as rules
+    # Retain agent calls in the operational log and mark them for ratings collection.
+    if rules.current_origin() == "agent":
+        action = "agent." + action
     con = open_db()
     try:
         con.execute(
