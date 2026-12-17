@@ -7,6 +7,20 @@ of rivia.sh may live next to tablet/ only).
 import os
 import re
 import sys
+import tempfile
+
+_TMP = tempfile.mkdtemp(prefix="rivia_hub_test_")
+_DOT = os.path.join(_TMP, "dot-rivia")
+os.makedirs(_DOT, mode=0o700, exist_ok=True)
+os.environ.update(
+    HOME=_TMP,
+    RIVIA_DIR=os.path.join(_TMP, "rivia"),
+    RIVIA_HOME=os.path.join(_TMP, "rivia"),
+    RIVIA_DOTDIR=_DOT,
+    RIVIA_DB=os.path.join(_TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(_DOT, "admin_token"),
+    RIVIA_GOOGLE_TOKEN_PATH=os.path.join(_DOT, "google_token.json"),
+)
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
 _paths.add_code_to_path()

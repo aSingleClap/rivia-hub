@@ -1,12 +1,16 @@
 """Estimate Claude Code and Codex usage from local logs, apply screen overrides, and warn when high.
 
 Read-only log scanner:
-  - Claude Code transcripts: ~/.claude/projects/**/*.jsonl (assistant record["message"]["usage"])
-  - Codex session logs:      ~/.codex/sessions/**/*.jsonl (token_count event info token fields)
-  - Structural numeric-only reader: never json-decodes or regexes whole records containing message text;
-    skips non-usage fields directly and keeps only numeric timestamps and integer token counts.
-  - Aggregate read budget (4 MiB total across recent <= 8d regular files, newest first),
-    regular-file + O_NONBLOCK open (never blocks on FIFOs), and (path, size, mtime) file cache.
+  - Claude Code transcripts: ~/.claude/projects/**/*.jsonl
+    Exact path only: top-level "type" == "assistant" AND record["message"]["usage"] integers.
+  - Codex session logs: ~/.codex/sessions/**/*.jsonl
+    Exact path only: top-level "type" == "event_msg" AND payload["type"] == "token_count"
+    AND payload["info"]["last_token_usage" | "total_token_usage"] integers.
+  - Strict bytes-only reader: never .decode()s or str()s whole records, splits only on b"\\n",
+    skips non-usage values directly, rejects >15-digit integer runs, keeps only numeric timestamps/counts.
+  - Aggregate read budget (4 MiB total across recent <= 8d regular files, newest first), charging probe bytes
+    and partial reads before OSError; regular-file + O_NONBLOCK open (never blocks on FIFOs);
+    (path, size, mtime) file cache and single-flight 10-minute tick estimate lock.
   - Limits come only from ~/rivia/agent_usage.json; missing config -> "unknown" (never guesses limits).
   - Fresh screen-reader readings (< 30 min) stored in routines.db win over local log estimates.
   - High usage (>= 80% unrounded of either 5h or week limit) enqueues one talk topic
@@ -20,7 +24,7 @@ import sqlite3
 import stat
 import threading
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import rivia_routines as routines
 import rivia_time as rtime
@@ -36,6 +40,7 @@ MAX_TAIL_BYTES = 2 * 1024 * 1024        # tail cap per file (2 MiB)
 MAX_ESTIMATE_BYTES = 4 * 1024 * 1024    # aggregate read budget across all files per estimate (4 MiB)
 TICK_ESTIMATE_INTERVAL_S = 10 * 60      # minute tick runs full estimate at most every 10 min
 MAX_FILE_CACHE_ENTRIES = 512
+MAX_INT_DIGITS = 15                     # reject digit runs > 15 chars (skip record, never raise)
 
 SCREEN_FRESH_S = 30 * 60                # screen-reader numbers win while < 30 min old
 HIGH_THRESHOLD_PCT = 80.0
@@ -59,37 +64,51 @@ create table if not exists agent_usage_screen(
 );
 """
 
-_DECODER = json.JSONDecoder()
-_WS = " \t\r\n"
-_DELIM = ",}] \t\r\n"
+_B_QUOTE = ord('"')
+_B_BSLASH = ord("\\")
+_B_LBRACE = ord("{")
+_B_RBRACE = ord("}")
+_B_LBRACK = ord("[")
+_B_RBRACK = ord("]")
+_B_COLON = ord(":")
+_B_COMMA = ord(",")
+_B_NL = ord("\n")
+_B_DASH = ord("-")
+_B_PLUS = ord("+")
+_B_DOT = ord(".")
+_B_ZERO = ord("0")
+_B_NINE = ord("9")
+_WS_BYTES = frozenset(b" \t\r\n")
+_DELIM_BYTES = frozenset(b",}] \t\r\n")
 
 _CLAUDE_USAGE_KEYS = frozenset({
-    "input_tokens",
-    "output_tokens",
-    "cache_creation_input_tokens",
-    "cache_read_input_tokens",
-    "cache_tokens",
+    b"input_tokens",
+    b"output_tokens",
+    b"cache_creation_input_tokens",
+    b"cache_read_input_tokens",
+    b"cache_tokens",
 })
 _CODEX_USAGE_KEYS = frozenset({
-    "input_tokens",
-    "output_tokens",
-    "cached_input_tokens",
-    "reasoning_output_tokens",
-    "total_tokens",
-    "cache_creation_input_tokens",
-    "cache_read_input_tokens",
+    b"input_tokens",
+    b"output_tokens",
+    b"cached_input_tokens",
+    b"reasoning_output_tokens",
+    b"total_tokens",
+    b"cache_creation_input_tokens",
+    b"cache_read_input_tokens",
 })
 
-_CACHE_LOCK = threading.Lock()
-# Keyed by (tool, path, size, mtime_ns, read_cap) -> (bytes_read: int, entries: tuple[(ts, tokens), ...])
-_FILE_CACHE: dict[tuple[str, str, int, int, int], tuple[int, tuple[tuple[float, int], ...]]] = {}
+_TICK_LOCK = threading.Lock()
+_FILE_CACHE_LOCK = threading.Lock()
+# Keyed by (tool, path, size, mtime_ns, started_mid, planned_read) -> (bytes_read: int, entries: tuple[(ts, tokens), ...])
+_FILE_CACHE: dict[tuple[str, str, int, int, bool, int], tuple[int, tuple[tuple[float, int], ...]]] = {}
 # Keyed by (db_path, claude_root, codex_root) -> (last_estimate_at: float, estimate_dict: dict)
 _TICK_ESTIMATE_CACHE: dict[tuple[str, str, str], tuple[float, dict]] = {}
 
 
 def reset_state() -> None:
     """Clear in-memory file and tick caches (tests)."""
-    with _CACHE_LOCK:
+    with _TICK_LOCK, _FILE_CACHE_LOCK:
         _FILE_CACHE.clear()
         _TICK_ESTIMATE_CACHE.clear()
 
@@ -98,7 +117,7 @@ def _to_ts(now=None) -> float:
     if now is None:
         return routines._now(None)
     if isinstance(now, str):
-        parsed = _parse_ts_str(now)
+        parsed = _parse_iso_bytes(now.encode("ascii", errors="ignore"))
         if parsed is not None:
             return parsed
     return routines._now(now)
@@ -132,387 +151,420 @@ def _valid_percent(val) -> float | None:
     return v
 
 
-def _parse_ts_str(raw: str) -> float | None:
-    s = raw.strip()
-    if not s or len(s) < 10:
+def _is_ascii_digits(raw: bytes) -> bool:
+    return bool(raw) and all(_B_ZERO <= ch <= _B_NINE for ch in raw)
+
+
+def _parse_iso_bytes(raw: bytes) -> float | None:
+    """Parse an ISO-8601 timestamp directly from ASCII bytes without .decode() or str()."""
+    s = raw.strip(b" \t\r\n")
+    length = len(s)
+    if length < 10 or length > 64:
         return None
+    if not (_is_ascii_digits(s[0:4]) and s[4] == _B_DASH
+            and _is_ascii_digits(s[5:7]) and s[7] == _B_DASH
+            and _is_ascii_digits(s[8:10])):
+        return None
+    year = int(s[0:4])
+    month = int(s[5:7])
+    day = int(s[8:10])
+    if length == 10:
+        try:
+            ts = float(datetime(year, month, day, tzinfo=rtime.TZ).timestamp())
+        except (ValueError, OverflowError):
+            return None
+        return ts if math.isfinite(ts) else None
+
+    if s[10] not in (ord("T"), ord("t"), ord(" ")):
+        return None
+    if length < 16 or s[13] != _B_COLON or not (_is_ascii_digits(s[11:13]) and _is_ascii_digits(s[14:16])):
+        return None
+    hour = int(s[11:13])
+    minute = int(s[14:16])
+    second = 0
+    micro = 0
+    pos = 16
+
+    if pos < length and s[pos] == _B_COLON:
+        if pos + 3 > length or not _is_ascii_digits(s[pos + 1:pos + 3]):
+            return None
+        second = int(s[pos + 1:pos + 3])
+        pos += 3
+        if pos < length and s[pos] in (_B_DOT, _B_COMMA):
+            pos += 1
+            frac_start = pos
+            while pos < length and _B_ZERO <= s[pos] <= _B_NINE:
+                pos += 1
+            if pos == frac_start or pos - frac_start > 15:
+                return None
+            frac = s[frac_start:pos]
+            if len(frac) >= 6:
+                micro = int(frac[:6])
+            else:
+                micro = int(frac + b"0" * (6 - len(frac)))
+
+    if pos == length:
+        tz = rtime.TZ
+    elif pos == length - 1 and s[pos] in (ord("Z"), ord("z")):
+        tz = timezone.utc
+    elif s[pos] in (_B_PLUS, _B_DASH):
+        sign = 1 if s[pos] == _B_PLUS else -1
+        pos += 1
+        if pos + 2 > length or not _is_ascii_digits(s[pos:pos + 2]):
+            return None
+        tz_h = int(s[pos:pos + 2])
+        pos += 2
+        tz_m = 0
+        if pos < length:
+            if s[pos] == _B_COLON:
+                pos += 1
+            if pos + 2 != length or not _is_ascii_digits(s[pos:pos + 2]):
+                return None
+            tz_m = int(s[pos:pos + 2])
+        if tz_h > 23 or tz_m > 59:
+            return None
+        tz = timezone(timedelta(minutes=sign * (tz_h * 60 + tz_m)))
+    else:
+        return None
+
     try:
-        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
+        ts = float(datetime(year, month, day, hour, minute, second, micro, tzinfo=tz).timestamp())
+    except (ValueError, OverflowError):
         return None
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=rtime.TZ)
-    ts = float(d.timestamp())
     return ts if math.isfinite(ts) else None
 
 
-# ---------- Structural numeric-only JSON line reader (never decodes message text) ----------
+# ---------- Strict bytes-only structural JSON reader (never .decode()s records) ----------
 
-def _skip_ws(s: str, i: int, n: int) -> int:
-    while i < n and s[i] in _WS:
+def _skip_ws_bytes(b: bytes, i: int, n: int) -> int:
+    while i < n and b[i] in _WS_BYTES:
         i += 1
     return i
 
 
-def _skip_string(s: str, i: int, n: int) -> int:
-    if i >= n or s[i] != '"':
+def _skip_string_bytes(b: bytes, i: int, n: int) -> int:
+    """Skip a JSON string literal in bytes without slicing, decoding, or retaining text."""
+    if i >= n or b[i] != _B_QUOTE:
         return -1
     i += 1
     while i < n:
-        ch = s[i]
-        if ch == '"':
-            return i + 1
-        if ch == "\\":
-            i += 2
-        else:
-            i += 1
+        q = b.find(b'"', i)
+        if q < 0:
+            return -1
+        bs = q - 1
+        while bs >= i and b[bs] == _B_BSLASH:
+            bs -= 1
+        if ((q - 1 - bs) & 1) == 0:
+            return q + 1
+        i = q + 1
     return -1
 
 
-def _read_short_string(s: str, i: int, n: int, max_len: int = 64) -> tuple[str | None, int]:
-    """Read a short JSON string (keys and tiny structural tags only); long strings are skipped without slicing."""
-    end = _skip_string(s, i, n)
+def _read_short_bytes(b: bytes, i: int, n: int, max_len: int = 64) -> tuple[bytes | None, int]:
+    """Read a short unescaped JSON string token as bytes (keys/tags/timestamps only)."""
+    end = _skip_string_bytes(b, i, n)
     if end < 0:
         return None, -1
     if end - i - 2 > max_len:
         return None, end
-    raw = s[i + 1:end - 1]
-    if "\\" not in raw:
-        return raw, end
-    try:
-        val, dec_end = _DECODER.raw_decode(s, i)
-        if isinstance(val, str) and dec_end == end:
-            return val, end
-    except ValueError:
-        pass
-    return None, end
+    raw = b[i + 1:end - 1]
+    if b"\\" in raw:
+        return None, end
+    return raw, end
 
 
-def _skip_value(s: str, i: int, n: int) -> int:
-    """Skip any JSON value without decoding strings or constructing Python objects."""
-    i = _skip_ws(s, i, n)
+def _skip_value_bytes(b: bytes, i: int, n: int) -> int:
+    """Skip any JSON value in bytes without decoding strings or constructing Python objects."""
+    i = _skip_ws_bytes(b, i, n)
     if i >= n:
         return -1
-    ch = s[i]
-    if ch == '"':
-        return _skip_string(s, i, n)
-    if ch == "{" or ch == "[":
+    ch = b[i]
+    if ch == _B_QUOTE:
+        return _skip_string_bytes(b, i, n)
+    if ch == _B_LBRACE or ch == _B_LBRACK:
         depth = 1
         i += 1
         while i < n and depth > 0:
-            c = s[i]
-            if c == '"':
-                i = _skip_string(s, i, n)
+            c = b[i]
+            if c == _B_QUOTE:
+                i = _skip_string_bytes(b, i, n)
                 if i < 0:
                     return -1
-            elif c == "{" or c == "[":
+            elif c == _B_LBRACE or c == _B_LBRACK:
                 depth += 1
                 i += 1
-            elif c == "}" or c == "]":
+            elif c == _B_RBRACE or c == _B_RBRACK:
                 depth -= 1
                 i += 1
             else:
                 i += 1
         return i if depth == 0 else -1
     start = i
-    while i < n and s[i] not in _DELIM:
+    while i < n and b[i] not in _DELIM_BYTES:
         i += 1
     return i if i > start else -1
 
 
-def _read_nonneg_int(s: str, i: int, n: int) -> tuple[int | None, int]:
-    i = _skip_ws(s, i, n)
+def _read_nonneg_int_bytes(b: bytes, i: int, n: int) -> tuple[int | None, int]:
+    """Parse a non-negative JSON integer from bytes. Digit runs > MAX_INT_DIGITS (15) abort the record."""
+    i = _skip_ws_bytes(b, i, n)
     if i >= n:
         return None, -1
-    if not s[i].isdigit():
-        return None, _skip_value(s, i, n)
+    if not (_B_ZERO <= b[i] <= _B_NINE):
+        return None, _skip_value_bytes(b, i, n)
     j = i
-    while j < n and s[j].isdigit():
+    while j < n and _B_ZERO <= b[j] <= _B_NINE:
         j += 1
-    if j < n and s[j] not in _DELIM:
-        return None, _skip_value(s, i, n)
-    return int(s[i:j]), j
+        if j - i > MAX_INT_DIGITS:
+            return None, -1
+    if j < n and b[j] not in _DELIM_BYTES:
+        return None, _skip_value_bytes(b, i, n)
+    return int(b[i:j]), j
 
 
-def _read_ts_value(s: str, i: int, n: int) -> tuple[float | None, int]:
-    i = _skip_ws(s, i, n)
+def _read_ts_bytes(b: bytes, i: int, n: int) -> tuple[float | None, int]:
+    """Parse a timestamp value directly from bytes (ISO-8601 bytes or bounded epoch digits)."""
+    i = _skip_ws_bytes(b, i, n)
     if i >= n:
         return None, -1
-    if s[i] == '"':
-        raw, end = _read_short_string(s, i, n, max_len=64)
+    if b[i] == _B_QUOTE:
+        raw, end = _read_short_bytes(b, i, n, max_len=64)
         if end < 0:
             return None, -1
-        return (_parse_ts_str(raw) if raw is not None else None), end
-    if s[i].isdigit():
-        end = _skip_value(s, i, n)
-        if end < 0:
-            return None, -1
+        return (_parse_iso_bytes(raw) if raw is not None else None), end
+    if _B_ZERO <= b[i] <= _B_NINE:
+        j = i
+        while j < n and _B_ZERO <= b[j] <= _B_NINE:
+            j += 1
+            if j - i > MAX_INT_DIGITS:
+                return None, -1
+        k = j
+        if k < n and b[k] == _B_DOT:
+            k += 1
+            frac_start = k
+            while k < n and _B_ZERO <= b[k] <= _B_NINE:
+                k += 1
+                if k - frac_start > MAX_INT_DIGITS:
+                    return None, -1
+            if k == frac_start:
+                return None, _skip_value_bytes(b, i, n)
+        if k < n and b[k] not in _DELIM_BYTES:
+            return None, _skip_value_bytes(b, i, n)
         try:
-            val = float(s[i:end])
+            val = float(b[i:k])
         except ValueError:
-            return None, end
+            return None, k
         if not math.isfinite(val) or val <= 0:
-            return None, end
+            return None, k
         if val > 1e11:
             val /= 1000.0
-        return val, end
-    return None, _skip_value(s, i, n)
+        return val, k
+    return None, _skip_value_bytes(b, i, n)
 
 
-def _walk_object(s: str, i: int, n: int, on_field) -> int:
-    """Walk immediate key-value pairs of the JSON object at i, skipping unwanted values without decoding them."""
-    i = _skip_ws(s, i, n)
-    if i >= n or s[i] != "{":
+def _walk_object_bytes(b: bytes, i: int, n: int, on_field) -> int:
+    """Walk immediate key-value pairs of the JSON object at i in bytes, skipping unwanted values untouched."""
+    i = _skip_ws_bytes(b, i, n)
+    if i >= n or b[i] != _B_LBRACE:
         return -1
-    i = _skip_ws(s, i + 1, n)
-    if i < n and s[i] == "}":
+    i = _skip_ws_bytes(b, i + 1, n)
+    if i < n and b[i] == _B_RBRACE:
         return i + 1
     while i < n:
-        if s[i] != '"':
+        if b[i] != _B_QUOTE:
             return -1
-        key, i = _read_short_string(s, i, n, max_len=64)
+        key, i = _read_short_bytes(b, i, n, max_len=64)
         if i < 0:
             return -1
-        i = _skip_ws(s, i, n)
-        if i >= n or s[i] != ":":
+        i = _skip_ws_bytes(b, i, n)
+        if i >= n or b[i] != _B_COLON:
             return -1
-        i = _skip_ws(s, i + 1, n)
+        i = _skip_ws_bytes(b, i + 1, n)
         if i >= n:
             return -1
         next_i = on_field(key, i)
         if next_i is None:
-            i = _skip_value(s, i, n)
+            i = _skip_value_bytes(b, i, n)
         else:
             i = next_i
         if i < 0:
             return -1
-        i = _skip_ws(s, i, n)
+        i = _skip_ws_bytes(b, i, n)
         if i >= n:
             return -1
-        if s[i] == ",":
-            i = _skip_ws(s, i + 1, n)
+        if b[i] == _B_COMMA:
+            i = _skip_ws_bytes(b, i + 1, n)
             continue
-        if s[i] == "}":
+        if b[i] == _B_RBRACE:
             return i + 1
         return -1
     return -1
 
 
-def _read_int_dict(s: str, i: int, n: int, allowed_keys: frozenset[str]) -> tuple[dict[str, int] | None, int]:
-    """Read ONLY allowed non-negative integer fields from an immediate JSON object; never keeps any string."""
-    i = _skip_ws(s, i, n)
-    if i >= n or s[i] != "{":
-        return None, _skip_value(s, i, n)
-    out: dict[str, int] = {}
+def _read_int_dict_bytes(b: bytes, i: int, n: int, allowed_keys: frozenset[bytes]) -> tuple[dict[bytes, int] | None, int]:
+    """Read ONLY allowed non-negative integer fields (<= 15 digits) from an immediate JSON object in bytes."""
+    i = _skip_ws_bytes(b, i, n)
+    if i >= n or b[i] != _B_LBRACE:
+        return None, _skip_value_bytes(b, i, n)
+    out: dict[bytes, int] = {}
 
-    def _on_field(key: str | None, val_pos: int) -> int | None:
+    def _on_field(key: bytes | None, val_pos: int) -> int | None:
         if key in allowed_keys:
-            num, end = _read_nonneg_int(s, val_pos, n)
+            num, end = _read_nonneg_int_bytes(b, val_pos, n)
+            if end < 0:
+                return -1
             if num is not None:
                 out[key] = num
             return end
         return None
 
-    end = _walk_object(s, i, n, _on_field)
+    end = _walk_object_bytes(b, i, n, _on_field)
     if end < 0:
         return None, -1
     return out, end
 
 
-def _claude_usage_tokens(usage: dict[str, int]) -> int:
-    inp = usage.get("input_tokens", 0)
-    out = usage.get("output_tokens", 0)
-    cache_create = usage.get("cache_creation_input_tokens", 0)
-    cache_read = usage.get("cache_read_input_tokens", 0)
-    cache_extra = usage.get("cache_tokens", 0) if (cache_create == 0 and cache_read == 0) else 0
+def _claude_usage_tokens(usage: dict[bytes, int]) -> int:
+    inp = usage.get(b"input_tokens", 0)
+    out = usage.get(b"output_tokens", 0)
+    cache_create = usage.get(b"cache_creation_input_tokens", 0)
+    cache_read = usage.get(b"cache_read_input_tokens", 0)
+    cache_extra = usage.get(b"cache_tokens", 0) if (cache_create == 0 and cache_read == 0) else 0
     return inp + out + cache_create + cache_read + cache_extra
 
 
-def _codex_usage_tokens(usage: dict[str, int]) -> int:
-    total = usage.get("total_tokens", 0)
+def _codex_usage_tokens(usage: dict[bytes, int]) -> int:
+    total = usage.get(b"total_tokens", 0)
     if total > 0:
         return total
     return (
-        usage.get("input_tokens", 0)
-        + usage.get("output_tokens", 0)
-        + usage.get("cache_creation_input_tokens", 0)
-        + usage.get("cache_read_input_tokens", 0)
+        usage.get(b"input_tokens", 0)
+        + usage.get(b"output_tokens", 0)
+        + usage.get(b"cache_creation_input_tokens", 0)
+        + usage.get(b"cache_read_input_tokens", 0)
     )
 
 
-def _parse_claude_line(line: str) -> tuple[float, int, int | None] | None:
-    """Parse one Claude transcript line structurally. Returns (ts, tokens, msg_hash_or_None) or None.
-    Never decodes message content or returns any string value; records without valid timestamp are skipped."""
-    if '"usage"' not in line:
+def _parse_claude_line(line: bytes) -> tuple[float, int, int | None] | None:
+    """Parse one Claude transcript bytes record strictly along:
+        top-level "type" == "assistant" AND record["message"]["usage"] (integers).
+    No top-level usage, no role-only records, never .decode()s, returns only numeric values."""
+    if b'"usage"' not in line or b'"assistant"' not in line:
         return None
     n = len(line)
     ts: float | None = None
     top_type_assistant = False
-    top_type_seen = False
-    msg_role_assistant = False
     msg_key: int | None = None
-    msg_usage: dict[str, int] | None = None
-    top_usage: dict[str, int] | None = None
+    msg_usage: dict[bytes, int] | None = None
 
-    def _on_message_field(key: str | None, val_pos: int) -> int | None:
-        nonlocal msg_role_assistant, msg_key, msg_usage
-        if key == "role":
-            raw, end = _read_short_string(line, val_pos, n, max_len=24)
-            msg_role_assistant = (raw == "assistant")
+    def _on_message_field(key: bytes | None, val_pos: int) -> int | None:
+        nonlocal msg_key, msg_usage
+        if key == b"id":
+            raw, end = _read_short_bytes(line, val_pos, n, max_len=96)
+            if raw is not None and raw.startswith(b"msg_"):
+                msg_key = zlib.crc32(raw)
             return end
-        if key == "id":
-            raw, end = _read_short_string(line, val_pos, n, max_len=96)
-            if raw and raw.startswith("msg_"):
-                msg_key = zlib.crc32(raw.encode("utf-8"))
-            return end
-        if key == "usage":
-            u, end = _read_int_dict(line, val_pos, n, _CLAUDE_USAGE_KEYS)
+        if key == b"usage":
+            u, end = _read_int_dict_bytes(line, val_pos, n, _CLAUDE_USAGE_KEYS)
+            if end < 0:
+                return -1
             if u:
                 msg_usage = u
             return end
-        return None  # skips "content", "text", "thinking", etc. without decoding
+        return None  # skips "content", "role", "text", "thinking", etc. untouched
 
-    def _on_top_field(key: str | None, val_pos: int) -> int | None:
-        nonlocal ts, top_type_assistant, top_type_seen, top_usage
-        if key == "type":
-            raw, end = _read_short_string(line, val_pos, n, max_len=24)
-            top_type_seen = True
-            top_type_assistant = (raw == "assistant")
+    def _on_top_field(key: bytes | None, val_pos: int) -> int | None:
+        nonlocal ts, top_type_assistant
+        if key == b"type":
+            raw, end = _read_short_bytes(line, val_pos, n, max_len=24)
+            top_type_assistant = (raw == b"assistant")
             return end
-        if key == "timestamp":
-            ts, end = _read_ts_value(line, val_pos, n)
+        if key == b"timestamp":
+            ts, end = _read_ts_bytes(line, val_pos, n)
             return end
-        if key == "message":
-            pos = _skip_ws(line, val_pos, n)
-            if pos < n and line[pos] == "{":
-                return _walk_object(line, pos, n, _on_message_field)
-            return _skip_value(line, pos, n)
-        if key == "usage":
-            u, end = _read_int_dict(line, val_pos, n, _CLAUDE_USAGE_KEYS)
-            if u:
-                top_usage = u
-            return end
-        return None
+        if key == b"message":
+            pos = _skip_ws_bytes(line, val_pos, n)
+            if pos < n and line[pos] == _B_LBRACE:
+                return _walk_object_bytes(line, pos, n, _on_message_field)
+            return _skip_value_bytes(line, pos, n)
+        return None  # skips any top-level "usage" or extra fields untouched
 
-    end = _walk_object(line, 0, n, _on_top_field)
-    if end < 0 or ts is None:
+    end = _walk_object_bytes(line, 0, n, _on_top_field)
+    if end < 0 or _skip_ws_bytes(line, end, n) != n or ts is None or not top_type_assistant or not msg_usage:
         return None
-    if top_type_seen:
-        if not top_type_assistant:
-            return None
-    elif not msg_role_assistant:
-        return None
-    usage = msg_usage if msg_usage is not None else top_usage
-    if not usage:
-        return None
-    tok = _claude_usage_tokens(usage)
+    tok = _claude_usage_tokens(msg_usage)
     if tok <= 0:
         return None
     return (ts, tok, msg_key)
 
 
-def _parse_codex_line(line: str) -> tuple[float, int | None, int | None] | None:
-    """Parse one Codex session line structurally. Returns (ts, last_tokens, total_tokens) or None.
-    Never decodes message content or returns any string value; records without valid timestamp are skipped."""
-    if '"token_count"' not in line:
+def _parse_codex_line(line: bytes) -> tuple[float, int | None, int | None] | None:
+    """Parse one Codex session bytes record strictly along:
+        top-level "type" == "event_msg" AND payload["type"] == "token_count"
+        AND payload["info"]["last_token_usage" | "total_token_usage"] (integers).
+    No top-level tokens/usage, never .decode()s, returns only numeric values."""
+    if b'"token_count"' not in line or b'"event_msg"' not in line:
         return None
     n = len(line)
     ts: float | None = None
     top_type_event_msg = False
-    top_type_token_count = False
     payload_type_token_count = False
-    payload_last: dict[str, int] | None = None
-    payload_total: dict[str, int] | None = None
-    top_last: dict[str, int] | None = None
-    top_total: dict[str, int] | None = None
-    top_usage: dict[str, int] | None = None
+    payload_last: dict[bytes, int] | None = None
+    payload_total: dict[bytes, int] | None = None
 
-    def _make_info_handler(is_payload: bool):
-        def _on_info_field(key: str | None, val_pos: int) -> int | None:
-            nonlocal payload_last, payload_total, top_last, top_total
-            if key == "last_token_usage":
-                u, end = _read_int_dict(line, val_pos, n, _CODEX_USAGE_KEYS)
-                if u:
-                    if is_payload:
-                        payload_last = u
-                    else:
-                        top_last = u
-                return end
-            if key == "total_token_usage":
-                u, end = _read_int_dict(line, val_pos, n, _CODEX_USAGE_KEYS)
-                if u:
-                    if is_payload:
-                        payload_total = u
-                    else:
-                        top_total = u
-                return end
-            return None
-        return _on_info_field
+    def _on_info_field(key: bytes | None, val_pos: int) -> int | None:
+        nonlocal payload_last, payload_total
+        if key == b"last_token_usage":
+            u, end = _read_int_dict_bytes(line, val_pos, n, _CODEX_USAGE_KEYS)
+            if end < 0:
+                return -1
+            if u:
+                payload_last = u
+            return end
+        if key == b"total_token_usage":
+            u, end = _read_int_dict_bytes(line, val_pos, n, _CODEX_USAGE_KEYS)
+            if end < 0:
+                return -1
+            if u:
+                payload_total = u
+            return end
+        return None
 
-    def _on_payload_field(key: str | None, val_pos: int) -> int | None:
+    def _on_payload_field(key: bytes | None, val_pos: int) -> int | None:
         nonlocal payload_type_token_count
-        if key == "type":
-            raw, end = _read_short_string(line, val_pos, n, max_len=24)
-            payload_type_token_count = (raw == "token_count")
+        if key == b"type":
+            raw, end = _read_short_bytes(line, val_pos, n, max_len=24)
+            payload_type_token_count = (raw == b"token_count")
             return end
-        if key == "info":
-            pos = _skip_ws(line, val_pos, n)
-            if pos < n and line[pos] == "{":
-                return _walk_object(line, pos, n, _make_info_handler(True))
-            return _skip_value(line, pos, n)
-        return None  # skips any message/content fields without decoding
-
-    def _on_top_field(key: str | None, val_pos: int) -> int | None:
-        nonlocal ts, top_type_event_msg, top_type_token_count, top_last, top_total, top_usage
-        if key == "timestamp":
-            ts, end = _read_ts_value(line, val_pos, n)
-            return end
-        if key == "type":
-            raw, end = _read_short_string(line, val_pos, n, max_len=24)
-            top_type_event_msg = (raw == "event_msg")
-            top_type_token_count = (raw == "token_count")
-            return end
-        if key == "payload":
-            pos = _skip_ws(line, val_pos, n)
-            if pos < n and line[pos] == "{":
-                return _walk_object(line, pos, n, _on_payload_field)
-            return _skip_value(line, pos, n)
-        if key == "info":
-            pos = _skip_ws(line, val_pos, n)
-            if pos < n and line[pos] == "{":
-                return _walk_object(line, pos, n, _make_info_handler(False))
-            return _skip_value(line, pos, n)
-        if key == "last_token_usage":
-            u, end = _read_int_dict(line, val_pos, n, _CODEX_USAGE_KEYS)
-            if u:
-                top_last = u
-            return end
-        if key == "total_token_usage":
-            u, end = _read_int_dict(line, val_pos, n, _CODEX_USAGE_KEYS)
-            if u:
-                top_total = u
-            return end
-        if key == "usage":
-            u, end = _read_int_dict(line, val_pos, n, _CODEX_USAGE_KEYS)
-            if u:
-                top_usage = u
-            return end
+        if key == b"info":
+            pos = _skip_ws_bytes(line, val_pos, n)
+            if pos < n and line[pos] == _B_LBRACE:
+                return _walk_object_bytes(line, pos, n, _on_info_field)
+            return _skip_value_bytes(line, pos, n)
         return None
 
-    end = _walk_object(line, 0, n, _on_top_field)
-    if end < 0 or ts is None:
+    def _on_top_field(key: bytes | None, val_pos: int) -> int | None:
+        nonlocal ts, top_type_event_msg
+        if key == b"timestamp":
+            ts, end = _read_ts_bytes(line, val_pos, n)
+            return end
+        if key == b"type":
+            raw, end = _read_short_bytes(line, val_pos, n, max_len=24)
+            top_type_event_msg = (raw == b"event_msg")
+            return end
+        if key == b"payload":
+            pos = _skip_ws_bytes(line, val_pos, n)
+            if pos < n and line[pos] == _B_LBRACE:
+                return _walk_object_bytes(line, pos, n, _on_payload_field)
+            return _skip_value_bytes(line, pos, n)
+        return None  # skips any top-level info/usage/last_token_usage/total_token_usage untouched
+
+    end = _walk_object_bytes(line, 0, n, _on_top_field)
+    if end < 0 or _skip_ws_bytes(line, end, n) != n or ts is None or not (top_type_event_msg and payload_type_token_count):
         return None
 
-    if top_type_event_msg and payload_type_token_count:
-        last_u, total_u = payload_last, payload_total
-    elif top_type_token_count:
-        last_u = top_last if top_last is not None else top_usage
-        total_u = top_total
-    else:
-        return None
-
-    last_tok = _codex_usage_tokens(last_u) if last_u else None
-    total_tok = _codex_usage_tokens(total_u) if total_u else None
+    last_tok = _codex_usage_tokens(payload_last) if payload_last else None
+    total_tok = _codex_usage_tokens(payload_total) if payload_total else None
     if last_tok is not None and last_tok <= 0:
         last_tok = None
     if total_tok is not None and total_tok <= 0:
@@ -522,67 +574,83 @@ def _parse_codex_line(line: str) -> tuple[float, int | None, int | None] | None:
     return (ts, last_tok, total_tok)
 
 
-# ---------- Safe regular-file tail reader & aggregate-budget scanner ----------
+# ---------- Safe regular-file bytes tail reader & exact-budget scanner ----------
 
-def _tail_lines(path: str, max_bytes: int = MAX_TAIL_BYTES) -> tuple[list[str], bool, int]:
-    """Read only the tail of a regular file (up to max_bytes), using O_NONBLOCK + fstat(S_ISREG).
-    Keeps the first line when the seek lands exactly on a line start (byte before seek offset is '\\n').
-    Returns (lines, started_mid_file, bytes_read)."""
-    cap = max(0, int(max_bytes))
-    if cap <= 0:
-        return [], False, 0
+def _plan_read(size: int, max_tail_bytes: int, max_read_bytes: int) -> tuple[bool, int]:
+    """Compute (started_mid_file, total_bytes_to_read) so probe byte + tail NEVER exceed max_read_bytes."""
+    cap_tail = max(0, int(max_tail_bytes))
+    cap_read = max(0, int(max_read_bytes))
+    if size <= 0 or cap_tail <= 0 or cap_read <= 0:
+        return False, 0
+    if size <= cap_tail and size <= cap_read:
+        return False, size
+    if cap_read < 2:
+        return True, 0
+    tail_len = min(cap_tail, cap_read - 1)
+    return True, 1 + tail_len
+
+
+def _tail_lines(
+    path: str,
+    max_tail_bytes: int = MAX_TAIL_BYTES,
+    max_read_bytes: int | None = None,
+) -> tuple[list[bytes], bool, int, bool]:
+    """Read only the tail of a regular file as raw bytes, using O_NONBLOCK + fstat(S_ISREG).
+    - Splits records strictly on b'\\n' (never splitlines(), never .decode()).
+    - Charges the boundary-probe byte AND every byte actually read before any OSError.
+    - Keeps the first line when the seek lands exactly on a line start (probe byte == b'\\n').
+    Returns (lines_bytes, started_mid_file, bytes_read, read_ok)."""
+    cap_tail = max(0, int(max_tail_bytes))
+    cap_read = cap_tail + 1 if max_read_bytes is None else max(0, int(max_read_bytes))
+    if cap_tail <= 0 or cap_read <= 0:
+        return [], False, 0, True
+
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
-        return [], False, 0
+        return [], False, 0, False
+
+    total_read = 0
+    started_mid_file = False
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return [], False, 0
+            return [], False, 0, False
         size = int(st.st_size)
-        if size <= 0:
-            return [], False, 0
-        if size > cap:
-            seek_offset = size - cap
-            started_mid_file = True
-            os.lseek(fd, seek_offset - 1, os.SEEK_SET)
-            prev_byte = os.read(fd, 1)
-            drop_first_partial = (prev_byte != b"\n")
-            chunks: list[bytes] = []
-            left = cap
-            while left > 0:
-                chunk = os.read(fd, min(left, 65536))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                left -= len(chunk)
-            raw = b"".join(chunks)
-        else:
-            started_mid_file = False
-            drop_first_partial = False
-            os.lseek(fd, 0, os.SEEK_SET)
-            chunks = []
-            left = size
-            while left > 0:
-                chunk = os.read(fd, min(left, 65536))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                left -= len(chunk)
-            raw = b"".join(chunks)
+        started_mid_file, want = _plan_read(size, cap_tail, cap_read)
+        if want <= 0:
+            return [], started_mid_file, 0, True
+        seek_pos = (size - want) if started_mid_file else 0
+        os.lseek(fd, seek_pos, os.SEEK_SET)
+        chunks: list[bytes] = []
+        left = want
+        while left > 0:
+            chunk = os.read(fd, min(left, 65536))
+            if not chunk:
+                break
+            total_read += len(chunk)
+            chunks.append(chunk)
+            left -= len(chunk)
     except OSError:
-        return [], False, 0
+        return [], started_mid_file, total_read, False
     finally:
         try:
             os.close(fd)
         except OSError:
             pass
 
-    lines = raw.decode("utf-8", errors="replace").splitlines()
-    if drop_first_partial and lines:
-        lines = lines[1:]
-    return lines, started_mid_file, len(raw)
+    if not chunks:
+        return [], started_mid_file, total_read, True
+    raw = chunks[0] if len(chunks) == 1 else b"".join(chunks)
+    if started_mid_file:
+        drop_first_partial = (raw[0] != _B_NL)
+        lines = raw[1:].split(b"\n")
+        if drop_first_partial and lines:
+            lines = lines[1:]
+    else:
+        lines = raw.split(b"\n")
+    return lines, started_mid_file, total_read, True
 
 
 def _recent_jsonl_files(root: str, now_ts: float) -> list[tuple[str, float, int, int]]:
@@ -610,11 +678,15 @@ def _recent_jsonl_files(root: str, now_ts: float) -> list[tuple[str, float, int,
     return found
 
 
-def _parse_claude_file(path: str, read_cap: int) -> tuple[int, tuple[tuple[float, int], ...]]:
-    lines, _started_mid, bytes_read = _tail_lines(path, read_cap)
+def _parse_claude_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> tuple[int, tuple[tuple[float, int], ...], bool]:
+    lines, _started_mid, bytes_read, read_ok = _tail_lines(path, max_tail_bytes, max_read_bytes)
+    if not read_ok:
+        return bytes_read, (), False
     by_msg_key: dict[int, tuple[float, int]] = {}
     standalone: list[tuple[float, int]] = []
     for line in lines:
+        if not line:
+            continue
         parsed = _parse_claude_line(line)
         if parsed is None:
             continue
@@ -626,14 +698,18 @@ def _parse_claude_file(path: str, read_cap: int) -> tuple[int, tuple[tuple[float
         else:
             standalone.append((ts, tok))
     entries = tuple(list(by_msg_key.values()) + standalone)
-    return bytes_read, entries
+    return bytes_read, entries, True
 
 
-def _parse_codex_file(path: str, read_cap: int) -> tuple[int, tuple[tuple[float, int], ...]]:
-    lines, started_mid, bytes_read = _tail_lines(path, read_cap)
+def _parse_codex_file(path: str, max_tail_bytes: int, max_read_bytes: int) -> tuple[int, tuple[tuple[float, int], ...], bool]:
+    lines, started_mid, bytes_read, read_ok = _tail_lines(path, max_tail_bytes, max_read_bytes)
+    if not read_ok:
+        return bytes_read, (), False
     entries: list[tuple[float, int]] = []
     prev_total: int | None = None
     for line in lines:
+        if not line:
+            continue
         parsed = _parse_codex_line(line)
         if parsed is None:
             continue
@@ -657,7 +733,7 @@ def _parse_codex_file(path: str, read_cap: int) -> tuple[int, tuple[tuple[float,
             delta = last_tok
         if delta > 0:
             entries.append((ts, delta))
-    return bytes_read, tuple(entries)
+    return bytes_read, tuple(entries), True
 
 
 def _read_cached_file(
@@ -665,26 +741,30 @@ def _read_cached_file(
     path: str,
     size: int,
     mtime_ns: int,
-    read_cap: int,
+    max_tail_bytes: int,
+    max_read_bytes: int,
 ) -> tuple[int, tuple[tuple[float, int], ...]]:
     """Return (bytes_read, numeric_entries) for one file, using the (path, size, mtime) cache."""
-    effective_cap = min(size, read_cap)
-    cache_key = (tool, path, size, mtime_ns, effective_cap)
-    with _CACHE_LOCK:
+    started_mid, planned_read = _plan_read(size, max_tail_bytes, max_read_bytes)
+    if planned_read <= 0:
+        return 0, ()
+    cache_key = (tool, path, size, mtime_ns, started_mid, planned_read)
+    with _FILE_CACHE_LOCK:
         hit = _FILE_CACHE.get(cache_key)
     if hit is not None:
         return hit
 
     if tool == "claude":
-        result = _parse_claude_file(path, read_cap)
+        bytes_read, entries, read_ok = _parse_claude_file(path, max_tail_bytes, max_read_bytes)
     else:
-        result = _parse_codex_file(path, read_cap)
+        bytes_read, entries, read_ok = _parse_codex_file(path, max_tail_bytes, max_read_bytes)
 
-    with _CACHE_LOCK:
-        if len(_FILE_CACHE) >= MAX_FILE_CACHE_ENTRIES:
-            _FILE_CACHE.pop(next(iter(_FILE_CACHE)))
-        _FILE_CACHE[cache_key] = result
-    return result
+    if read_ok:
+        with _FILE_CACHE_LOCK:
+            if len(_FILE_CACHE) >= MAX_FILE_CACHE_ENTRIES:
+                _FILE_CACHE.pop(next(iter(_FILE_CACHE)))
+            _FILE_CACHE[cache_key] = (bytes_read, entries)
+    return bytes_read, entries
 
 
 def claude_projects_dir() -> str:
@@ -733,7 +813,7 @@ def estimate(
     max_total_bytes: int = MAX_ESTIMATE_BYTES,
 ) -> dict:
     """Estimate recent Claude Code and Codex token and turn usage from local logs (read-only).
-    Reads newest regular files first within one aggregate byte budget, reusing cached unchanged files."""
+    Reads newest regular files first within one exact aggregate byte budget, reusing cached unchanged files."""
     now_ts = _to_ts(now)
     c_root = os.path.expanduser(claude_dir) if claude_dir is not None else claude_projects_dir()
     x_root = os.path.expanduser(codex_dir) if codex_dir is not None else codex_sessions_dir()
@@ -759,9 +839,8 @@ def estimate(
     for tool, fpath, _mtime, mtime_ns, size in candidates:
         if remaining <= 0 or per_file_cap <= 0:
             break
-        read_cap = min(per_file_cap, remaining)
-        bytes_read, entries = _read_cached_file(tool, fpath, size, mtime_ns, read_cap)
-        remaining -= bytes_read
+        bytes_read, entries = _read_cached_file(tool, fpath, size, mtime_ns, per_file_cap, remaining)
+        remaining = max(0, remaining - bytes_read)
         bucket = totals[tool]
         for ts, tok in entries:
             if ts > hi or ts < cut_7d:
@@ -1028,8 +1107,8 @@ def tick_check(
     claude_dir: str | None = None,
     codex_dir: str | None = None,
 ) -> dict | None:
-    """Routine-runner minute tick hook: runs full estimate at most every 10 minutes and reuses
-    the cached estimate between runs, then evaluates levels and enqueues high-usage reminders."""
+    """Routine-runner minute tick hook: holds _TICK_LOCK across cache check + estimate() so concurrent
+    ticks perform at most one estimate per 10 minutes, then evaluates levels and enqueues reminders."""
     if routines.in_practice_mode():
         return None
     now_ts = _to_ts(now)
@@ -1037,13 +1116,12 @@ def tick_check(
     x_root = os.path.expanduser(codex_dir) if codex_dir is not None else codex_sessions_dir()
     key = (routines.db_path(), c_root, x_root)
 
-    with _CACHE_LOCK:
+    with _TICK_LOCK:
         cached = _TICK_ESTIMATE_CACHE.get(key)
-    if cached is not None and 0 <= (now_ts - cached[0]) < TICK_ESTIMATE_INTERVAL_S:
-        est = cached[1]
-    else:
-        est = estimate(now=now_ts, claude_dir=c_root, codex_dir=x_root)
-        with _CACHE_LOCK:
+        if cached is not None and 0 <= (now_ts - cached[0]) < TICK_ESTIMATE_INTERVAL_S:
+            est = cached[1]
+        else:
+            est = estimate(now=now_ts, claude_dir=c_root, codex_dir=x_root)
             _TICK_ESTIMATE_CACHE[key] = (now_ts, est)
 
     return check(now=now_ts, estimate_data=est, limits=limits)
