@@ -40,8 +40,11 @@ os.environ.update(
     RIVIA_TOTP_SECRET="MFRGGZDFMY",
     RIVIA_SIGNIN_CHECK="0",
 )
+for _k in ("RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR"):
+    os.environ.pop(_k, None)
 
 import jwt
+import rivia_agent_jobs as agent_jobs
 import rivia_auth as ra
 import rivia_admin as admin
 import rivia_ping_app as ping_app
@@ -399,12 +402,20 @@ async def main():
             "approved": 0, "imported": 0, "declined": 0, "done": 0,
         }, "status reports zero builder counts when no requests exist")
         ok(st["routines"] == [], "status reports empty routines list when no routines are shipped")
-        ok(isinstance(st["agents"], dict) and set(st["agents"]) >= {"claude", "codex", "heat"}
+        zero_scores = {
+            "claude": {"approved": 0, "rejected": 0},
+            "codex": {"approved": 0, "rejected": 0},
+            "antigravity": {"approved": 0, "rejected": 0},
+        }
+        ok(isinstance(st["agents"], dict) and set(st["agents"]) >= {"claude", "codex", "heat", "scores"}
            and st["agents"]["claude"]["level"] == "unknown"
            and st["agents"]["codex"]["level"] == "unknown"
            and isinstance(st["agents"]["heat"], dict)
-           and isinstance(st["agents"]["heat"]["hot"], bool),
-           "status reports agents usage levels and heat (numbers/codes only): %s" % st["agents"])
+           and isinstance(st["agents"]["heat"]["hot"], bool)
+           and st["agents"]["scores"] == zero_scores,
+           "status reports agents usage levels, heat, and zero scores when routines.db is missing: %s" % st["agents"])
+        ok(not os.path.exists(os.path.join(rivia_dir, "routines.db")),
+           "status does not create routines.db when checking agent scores")
         ok(st["installed_commit"] == "a1b2c3d",
            "status reuses piece 5's INSTALLED_COMMIT reader (got %r)" % st["installed_commit"])
         ok(isinstance(st["admin_token_expires"], str) and st["admin_token_expires"].startswith(ADMIN2_EXP_DATE),
@@ -415,6 +426,67 @@ async def main():
            "status never leaks the admin token or any claim other than exp")
         bad_strs = [s for s in _all_strings(st) if not SAFE_STATUS_STR.match(s)]
         ok(not bad_strs, "status contains only names, codes and dates (no message text): %s" % bad_strs)
+
+        # Agent scores: routines.db present without agent_jobs table gives zeros, never an error
+        routines_db = os.path.join(rivia_dir, "routines.db")
+        rt_con = sqlite3.connect(routines_db)
+        try:
+            rt_con.execute("create table if not exists meta(key text primary key, value text)")
+            rt_con.commit()
+        finally:
+            rt_con.close()
+        st_no_tbl = await call(D, ADMIN2, "status", {})
+        ok(st_no_tbl.get("ok") is True and st_no_tbl.get("errors") == []
+           and st_no_tbl["agents"]["scores"] == zero_scores,
+           "status reports zero agent scores without error when agent_jobs table is missing: %s"
+           % st_no_tbl["agents"].get("scores"))
+
+        # Agent scores: seeded verdicts (only done jobs with approved/rejected verdicts count; no job text)
+        rt_con = sqlite3.connect(routines_db)
+        try:
+            rt_con.executescript(agent_jobs.SCHEMA)
+            now_ts = time.time()
+            seeded_jobs = [
+                (now_ts, "rivia", "claude", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                (now_ts, "rivia", "claude", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                (now_ts, "rivia", "claude", "read", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                (now_ts, "rivia", "claude", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "rejected", now_ts),
+                # Done job with no verdict: must NOT count
+                (now_ts, "rivia", "claude", "read", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", None, None),
+                (now_ts, "rivia", "codex", "test", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                (now_ts, "rivia", "codex", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "rejected", now_ts),
+                (now_ts, "rivia", "codex", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "rejected", now_ts),
+                # Non-done job with verdict: must NOT count
+                (now_ts, "rivia", "codex", "code", "SECRET_GOAL_TEXT", "[]", "[]", "failed", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                (now_ts, "rivia", "antigravity", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                (now_ts, "rivia", "antigravity", "code", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", "approved", now_ts),
+                # Done job with no verdict: must NOT count
+                (now_ts, "rivia", "antigravity", "read", "SECRET_GOAL_TEXT", "[]", "[]", "done", "SECRET_ANSWER_TEXT", None, None),
+            ]
+            rt_con.executemany(
+                "insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,"
+                "status,answer,jordan_verdict,verdict_at) values(?,?,?,?,?,?,?,?,?,?,?)",
+                seeded_jobs,
+            )
+            rt_con.commit()
+        finally:
+            rt_con.close()
+        st_scored = await call(D, ADMIN2, "status", {})
+        expected_scores = {
+            "claude": {"approved": 3, "rejected": 1},
+            "codex": {"approved": 1, "rejected": 2},
+            "antigravity": {"approved": 2, "rejected": 0},
+        }
+        ok(st_scored.get("ok") is True and st_scored.get("errors") == []
+           and st_scored["agents"]["scores"] == expected_scores,
+           "status counts only Jordan approved/rejected verdicts on done jobs (got %s)"
+           % st_scored["agents"].get("scores"))
+        st_scored_json = json.dumps(st_scored)
+        ok("SECRET_GOAL_TEXT" not in st_scored_json and "SECRET_ANSWER_TEXT" not in st_scored_json,
+           "status agent scores never include job goal or answer text")
+        bad_scored_strs = [s for s in _all_strings(st_scored) if not SAFE_STATUS_STR.match(s)]
+        ok(not bad_scored_strs,
+           "status with seeded agent scores contains only safe names, codes and dates: %s" % bad_scored_strs)
 
         # Failing part gives null + errors entry and never fails the whole call
         orig_backup = admin._backup_value

@@ -1262,6 +1262,21 @@
           heat.hot ? 'err-text' : ''
         ]);
       }
+      const scores = st.agents.scores;
+      if (scores && typeof scores === 'object' && !Array.isArray(scores)) {
+        const scoreLabels = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+        for (const agent of ['claude', 'codex', 'antigravity']) {
+          const sc = scores[agent];
+          if (!sc || typeof sc !== 'object') continue;
+          const approved = Number(sc.approved) || 0;
+          const rejected = Number(sc.rejected) || 0;
+          rows.push([
+            scoreLabels[agent],
+            approved + ' approved, ' + rejected + ' rejected',
+            ''
+          ]);
+        }
+      }
       if (!rows.length) {
         empty.classList.remove('hidden');
         kv.classList.add('hidden');
