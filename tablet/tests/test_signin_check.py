@@ -7,8 +7,6 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
 
-import _paths  # tests/_paths.py: the one place tests learn where the code is
-_paths.add_code_to_path()
 TMP = tempfile.mkdtemp()
 DOT = os.path.join(TMP, "dot-rivia")
 BIN = os.path.join(TMP, "bin")
@@ -17,6 +15,7 @@ os.makedirs(DOT, mode=0o700)
 os.makedirs(BIN)
 _salt = secrets.token_bytes(16)
 os.environ.update(
+    HOME=TMP,
     RIVIA_DIR=os.path.join(TMP, "rivia"),
     RIVIA_DOTDIR=DOT,
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
@@ -30,6 +29,9 @@ os.environ.update(
     RIVIA_SIGNIN_CHECK="0",  # this file drives the check itself
     RIVIA_NOTIFY_LOG=LOG,
 )
+import _paths  # tests/_paths.py: the one place tests learn where the code is
+_paths.add_code_to_path()
+
 # Fake termux-notification ahead of PATH. Records argv; never talks to Android.
 fake_bin = os.path.join(BIN, "termux-notification")
 with open(fake_bin, "w") as f:

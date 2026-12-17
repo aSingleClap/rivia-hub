@@ -7,13 +7,12 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import _paths  # tests/_paths.py: the one place tests learn where the code is
-_paths.add_code_to_path()
 TMP = tempfile.mkdtemp()
 DOT = os.path.join(TMP, "dot-rivia")
 os.makedirs(DOT, mode=0o700)
 _salt = secrets.token_bytes(16)
 os.environ.update(
+    HOME=TMP,
     RIVIA_DIR=os.path.join(TMP, "rivia"),
     RIVIA_DOTDIR=DOT,
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
@@ -31,6 +30,8 @@ os.environ.update(
     RIVIA_BIN_DIR=os.path.join(TMP, "bin"),
     RIVIA_EMBED_MODEL=os.path.join(TMP, "models", "embed.gguf"),
 )
+import _paths  # tests/_paths.py: the one place tests learn where the code is
+_paths.add_code_to_path()
 
 
 def _w(path, data):
@@ -750,12 +751,12 @@ ok(g.state_meta_readonly("drive_file_id.mailbox") == "old-mailbox",
    "drive_file_id.mailbox stays in backup-state.db")
 
 # ── apps: per-app DBs, app .bak* copies, RETIRED_APPS, app code in code archive, private guards ──
-_w(os.path.join(CODE, "apps", "README.md"), "# apps\n")
-_w(os.path.join(CODE, "apps", "hello", "manifest.json"), '{"name":"hello"}\n')
-_w(os.path.join(CODE, "apps", "hello", "hello_app.py"), "def greet(): return {'ok': True}\n")
-_w(os.path.join(CODE, "apps", "hello", "hello_app.py.bak-20261210"), "old hello app\n")
-_w(os.path.join(CODE, "apps", "oldapp", "oldapp.py.bak-20261210"), "retired app code bak\n")
-_w(os.path.join(CODE, "apps", "Weird-App", "x.py.bak-20261210"), "odd app code bak\n")
+_w(os.path.join(CODE, "connectors", "README.md"), "# connectors\n")
+_w(os.path.join(CODE, "connectors", "hello", "manifest.json"), '{"name":"hello"}\n')
+_w(os.path.join(CODE, "connectors", "hello", "hello_app.py"), "def greet(): return {'ok': True}\n")
+_w(os.path.join(CODE, "connectors", "hello", "hello_app.py.bak-20261210"), "old hello app\n")
+_w(os.path.join(CODE, "connectors", "oldapp", "oldapp.py.bak-20261210"), "retired app code bak\n")
+_w(os.path.join(CODE, "connectors", "Weird-App", "x.py.bak-20261210"), "odd app code bak\n")
 
 os.makedirs(os.path.join(RIVIA, "apps", "hello", "nested"), mode=0o700, exist_ok=True)
 os.makedirs(os.path.join(RIVIA, "apps", "oldapp"), mode=0o700, exist_ok=True)
@@ -796,6 +797,11 @@ _c.commit()
 _c.close()
 _w(os.path.join(RIVIA, "today.db.bak-20261210"), b"SQLite format 3\0today-bak")
 _w(os.path.join(RIVIA, "dream_archive", "2026-12-09.db"), b"SQLite format 3\0dream")
+_legacy_notifications = os.path.join(RIVIA, "apps", "notifications")
+with open(_today_db, "rb") as _private_db:
+    _lines_content = _private_db.read()
+_w(os.path.join(_legacy_notifications, "lines.db"), _lines_content)
+_w(os.path.join(_legacy_notifications, "lines.db.bak-20261210"), _lines_content)
 
 _orig_retired_apps = g.RETIRED_APPS
 g.RETIRED_APPS = ("oldapp",)
@@ -806,7 +812,7 @@ try:
        "bak_items lists app .bak* copies with label 'app-<name>'")
     ok("code-apps-hello/hello_app.py.bak-20261210" in _app_baks
        and _app_baks["code-apps-hello/hello_app.py.bak-20261210"][1] == "code-apps-hello hello_app.py.bak-20261210",
-       "bak_items lists tablet/apps/<name>/ .bak* copies with label 'code-apps-<name>'")
+       "bak_items lists tablet/connectors/<name>/ .bak* copies with label 'code-apps-<name>'")
     ok(not [k for k in _app_baks if "oldapp" in k or "Weird-App" in k],
        "bak_items excludes retired app and oddly named app .bak* copies")
     ok(not [k for k in _app_baks if "today" in k or "dream_archive" in k],
@@ -830,16 +836,19 @@ try:
        "app .bak* copy goes to the History Ledger: %s" % app_run["ledger"])
     ok(any(l["name"] == "code-apps-hello hello_app.py.bak-20261210" and l["kind"] == ".bak copy" for l in app_run["ledger"]),
        "app code .bak* copy (code-apps-<name>) goes to the History Ledger: %s" % app_run["ledger"])
-    ok("code" in app_by_db, "code archive updated when tablet/apps/ code was added")
+    ok("code" in app_by_db, "code archive updated when tablet/connectors/ code was added")
     app_code_tar = tar_names(app_by_db["code"]["drive_file_id"])
-    ok({"code/apps/README.md", "code/apps/hello/manifest.json", "code/apps/hello/hello_app.py"} <= set(app_code_tar),
-       "tablet/apps/ code is included automatically in rivia-code.tar.gz")
+    ok({"code/connectors/README.md", "code/connectors/hello/manifest.json",
+        "code/connectors/hello/hello_app.py"} <= set(app_code_tar),
+       "tablet/connectors/ code is included automatically in rivia-code.tar.gz")
     restore_app = open(os.path.join(RIVIA, "backup", "RESTORE.md"), "rb").read()
-    ok(b"rivia-app-hello-hello.db" in restore_app and b"~/rivia/apps/<app>/<db>.db" in restore_app,
+    ok(b"rivia-app-hello-hello.db" in restore_app and b"~/rivia/connectors/<connector>/<db>.db" in restore_app,
        "RESTORE.md documents restoring app DBs and lists rivia-app-hello-hello.db")
 
     # Never uploaded: retired app, today.db, dream_archive, retired DBs.
     recent_names = [u["name"] for u in fake.uploads[n_app_up:]]
+    ok(not any("lines.db" in name for name in recent_names),
+       "legacy notifications/lines.db and its .bak copy stay off Drive")
     ok(not [n for n in recent_names if "oldapp" in n.lower() or "today" in n.lower()
             or "dream" in n.lower() or "deep" in n.lower()],
        "neither retired app, nested DB, today.db nor dream_archive was uploaded: %s" % recent_names)
@@ -897,7 +906,7 @@ try:
     _w(os.path.join(RIVIA, "apps", "hello", "Bad-Name.db"), b"SQLite format 3\0odd-db")
     _w(os.path.join(RIVIA, "apps", "hello", "Bad-Name.db.bak-20261210"), b"SQLite format 3\0odd-db-bak")
     touch_db("core", 99)
-    _w(os.path.join(CODE, "apps", "hello", "hello_app.py"), "def greet(): return {'ok': True, 'v': 2}\n")
+    _w(os.path.join(CODE, "connectors", "hello", "hello_app.py"), "def greet(): return {'ok': True, 'v': 2}\n")
 
     n_rob = len(fake.uploads)
     rob = g.run_drive_backup()
@@ -933,6 +942,34 @@ try:
     ok(up_rob["ok"] is True and "core" in {f["db"] for f in up_rob["files"]}
        and any(s.get("key") == "app/hello/hello" and s.get("error") == "GcalError" for s in up_rob.get("skipped") or []),
        "failed app DB upload is recorded in out['skipped'] while core DB still uploads: %s" % up_rob.get("skipped"))
+
+    # Leave the legacy hello folder in place while the new one takes over.
+    _new_hello = os.path.join(RIVIA, "connectors", "hello")
+    os.makedirs(_new_hello)
+    with _sq.connect(os.path.join(_new_hello, "hello.db")) as _c:
+        _c.execute("create table marks(x)")
+        _c.execute("insert into marks values ('new connector folder')")
+    _c.close()
+    _w(os.path.join(RIVIA, "apps", "hello", "legacy.db"), _lines_content)
+    _new_bak = os.path.join(_new_hello, "hello.db.bak-20261210")
+    _w(_new_bak, b"SQLite format 3\0new-hello-bak")
+    os.rename(_legacy_notifications, os.path.join(RIVIA, "connectors", "notifications"))
+    _hello_baks = [b for b in g.bak_items() if b[0] == "app-hello/hello.db.bak-20261210"]
+    ok(_hello_baks == [("app-hello/hello.db.bak-20261210", "app-hello hello.db.bak-20261210",
+                        _new_bak, False)],
+       "the new connector folder supplies the .bak copy under the existing Ledger name")
+    ok("app/hello/legacy" not in g._backup_names(), "an existing connector folder shadows the whole legacy folder")
+
+    n_connector_up = len(fake.uploads)
+    connector_run = g.run_drive_backup()
+    connector_files = {f["db"]: f for f in connector_run["files"]}
+    connector_hello = connector_files.get("app/hello/hello", {})
+    ok(connector_run["ok"] is True and connector_hello.get("name") == "rivia-app-hello-hello.db"
+       and connector_hello.get("drive_file_id") == hello_fid
+       and b"new connector folder" in fake.files[hello_fid]["content"],
+       "the new connector folder updates the same Drive file with its DB")
+    ok(not any("lines.db" in u["name"] for u in fake.uploads[n_connector_up:]),
+       "new notifications/lines.db and its .bak copy stay off Drive")
 finally:
     g.RETIRED_APPS = _orig_retired_apps
 
