@@ -367,7 +367,7 @@ def save_token(scope):
 def sh_sched(*args):
     import subprocess
     env = os.environ.copy()
-    env["PATH"] = "/tmp/rivia-test-venv/bin:" + env.get("PATH", "")
+    env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     return subprocess.run(
         ["bash", _paths.rivia_sh(), "sched", *args],
         capture_output=True, text=True, env=env, cwd=str(_paths.CODE),
@@ -751,6 +751,16 @@ ok(g.state_meta_readonly("drive_file_id.mailbox") == "old-mailbox",
    "drive_file_id.mailbox stays in backup-state.db")
 
 # ── apps: per-app DBs, app .bak* copies, RETIRED_APPS, app code in code archive, private guards ──
+_legacy_code_bak = os.path.join(TMP, "legacy-code", "apps", "hello", "hello_app.py.bak-20261210")
+_w(_legacy_code_bak, "legacy hello app\n")
+os.environ["RIVIA_CODE_DIR"] = os.path.join(TMP, "legacy-code")
+try:
+    ok(("code-apps-hello/hello_app.py.bak-20261210", "code-apps-hello hello_app.py.bak-20261210",
+        _legacy_code_bak, False) in g.bak_items(),
+       "legacy code apps/ .bak copies keep the code-apps-<name> labels")
+finally:
+    os.environ["RIVIA_CODE_DIR"] = CODE
+
 _w(os.path.join(CODE, "connectors", "README.md"), "# connectors\n")
 _w(os.path.join(CODE, "connectors", "hello", "manifest.json"), '{"name":"hello"}\n')
 _w(os.path.join(CODE, "connectors", "hello", "hello_app.py"), "def greet(): return {'ok': True}\n")
@@ -803,6 +813,19 @@ with open(_today_db, "rb") as _private_db:
 _w(os.path.join(_legacy_notifications, "lines.db"), _lines_content)
 _w(os.path.join(_legacy_notifications, "lines.db.bak-20261210"), _lines_content)
 
+
+def check_private_notifications(backup, upload_start, layout):
+    uploads = fake.uploads[upload_start:]
+    ok(backup["ok"] is True
+       and not any("lines.db" in u["name"] for u in uploads)
+       and "app/notifications/lines" not in {f["db"] for f in backup["files"]},
+       "%s notifications/lines.db and its .bak copy stay off Drive" % layout)
+    with open(os.path.join(RIVIA, "backup", "RESTORE.md"), "rb") as restore:
+        file_list = restore.read().split(b"## What's here\n", 1)[1].split(b"## Not included\n", 1)[0]
+    ok(b"rivia-app-hello-hello.db" in file_list and b"lines.db" not in file_list,
+       "%s notifications/lines.db is absent from the RESTORE.md file list" % layout)
+
+
 _orig_retired_apps = g.RETIRED_APPS
 g.RETIRED_APPS = ("oldapp",)
 try:
@@ -847,8 +870,7 @@ try:
 
     # Never uploaded: retired app, today.db, dream_archive, retired DBs.
     recent_names = [u["name"] for u in fake.uploads[n_app_up:]]
-    ok(not any("lines.db" in name for name in recent_names),
-       "legacy notifications/lines.db and its .bak copy stay off Drive")
+    check_private_notifications(app_run, n_app_up, "legacy incremental backup")
     ok(not [n for n in recent_names if "oldapp" in n.lower() or "today" in n.lower()
             or "dream" in n.lower() or "deep" in n.lower()],
        "neither retired app, nested DB, today.db nor dream_archive was uploaded: %s" % recent_names)
@@ -891,6 +913,7 @@ try:
     # Force backup still excludes retired apps, today.db, dream_archive and RETIRED_DBS.
     n_app_force = len(fake.uploads)
     app_force = g.run_drive_backup(force=True)
+    check_private_notifications(app_force, n_app_force, "legacy forced backup")
     force_dbs = {f["db"] for f in app_force["files"]}
     ok(app_force["ok"] is True and "app/hello/hello" in force_dbs
        and not [d for d in force_dbs if "oldapp" in d or "today" in d or d in g.RETIRED_DBS],
@@ -954,6 +977,13 @@ try:
     _new_bak = os.path.join(_new_hello, "hello.db.bak-20261210")
     _w(_new_bak, b"SQLite format 3\0new-hello-bak")
     os.rename(_legacy_notifications, os.path.join(RIVIA, "connectors", "notifications"))
+    _new_only_db = os.path.join(RIVIA, "connectors", "new_only", "example.db")
+    os.makedirs(os.path.dirname(_new_only_db))
+    _c = _sq.connect(_new_only_db)
+    with _c:
+        _c.execute("create table marks(x)")
+        _c.execute("insert into marks values ('connector-only database')")
+    _c.close()
     _hello_baks = [b for b in g.bak_items() if b[0] == "app-hello/hello.db.bak-20261210"]
     ok(_hello_baks == [("app-hello/hello.db.bak-20261210", "app-hello hello.db.bak-20261210",
                         _new_bak, False)],
@@ -968,8 +998,16 @@ try:
        and connector_hello.get("drive_file_id") == hello_fid
        and b"new connector folder" in fake.files[hello_fid]["content"],
        "the new connector folder updates the same Drive file with its DB")
-    ok(not any("lines.db" in u["name"] for u in fake.uploads[n_connector_up:]),
-       "new notifications/lines.db and its .bak copy stay off Drive")
+    connector_only = connector_files.get("app/new_only/example", {})
+    ok(connector_only.get("name") == "rivia-app-new_only-example.db"
+       and b"connector-only database" in fake.files[connector_only["drive_file_id"]]["content"],
+       "a DB under connectors/ alone uploads with the existing rivia-app-<name>-<db>.db naming")
+    check_private_notifications(connector_run, n_connector_up, "connector incremental backup")
+    n_connector_force = len(fake.uploads)
+    connector_force = g.run_drive_backup(force=True)
+    ok(connector_force["ok"] is True and "app/new_only/example" in {f["db"] for f in connector_force["files"]},
+       "forced backup uploads the connector-only DB")
+    check_private_notifications(connector_force, n_connector_force, "connector forced backup")
 finally:
     g.RETIRED_APPS = _orig_retired_apps
 
