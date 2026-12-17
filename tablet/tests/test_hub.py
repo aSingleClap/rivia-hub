@@ -142,6 +142,7 @@ for sec_id, empty_text, fn_name in (
     ("Rules", "No rules yet.", "renderStatusRules"),
     ("Builder", "No requests yet.", "renderStatusBuilder"),
     ("Routines", "No routines yet.", "renderStatusRoutines"),
+    ("Agents", "No agent data yet.", "renderStatusAgents"),
 ):
     ok(('id="status%sCard"' % sec_id) in src
        and ('id="status%sEmpty"' % sec_id) in src

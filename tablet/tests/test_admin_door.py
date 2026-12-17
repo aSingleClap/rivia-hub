@@ -365,7 +365,7 @@ async def main():
             "ok", "time", "tz", "clock_ok", "clock_gap_s", "uptime_s", "started_at",
             "restarts_today", "recent_errors", "temperature_c", "memory_used_pct", "storage_free_pct",
             "battery", "tunnel", "tailscale", "reading", "reading_age_s", "google",
-            "last_backup", "last_dream", "last_drift_check", "parts", "skills", "rules", "builder", "routines",
+            "last_backup", "last_dream", "last_drift_check", "parts", "skills", "rules", "builder", "routines", "agents",
             "installed_commit", "admin_token_expires", "last_restart", "errors",
         }
         ok(expected_keys <= set(st.keys()), "status includes all required fields")
@@ -397,6 +397,12 @@ async def main():
             "approved": 0, "imported": 0, "declined": 0, "done": 0,
         }, "status reports zero builder counts when no requests exist")
         ok(st["routines"] == [], "status reports empty routines list when no routines are shipped")
+        ok(isinstance(st["agents"], dict) and set(st["agents"]) >= {"claude", "codex", "heat"}
+           and st["agents"]["claude"]["level"] == "unknown"
+           and st["agents"]["codex"]["level"] == "unknown"
+           and isinstance(st["agents"]["heat"], dict)
+           and isinstance(st["agents"]["heat"]["hot"], bool),
+           "status reports agents usage levels and heat (numbers/codes only): %s" % st["agents"])
         ok(st["installed_commit"] == "a1b2c3d",
            "status reuses piece 5's INSTALLED_COMMIT reader (got %r)" % st["installed_commit"])
         ok(isinstance(st["admin_token_expires"], str) and st["admin_token_expires"].startswith(ADMIN2_EXP_DATE),
