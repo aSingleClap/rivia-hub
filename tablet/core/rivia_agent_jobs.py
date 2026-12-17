@@ -75,8 +75,11 @@ def _risk(job):
         if exc.name != "rivia_agent_risk":
             raise
         return {"route": "jordan", "why": ["risk check not installed"]}
+    # The risk check takes exactly its strict schema (rivia_agent_risk.JOB_KEYS); any other field makes it refuse
+    # the job as "unsupported scope", so only the scope is passed, never the stored row.
+    scope = {key: job[key] for key in ("goal", "targets", "capabilities", "kind")}
     with rivia_rules.origin_context("agent"):
-        risk = check_agent_job(job)
+        risk = check_agent_job(scope)
     if not isinstance(risk, dict) or risk.get("route") not in ("auto", "jordan"):
         return {"route": "jordan", "why": ["risk check returned an invalid route"]}
     return risk

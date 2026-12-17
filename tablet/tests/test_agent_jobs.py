@@ -50,9 +50,16 @@ def switch(on):
         assert db.execute("select value from meta where key='agent_jobs_on'").fetchone() == (str(int(on)),)
 
 
+def proposed_id():
+    with closing(rt._open_ro()) as db:
+        return db.execute("select id from agent_jobs where status='proposed' order by id desc limit 1").fetchone()[0]
+
+
 def risk(job):
     assert rules.current_origin() == "agent"
-    assert job["status"] == "proposed"
+    # Only the risk check's strict schema is passed (rivia_agent_risk.JOB_KEYS), never the stored row.
+    assert set(job) == {"goal", "targets", "capabilities", "kind"}, sorted(job)
+    assert proposed_id()
     return {"route": "auto", "why": ["fake read-only risk decision"]}
 
 
@@ -268,7 +275,7 @@ assert not taint.is_tainted()
 def risk_writes_meta(job):
     with closing(rt._open_rw()) as db:
         db.execute("pragma busy_timeout=0")
-        assert db.execute("select status from agent_jobs where id=?", (job["id"],)).fetchone() == (
+        assert db.execute("select status from agent_jobs where id=?", (proposed_id(),)).fetchone() == (
             "proposed",
         )
         db.execute("insert into meta(key,value) values('agent_jobs_risk_write','ok')")
@@ -291,7 +298,7 @@ def risk_marks_taint(job):
 
 def risk_changes_job(job):
     with closing(rt._open_rw()) as db:
-        db.execute("update agent_jobs set status='cancelled' where id=?", (job["id"],))
+        db.execute("update agent_jobs set status='cancelled' where id=?", (proposed_id(),))
     return risk(job)
 
 
@@ -322,4 +329,14 @@ with patch.object(jobs.time, "time", return_value=tomorrow + 2 * 86400):
     with patch.object(jobs, "_risk") as check:
         assert request() == {"ok": False, "code": "daily_limit"}
         check.assert_not_called()
+# Integration with the REAL risk check (PR #116): the scope request_agent_job hands it must pass its strict schema.
+# The temp HOME has no Gemini key and no agent clone, so it fails closed to Jordan without any network call.
+import rivia_agent_risk
+with patch.object(rivia_agent_risk, "_call_gemini", side_effect=AssertionError("no network in tests")) as gemini:
+    real = jobs._risk(dict(id=1, created=0.0, by="rivia", agent="codex", kind="read", goal="Summarize the layout.",
+                           targets=["tablet"], capabilities=[], targets_json="[]", capabilities_json="[]",
+                           status="proposed"))
+assert real["route"] == "jordan", real
+assert not any("unsupported scope" in str(why) for why in real.get("why", [])), real
+gemini.assert_not_called()
 print("agent-job contract checks passed")
