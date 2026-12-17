@@ -87,6 +87,11 @@ async def context(request: Request):
         out["actions"] = await _run_actions(record)
         out["routine_notes_waiting"] = await _run_routine_notes_waiting()
         try:
+            import rivia_approval_feed
+            out["approvals_waiting"] = await asyncio.to_thread(rivia_approval_feed.waiting_count)
+        except Exception:  # noqa: BLE001
+            out["approvals_waiting"] = 0
+        try:
             import rivia_speak
             out["talk"] = await asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD")
         except Exception:

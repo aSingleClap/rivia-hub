@@ -223,11 +223,12 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 15 apps/rules/blueprints/presence/jobs new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 16 apps/rules/blueprints/presence/jobs/approvals new + 3 stay paths
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
         "/phone/v1/screens/plugin_rules",
+        "/phone/v1/screens/approvals",
         "/phone/v1/screens/blueprints",
         "/phone/v1/settings/apps",
         "/phone/v1/settings/apps/confirm",
@@ -243,8 +244,8 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 45,
-       "ROUTE_MAP has 45 unique entries (27 + 15 apps/rules/blueprints/presence/jobs + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 46,
+       "ROUTE_MAP has 46 unique entries (27 + 16 apps/rules/blueprints/presence/jobs/approvals + login, ping, turn/context)")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -548,6 +549,11 @@ try:
            "GET & HEAD /phone/v1/screens/blueprints -> 200")
         tested_new.add("/phone/v1/screens/blueprints")
 
+        st_approvals, r_approvals = http(BASE, "/phone/v1/screens/approvals", APP)
+        ok(st_approvals == 200 and r_approvals.get("ok") is True,
+           "GET /phone/v1/screens/approvals -> 200")
+        tested_new.add("/phone/v1/screens/approvals")
+
         import rivia_builder as _builder  # noqa: E402
         _orig_bp_runner = _builder.EMBED_RUNNER
         _builder.EMBED_RUNNER = lambda texts: None
@@ -655,7 +661,8 @@ try:
         ("POST", "/phone/v1/settings/plugin_rules", {"action": "bad", "plugin": "rivia"}, None, 400),
         ("POST", "/phone/v1/settings/plugin_rules/suggestion", {"plugin": "rivia", "id": 999999, "decision": "decline"}, None, 404),
         ("POST", "/phone/v1/settings/blueprints", {"id": 999999, "decision": "decline"}, None, 404),
-        ("POST", "/phone/v1/settings/blueprints", {"id": 1, "decision": "approve"}, None, 400),
+        ("POST", "/phone/v1/settings/blueprints", {"id": 1, "decision": "unknown"}, None, 400),
+        ("POST", "/phone/v1/settings/blueprints", {"id": 1, "decision": "approve"}, None, 409),
         ("GET", "/phone/v1/screens/progress/usage?days=abc", None, None, 400),
         ("POST", "/phone/v1/ping", {}, None, 405),
         ("POST", "/phone/v1/turn/context", {}, None, 405),

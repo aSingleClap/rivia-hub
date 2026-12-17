@@ -262,7 +262,7 @@ def _get(path, token=None):
 
 
 st_, body_ = _get("/phone/v1/turn/context", APP_TOKEN)
-ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk"}
+ok(st_ == 200 and set(body_) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"}
    and body_["shadow"] is False and body_["actions"] == [] and body_["routine_notes_waiting"] == 0,
    "the real server serves GET /phone/v1/turn/context on the app door: %s" % json.dumps(body_))
 ok(_get("/phone/v1/turn/context", ADMIN_TOKEN)[0] == 403 and _get("/phone/v1/turn/context")[0] == 401,

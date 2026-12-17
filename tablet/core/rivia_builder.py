@@ -12,7 +12,7 @@
 #   - ~/rivia/builder.db is NOT private: core/rivia_gcal.py backs it up automatically as a top-level DB.
 #   - "mood.change" and "rules.change" can NEVER be granted (hard rules) and are refused outright.
 #   - Max 5 new stored requests per New York day.
-#   - Jordan's decline route uses door "app_button"; the intake CLI lives in tablet/ops/builder_intake.py.
+#   - Jordan's decision route uses door "app_button"; the intake CLI lives in tablet/ops/builder_intake.py.
 import json
 import math
 import os
@@ -30,11 +30,13 @@ STATUSES = (
     "checked",
     "needs_jordan",
     "reuse_suggested",
+    "approved",
     "imported",
     "declined",
     "done",
 )
-OPEN_STATUSES = ("checked", "needs_jordan", "reuse_suggested")
+WAITING_STATUSES = ("checked", "needs_jordan")
+OPEN_STATUSES = (*WAITING_STATUSES, "reuse_suggested", "approved")
 MARK_STATUSES = ("imported", "declined", "done")
 
 PIECE_TYPES = ("tool", "skill", "routine", "plugin")
@@ -170,19 +172,21 @@ _STOPWORDS = frozenset({
 NOW = time.time
 EMBED_RUNNER = None
 
-SCHEMA = """
+REQUESTS_SCHEMA = """
 create table if not exists requests(
     id integer primary key,
     at real not null,
     body_json text not null,
     status text not null check (status in (
-        'checked', 'needs_jordan', 'reuse_suggested', 'imported', 'declined', 'done'
+        'checked', 'needs_jordan', 'reuse_suggested', 'approved', 'imported', 'declined', 'done'
     )),
     gate1_json text not null,
     gate2_json text not null,
     decided_at real,
     note text
 );
+"""
+SCHEMA = REQUESTS_SCHEMA + """
 create index if not exists requests_at on requests(at desc, id desc);
 create index if not exists requests_status on requests(status, id desc);
 """
@@ -237,7 +241,23 @@ def _open_rw() -> sqlite3.Connection:
     path = db_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     con = sqlite3.connect(path, timeout=10, isolation_level=None)
-    con.executescript(SCHEMA)
+    try:
+        con.executescript(SCHEMA)
+        schema_query = "select sql from sqlite_master where type = 'table' and name = 'requests'"
+        if "'approved'" not in con.execute(schema_query).fetchone()[0]:
+            con.execute("begin immediate")
+            # Recheck under the write lock in case another writer already migrated.
+            if "'approved'" not in con.execute(schema_query).fetchone()[0]:
+                con.execute("alter table requests rename to requests_old")
+                con.execute(REQUESTS_SCHEMA)
+                con.execute("insert into requests select * from requests_old")
+                con.execute("drop table requests_old")
+                con.execute("create index requests_at on requests(at desc, id desc)")
+                con.execute("create index requests_status on requests(status, id desc)")
+            con.commit()
+    except Exception:
+        con.close()
+        raise
     return con
 
 
@@ -1066,6 +1086,8 @@ def _next_step(status: str, gate1: dict | None = None, gate2: list | None = None
         return "Reuse suggested by Gate 2."
     if status == "imported":
         return "Imported to the build board for Jordan and the builder."
+    if status == "approved":
+        return "Approved by Jordan for builder intake."
     if status == "declined":
         return ("Declined by Jordan: %s" % note) if note else "Declined by Jordan."
     if status == "done":
@@ -1273,10 +1295,11 @@ def my_blueprints(limit: int = MY_BLUEPRINTS_MAX) -> list[dict]:
         con.close()
 
 
-def list_requests(*, statuses: tuple[str, ...] | None = None, limit: int = SCREEN_MAX) -> list[dict]:
-    """Full blueprint requests, newest first. Never creates builder.db."""
+def list_requests(*, statuses: tuple[str, ...] | None = None, limit: int | None = SCREEN_MAX,
+                  approved_first: bool = False) -> list[dict]:
+    """Full blueprint requests, newest first by default. None removes the limit."""
     try:
-        lim = max(1, min(int(limit), 200))
+        lim = -1 if limit is None else max(1, min(int(limit), 200))
     except (TypeError, ValueError):
         lim = SCREEN_MAX
 
@@ -1285,22 +1308,17 @@ def list_requests(*, statuses: tuple[str, ...] | None = None, limit: int = SCREE
         return []
     try:
         try:
+            order = "(status = 'approved') desc, " if approved_first else ""
+            query = ("select id, at, body_json, status, gate1_json, gate2_json, decided_at, note from requests")
+            params = ()
             if statuses:
                 clean_st = [s for s in statuses if s in STATUSES]
                 if not clean_st:
                     return []
                 placeholders = ",".join("?" for _ in clean_st)
-                rows = con.execute(
-                    "select id, at, body_json, status, gate1_json, gate2_json, decided_at, note "
-                    "from requests where status in (%s) order by at desc, id desc limit ?" % placeholders,
-                    tuple(clean_st) + (lim,),
-                ).fetchall()
-            else:
-                rows = con.execute(
-                    "select id, at, body_json, status, gate1_json, gate2_json, decided_at, note "
-                    "from requests order by at desc, id desc limit ?",
-                    (lim,),
-                ).fetchall()
+                query += " where status in (%s)" % placeholders
+                params = tuple(clean_st)
+            rows = con.execute(query + " order by " + order + "at desc, id desc limit ?", params + (lim,)).fetchall()
         except sqlite3.OperationalError:
             return []
         return [_row_to_full(r) for r in rows]
@@ -1358,7 +1376,7 @@ def screen_view(limit: int = SCREEN_MAX) -> dict:
 
 
 def _validate_id(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if type(value) is not int or not 0 < value < 2**63:
         raise BuilderError("bad_request", "id must be a positive integer.")
     return value
 
@@ -1374,10 +1392,12 @@ def _validate_note(note: object) -> str | None:
     return clean or None
 
 
-def decline_request(req_id: object, *, door: str = DOOR, note: object = None, now=None) -> dict:
-    """Decline one blueprint request (Jordan only, door 'app_button'). Never creates builder.db on miss."""
+def decide_request(req_id: object, decision: str, *, door: str, note: object = None, now=None) -> dict:
+    """Record Jordan's decision. Gate 1 blockers stay pending for review."""
     if door != DOOR:
         raise BuilderError("not_allowed", "Only Jordan's app can decide blueprint requests.", status=403)
+    if decision not in ("approve", "decline"):
+        raise BuilderError("bad_value", "Decision must be 'approve' or 'decline'.")
     rid = _validate_id(req_id)
     clean_note = _validate_note(note)
     if not os.path.isfile(db_path()):
@@ -1388,16 +1408,24 @@ def decline_request(req_id: object, *, door: str = DOOR, note: object = None, no
     try:
         con.execute("begin immediate")
         try:
-            row = con.execute("select status, note from requests where id = ?", (rid,)).fetchone()
+            row = con.execute("select status, note, gate1_json from requests where id = ?", (rid,)).fetchone()
             if row is None:
                 raise BuilderError("not_found", "No such blueprint request.", status=404)
-            cur_status, cur_note = row
+            cur_status, cur_note, gate1_json = row
+            if decision == "approve" and cur_status == "needs_jordan":
+                gate1 = json.loads(gate1_json)
+                con.execute("rollback")
+                return {"id": rid, "decision": decision, "status": cur_status,
+                        "grants_needed": gate1.get("questions", []), "problems": gate1.get("problems", [])}
+            if decision == "approve" and cur_status != "checked":
+                raise BuilderError("cannot_approve", "Blueprint request is %s." % cur_status, status=409)
             if cur_status in ("declined", "done"):
                 raise BuilderError("already_decided", "Blueprint request is already %s." % cur_status, status=409)
+            status = "approved" if decision == "approve" else "declined"
             final_note = clean_note if clean_note is not None else cur_note
             con.execute(
-                "update requests set status = 'declined', decided_at = ?, note = ? where id = ?",
-                (ts, final_note, rid),
+                "update requests set status = ?, decided_at = ?, note = ? where id = ?",
+                (status, ts, final_note, rid),
             )
             con.execute("commit")
         except Exception:
@@ -1408,11 +1436,15 @@ def decline_request(req_id: object, *, door: str = DOOR, note: object = None, no
 
     return {
         "id": rid,
-        "decision": "decline",
-        "status": "declined",
+        "decision": decision,
+        "status": status,
         "decided_at": ts,
         "note": final_note,
     }
+
+
+def decline_request(req_id: object, *, door: str = DOOR, note: object = None, now=None) -> dict:
+    return decide_request(req_id, "decline", door=door, note=note, now=now)
 
 
 def mark_request(req_id: object, status: object, *, note: object = None, now=None) -> dict:

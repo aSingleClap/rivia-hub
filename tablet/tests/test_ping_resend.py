@@ -226,7 +226,8 @@ after_files = snapshot_files(RIVIA_DIR)
 after_auth = hashlib.sha256(open(os.environ["RIVIA_DB"], "rb").read()).hexdigest()
 
 ok(st1 == 200 and st2 == 200, "GET /phone/v1/ping -> 200")
-ok(set(p1) == {"ok", "server", "started_at", "switches", "routes", "late_copy_min", "tools_version", "tool_budgets"},
+ok(set(p1) == {"ok", "server", "started_at", "switches", "routes", "late_copy_min", "tools_version", "tool_budgets",
+               "approvals_waiting"} and p1["approvals_waiting"] == 0,
    "ping exact top-level keys: %r" % sorted(p1))
 ok(p1["ok"] is True and isinstance(p1["server"], str) and isinstance(p1["started_at"], int)
    and isinstance(p1["switches"], dict) and isinstance(p1["routes"], list)

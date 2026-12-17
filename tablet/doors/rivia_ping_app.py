@@ -12,6 +12,7 @@
 #
 # Same pattern as the other phone routes: plain HTTP behind the app token, never an MCP tool, never in
 # /rivia/v1/mcp or /hub/v1/mcp tools/list.
+import asyncio
 import os
 import time
 
@@ -84,6 +85,11 @@ async def _ping_reply(request: Request, server_sha: str, started: int):
         return _err(405, "method_not_allowed", "use GET")
     try:
         tools_ver, budgets = tools_info()
+        try:
+            import rivia_approval_feed
+            approvals_waiting = await asyncio.to_thread(rivia_approval_feed.waiting_count)
+        except Exception:  # noqa: BLE001
+            approvals_waiting = 0
         return JSONResponse({
             "ok": True,
             "server": server_sha,
@@ -93,6 +99,7 @@ async def _ping_reply(request: Request, server_sha: str, started: int):
             "late_copy_min": late_copy_min(),
             "tools_version": tools_ver,
             "tool_budgets": budgets,
+            "approvals_waiting": approvals_waiting,
         })
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

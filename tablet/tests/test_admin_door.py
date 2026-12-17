@@ -394,7 +394,7 @@ async def main():
            "status reports per-plugin rules counts")
         ok(st["builder"] == {
             "checked": 0, "needs_jordan": 0, "reuse_suggested": 0,
-            "imported": 0, "declined": 0, "done": 0,
+            "approved": 0, "imported": 0, "declined": 0, "done": 0,
         }, "status reports zero builder counts when no requests exist")
         ok(st["routines"] == [], "status reports empty routines list when no routines are shipped")
         ok(st["installed_commit"] == "a1b2c3d",
