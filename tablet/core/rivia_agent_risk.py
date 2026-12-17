@@ -523,7 +523,6 @@ def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[boo
         top_proc = subprocess.run(
             ["git", "-C", clone_real, "rev-parse", "--show-toplevel"],
             capture_output=True,
-            text=True,
             timeout=GIT_TIMEOUT_S,
             env=git_env,
         )
@@ -531,20 +530,11 @@ def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[boo
         return False, "live_code: could not verify git worktree root of agent clone"
     if top_proc.returncode != 0:
         return False, "live_code: agent clone is not a valid git worktree"
-    stdout = top_proc.stdout
-    if stdout.endswith("\r\n"):
-        toplevel_raw = stdout[:-2]
-    elif stdout.endswith("\n"):
-        toplevel_raw = stdout[:-1]
-    else:
-        toplevel_raw = stdout
-    if (
-        not toplevel_raw
-        or "\n" in toplevel_raw
-        or "\r" in toplevel_raw
-        or toplevel_raw != clone_real
-        or os.path.realpath(toplevel_raw) != clone_real
-    ):
+    try:
+        toplevel_raw = os.fsdecode(top_proc.stdout.removesuffix(b"\n"))
+    except UnicodeError:
+        return False, "live_code: could not verify git worktree root of agent clone"
+    if toplevel_raw != clone_real:
         return False, "live_code: agent clone is not the git worktree root"
 
     try:
