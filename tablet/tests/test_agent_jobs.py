@@ -1,4 +1,5 @@
 """Server side of the shared agent-job contract."""
+import json
 import os
 import sys
 import tempfile
@@ -262,4 +263,63 @@ assert [job["id"] for job in jobs.my_agent_jobs()] == [
     job["id"] for job in jobs.screen()["jobs"][:20]
 ]
 assert not taint.is_tainted()
+
+
+def risk_writes_meta(job):
+    with closing(rt._open_rw()) as db:
+        db.execute("pragma busy_timeout=0")
+        assert db.execute("select status from agent_jobs where id=?", (job["id"],)).fetchone() == (
+            "proposed",
+        )
+        db.execute("insert into meta(key,value) values('agent_jobs_risk_write','ok')")
+    return risk(job)
+
+
+def risk_raises(job):
+    raise RuntimeError("scoring unavailable")
+
+
+def risk_disables_jobs(job):
+    switch(False)
+    return risk(job)
+
+
+def risk_marks_taint(job):
+    taint.mark("outside_text")
+    return risk(job)
+
+
+def risk_changes_job(job):
+    with closing(rt._open_rw()) as db:
+        db.execute("update agent_jobs set status='cancelled' where id=?", (job["id"],))
+    return risk(job)
+
+
+with patch.object(jobs.time, "time", return_value=tomorrow + 2 * 86400):
+    with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=risk_writes_meta)}):
+        assert request()["status"] == "queued"
+    assert rt._read_db_meta("agent_jobs_risk_write") == "ok"
+
+    risk_result = {"route": "auto", "why": ["fake read-only risk decision"]}
+    for check, refusal, expected_route, expected_risk in (
+        (risk_raises, "risk_failed", None, {"why": ["risk check failed: RuntimeError"]}),
+        (risk_disables_jobs, "disabled", "auto", risk_result),
+        (risk_marks_taint, "after_untrusted", "auto", risk_result),
+        (risk_changes_job, "changed", None, None),
+    ):
+        with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=check)}):
+            assert request() == {"ok": False, "code": refusal}
+        with closing(rt._open_ro()) as db:
+            status, route, risk_json = db.execute(
+                "select status,route,risk_json from agent_jobs order by id desc limit 1"
+            ).fetchone()
+        assert status == "cancelled"
+        assert route == expected_route
+        assert (json.loads(risk_json) if risk_json is not None else None) == expected_risk
+        switch(True)
+        taint.clear()
+
+    with patch.object(jobs, "_risk") as check:
+        assert request() == {"ok": False, "code": "daily_limit"}
+        check.assert_not_called()
 print("agent-job contract checks passed")

@@ -119,17 +119,35 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
             "insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,status) "
             "values(?,'rivia',?,?,?,?,?,'proposed')",
             (now, agent, kind, goal, targets_json, capabilities_json)).lastrowid
-        job = dict(id=job_id, created=now, by="rivia", agent=agent, kind=kind, goal=goal,
-                   targets=targets, capabilities=capabilities, targets_json=targets_json,
-                   capabilities_json=capabilities_json, status="proposed")
+    job = dict(id=job_id, created=now, by="rivia", agent=agent, kind=kind, goal=goal,
+               targets=targets, capabilities=capabilities, targets_json=targets_json,
+               capabilities_json=capabilities_json, status="proposed")
+    refusal = None
+    try:
         risk = _risk(job)
-        route = risk["route"]
+    except Exception as exc:
+        risk = {"why": [f"risk check failed: {type(exc).__name__}"]}
+        refusal = "risk_failed"
+    route = risk.get("route")
+    risk_json = json.dumps(risk)
+
+    with closing(rt._open_rw()) as db, db:
+        db.execute("begin immediate")
+        if refusal is None:
+            if not _enabled(db):
+                refusal = "disabled"
+            elif rivia_taint.is_tainted():
+                refusal = "after_untrusted"
         status = "queued" if route == "auto" else "waiting_jordan"
-        if rivia_taint.is_tainted():
-            db.rollback()
-            return {"ok": False, "code": "after_untrusted"}
-        db.execute("update agent_jobs set route=?,risk_json=?,status=? where id=?",
-                   (route, json.dumps(risk), status, job_id))
+        if refusal:
+            status = "cancelled"
+        updated = db.execute(
+            "update agent_jobs set route=?,risk_json=?,status=? where id=? and status='proposed'",
+            (route, risk_json, status, job_id))
+        if updated.rowcount == 0:
+            return {"ok": False, "code": "changed"}
+    if refusal:
+        return {"ok": False, "code": refusal}
     return {"ok": True, "id": job_id, "route": route, "status": status}
 
 
