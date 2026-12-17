@@ -1,0 +1,8 @@
+{
+  "status": 409,
+  "body": {
+    "ok": false,
+    "code": "env_off",
+    "error": "Off by env flag RIVIA_APPS; needs a restart"
+  }
+}

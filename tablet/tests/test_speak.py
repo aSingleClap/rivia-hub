@@ -10,7 +10,14 @@ import _paths
 _paths.add_code_to_path()
 
 tmp = tempfile.TemporaryDirectory()
-os.environ.update(RIVIA_DIR=tmp.name, RIVIA_HOME=tmp.name, RIVIA_DOTDIR=tmp.name, RIVIA_TRUST_KILL="0")
+os.environ.update(
+    RIVIA_DIR=tmp.name,
+    RIVIA_HOME=tmp.name,
+    RIVIA_DOTDIR=tmp.name,
+    RIVIA_DB=os.path.join(tmp.name, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(tmp.name, "admin.token"),
+    RIVIA_TRUST_KILL="0",
+)
 import rivia_connectors_app as phone
 import rivia_registry as registry
 import rivia_routines as routines

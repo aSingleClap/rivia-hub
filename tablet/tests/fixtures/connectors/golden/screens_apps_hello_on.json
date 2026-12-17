@@ -1,0 +1,115 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "apps": [
+      {
+        "name": "depper",
+        "label": "Depper",
+        "version": "1.0.0",
+        "description": "Depends on hello for greeting checks.",
+        "loaded": true,
+        "error": null,
+        "switch": {
+          "id": "app.depper",
+          "state": "off"
+        },
+        "remember": "none",
+        "google": {
+          "needs": [],
+          "missing": []
+        },
+        "depends": [
+          {
+            "plugin": "hello"
+          }
+        ],
+        "depends_met": true,
+        "missing": [],
+        "tools": [
+          {
+            "name": "depper_check",
+            "kind": "reads",
+            "summary": "check depper status",
+            "mode": 1,
+            "locked": false,
+            "budget_s": 5,
+            "untrusted_output": false
+          },
+          {
+            "name": "depper_act",
+            "kind": "acts",
+            "summary": "run depper act",
+            "mode": 0,
+            "locked": true,
+            "budget_s": 5,
+            "untrusted_output": false
+          }
+        ]
+      },
+      {
+        "name": "hello",
+        "label": "Hello",
+        "version": "1.0.0",
+        "description": "Test-only greeting, peek, cloud and mark-recording app.",
+        "loaded": true,
+        "error": null,
+        "switch": {
+          "id": "app.hello",
+          "state": "on"
+        },
+        "remember": "none",
+        "google": {
+          "needs": [
+            "https://www.googleapis.com/auth/hello.fake"
+          ],
+          "missing": [
+            "https://www.googleapis.com/auth/hello.fake"
+          ]
+        },
+        "depends": [],
+        "depends_met": true,
+        "missing": [],
+        "tools": [
+          {
+            "name": "hello_greet",
+            "kind": "reads",
+            "summary": "say hello",
+            "mode": 1,
+            "locked": false,
+            "budget_s": 5,
+            "untrusted_output": false
+          },
+          {
+            "name": "hello_mark",
+            "kind": "acts",
+            "summary": "write a hello mark",
+            "mode": 0,
+            "locked": true,
+            "budget_s": 8,
+            "untrusted_output": false
+          },
+          {
+            "name": "hello_peek",
+            "kind": "reads",
+            "summary": "peek at hello marks",
+            "mode": 1,
+            "locked": false,
+            "budget_s": 5,
+            "untrusted_output": false
+          },
+          {
+            "name": "hello_cloud",
+            "kind": "reads",
+            "summary": "read hello cloud info",
+            "mode": 1,
+            "locked": false,
+            "budget_s": 10,
+            "untrusted_output": false
+          }
+        ]
+      }
+    ],
+    "pending_count": 0
+  }
+}

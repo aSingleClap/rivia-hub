@@ -1,0 +1,8 @@
+{
+  "status": 409,
+  "body": {
+    "ok": false,
+    "code": "needs",
+    "error": "depper needs plugin hello (off)"
+  }
+}

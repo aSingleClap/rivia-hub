@@ -1,0 +1,26 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "plugins": [
+      {
+        "plugin": "depper",
+        "hard": 0,
+        "soft": 0,
+        "pending": 0
+      },
+      {
+        "plugin": "hello",
+        "hard": 0,
+        "soft": 1,
+        "pending": 0
+      },
+      {
+        "plugin": "rivia",
+        "hard": 0,
+        "soft": 1,
+        "pending": 0
+      }
+    ]
+  }
+}
