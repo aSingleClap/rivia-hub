@@ -29,6 +29,7 @@ os.environ.update(
     RIVIA_HOME=RIVIA_DIR,
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),
@@ -59,6 +60,7 @@ import rivia_expression as ex  # noqa: E402
 import rivia_line_wait as line_wait  # noqa: E402
 import rivia_memory as memory  # noqa: E402
 import rivia_normal as normal  # noqa: E402
+import rivia_phone_paths as pp  # noqa: E402
 import rivia_ping_app as papp  # noqa: E402
 import rivia_reading as rd  # noqa: E402
 import rivia_satisfaction as sat  # noqa: E402
@@ -267,6 +269,8 @@ ok("/phone/v1/ping" in pf["routes"] and "/phone/v1/login" in pf["routes"]
    and "/phone/v1/turn/words" in pf["routes"] and "/phone/v1/turn/reply" in pf["routes"]
    and "/phone/v1/turn/image" in pf["routes"],
    "full server ping routes list includes ping, login and all mounted phone routes")
+ok(pf["routes"] == sorted({path for path, _, _ in pp.ROUTE_MAP}),
+   "full server ping lists exactly the current phone route map")
 ok(pf["routes"] == sorted(set(pf["routes"])) and all(r.startswith("/phone/v1/") for r in pf["routes"]),
    "full server ping routes are sorted, unique, /phone/v1/ paths only")
 

@@ -1,8 +1,0 @@
-{
-  "status": 400,
-  "body": {
-    "ok": false,
-    "code": "bad_value",
-    "error": "source must be notification or outside_text"
-  }
-}

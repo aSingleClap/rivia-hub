@@ -1,8 +1,0 @@
-{
-  "status": 400,
-  "body": {
-    "ok": false,
-    "code": "unknown_id",
-    "error": "there's no piece called app.ghost"
-  }
-}

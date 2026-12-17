@@ -20,14 +20,12 @@ import asyncio
 import json
 import math
 import re
-import sys
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import rivia_builder as builder
-import rivia_connector_compat as compat
 import rivia_connector_settings as connector_settings
 import rivia_connectors as connectors
 import rivia_routines as routines
@@ -638,4 +636,4 @@ def routes():
         Route(BLUEPRINTS_SCREEN_PATH, blueprints_screen, methods=ALL_METHODS),
         Route("/phone/v1/screens/approvals", approvals_screen, methods=ALL_METHODS),
         Route(BLUEPRINTS_SETTINGS_PATH, blueprints_settings, methods=ALL_METHODS),
-    ] + compat.legacy_routes(sys.modules[__name__])
+    ]
