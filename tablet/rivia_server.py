@@ -153,9 +153,13 @@ def public_app():
             dream_task = start_dream_timer()
             # Builder R1: the generic routine runner, a task of its own (RIVIA_ROUTINES=0 keeps it off).
             routine_task = start_routine_runner()
+            agent_job_task = asyncio.create_task(agent_job_sweep_loop(), name="rivia-agent-job-sweep")
             try:
                 yield
             finally:
+                agent_job_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await agent_job_task
                 if routine_task is not None:
                     routine_task.cancel()
                     with suppress(asyncio.CancelledError, Exception):
@@ -189,6 +193,17 @@ def phone_routes():
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
+
+
+async def agent_job_sweep_loop():
+    while True:
+        try:
+            import rivia_agent_jobs
+            await asyncio.to_thread(rivia_agent_jobs.sweep)
+            await asyncio.to_thread(rivia_agent_jobs.reconcile_switch)
+        except Exception as exc:
+            print("rivia: agent job sweep failed (%s)" % type(exc).__name__, file=sys.stderr)
+        await asyncio.sleep(60)
 
 
 def start_dream_timer():
@@ -435,12 +450,17 @@ def apps_routes():
         import rivia_apps_app
         out = [_logged_route(r, "app_apps", "route.apps") for r in rivia_apps_app.routes()]
         _LOADED_PHONE_GROUPS["apps"] = True
-        return out
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["apps"] = False
         print("rivia: apps routes did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
-        return []
+        out = []
+    try:
+        import rivia_agent_jobs_app
+        out.extend(_logged_route(r, "app_agent_jobs", "route.agent_jobs") for r in rivia_agent_jobs_app.routes())
+    except Exception as exc:
+        print("rivia: agent job routes did not load (%s)." % type(exc).__name__, file=sys.stderr)
+    return out
 
 
 def _logged_route(route, tool="app_emotion", action="route.emotion"):

@@ -145,8 +145,9 @@ app_tools = listed("rivia", APP)
 ok(set(app_tools) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+    "request_agent_job", "my_agent_jobs",
     "my_routine_notes", "my_talk_queue",
-}, "the app door lists Rivia's thirteen registry built-ins")
+}, "the app door lists Rivia's fifteen registry built-ins")
 ok("limit" in json.dumps(app_tools["my_recent_tool_use"].get("inputSchema", {})),
    "my_recent_tool_use keeps its limit argument through the wrapper")
 ok("NOT the phone" in (app_tools["check_myself"].get("description") or ""),
@@ -160,6 +161,8 @@ for name, args in (("check_myself", {}), ("my_tools", {}), ("my_recent_tool_use"
                    ("suggest_rule", {"plugin": "rivia", "kind": "soft", "text": "Keep brief", "why": "logging test"}),
                    ("suggest_goal", {"name": "check", "steps": [{"tool": "check_myself"}], "why": "logging"}),
                    ("request_blueprint", {"goal": "Short", "pieces": []}), ("my_blueprints", {}),
+                   ("request_agent_job", {"agent": "codex", "kind": "read", "goal": "Read layout",
+                                          "targets": [], "capabilities": []}), ("my_agent_jobs", {}),
                    ("my_routine_notes", {}), ("my_talk_queue", {})):
     st, body = call("rivia", APP, name, args)
     seen[name] = st
@@ -169,6 +172,7 @@ app_fixed = {r_["tool"] for r_ in rows if r_["door"] == "app" and r_["action"].s
 ok({
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+    "request_agent_job", "my_agent_jobs",
     "my_routine_notes", "my_talk_queue",
 } <= app_fixed, "every Rivia-door tool is in the call log")
 chk = [r_ for r_ in rows if r_["tool"] == "check_myself"][0]

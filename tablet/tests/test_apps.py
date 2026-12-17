@@ -573,8 +573,9 @@ async def run_e2e():
     ok(listed_off == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+        "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue",
-    }, "with app.hello OFF (default), tools/list shows only the thirteen built-ins: %s" % sorted(listed_off))
+    }, "with app.hello OFF (default), tools/list shows only the fifteen built-ins: %s" % sorted(listed_off))
     ok(greet_off == {"ok": False, "code": "switched_off"},
        "calling hello_greet while app.hello is OFF returns switched_off: %s" % greet_off)
 
@@ -582,6 +583,7 @@ async def run_e2e():
     ok(st_p0 == 200 and p0["switches"].get("app.hello") is False
        and p0["tool_budgets"] == {
            "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_talk_queue": 5,
+           "my_agent_jobs": 5, "request_agent_job": 10,
            "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10,
            "suggest_rule": 5, "suggest_goal": 5,
        },
@@ -602,6 +604,7 @@ async def run_e2e():
 
     ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+                            "request_agent_job", "my_agent_jobs",
                             "my_routine_notes", "my_talk_queue", "hello_greet", "hello_peek", "hello_cloud"},
        "turning app.hello ON lists only hello reads tools while hello_mark is locked: %s" % sorted(listed_on_locked))
     ok(mark_locked == {"ok": False, "code": "locked"},
@@ -629,6 +632,7 @@ async def run_e2e():
 
     ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                      "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+                     "request_agent_job", "my_agent_jobs",
                      "my_routine_notes", "my_talk_queue", "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
        "unlocking hello_mark makes all hello tools appear in tools/list: %s" % sorted(listed_on))
     mt_map = {t["name"]: t for t in mt_on["tools"]}
@@ -734,7 +738,7 @@ os.environ["RIVIA_APPS"] = "0"
 res_off = apps.load_all()
 ok(res_off == [] and apps.loaded() == []
    and not [e for e in reg.REGISTRY if e.source.startswith("app:")]
-   and [p["id"] for p in toggles.P if p["layer"] == 10] == ["speak.on_own"],
+   and [p["id"] for p in toggles.P if p["layer"] == 10] == ["speak.on_own", "agent.jobs.on"],
    "RIVIA_APPS=0 leaves only the independent speech switch at layer 10")
 os.environ.pop("RIVIA_APPS", None)
 
@@ -753,6 +757,7 @@ try:
        and set(rs.rivia_tool_names()) == {
            "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
            "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+           "request_agent_job", "my_agent_jobs",
            "my_routine_notes", "my_talk_queue",
        },
        "after a loader crash, built-in tools still install and loaded_parts reports the '*' error")
@@ -803,8 +808,9 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+        "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue",
-    }, "with real apps installed and switched off (default), Rivia's door still lists only the 13 built-ins")
+    }, "with real apps installed and switched off (default), Rivia's door still lists only the 15 built-ins")
 finally:
     os.environ["RIVIA_APPS_DIR"] = FIXTURE_APPS
     apps.load_all()

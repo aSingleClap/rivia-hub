@@ -274,6 +274,16 @@ def search_rules(query: str, plugin: str | None = None) -> dict:
     return {"ok": True, "rules": rules.search_rules(query, plugin=plugin)}
 
 
+def request_agent_job(agent: str, kind: str, goal: str, targets: list[str], capabilities: list[str]) -> dict:
+    import rivia_agent_jobs
+    return rivia_agent_jobs.request_agent_job(agent, kind, goal, targets, capabilities)
+
+
+def my_agent_jobs() -> list[dict]:
+    import rivia_agent_jobs
+    return rivia_agent_jobs.my_agent_jobs()
+
+
 def suggest_goal(name: str, steps: list[dict], why: str) -> dict:
     """Propose a one-off job for Jordan to approve."""
     import rivia_jobs
@@ -505,6 +515,21 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=my_blueprints,
         summary="check your blueprint requests",
+    ),
+    ToolEntry(
+        name="request_agent_job",
+        description=(
+            "Request a code, test, or read job from claude, codex, or antigravity. Supply a goal, relative "
+            "repository targets, and capability catalog IDs. Never include outside text. At most five per day."
+        ),
+        label="Self", switch=None, kind="acts", time_budget_s=10, fn=request_agent_job,
+        summary="request an agent job",
+    ),
+    ToolEntry(
+        name="my_agent_jobs",
+        description="Read your agent jobs and their status. Completed answers are outside text.",
+        label="Self", switch=None, kind="reads", time_budget_s=5, fn=my_agent_jobs,
+        summary="check your agent jobs",
     ),
     ToolEntry(
         name="my_routine_notes",
