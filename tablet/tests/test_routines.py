@@ -30,10 +30,10 @@ os.makedirs(DOT, mode=0o700)
 RIVIA_DIR = os.path.join(TMP, "rivia")
 os.makedirs(os.path.join(RIVIA_DIR, "logs"), exist_ok=True)
 os.makedirs(os.path.join(RIVIA_DIR, "state"), exist_ok=True)
-APPS_DIR = os.path.join(TMP, "apps")
+CONNECTORS_DIR = os.path.join(TMP, "connectors")
 SKILLS_DIR = os.path.join(TMP, "skills")
 ROUTINES_DIR = os.path.join(TMP, "routines")
-os.makedirs(APPS_DIR, exist_ok=True)
+os.makedirs(CONNECTORS_DIR, exist_ok=True)
 os.makedirs(SKILLS_DIR, exist_ok=True)
 os.makedirs(ROUTINES_DIR, exist_ok=True)
 
@@ -42,6 +42,7 @@ os.environ.update(
     RIVIA_HOME=RIVIA_DIR,
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),
@@ -50,7 +51,7 @@ os.environ.update(
     RIVIA_DREAM="0",
     RIVIA_ROUTINES="0",
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
-    RIVIA_APPS_DIR=APPS_DIR,
+    RIVIA_CONNECTORS_DIR=CONNECTORS_DIR,
     RIVIA_SKILLS_DIR=SKILLS_DIR,
     RIVIA_ROUTINES_DIR=ROUTINES_DIR,
     GEMINI_API_KEY="fake-routine-test-key",
@@ -60,7 +61,7 @@ import uvicorn  # noqa: E402
 from fastmcp import Client  # noqa: E402
 
 import baseline  # noqa: E402
-import rivia_apps as apps  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
 import rivia_auth as ra  # noqa: E402
 import rivia_builder as builder  # noqa: E402
 import rivia_emotion as emo  # noqa: E402
@@ -95,17 +96,17 @@ def ny_ts(year, month, day, hour, minute, second=0):
     return float(datetime(year, month, day, hour, minute, second, tzinfo=rtime.TZ).timestamp())
 
 
-def write_fixture_app():
-    """Create a neutral fixture app 'weather' with trusted reads, arg reads, untrusted reads, and acts tools."""
-    folder = os.path.join(APPS_DIR, "weather")
+def write_fixture_connector():
+    """Create a neutral fixture connector 'weather' with trusted reads, arg reads, untrusted reads, and acts tools."""
+    folder = os.path.join(CONNECTORS_DIR, "weather")
     os.makedirs(folder, exist_ok=True)
     manifest = {
         "name": "weather",
         "label": "Weather Notes",
         "version": "1.0.0",
-        "description": "Neutral local weather notes fixture app for testing routines.",
-        "switch_title": "Weather Notes app",
-        "module": "weather_app.py",
+        "description": "Neutral local weather notes fixture connector for testing routines.",
+        "switch_title": "Weather Notes connector",
+        "module": "weather_connector.py",
         "remember_default": "details",
         "google_scopes": [],
         "tools": [
@@ -190,11 +191,11 @@ def save_note(note: str):
         con.close()
     return appkit.ok(saved=note, log={"note": "saved weather note", "details": note})
 '''
-    with open(os.path.join(folder, "weather_app.py"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(folder, "weather_connector.py"), "w", encoding="utf-8") as fh:
         fh.write(py_src)
 
 
-def make_skill(root, name, *, label=None, summary=None, plugin=None, uses_tools=None, md=None):
+def make_skill(root, name, *, label=None, summary=None, connector=None, uses_tools=None, md=None):
     folder = os.path.join(root, name)
     os.makedirs(folder, exist_ok=True)
     meta = {
@@ -202,7 +203,7 @@ def make_skill(root, name, *, label=None, summary=None, plugin=None, uses_tools=
         "label": label or name.replace("_", " ").title(),
         "summary": summary or ("Helps summarize %s clearly." % name.replace("_", " ")),
         "version": "1.0.0",
-        "plugin": plugin,
+        "connector": connector,
         "uses_tools": list(uses_tools or []),
         "author": "claude-code",
     }
@@ -235,7 +236,7 @@ def valid_tool_routine(name="weather_notes_morning", **overrides):
         "summary": "Checks neutral local weather notes each morning.",
         "version": "1.0.0",
         "author": "claude-code",
-        "plugin": "weather",
+        "connector": "weather",
         "runs": {"type": "tool", "tool": "weather_current", "args": {}},
         "schedule": {"daily_at": "08:00"},
     }
@@ -250,7 +251,7 @@ def valid_skill_routine(name="weather_digest_evening", skill="weather_digest", *
         "summary": "Summarizes neutral weather conditions using the digest skill.",
         "version": "1.0.0",
         "author": "claude-code",
-        "plugin": None,
+        "connector": None,
         "runs": {"type": "skill", "skill": skill},
         "schedule": {"daily_at": "18:30"},
     }
@@ -258,14 +259,14 @@ def valid_skill_routine(name="weather_digest_evening", skill="weather_digest", *
     return data
 
 
-# Seed fixture app and skills
-write_fixture_app()
+# Seed fixture connector and skills
+write_fixture_connector()
 make_skill(
     SKILLS_DIR,
     "weather_digest",
     label="Weather Digest",
     summary="Writes a short note from current weather readings.",
-    plugin=None,
+    connector=None,
     uses_tools=["weather_current", "weather_by_station", "weather_save_note"],
     md="Write a brief neutral weather summary from the readings.\n",
 )
@@ -274,7 +275,7 @@ make_skill(
     "bulletin_digest",
     label="Bulletin Digest",
     summary="Writes a short note from outside weather bulletins.",
-    plugin="weather",
+    connector="weather",
     uses_tools=["weather_bulletin"],
     md="Summarize the bulletin headline briefly.\n",
 )
@@ -284,7 +285,7 @@ FAKE_NOW = [ny_ts(2026, 12, 14, 7, 50)]
 routines.NOW = lambda: FAKE_NOW[0]
 rules.NOW = lambda: FAKE_NOW[0]
 taint.NOW = lambda: FAKE_NOW[0]
-apps.NOW = lambda: FAKE_NOW[0]
+connectors.NOW = lambda: FAKE_NOW[0]
 builder.NOW = lambda: FAKE_NOW[0]
 builder.EMBED_RUNNER = lambda texts: None
 
@@ -301,7 +302,7 @@ real_local = routines._local_completion
 routines._local_completion = fake_local
 os.environ["RIVIA_LOCAL_MODEL"] = os.path.join(RIVIA_DIR, "missing.gguf")
 baseline.HTTP = lambda *a, **kw: sys.exit("unexpected Gemini call")
-apps.load_all()
+connectors.load_all()
 emo.write(0, 0, 0, cause="init", door="code")
 MOOD_BEFORE = emo.read()
 
@@ -356,7 +357,7 @@ ok(bool(routines.check_routine(os.path.join(CHK, "missing_json"))), "missing rou
 ok(bool(routines.check_routine(make_routine(CHK, "broken_json", raw_json="{not valid"))), "broken JSON rejected")
 ok(bool(routines.check_routine(make_routine(CHK, "list_json", raw_json="[]"))), "non-object JSON rejected")
 
-# Schema errors: missing key, unknown key, bad name, folder mismatch, label/summary/version/author/plugin
+# Schema errors: missing key, unknown key, bad name, folder mismatch, label/summary/version/author/connector
 m_miss = valid_tool_routine("bad_miss")
 del m_miss["summary"]
 ok(any("missing" in p.lower() for p in routines.check_routine(make_routine(CHK, "bad_miss", m_miss))),
@@ -382,20 +383,20 @@ ok(any("version" in p.lower() for p in routines.check_routine(
 ok(any("author" in p.lower() for p in routines.check_routine(
     make_routine(CHK, "bad_auth", valid_tool_routine("bad_auth", author="rivia")))),
    "non-builder author ('rivia') rejected")
-ok(any("plugin" in p.lower() for p in routines.check_routine(
-    make_routine(CHK, "bad_plug", valid_tool_routine("bad_plug", plugin="no_such_plugin")))),
-   "unknown plugin rejected")
+ok(any("connector" in p.lower() for p in routines.check_routine(
+    make_routine(CHK, "bad_conn", valid_tool_routine("bad_conn", connector="no_such_connector")))),
+   "unknown connector rejected")
 
-# Acting tools refused (app acting tool + built-in acting tool)
-p_act_app = routines.check_routine(make_routine(
-    CHK, "bad_act_app",
-    valid_tool_routine("bad_act_app", runs={"type": "tool", "tool": "weather_save_note", "args": {"note": "hi"}}),
+# Acting tools refused (connector acting tool + built-in acting tool)
+p_act_conn = routines.check_routine(make_routine(
+    CHK, "bad_act_conn",
+    valid_tool_routine("bad_act_conn", runs={"type": "tool", "tool": "weather_save_note", "args": {"note": "hi"}}),
 ))
-ok(any("acting" in p.lower() for p in p_act_app), "app acting tool refused in routine: %s" % p_act_app)
+ok(any("acting" in p.lower() for p in p_act_conn), "connector acting tool refused in routine: %s" % p_act_conn)
 
 p_act_bi = routines.check_routine(make_routine(
     CHK, "bad_act_bi",
-    valid_tool_routine("bad_act_bi", plugin=None, runs={"type": "tool", "tool": "suggest_rule", "args": {}}),
+    valid_tool_routine("bad_act_bi", connector=None, runs={"type": "tool", "tool": "suggest_rule", "args": {}}),
 ))
 ok(any("acting" in p.lower() for p in p_act_bi), "built-in acting tool refused in routine: %s" % p_act_bi)
 
@@ -473,10 +474,10 @@ p_empty_md = routines.check_routine(make_routine(
 ok(any("empty" in p.lower() for p in p_empty_md), "empty routine.md rejected")
 
 # =============================================================================
-print("3. Loader, switches OFF by default, plugin/skill visibility gating")
+print("3. Loader, switches OFF by default, connector/skill visibility gating")
 # =============================================================================
 # Populate temp ROUTINES_DIR with:
-#   - weather_notes_morning (valid tool routine, plugin="weather", daily_at 08:00)
+#   - weather_notes_morning (valid tool routine, connector="weather", daily_at 08:00)
 #   - weather_digest_evening (valid skill routine, skill="weather_digest", daily_at 18:30)
 #   - bulletin_hourly (valid skill routine, skill="bulletin_digest", every_min 60)
 #   - untrusted_tool_check (valid tool routine calling weather_bulletin, weekly mon 09:00)
@@ -495,7 +496,7 @@ make_routine(
 make_routine(
     ROUTINES_DIR,
     "bulletin_hourly",
-    valid_skill_routine("bulletin_hourly", skill="bulletin_digest", plugin="weather", schedule={"every_min": 60}),
+    valid_skill_routine("bulletin_hourly", skill="bulletin_digest", connector="weather", schedule={"every_min": 60}),
 )
 make_routine(
     ROUTINES_DIR,
@@ -504,7 +505,7 @@ make_routine(
         "untrusted_tool_check",
         label="Untrusted Bulletin Check",
         summary="Reads outside weather bulletin once a week.",
-        plugin="weather",
+        connector="weather",
         runs={"type": "tool", "tool": "weather_bulletin", "args": {}},
         schedule={"weekly": {"days": ["mon"], "at": "09:00"}},
     ),
@@ -533,11 +534,11 @@ FAKE_NOW[0] = ny_ts(2026, 12, 14, 8, 0)
 ok(routines.tick() == [] and not os.path.exists(routines.db_path()),
    "routine does not run while switch is OFF (and does not create routines.db)")
 
-# Plugin OFF blocks routine even when routine switch is ON
+# Connector OFF blocks routine even when routine switch is ON
 toggles.set_switch("routine.weather_notes_morning", True, door="app_button", note="enable routine")
-ok(not toggles.runs("app.weather"), "app.weather is OFF")
+ok(not toggles.runs("connector.weather"), "connector.weather is OFF")
 ok(routines.tick() == [] and not os.path.exists(routines.db_path()),
-   "plugin switch OFF blocks plugin-backed routine even when routine switch is ON")
+   "connector switch OFF blocks connector-backed routine even when routine switch is ON")
 
 # Skill not visible blocks skill routine even when routine switch is ON
 toggles.set_switch("routine.weather_digest_evening", True, door="app_button", note="enable skill routine")
@@ -546,19 +547,19 @@ ok(not toggles.runs("skill.weather_digest"), "skill.weather_digest is OFF")
 ok(routines.tick() == [] and not os.path.exists(routines.db_path()),
    "skill switch OFF blocks skill routine even when routine switch is ON")
 
-# Skill whose plugin is OFF blocks skill routine even when both routine & skill switches are ON
+# Skill whose connector is OFF blocks skill routine even when both routine & skill switches are ON
 toggles.set_switch("routine.bulletin_hourly", True, door="app_button", note="enable bulletin routine")
 toggles.set_switch("skill.bulletin_digest", True, door="app_button", note="enable bulletin skill")
 FAKE_NOW[0] = ny_ts(2026, 12, 14, 10, 0)
-ok(routines.tick() == [], "plugin OFF blocks skill routine (both routine and skill plugin checks)")
+ok(routines.tick() == [], "connector OFF blocks skill routine (both routine and skill connector checks)")
 toggles.set_switch("routine.bulletin_hourly", False, door="app_button", note="pause for next tests")
 toggles.set_switch("routine.weather_digest_evening", False, door="app_button", note="pause for next tests")
 
 # =============================================================================
 print("4. Runner: due once (same minute & restart), missed runs, origin 'routine' hard rules, tool & skill notes")
 # =============================================================================
-toggles.set_switch("app.weather", True, door="app_button", note="enable weather app")
-weather_mod = sys.modules["rivia_app_weather"]
+toggles.set_switch("connector.weather", True, door="app_button", note="enable weather connector")
+weather_mod = sys.modules["rivia_connector_weather"]
 weather_mod.CALL_LOG.clear()
 
 def tick_and_write():
@@ -836,7 +837,7 @@ try:
            "Hub routine entry reports broken routine invalid with problems: %s" % br)
 
         # Verify the built-in tool list
-        toggles.set_switch("app.weather", False, door="app_button", note="check exact built-in count")
+        toggles.set_switch("connector.weather", False, door="app_button", note="check exact built-in count")
         async with Client(BASE + "/rivia/v1/mcp", auth=APP_TOK) as c:
             listed_bi = {t.name for t in await c.list_tools()}
             ok(listed_bi == {
@@ -874,7 +875,7 @@ finally:
 print("6. Gate 5 practice mode: app acts faked, built-in acts faked, no Confirm/day-log/notes, ops/practice_run.py")
 # =============================================================================
 toggles.set_switch("l9", True, door="app_button", note="enable day log to verify zero day-log rows in practice mode")
-toggles.set_switch("app.weather", True, door="app_button", note="enable weather for practice checks")
+toggles.set_switch("connector.weather", True, door="app_button", note="enable weather for practice checks")
 weather_mod.CALL_LOG.clear()
 
 
@@ -899,9 +900,9 @@ def count_live_notes():
 
 today_before = count_today_rows()
 notes_before = count_live_notes()
-pending_before = len(apps.list_pending())
+pending_before = len(connectors.list_pending())
 
-# 6a. App acting tool (locked AND unlocked) in practice_mode -> practice:true, confirm summary, no pending, no execution
+# 6a. Connector acting tool (locked AND unlocked) in practice_mode -> practice:true, confirm summary, no pending, no execution
 with routines.practice_context(True):
     act_res = reg.call_tool_guarded("weather_save_note", {"note": "bring umbrella"})
     # Also test direct wrapper call
@@ -910,7 +911,7 @@ with routines.practice_context(True):
     rd_res = reg.call_tool_guarded("weather_current", {})
     # Built-in acting tools (suggest_rule, request_blueprint) faked with no DB writes
     sr_res = reg.call_tool_guarded("suggest_rule", {
-        "plugin": "weather", "kind": "soft", "text": "Keep notes brief", "why": "practice check",
+        "connector": "weather", "kind": "soft", "text": "Keep notes brief", "why": "practice check",
     })
     rb_res = reg.call_tool_guarded("request_blueprint", {
         "goal": "Practice check blueprint request that must not be stored.",
@@ -918,9 +919,9 @@ with routines.practice_context(True):
     })
 
 ok(act_res == {"ok": True, "practice": True, "would_do": "Save weather note: bring umbrella", "locked": True},
-   "locked app acting tool returns practice:true with confirm summary and locked:true: %s" % act_res)
+   "locked connector acting tool returns practice:true with confirm summary and locked:true: %s" % act_res)
 ok(act_direct == {"ok": True, "practice": True, "would_do": "Save weather note: direct check", "locked": True},
-   "direct app wrapper call in practice_mode also returns practice:true and locked:true: %s" % act_direct)
+   "direct connector wrapper call in practice_mode also returns practice:true and locked:true: %s" % act_direct)
 ok(rd_res.get("ok") is True and rd_res.get("temp_f") == 68,
    "reads tool runs normally in practice_mode: %s" % rd_res)
 ok(sr_res.get("ok") is True and sr_res.get("practice") is True and "suggest_rule" in sr_res.get("would_do", ""),
@@ -928,11 +929,11 @@ ok(sr_res.get("ok") is True and sr_res.get("practice") is True and "suggest_rule
 ok(rb_res.get("ok") is True and rb_res.get("practice") is True and "request_blueprint" in rb_res.get("would_do", ""),
    "built-in request_blueprint returns practice:true with tool+args: %s" % rb_res)
 ok(not any(c[0] == "save_note" for c in weather_mod.CALL_LOG),
-   "app acting tool body NEVER ran during practice_mode")
-ok(not os.path.exists(os.path.join(RIVIA_DIR, "apps", "weather", "notes.db")),
-   "app acting tool created no DB file during practice_mode")
-ok(len(apps.list_pending()) == pending_before,
-   "no Confirm card / app_pending row created in practice_mode")
+   "connector acting tool body NEVER ran during practice_mode")
+ok(not os.path.exists(os.path.join(RIVIA_DIR, "connectors", "weather", "notes.db")),
+   "connector acting tool created no DB file during practice_mode")
+ok(len(connectors.list_pending()) == pending_before,
+   "no Confirm card / connector_pending row created in practice_mode")
 ok(rules.list_suggestions("weather", status=None) == [],
    "suggest_rule wrote NO suggestion in practice_mode")
 ok(not os.path.exists(builder.db_path()),
@@ -942,17 +943,17 @@ ok(count_today_rows() == today_before,
 ok(count_live_notes() == notes_before,
    "NO live notes written during practice_mode")
 
-# 6b. Claude review of PR #104: locked flag for unlocked app acting tools, and --origin chat|routine
-import rivia_apps_settings as apps_settings  # noqa: E402
-apps_settings.set_unlocked("weather", "weather_save_note", True, door="app_button", note="unlock for practice flag test")
+# 6b. Claude review of PR #104: locked flag for unlocked connector acting tools, and --origin chat|routine
+import rivia_connector_settings as connector_settings  # noqa: E402
+connector_settings.set_unlocked("weather", "weather_save_note", True, door="app_button", note="unlock for practice flag test")
 with routines.practice_context(True):
     act_unl = reg.call_tool_guarded("weather_save_note", {"note": "unlocked check"})
     act_unl_direct = reg.entry_by_name("weather_save_note").fn(note="unlocked direct")
 ok(act_unl.get("practice") is True and "locked" not in act_unl,
-   "unlocked app acting tool practice reply has no locked flag: %s" % act_unl)
+   "unlocked connector acting tool practice reply has no locked flag: %s" % act_unl)
 ok(act_unl_direct.get("practice") is True and "locked" not in act_unl_direct,
-   "unlocked direct app wrapper practice reply has no locked flag: %s" % act_unl_direct)
-apps_settings.set_unlocked("weather", "weather_save_note", False, door="app_button", note="relock after practice flag test")
+   "unlocked direct connector wrapper practice reply has no locked flag: %s" % act_unl_direct)
+connector_settings.set_unlocked("weather", "weather_save_note", False, door="app_button", note="relock after practice flag test")
 with routines.practice_context(True):
     act_relock = reg.call_tool_guarded("weather_save_note", {"note": "relocked check"})
 ok(act_relock.get("locked") is True and act_relock.get("practice") is True,
@@ -988,7 +989,7 @@ notes_after_origin = count_live_notes()
 ok(notes_after_origin == notes_before, "origin practice runs wrote nothing to live notes")
 
 # 6c. tablet/ops/practice_run.py CLI (--tool, --routine, --skill), ignoring OFF switches, storing in practice_runs
-toggles.set_switch("app.weather", False, door="app_button", note="turn app off for CLI ignore-switch test")
+toggles.set_switch("connector.weather", False, door="app_button", note="turn connector off for CLI ignore-switch test")
 toggles.set_switch("routine.weather_notes_morning", False, door="app_button", note="turn routine off for CLI test")
 toggles.set_switch("skill.weather_digest", False, door="app_button", note="turn skill off for CLI test")
 
@@ -1007,7 +1008,7 @@ ok(log_act.get("practice") is True and log_act["kind"] == "tool" and log_act["ta
    and log_act.get("practice_run_id") >= 1,
    "practice_run.py --tool prints JSON log with faked acting result and practice_run_id: %s" % log_act)
 
-# --routine (tool routine, routine & plugin switches OFF!)
+# --routine (tool routine, routine & connector switches OFF!)
 r_cli_rt = subprocess.run(
     [sys.executable, cli_script, "--routine", "weather_notes_morning"],
     capture_output=True, text=True, env=cli_env, timeout=60,
@@ -1053,8 +1054,8 @@ ok([(r[1], r[2]) for r in pr_rows] == [
 ], "routines.db practice_runs stored all practice logs (3 CLI/skill runs + 5 origin checks): %s" % pr_rows)
 ok(count_live_notes() == notes_before, "nothing reached live notes table from any practice run")
 ok(count_today_rows() == today_before, "nothing reached today.db from any practice run")
-ok(not os.path.exists(os.path.join(RIVIA_DIR, "apps", "weather", "notes.db")),
-   "practice_run.py --tool acting tool never wrote app DB")
+ok(not os.path.exists(os.path.join(RIVIA_DIR, "connectors", "weather", "notes.db")),
+   "practice_run.py --tool acting tool never wrote connector DB")
 
 # =============================================================================
 print("7. Builder link: _live_routines() and Gate 2 reuse check see loaded routines")
@@ -1141,7 +1142,7 @@ def advance():
     return jobs.tick()[0]["status"]
 
 
-toggles.set_switch("app.weather", True, door="app_button", note="jobs")
+toggles.set_switch("connector.weather", True, door="app_button", note="jobs")
 taint.clear()
 read = {"tool": "weather_current"}
 proposal = dict(name="sky", steps=[read], why="weather")
@@ -1174,28 +1175,28 @@ button("add", name="locked", steps=[act], max_tries=1)
 ok(advance() == "stopped", "locked, capped at one attempt")
 button("add", name="locked", steps=[act])
 ok(advance() == "ready" and advance() == "stopped", "same failure twice")
-apps_settings.set_unlocked("weather", "weather_save_note", True, door="app_button", note="check goal confirm")
+connector_settings.set_unlocked("weather", "weather_save_note", True, door="app_button", note="check goal confirm")
 job = button("add", name="save", steps=[act])
 SEEN_ORIGINS.clear()
 with patch.object(rules, "evaluate", _spy_evaluate):
     ok(advance() == "waiting" and "goal" in SEEN_ORIGINS, "goal uses rules and Confirm")
-ok(advance() == "waiting" and len(apps.list_pending()) == 1, "waiting does not queue twice")
+ok(advance() == "waiting" and len(connectors.list_pending()) == 1, "waiting does not queue twice")
 button("stop", id=job["id"])
-ok(not apps.list_pending(), "stop cancels outstanding card")
+ok(not connectors.list_pending(), "stop cancels outstanding card")
 once = rules.add_rule("weather", "hard", "Save once today",
                       {"type": "max_per_day", "tool": "weather_save_note", "n": 1})
 button("add", name="save", steps=[act, read])
 ok(advance() == "waiting", "action must be confirmed before the next step")
-pid = apps.list_pending()[0]["id"]
-st, answer = apps.decide_pending(pid, "confirm", door="app_button")
+pid = connectors.list_pending()[0]["id"]
+st, answer = connectors.decide_pending(pid, "confirm", door="app_button")
 ok(st == 200 and answer["state"] == "confirmed" and advance() == "ready" and advance() == "done",
    "confirmed card advances exactly once")
 rules.delete_rule("weather", once["id"])
 button("add", name="save", steps=[act], limits={"time_s": 2})
 ok(advance() == "waiting", "short deadline starts with a card")
-pid = apps.list_pending()[0]["id"]
+pid = connectors.list_pending()[0]["id"]
 FAKE_NOW[0] += 3
-st, answer = apps.decide_pending(pid, "confirm", door="app_button")
+st, answer = connectors.decide_pending(pid, "confirm", door="app_button")
 ok(st == 409 and answer["code"] == "goal_blocked" and advance() == "stopped",
    "expired goal cannot act between ticks")
 button("add", name="small", steps=[{"reason": "compare"}], limits={"tokens": 1})
@@ -1232,9 +1233,9 @@ for enabled in (True, False):
 
 button("add", name="card", steps=[act])
 ok(advance() == "waiting", "card ready for rule recheck")
-pid = apps.list_pending()[0]["id"]
+pid = connectors.list_pending()[0]["id"]
 with patch.object(rules, "evaluate", side_effect=RuntimeError) as evaluator:
-    st, answer = apps.decide_pending(pid, "confirm", door="app_button")
+    st, answer = connectors.decide_pending(pid, "confirm", door="app_button")
     ok(st == 409 and answer["code"] == "goal_blocked" and evaluator.call_args.kwargs["now"] == FAKE_NOW[0],
        "confirm fails closed at decision time")
 ok(advance() == "stopped", "blocked confirmation stops job")
@@ -1269,7 +1270,7 @@ ok(any(r["note_rejections"] for r in routines.hub_status()), "Hub counts rejecte
 # Cleanup temp env overrides
 os.environ.pop("RIVIA_ROUTINES_DIR", None)
 os.environ.pop("RIVIA_SKILLS_DIR", None)
-os.environ.pop("RIVIA_APPS_DIR", None)
+os.environ.pop("RIVIA_CONNECTORS_DIR", None)
 
 for label in FAILURES:
     print("FAIL", label)

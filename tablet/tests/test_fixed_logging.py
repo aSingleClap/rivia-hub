@@ -158,7 +158,7 @@ seen = {}
 for name, args in (("check_myself", {}), ("my_tools", {}), ("my_recent_tool_use", {"limit": 5}),
                    ("my_skills", {}), ("read_skill", {"name": "none"}),
                    ("check_my_plan", {"steps": []}), ("search_rules", {"query": "test"}),
-                   ("suggest_rule", {"plugin": "rivia", "kind": "soft", "text": "Keep brief", "why": "logging test"}),
+                   ("suggest_rule", {"connector": "rivia", "kind": "soft", "text": "Keep brief", "why": "logging test"}),
                    ("suggest_goal", {"name": "check", "steps": [{"tool": "check_myself"}], "why": "logging"}),
                    ("request_blueprint", {"goal": "Short", "pieces": []}), ("my_blueprints", {}),
                    ("request_agent_job", {"agent": "codex", "kind": "read", "goal": "Read layout",

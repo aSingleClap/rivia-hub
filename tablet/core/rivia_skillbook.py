@@ -8,7 +8,7 @@
 #   - Problem messages are short plain sentences and NEVER echo a matched secret.
 #   - Every valid skill registers a layer-10 switch "skill.<name>" (off by default, door app_button).
 #   - Invalid skills are skipped, never crash server start, and report their problems in Hub status.
-#   - Rivia sees a skill only when "skill.<name>" is ON and (if plugin is set) "app.<plugin>" is ON too.
+#   - Rivia sees a skill only when "skill.<name>" is ON and (if connector is set) "connector.<connector>" is ON too.
 #   - Skills are reviewed, builder-written instructions, not outside text: reading them does not taint.
 #   - Separate from mind/rivia_skills.py (the trust skill tree, tool modes 1-3).
 import json
@@ -16,6 +16,7 @@ import os
 import re
 import sys
 
+import rivia_connector_compat as compat
 import rivia_paths
 
 SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
@@ -24,7 +25,7 @@ SKILL_KEYS = frozenset({
     "label",
     "summary",
     "version",
-    "plugin",
+    "connector",
     "uses_tools",
     "author",
 })
@@ -96,16 +97,16 @@ def skills_dir() -> str:
     return os.path.join(rivia_paths.CODE_ROOT, "skills")
 
 
-def _apps_root(apps_root: str | None = None) -> str:
-    if apps_root is not None:
-        return os.path.expanduser(apps_root)
-    import rivia_apps as apps
-    return apps.apps_dir()
+def _connectors_root(connectors_root: str | None = None) -> str:
+    if connectors_root is not None:
+        return os.path.expanduser(connectors_root)
+    import rivia_connectors as connectors
+    return connectors.connectors_dir()
 
 
-def _known_plugins(apps_root: str | None = None) -> set[str]:
-    """Existing app folder names under apps_dir() that contain manifest.json."""
-    root = _apps_root(apps_root)
+def _known_connectors(connectors_root: str | None = None) -> set[str]:
+    """Existing connector folder names under connectors_dir() that contain manifest.json."""
+    root = _connectors_root(connectors_root)
     out: set[str] = set()
     if not os.path.isdir(root):
         return out
@@ -125,12 +126,12 @@ def _known_plugins(apps_root: str | None = None) -> set[str]:
     return out
 
 
-def _known_tools(apps_root: str | None = None) -> set[str]:
-    """Every registry built-in tool plus every tool declared in any app manifest (switch on or off)."""
+def _known_tools(connectors_root: str | None = None) -> set[str]:
+    """Every registry built-in tool plus every tool declared in any connector manifest (switch on or off)."""
     import rivia_registry as registry
 
     out: set[str] = {e.name for e in registry.all_entries()}
-    root = _apps_root(apps_root)
+    root = _connectors_root(connectors_root)
     if not os.path.isdir(root):
         return out
     try:
@@ -245,7 +246,7 @@ def _read_skill_files(folder: str) -> tuple[dict | None, str | None, list[str]]:
     return meta, text, problems
 
 
-def check_skill(folder: str, *, apps_root: str | None = None) -> list[str]:
+def check_skill(folder: str, *, connectors_root: str | None = None) -> list[str]:
     """Validate one skill folder. Returns a list of plain problem sentences ([] means ok).
     Pure code, no model, no network. Never raises and never echoes a matched secret."""
     meta, text, problems = _read_skill_files(folder)
@@ -253,10 +254,9 @@ def check_skill(folder: str, *, apps_root: str | None = None) -> list[str]:
 
     if meta is not None:
         keys = set(meta.keys())
-        missing = sorted(SKILL_KEYS - keys)
+        missing, extra = compat.check_owner_schema_keys(keys, SKILL_KEYS)
         if missing:
             problems.append("Missing required key(s) in skill.json: %s." % ", ".join(missing))
-        extra = sorted(keys - SKILL_KEYS)
         if extra:
             problems.append("Unknown key(s) in skill.json: %s." % ", ".join(extra))
 
@@ -290,22 +290,23 @@ def check_skill(folder: str, *, apps_root: str | None = None) -> list[str]:
             if not isinstance(version, str) or not version.strip():
                 problems.append("Skill version must be a non-empty string.")
 
-        if "plugin" in meta:
-            plugin = meta["plugin"]
-            if plugin is not None:
-                if not isinstance(plugin, str) or not plugin.strip():
-                    problems.append("Skill plugin must be null or a non-empty app name.")
-                else:
-                    plugins = _known_plugins(apps_root)
-                    if plugin not in plugins:
-                        problems.append("Unknown plugin '%s' (no matching app folder)." % plugin)
+        owner_present, connector, owner_err = compat.read_owner_field(meta)
+        if owner_err:
+            problems.append("Skill.json %s." % owner_err)
+        elif owner_present and connector is not None:
+            if not isinstance(connector, str) or not connector.strip():
+                problems.append("Skill connector must be null or a non-empty connector name.")
+            else:
+                known_conns = _known_connectors(connectors_root)
+                if connector not in known_conns:
+                    problems.append("Unknown connector '%s' (no matching connector folder)." % connector)
 
         if "uses_tools" in meta:
             uses_tools = meta["uses_tools"]
             if not isinstance(uses_tools, list) or not all(isinstance(t, str) and t.strip() for t in uses_tools):
                 problems.append("Skill uses_tools must be a list of non-empty tool names.")
             else:
-                known = _known_tools(apps_root)
+                known = _known_tools(connectors_root)
                 for tname in uses_tools:
                     if tname not in known:
                         problems.append("Unknown tool '%s' in uses_tools." % tname)
@@ -339,7 +340,7 @@ def _cleanup_all_skills() -> None:
         toggles.remove_skill_switch(pid[len("skill."):])
 
 
-def load_skills(root: str | None = None, *, apps_root: str | None = None) -> list[dict]:
+def load_skills(root: str | None = None, *, connectors_root: str | None = None) -> list[dict]:
     """Discover, validate and load every skill under skills_dir(). Never raises."""
     import rivia_toggles as toggles
 
@@ -363,13 +364,13 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
         if not os.path.isdir(folder) or os.path.islink(folder):
             continue
         try:
-            problems = check_skill(folder, apps_root=apps_root)
+            problems = check_skill(folder, connectors_root=connectors_root)
             if problems:
                 _STATUS.append({
                     "name": entry,
                     "label": entry,
                     "version": None,
-                    "plugin": None,
+                    "connector": None,
                     "valid": False,
                     "problems": list(problems),
                 })
@@ -385,7 +386,7 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
                     "name": entry,
                     "label": entry,
                     "version": None,
-                    "plugin": None,
+                    "connector": None,
                     "valid": False,
                     "problems": list(read_problems or ["Could not read skill files."]),
                 })
@@ -395,7 +396,7 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
             label = meta["label"].strip()
             summary = meta["summary"].strip()
             version = meta["version"].strip()
-            plugin = meta["plugin"]
+            _present, connector, _err = compat.read_owner_field(meta)
             uses_tools = list(meta["uses_tools"])
             author = meta["author"]
 
@@ -405,7 +406,7 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
                 "label": label,
                 "summary": summary,
                 "version": version,
-                "plugin": plugin,
+                "connector": connector,
                 "uses_tools": uses_tools,
                 "author": author,
                 "text": text,
@@ -414,7 +415,7 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
                 "name": name,
                 "label": label,
                 "version": version,
-                "plugin": plugin,
+                "connector": connector,
                 "valid": True,
                 "problems": [],
             })
@@ -425,7 +426,7 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
                 "name": entry,
                 "label": entry,
                 "version": None,
-                "plugin": None,
+                "connector": None,
                 "valid": False,
                 "problems": ["Skill failed to load (%s)." % type(e).__name__],
             })
@@ -438,27 +439,27 @@ def load_skills(root: str | None = None, *, apps_root: str | None = None) -> lis
 
 
 def _is_visible(rec: dict, *, _visiting: frozenset[str] | None = None) -> bool:
-    """True only when 'skill.<name>' is ON and (if plugin is set) 'app.<plugin>' is ON with dependencies met."""
-    import rivia_apps as apps
+    """True only when 'skill.<name>' is ON and (if connector is set) 'connector.<connector>' is ON with dependencies met."""
+    import rivia_connectors as connectors
     import rivia_toggles as toggles
 
     sw = "skill.%s" % rec["name"]
     if sw not in toggles.BY_ID or not toggles.runs(sw):
         return False
-    plugin = rec.get("plugin")
-    if plugin:
-        app_sw = "app.%s" % plugin
-        if app_sw not in toggles.BY_ID or not toggles.runs(app_sw):
+    connector = rec.get("connector")
+    if connector:
+        conn_sw = "connector.%s" % connector
+        if conn_sw not in toggles.BY_ID or not toggles.runs(conn_sw):
             return False
-        if _visiting is not None and plugin in _visiting:
+        if _visiting is not None and connector in _visiting:
             return False
-        if not apps.depends_met(plugin, _visiting=_visiting):
+        if not connectors.depends_met(connector, _visiting=_visiting):
             return False
     return True
 
 
 def visible_skills() -> list[dict]:
-    """Skills Rivia can see right now: [{name, label, summary, plugin}], sorted by name."""
+    """Skills Rivia can see right now: [{name, label, summary, connector}], sorted by name."""
     out: list[dict] = []
     for name in sorted(_SKILLS):
         rec = _SKILLS[name]
@@ -467,7 +468,7 @@ def visible_skills() -> list[dict]:
                 "name": rec["name"],
                 "label": rec["label"],
                 "summary": rec["summary"],
-                "plugin": rec["plugin"],
+                "connector": rec["connector"],
             })
     return out
 
@@ -501,7 +502,7 @@ def status() -> list[dict]:
             "name": rec["name"],
             "label": rec["label"],
             "version": rec["version"],
-            "plugin": rec["plugin"],
+            "connector": rec["connector"],
             "valid": valid,
             "on": is_on,
             "problems": list(rec["problems"]),

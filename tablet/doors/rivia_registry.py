@@ -3,7 +3,7 @@
 # Refactor piece 9 (Step 3c): one plain, readable list of every tool Rivia can call.
 # Rivia's door (/rivia/v1/mcp), rivia_skills.tool_names(), my_tools, the hub's doors tool,
 # GET /phone/v1/ping and SELF_FACTS all read this registry as the sole source of truth.
-# Future "apps" (tool folders with their own DB) plug into REGISTRY here.
+# Connectors (tool folders with their own DB) plug into REGISTRY here.
 #
 # Rules:
 #   - Every tool on Rivia's door is read-only unless its entry explicitly has kind="acts".
@@ -21,6 +21,7 @@ import sys
 from typing import Callable
 
 import rivia_agent_pause as agent_pause
+import rivia_connector_compat as compat
 import rivia_store as store
 import rivia_taint as taint
 
@@ -265,13 +266,14 @@ def check_my_plan(steps: list[dict]) -> dict:
 
 
 # Carries only Jordan's own rules (no outside text), so this does not start the 10-minute rule.
-def search_rules(query: str, plugin: str | None = None) -> dict:
-    """Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally for one plugin.
+@compat.accept_legacy_owner_arg
+def search_rules(query: str, connector: str | None = None) -> dict:
+    """Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally for one connector.
     Rules are Jordan's: you can check and search them, and only suggest new ones.
     A hard rule always wins over a skill or a request."""
     import rivia_rules as rules
 
-    return {"ok": True, "rules": rules.search_rules(query, plugin=plugin)}
+    return {"ok": True, "rules": rules.search_rules(query, connector=connector)}
 
 
 def request_agent_job(agent: str, kind: str, goal: str, targets: list[str], capabilities: list[str]) -> dict:
@@ -291,26 +293,28 @@ def suggest_goal(name: str, steps: list[dict], why: str) -> dict:
 
 
 # Acting tool: stores a pending rule suggestion only (never activates anything; refused while tainted).
+@compat.accept_legacy_owner_arg
 def suggest_rule(
-    plugin: str,
+    connector: str,
     kind: str,
     text: str,
     why: str,
     check: dict | None = None,
 ) -> dict:
-    """Suggests a new rule for Jordan to review for a plugin (stores a pending suggestion only; never activates a rule).
+    """Suggests a new rule for Jordan to review for a connector (stores a pending suggestion only; never activates a rule).
     Rules are Jordan's: you can check and search them, and only suggest new ones.
     A hard rule always wins over a skill or a request."""
     import rivia_rules as rules
 
     try:
-        item = rules.add_suggestion(plugin, kind, text, why, check=check)
+        item = rules.add_suggestion(connector, kind, text, why, check=check)
     except rules.RuleError as e:
         return {"ok": False, "code": e.code, "error": str(e)}
     return {
         "ok": True,
         "status": "pending",
-        "plugin": item["plugin"],
+        "connector": item["connector"],
+        "builtin": item["builtin"],
         "id": item["id"],
         "say": "Suggested to Jordan for review; nothing is active until he accepts it.",
     }
@@ -415,7 +419,7 @@ REGISTRY: list[ToolEntry] = [
         name="my_skills",
         description=(
             "Read-only. Lists the skills (written instructions Jordan has switched on) Rivia can read right now, "
-            "with each skill's name, label, summary and plugin. A skill never overrides Jordan's hard rules or "
+            "with each skill's name, label, summary and connector. A skill never overrides Jordan's hard rules or "
             "the tool locks."
         ),
         label="Self",
@@ -457,7 +461,7 @@ REGISTRY: list[ToolEntry] = [
         name="search_rules",
         description=(
             "Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally filtered "
-            "to one plugin. Rules are Jordan's: you can check and search them, and only suggest new ones. "
+            "to one connector. Rules are Jordan's: you can check and search them, and only suggest new ones. "
             "A hard rule always wins over a skill or a request."
         ),
         label="Self",
@@ -470,7 +474,7 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="suggest_rule",
         description=(
-            "Suggests a new rule for Jordan to review for a plugin (stores a pending suggestion only; never "
+            "Suggests a new rule for Jordan to review for a connector (stores a pending suggestion only; never "
             "activates a rule). Rules are Jordan's: you can check and search them, and only suggest new ones. "
             "A hard rule always wins over a skill or a request."
         ),
@@ -564,7 +568,7 @@ REGISTRY: list[ToolEntry] = [
 
 
 def register(entry: ToolEntry) -> ToolEntry:
-    """Add a tool entry to the registry (the plug-in slot for future apps). Validates name, kind and budget."""
+    """Add a tool entry to the registry (the slot for connectors). Validates name, kind and budget."""
     _validate_entry(entry)
     for i, existing in enumerate(REGISTRY):
         if existing.name == entry.name:
@@ -643,7 +647,7 @@ def _core_row_entries(seen_names: set[str]) -> list[ToolEntry]:
 
 
 def all_entries() -> list[ToolEntry]:
-    """Every registered tool entry on Rivia's door (built-ins + plugged-in apps + enabled core.db rows)."""
+    """Every registered tool entry on Rivia's door (built-ins + loaded connectors + enabled core.db rows)."""
     out = []
     seen: set[str] = set()
     for entry in REGISTRY:
@@ -674,20 +678,20 @@ def _gate_open(entry: ToolEntry) -> bool:
         return False
 
 
-def _app_depends_unmet(entry: ToolEntry) -> dict | None:
-    if not _is_app_entry(entry):
+def _connector_depends_unmet(entry: ToolEntry) -> dict | None:
+    if not _is_connector_entry(entry):
         return None
-    app_name = entry.source[len("app:"):]
+    connector_name = entry.source[len("connector:"):]
     try:
-        import rivia_apps as apps
-        return apps.unmet_reply(app_name)
+        import rivia_connectors as connectors
+        return connectors.unmet_reply(connector_name)
     except Exception:  # noqa: BLE001
-        return {"ok": False, "code": "needs", "say": "%s needs its dependencies" % app_name}
+        return {"ok": False, "code": "needs", "say": "%s needs its dependencies" % connector_name}
 
 
 def is_listed(entry: ToolEntry) -> bool:
-    """True when entry should appear on Rivia's door right now (its switch runs, gate is open, and plugin deps met)."""
-    return _switch_runs(entry) and _gate_open(entry) and (_app_depends_unmet(entry) is None)
+    """True when entry should appear on Rivia's door right now (its switch runs, gate is open, and connector deps met)."""
+    return _switch_runs(entry) and _gate_open(entry) and (_connector_depends_unmet(entry) is None)
 
 
 def listed_entries() -> list[ToolEntry]:
@@ -781,12 +785,12 @@ def self_facts_tools_clause() -> str:
 _NEVER_BLOCKED_TOOLS = frozenset({"check_my_plan", "search_rules"})
 
 
-def _is_app_entry(entry: ToolEntry) -> bool:
-    return isinstance(entry.source, str) and entry.source.startswith("app:")
+def _is_connector_entry(entry: ToolEntry) -> bool:
+    return isinstance(entry.source, str) and entry.source.startswith("connector:")
 
 
 def _check_rules_for_entry(entry: ToolEntry, call_args: dict, *, count: bool = True) -> dict | None:
-    """Enforce hard rules for non-app tools (built-ins and core.db rows). Returns blocking reply dict or None."""
+    """Enforce hard rules for non-connector tools (built-ins and core.db rows). Returns blocking reply dict or None."""
     if entry.name in _NEVER_BLOCKED_TOOLS:
         return None
     try:
@@ -843,7 +847,7 @@ def _acting_pause_reply(entry):
 
 
 def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, log_calls: bool = True):
-    """Wrap a built-in/app tool function with live switch/gate/rules/taint/practice checking and call logging."""
+    """Wrap a built-in/connector tool function with live switch/gate/rules/taint/practice checking and call logging."""
     import rivia_tools as tools
 
     fn = entry.fn
@@ -859,12 +863,12 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
         if not ignore_switch and not _switch_runs(live):
             return {"ok": False, "code": "switched_off"}
         if not in_practice:
-            unmet = _app_depends_unmet(live)
+            unmet = _connector_depends_unmet(live)
             if unmet is not None:
                 return unmet
         if not in_practice and not _gate_open(live):
             return {"ok": False, "code": "locked"}
-        if not _is_app_entry(live):
+        if not _is_connector_entry(live):
             if fn_sig is not None:
                 try:
                     bound = fn_sig.bind(*args, **kwargs)
@@ -950,7 +954,7 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
             except ImportError:
                 from fastmcp.tools.base import ToolResult
             return ToolResult(content=json.dumps(payload), structured_content=payload)
-        if not _is_app_entry(live):
+        if not _is_connector_entry(live):
             call_args = {}
             raw_preset = (entry.row or {}).get("preset")
             if isinstance(raw_preset, str) and raw_preset.strip():

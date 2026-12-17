@@ -58,8 +58,8 @@ def _steps(raw):
         elif (step.get("type", "tool") == "tool" and isinstance(tool, str) and set(step) <= {"tool", "type", "args"}
               and isinstance(step.get("args", {}), dict)):
             entry = registry.entry_by_name(tool)
-            if not entry or (entry.kind == "acts" and not registry._is_app_entry(entry)):
-                raise ValueError("goal actions need an app Confirm card")
+            if not entry or (entry.kind == "acts" and not registry._is_connector_entry(entry)):
+                raise ValueError("goal actions need a connector Confirm card")
             steps.append({"tool": tool, "args": step.get("args", {})})
         else:
             raise ValueError("invalid or unknown step")
@@ -243,15 +243,15 @@ def may_confirm(pid, tool, args, now):
 
 
 def _cancel(pid):
-    import rivia_apps
-    rivia_apps.decide_pending(pid, "decline", door="app_button")
+    import rivia_connectors
+    rivia_connectors.decide_pending(pid, "decline", door="app_button")
 
 
 def _confirmation(pid):
-    import rivia_apps
-    rivia_apps.list_pending()
-    with closing(rivia_apps._pending_open()) as db:
-        row = db.execute("select state from app_pending where id=?", (pid,)).fetchone()
+    import rivia_connectors
+    rivia_connectors.list_pending()
+    with closing(rivia_connectors._pending_open()) as db:
+        row = db.execute("select state from connector_pending where id=?", (pid,)).fetchone()
         return row[0] if row else "expired"
 
 
@@ -316,7 +316,7 @@ def _tool(step):
     import rivia_registry as registry
     name = step["tool"]
     entry = registry.entry_by_name(name)
-    if not entry or (entry.kind == "acts" and not registry._is_app_entry(entry)):
+    if not entry or (entry.kind == "acts" and not registry._is_connector_entry(entry)):
         return {"ok": False, "code": "unavailable"}, False
     if "skill" in step:
         sk = rt._load_skill_for_run(step["skill"])

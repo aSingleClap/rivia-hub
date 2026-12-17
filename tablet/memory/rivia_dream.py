@@ -226,24 +226,25 @@ def moods(start, end, limit=40):
         return []
 
 
-def _tool_app_label(meta):
-    """Plain label for a kind='tool' row's app: meta.label, loaded app label, or title-cased app name."""
+def _tool_connector_label(meta):
+    """Plain label for a kind='tool' row's connector: meta.label, loaded connector label, or title-cased name."""
     if not isinstance(meta, dict):
-        return "an app"
+        return "a connector"
     lbl = meta.get("label")
     if isinstance(lbl, str) and lbl.strip():
         return lbl.strip()
-    app_name = meta.get("app")
-    if isinstance(app_name, str) and app_name.strip():
+    import rivia_connector_compat as compat
+    connector_name = compat.meta_connector(meta)
+    if connector_name:
         try:
-            import rivia_apps as apps
-            found = apps.app_label(app_name.strip())
+            import rivia_connectors as connectors
+            found = connectors.connector_label(connector_name)
             if found:
                 return found
         except Exception:  # noqa: BLE001
             pass
-        return app_name.strip().replace("_", " ").title()
-    return "an app"
+        return connector_name.replace("_", " ").title()
+    return "a connector"
 
 
 def prompt_text(g):
@@ -263,7 +264,7 @@ def prompt_text(g):
         if e["kind"] == "tool":
             mark = " [outside text]" if _is_untrusted_event(e) else ""
             lines.append("[%d] %s Rivia used %s%s: %s [tool: %s]" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
-                                                          _tool_app_label(meta), mark,
+                                                          _tool_connector_label(meta), mark,
                                                           " ".join(e["text"].split()), meta.get("tool", "")))
             continue
         who = "Jordan" if e["kind"] == "message" else "Rivia"
@@ -326,21 +327,22 @@ def copies(text, his, n=COPY_WORDS):
 
 
 def _is_untrusted_event(e):
-    """True when a day-log row is an after_untrusted reply or a tool row from an untrusted source/app."""
+    """True when a day-log row is an after_untrusted reply or a tool row from an untrusted source/connector."""
     meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
     if meta.get("after_untrusted") is True:
         return True
     if meta.get("untrusted") is True:
         return True
     if e.get("kind") == "tool":
-        app_name = meta.get("app")
+        import rivia_connector_compat as compat
+        connector_name = compat.meta_connector(meta)
         tool_name = meta.get("tool")
         try:
-            import rivia_apps as apps
-            if apps.is_untrusted_tool(app_name, tool_name):
+            import rivia_connectors as connectors
+            if connectors.is_untrusted_tool(connector_name, tool_name):
                 return True
         except Exception:  # noqa: BLE001
-            if app_name == "gmail":
+            if connector_name == "gmail":
                 return True
     return False
 

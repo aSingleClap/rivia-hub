@@ -24,7 +24,7 @@ if _TABLET_DIR not in sys.path:
 import rivia_paths  # noqa: E402
 rivia_paths.add()
 
-import rivia_apps as apps  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
 import rivia_routines as routines  # noqa: E402
 
 
@@ -65,8 +65,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         tool_args = parsed
 
-    # Load apps, skills and routines directly (no running server required).
-    apps.load_all()
+    # Load connectors, skills and routines directly (no running server required).
+    connectors.load_all()
 
     if ns.routine is not None:
         kind, target = "routine", ns.routine

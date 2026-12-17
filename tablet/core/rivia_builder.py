@@ -2,7 +2,7 @@
 #
 # Rivia files a blueprint request (goal, pieces marked existing or to_build, proposed hard/soft rules,
 # dependencies, reads and changes). Plain code runs Gate 1 (no access beyond what Jordan granted) and
-# Gate 2 (reuse check against existing tools, skills and plugins using bge-small with word-overlap
+# Gate 2 (reuse check against existing tools, skills, routines and connectors using bge-small with word-overlap
 # fallback) immediately and stores the result in ~/rivia/builder.db.
 #
 # Rules:
@@ -270,7 +270,7 @@ def _ny_day_bounds(ts: float) -> tuple[float, float]:
     return float(start.timestamp()), float(end.timestamp())
 
 
-# ---------- Live discovery (tools, skills, plugins, routines) ----------
+# ---------- Live discovery (tools, skills, connectors, routines) ----------
 
 def _switch_is_on(switch_id: str | None) -> bool:
     if switch_id is None:
@@ -284,19 +284,19 @@ def _switch_is_on(switch_id: str | None) -> bool:
         return False
 
 
-def _live_apps() -> list[dict]:
-    """Loaded ok=True apps from rivia_apps (or manifests on disk if load_all() has not run yet)."""
-    import rivia_apps as apps
+def _live_connectors() -> list[dict]:
+    """Loaded ok=True connectors from rivia_connectors (or manifests on disk if load_all() has not run yet)."""
+    import rivia_connectors as connectors
 
-    loaded_apps = list(getattr(apps, "_APPS", ()) or ())
-    if loaded_apps:
-        return [dict(rec) for rec in loaded_apps if isinstance(rec, dict) and rec.get("ok")]
+    loaded_connectors = list(getattr(connectors, "_CONNECTORS", ()) or ())
+    if loaded_connectors:
+        return [dict(rec) for rec in loaded_connectors if isinstance(rec, dict) and rec.get("ok")]
 
-    if not apps.apps_enabled():
+    if not connectors.connectors_enabled():
         return []
 
     out: list[dict] = []
-    root = apps.apps_dir()
+    root = connectors.connectors_dir()
     if not os.path.isdir(root):
         return out
     try:
@@ -304,7 +304,7 @@ def _live_apps() -> list[dict]:
     except OSError:
         return out
     for entry in entries:
-        if entry.startswith(".") or entry == "__pycache__" or not apps.APP_NAME_RE.match(entry):
+        if entry.startswith(".") or entry == "__pycache__" or not connectors.CONNECTOR_NAME_RE.match(entry):
             continue
         folder = os.path.join(root, entry)
         mpath = os.path.join(folder, "manifest.json")
@@ -313,7 +313,7 @@ def _live_apps() -> list[dict]:
         try:
             with open(mpath, encoding="utf-8") as fh:
                 raw = json.load(fh)
-            manifest = apps.validate_manifest(raw, folder, folder_name=entry)
+            manifest = connectors.validate_manifest(raw, folder, folder_name=entry)
         except Exception:  # noqa: BLE001
             continue
         out.append({
@@ -364,19 +364,19 @@ def _live_routines() -> list[dict]:
 
 
 def _live_tool_records() -> list[dict]:
-    """Every existing tool from the registry and live apps, with plugin, kind, description, summary, scopes."""
-    import rivia_apps as apps
+    """Every existing tool from the registry and live connectors, with connector, kind, description, summary, scopes."""
+    import rivia_connectors as connectors
     import rivia_registry as registry
 
-    app_by_name = {rec["name"]: rec for rec in _live_apps()}
+    connector_by_name = {rec["name"]: rec for rec in _live_connectors()}
     tool_meta: dict[str, dict] = {}
-    for pname, rec in app_by_name.items():
+    for cname, rec in connector_by_name.items():
         for t in rec.get("tool_defs") or ():
             tname = t.get("name")
             if isinstance(tname, str) and tname:
                 tool_meta[tname] = {
-                    "plugin": pname,
-                    "label": rec.get("label") or pname,
+                    "connector": cname,
+                    "label": rec.get("label") or cname,
                     "kind": t.get("kind") if t.get("kind") in ("reads", "acts") else "reads",
                     "description": str(t.get("description") or "").strip(),
                     "summary": str(t.get("summary") or "").strip(),
@@ -388,26 +388,28 @@ def _live_tool_records() -> list[dict]:
 
     for entry in registry.all_entries():
         src = entry.source or ""
-        if src.startswith("app:"):
-            pname = src[len("app:"):]
+        if src.startswith("connector:"):
+            cname = src[len("connector:"):]
             meta = tool_meta.get(entry.name) or {}
-            runner = getattr(apps, "_TOOL_RUNNERS", {}).get(entry.name) or {}
+            runner = getattr(connectors, "_TOOL_RUNNERS", {}).get(entry.name) or {}
             scopes = list(meta.get("needs_scopes") or runner.get("needs_scopes") or ())
             out.append({
-                "plugin": pname,
-                "label": meta.get("label") or entry.label or pname,
+                "connector": cname,
+                "builtin": False,
+                "label": meta.get("label") or entry.label or cname,
                 "name": entry.name,
                 "kind": entry.kind,
                 "description": str(entry.description or meta.get("description") or "").strip(),
                 "summary": str(entry.summary or meta.get("summary") or "").strip(),
-                "switch": entry.switch or ("app.%s" % pname),
+                "switch": entry.switch or ("connector.%s" % cname),
                 "gate": entry.gate,
                 "needs_scopes": scopes,
                 "is_builtin": False,
             })
         else:
             out.append({
-                "plugin": "rivia",
+                "connector": None,
+                "builtin": True,
                 "label": entry.label or "Rivia",
                 "name": entry.name,
                 "kind": entry.kind,
@@ -421,20 +423,21 @@ def _live_tool_records() -> list[dict]:
         seen.add(entry.name)
 
     # Also include tools from manifests on disk if load_all() has not populated the registry yet.
-    for pname in sorted(app_by_name):
-        rec = app_by_name[pname]
+    for cname in sorted(connector_by_name):
+        rec = connector_by_name[cname]
         for t in rec.get("tool_defs") or ():
             tname = t.get("name")
             if not isinstance(tname, str) or not tname or tname in seen:
                 continue
             out.append({
-                "plugin": pname,
-                "label": rec.get("label") or pname,
+                "connector": cname,
+                "builtin": False,
+                "label": rec.get("label") or cname,
                 "name": tname,
                 "kind": t.get("kind") if t.get("kind") in ("reads", "acts") else "reads",
                 "description": str(t.get("description") or "").strip(),
                 "summary": str(t.get("summary") or "").strip(),
-                "switch": "app.%s" % pname,
+                "switch": "connector.%s" % cname,
                 "gate": None,
                 "needs_scopes": list(t.get("needs_scopes") or ()),
                 "is_builtin": False,
@@ -447,16 +450,16 @@ def _live_tool_records() -> list[dict]:
 # ---------- 1. Capability catalog (rebuilt on every request from live state) ----------
 
 def build_catalog() -> dict[str, dict]:
-    """Build the live capability catalog keyed by capability id ('<plugin>.<tool>' + FIXED_CAPABILITIES).
+    """Build the live capability catalog keyed by capability id ('<connector|rivia>.<tool>' + FIXED_CAPABILITIES).
 
     GRANTED now means all five conditions hold:
       - the tool exists;
-      - its plugin switch is ON (built-ins always);
-      - its plugin's dependencies are met;
+      - its connector switch is ON (built-ins always);
+      - its connector's dependencies are met;
       - for kind 'acts', the tool is unlocked;
       - its Google scopes are granted.
     """
-    import rivia_apps as apps
+    import rivia_connectors as connectors
     import rivia_google as google
 
     try:
@@ -467,34 +470,36 @@ def build_catalog() -> dict[str, dict]:
     catalog: dict[str, dict] = {}
 
     for tool in _live_tool_records():
-        plugin = tool["plugin"]
+        is_builtin = bool(tool["is_builtin"])
+        connector = tool["connector"]
+        owner_prefix = "rivia" if is_builtin else connector
         tname = tool["name"]
         kind = tool["kind"]
-        cap_id = "%s.%s" % (plugin, tname)
+        cap_id = "%s.%s" % (owner_prefix, tname)
 
         failed: list[str] = []
         reasons: list[str] = []
 
         # Condition 1: tool exists (True for every live tool record).
-        # Condition 2: plugin switch is ON (built-ins always, unless they declare a switch).
-        if tool["is_builtin"]:
+        # Condition 2: connector switch is ON (built-ins always, unless they declare a switch).
+        if is_builtin:
             if tool["switch"] is not None and not _switch_is_on(tool["switch"]):
                 failed.append("switch_off")
                 reasons.append("switch %s is off" % tool["switch"])
         else:
-            sw = "app.%s" % plugin
+            sw = "connector.%s" % connector
             if not _switch_is_on(sw):
-                failed.append("plugin_switch_off")
-                reasons.append("plugin switch %s is off" % sw)
-            dep_ok, dep_missing = apps.depends_status(plugin)
+                failed.append("connector_switch_off")
+                reasons.append("connector switch %s is off" % sw)
+            dep_ok, dep_missing = connectors.depends_status(connector)
             if not dep_ok:
                 failed.append("unmet_depends")
                 what = ", ".join(dep_missing) if dep_missing else "its dependencies"
-                reasons.append("%s needs %s" % (plugin, what))
+                reasons.append("%s needs %s" % (connector, what))
 
         # Condition 3: for kind 'acts', the tool is unlocked.
         if kind == "acts":
-            if tool["is_builtin"]:
+            if is_builtin:
                 gate = tool.get("gate")
                 if gate is not None:
                     try:
@@ -505,9 +510,9 @@ def build_catalog() -> dict[str, dict]:
                         failed.append("locked")
                         reasons.append("acting tool %s is locked" % tname)
             else:
-                if not apps.is_tool_unlocked(plugin, tname):
+                if not connectors.is_tool_unlocked(connector, tname):
                     failed.append("locked")
-                    if plugin == "calendar":
+                    if connector == "calendar":
                         reasons.append("acting tool %s is locked until her level-up" % tname)
                     else:
                         reasons.append("acting tool %s is locked" % tname)
@@ -520,11 +525,12 @@ def build_catalog() -> dict[str, dict]:
             reasons.append("missing Google scope(s): %s" % ", ".join(missing))
 
         plain_desc = tool["summary"] or tname.replace("_", " ")
-        plain = plain_desc if plugin == "rivia" else ("%s: %s" % (tool["label"], plain_desc))
+        plain = plain_desc if is_builtin else ("%s: %s" % (tool["label"], plain_desc))
 
         catalog[cap_id] = {
             "id": cap_id,
-            "plugin": plugin,
+            "connector": None if is_builtin else connector,
+            "builtin": is_builtin,
             "tool": tname,
             "kind": kind,
             "exists": True,
@@ -547,7 +553,8 @@ def build_catalog() -> dict[str, dict]:
             failed = ["not_available"]
         catalog[cap_id] = {
             "id": cap_id,
-            "plugin": cap_id.split(".", 1)[0],
+            "connector": cap_id.split(".", 1)[0],
+            "builtin": False,
             "tool": None,
             "kind": kind,
             "exists": False,
@@ -765,12 +772,13 @@ def validate_request(
 def _existing_names_by_type() -> dict[str, set[str]]:
     tools_set = {t["name"] for t in _live_tool_records()}
     skills_set = {s["name"] for s in _live_skills()}
-    plugins_set = {"rivia"} | {a["name"] for a in _live_apps()}
+    # A blueprint piece of type 'plugin' is a BUNDLE (not a connector); no bundles exist yet.
+    bundles_set: set[str] = set()
     routines_set = {r["name"] for r in _live_routines()}
     return {
         "tool": tools_set,
         "skill": skills_set,
-        "plugin": plugins_set,
+        "plugin": bundles_set,
         "routine": routines_set,
     }
 
@@ -833,7 +841,14 @@ def run_gate1(
         ptype = piece.get("type")
         pname = piece.get("name")
         if pname not in existing_map.get(ptype, set()):
-            problems.append("existing %s '%s': does not exist" % (ptype, pname))
+            if ptype == "plugin":
+                refused = True
+                refusal_problems.append(
+                    "existing plugin '%s': no existing plugin bundles exist; "
+                    "reference an existing connector as tool pieces" % pname
+                )
+            else:
+                problems.append("existing %s '%s': does not exist" % (ptype, pname))
 
     if refused:
         all_problems = refusal_problems + problems
@@ -926,7 +941,7 @@ def _word_overlap(what_text: str, target_text: str) -> float:
 
 
 def _reuse_targets() -> list[dict]:
-    """Existing tools (name + description), skills (name + summary), routines (name + summary) and plugins (name + description)."""
+    """Existing tools (name + description), skills (name + summary), routines (name + summary) and connectors (name + description)."""
     targets: list[dict] = []
     for tool in _live_tool_records():
         name = tool["name"]
@@ -952,11 +967,11 @@ def _reuse_targets() -> list[dict]:
             "name": name,
             "text": "%s: %s" % (name, summary) if summary else name,
         })
-    for app in _live_apps():
-        name = app["name"]
-        desc = app.get("description") or ""
+    for conn in _live_connectors():
+        name = conn["name"]
+        desc = conn.get("description") or ""
         targets.append({
-            "kind": "plugin",
+            "kind": "connector",
             "name": name,
             "text": "%s: %s" % (name, desc) if desc else name,
         })
@@ -966,15 +981,15 @@ def _reuse_targets() -> list[dict]:
 def _name_match_score(piece_type: str, piece_name: str, target_kind: str, target_name: str) -> tuple[float, str] | None:
     """Check exact or prefix name match. Returns (score, 'exact'|'prefix') or None.
 
-    A tool/skill/routine named '<plugin>_<something>' is namespaced under an existing plugin rather than
-    duplicating the plugin itself, so plugin-prefix collisions are ignored for non-plugin pieces.
+    A tool/skill/routine named '<connector>_<something>' is namespaced under an existing connector rather than
+    duplicating the connector itself, so connector-prefix collisions are ignored for tool/skill/routine pieces.
     """
     a = piece_name.lower()
     b = target_name.lower()
     if a == b:
         return 1.0, "exact"
     if a.startswith(b) or b.startswith(a):
-        if target_kind == "plugin" and piece_type != "plugin" and a.startswith(b + "_"):
+        if target_kind == "connector" and piece_type != "plugin" and a.startswith(b + "_"):
             return None
         ratio = min(len(a), len(b)) / float(max(len(a), len(b)))
         score = round(0.9 + 0.09 * ratio, 3)
@@ -983,7 +998,7 @@ def _name_match_score(piece_type: str, piece_name: str, target_kind: str, target
 
 
 def run_gate2(body: dict, *, runner=None) -> list[dict]:
-    """Gate 2 (plain code + bge-small): compare each 'to_build' piece with existing tools, skills and plugins.
+    """Gate 2 (plain code + bge-small): compare each 'to_build' piece with existing tools, skills, routines and connectors.
 
     Returns [{piece, matches: [{kind, name, score}], advice: 'use <x>' | 'extend <x>' | 'new'}].
     """
@@ -1134,7 +1149,7 @@ def _write_day_log(goal: str, req_id: int, status: str, ts: float) -> int:
         import rivia_memory as memory
         note = "filed a builder request: %s" % goal[:DAY_LOG_GOAL_MAX]
         return memory.log_tool(
-            app="rivia",
+            connector="rivia",
             tool="request_blueprint",
             text=note,
             meta={"request_id": req_id, "status": status},
@@ -1189,7 +1204,7 @@ def submit_request(
             "gate1": g1_pre,
         }
 
-    # Gate 2 (reuse check against existing tools, skills and plugins).
+    # Gate 2 (reuse check against existing tools, skills, routines and connectors).
     g2 = run_gate2(body, runner=runner)
 
     if not g1_pre["ok"]:

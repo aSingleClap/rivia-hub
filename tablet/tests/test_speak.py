@@ -11,7 +11,7 @@ _paths.add_code_to_path()
 
 tmp = tempfile.TemporaryDirectory()
 os.environ.update(RIVIA_DIR=tmp.name, RIVIA_HOME=tmp.name, RIVIA_DOTDIR=tmp.name, RIVIA_TRUST_KILL="0")
-import rivia_apps_app as phone
+import rivia_connectors_app as phone
 import rivia_registry as registry
 import rivia_routines as routines
 import rivia_speak as speak
@@ -82,7 +82,7 @@ assert not Path(routines.db_path()).exists()
 folder = Path(tmp.name, "daily_notes")
 folder.mkdir()
 meta = dict(name=folder.name, label="Daily notes", summary="Read daily notes", version="1.0.0",
-            plugin=None, author="claude-code", schedule={"daily_at": "10:00"},
+            connector=None, author="claude-code", schedule={"daily_at": "10:00"},
             runs={"type": "tool", "tool": "my_tools", "args": {}})
 for extra in ({}, {"speak": False}, {"speak": True}, {"speak": 1}):
     (folder / "routine.json").write_text(json.dumps({**meta, **extra}))

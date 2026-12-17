@@ -1,0 +1,20 @@
+{
+  "name": "bad_manifest",
+  "label": "Bad Manifest",
+  "version": "0.1.0",
+  "description": "Test-only fixture connector with an invalid tool name.",
+  "switch_title": "Bad manifest connector",
+  "module": "bad_connector.py",
+  "remember_default": "none",
+  "google_scopes": [],
+  "tools": [
+    {
+      "name": "bad_manifest_phone_peek",
+      "fn": "peek",
+      "kind": "reads",
+      "time_budget_s": 5,
+      "description": "Tool name contains 'phone' and must fail manifest validation.",
+      "summary": "bad tool"
+    }
+  ]
+}

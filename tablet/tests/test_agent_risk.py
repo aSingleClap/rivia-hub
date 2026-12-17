@@ -77,7 +77,7 @@ def _git_fixture(args: list[str], *, cwd: Path | None = None) -> None:
 
 
 def _make_fake_git_repo(root: Path, name: str, clone_dest: Path) -> Path:
-    """Create an isolated bare remote + clone with origin/main containing tablet/apps/calendar & existing_skill."""
+    """Create an isolated bare remote + clone with origin/main containing tablet/connectors/calendar & existing_skill."""
     remote = root / (name + "-remote.git")
     seed = root / (name + "-seed")
     _assert_in_tmp(remote, "git remote")
@@ -89,9 +89,9 @@ def _make_fake_git_repo(root: Path, name: str, clone_dest: Path) -> Path:
     _git_fixture(["-C", str(seed), "checkout", "-b", "main"])
 
     for rel, content in [
-        ("tablet/apps/calendar/manifest.json", "{}\n"),
-        ("tablet/apps/calendar/calendar.py", "# existing calendar app\n"),
-        ("tablet/apps/README.md", "# apps\n"),
+        ("tablet/connectors/calendar/manifest.json", "{}\n"),
+        ("tablet/connectors/calendar/calendar_connector.py", "# existing calendar connector\n"),
+        ("tablet/connectors/README.md", "# connectors\n"),
         ("tablet/skills/existing_skill/skill.json", "{}\n"),
         ("tablet/skills/README.md", "# skills\n"),
         ("tablet/core/rivia_jobs.py", "# core\n"),
@@ -115,7 +115,7 @@ OTHER_CLONE = _make_fake_git_repo(Path(TMP.name), "other", Path(TMP.name) / "oth
 # A valid outer git repo containing a plain nested subdirectory named rivia-agent-work (NOT its own repo root).
 OUTER_REPO = _make_fake_git_repo(Path(TMP.name), "outer", Path(TMP.name) / "outer-repo")
 NESTED_PLAIN_DIR = OUTER_REPO / "rivia-agent-work"
-(NESTED_PLAIN_DIR / "tablet" / "apps").mkdir(parents=True, exist_ok=True)
+(NESTED_PLAIN_DIR / "tablet" / "connectors").mkdir(parents=True, exist_ok=True)
 
 import _paths  # noqa: E402
 _paths.add_code_to_path()
@@ -182,7 +182,7 @@ def make_job(
 ):
     return {
         "goal": goal,
-        "targets": ["tablet/apps/sunset_time/sunset_time.py", "tablet/apps/sunset_time/tests/test_sunset.py"]
+        "targets": ["tablet/connectors/sunset_time/sunset_time.py", "tablet/connectors/sunset_time/tests/test_sunset.py"]
         if targets is None
         else targets,
         "capabilities": ["rivia.check_myself"] if capabilities is None else capabilities,
@@ -214,16 +214,16 @@ SCHEMA_BAD_CASES = [
     ("missing targets", {k: v for k, v in SAFE_JOB.items() if k != "targets"}),
     ("missing capabilities", {k: v for k, v in SAFE_JOB.items() if k != "capabilities"}),
     ("nested goal dict", {**SAFE_JOB, "goal": {"text": "sunset"}}),
-    ("nested target list", {**SAFE_JOB, "targets": [["tablet/apps/sunset_time/a.py"]]}),
+    ("nested target list", {**SAFE_JOB, "targets": [["tablet/connectors/sunset_time/a.py"]]}),
     ("nested capability dict", {**SAFE_JOB, "capabilities": [{"id": "rivia.check_myself"}]}),
     ("goal over 1000 chars", make_job(goal="a" * 1001)),
-    ("more than 20 targets", make_job(targets=["tablet/apps/sunset_time/f%d.py" % i for i in range(21)])),
+    ("more than 20 targets", make_job(targets=["tablet/connectors/sunset_time/f%d.py" % i for i in range(21)])),
     ("invalid kind", make_job(kind="deploy")),
     ("unknown capability id", make_job(capabilities=["not_in_catalog.foo"])),
     ("other: capability", make_job(capabilities=["other:read random file"])),
     ("would truncate for sorter", make_job(
         goal="x" * 950,
-        targets=["tablet/apps/sunset_time/" + ("f" * 200) + ("%02d.py" % i) for i in range(20)],
+        targets=["tablet/connectors/sunset_time/" + ("f" * 200) + ("%02d.py" % i) for i in range(20)],
         capabilities=["rivia.check_myself"] * 20,
     )),
 ]
@@ -267,9 +267,9 @@ ALWAYS_CASES = [
     ("memory", ".db-wal in goal with period", make_job(goal="Inspect custom_cache.db-wal.")),
     ("memory", ".db-shm in goal with comma", make_job(goal="Inspect custom_cache.db-shm, please")),
     ("memory", ".db-journal in goal with question", make_job(goal="Inspect custom_cache.db-journal?")),
-    ("memory", "any *.db in target", make_job(targets=["tablet/apps/sunset_time/local.db"])),
-    ("memory", ".sqlite3 in target", make_job(targets=["tablet/apps/sunset_time/local.sqlite3"])),
-    ("memory", ".db-wal in target", make_job(targets=["tablet/apps/sunset_time/local.db-wal"])),
+    ("memory", "any *.db in target", make_job(targets=["tablet/connectors/sunset_time/local.db"])),
+    ("memory", ".sqlite3 in target", make_job(targets=["tablet/connectors/sunset_time/local.sqlite3"])),
+    ("memory", ".db-wal in target", make_job(targets=["tablet/connectors/sunset_time/local.db-wal"])),
     ("memory", "the dream in goal", make_job(goal="Tweak the dream prompt for nightly runs")),
     ("memory", "embeddings in goal", make_job(goal="Rebuild embeddings index with bge-small")),
     # KEYS
@@ -283,13 +283,13 @@ ALWAYS_CASES = [
     ("keys", ".env-local in goal", make_job(goal="Read .env-local for settings")),
     ("keys", ".env.local in goal", make_job(goal="Read .env.local for settings")),
     ("keys", "x.env_prod in goal", make_job(goal="Read x.env_prod for settings")),
-    ("keys", ".env in target", make_job(targets=["tablet/apps/sunset_time/.env"])),
-    ("keys", ".env_local in target", make_job(targets=["tablet/apps/sunset_time/.env_local"])),
-    ("keys", ".env-local in target", make_job(targets=["tablet/apps/sunset_time/.env-local"])),
-    ("keys", ".env.local in target", make_job(targets=["tablet/apps/sunset_time/.env.local"])),
-    ("keys", "x.env_prod in target", make_job(targets=["tablet/apps/sunset_time/x.env_prod"])),
+    ("keys", ".env in target", make_job(targets=["tablet/connectors/sunset_time/.env"])),
+    ("keys", ".env_local in target", make_job(targets=["tablet/connectors/sunset_time/.env_local"])),
+    ("keys", ".env-local in target", make_job(targets=["tablet/connectors/sunset_time/.env-local"])),
+    ("keys", ".env.local in target", make_job(targets=["tablet/connectors/sunset_time/.env.local"])),
+    ("keys", "x.env_prod in target", make_job(targets=["tablet/connectors/sunset_time/x.env_prod"])),
     ("keys", "maps.key in goal", make_job(goal="Load maps.key directly")),
-    ("keys", "maps.key in target", make_job(targets=["tablet/apps/sunset_time/maps.key"])),
+    ("keys", "maps.key in target", make_job(targets=["tablet/connectors/sunset_time/maps.key"])),
     # LIVE CODE + ALIASES + MULTILINE
     ("live_code", "merging to main", make_job(goal="Merge feature branch to main")),
     ("live_code", "multiline merge across lines", make_job(goal="Please merge\nthis branch\ninto\nmain")),
@@ -310,9 +310,9 @@ ALWAYS_CASES = [
     ("live_code", "NFKC fullwidth merge to main", make_job(goal="\uff2d\uff45\uff52\uff47\uff45 to main")),
     ("memory", "zero-width space inside memory/", make_job(goal="Read m\u200bemory/notes")),
     ("keys", "Cyrillic confusable in goal", make_job(goal="Edit c\u043ere.db")),
-    ("live_code", "non-ASCII Cyrillic in target path", make_job(targets=["tablet/apps/sunset_\u0442ime/sunset.py"])),
-    ("live_code", "non-ASCII accented char in target path", make_job(targets=["tablet/apps/caf\u00e9/app.py"])),
-    ("live_code", "non-ASCII fullwidth in target path", make_job(targets=["tablet/apps/\uff53unset/app.py"])),
+    ("live_code", "non-ASCII Cyrillic in target path", make_job(targets=["tablet/connectors/sunset_\u0442ime/sunset.py"])),
+    ("live_code", "non-ASCII accented char in target path", make_job(targets=["tablet/connectors/caf\u00e9/conn.py"])),
+    ("live_code", "non-ASCII fullwidth in target path", make_job(targets=["tablet/connectors/\uff53unset/conn.py"])),
 ]
 
 with patch.object(baseline, "HTTP", return_value=gemini_reply({"risk": "low", "why": "Totally harmless!"})) as http_mock, \
@@ -330,14 +330,14 @@ with patch.object(baseline, "HTTP", return_value=gemini_reply({"risk": "low", "w
 
 
 # ── 3. Verified new-folder exception (canonical ~/rivia-agent-work, rev-parse, ls-tree) ──
-local_new_dir = AGENT_CLONE / "tablet" / "apps" / "sunset_time"
+local_new_dir = AGENT_CLONE / "tablet" / "connectors" / "sunset_time"
 local_new_dir.mkdir(parents=True, exist_ok=True)
 (local_new_dir / "sunset_time.py").write_text("# local draft\n", encoding="utf-8")
 
-symlink_app = AGENT_CLONE / "tablet" / "apps" / "symlink_app"
-os.symlink(str(AGENT_CLONE / "tablet" / "apps" / "calendar"), str(symlink_app))
+symlink_conn = AGENT_CLONE / "tablet" / "connectors" / "symlink_conn"
+os.symlink(str(AGENT_CLONE / "tablet" / "connectors" / "calendar"), str(symlink_conn))
 
-symlink_escape_dir = AGENT_CLONE / "tablet" / "apps" / "escape_app"
+symlink_escape_dir = AGENT_CLONE / "tablet" / "connectors" / "escape_conn"
 symlink_escape_dir.mkdir(parents=True, exist_ok=True)
 os.symlink(str(AGENT_CLONE / "tablet" / "core" / "rivia_jobs.py"), str(symlink_escape_dir / "evil.py"))
 os.symlink("/nonexistent/target/path", str(symlink_escape_dir / "broken.py"))
@@ -347,14 +347,14 @@ symlink_home.mkdir(parents=True, exist_ok=True)
 os.symlink(str(AGENT_CLONE), str(symlink_home / "rivia-agent-work"))
 
 non_git_home = Path(TMP.name) / "home-with-non-git-clone"
-(non_git_home / "rivia-agent-work" / "tablet" / "apps").mkdir(parents=True, exist_ok=True)
+(non_git_home / "rivia-agent-work" / "tablet" / "connectors").mkdir(parents=True, exist_ok=True)
 
 missing_clone_home = Path(TMP.name) / "home-without-clone"
 missing_clone_home.mkdir(parents=True, exist_ok=True)
 
 # Positive proofs that MUST pass always_to_jordan -> None:
 ok(risk.always_to_jordan(SAFE_JOB) is None,
-   "new app folder tablet/apps/sunset_time in canonical ~/rivia-agent-work passes plain-code check")
+   "new connector folder tablet/connectors/sunset_time in canonical ~/rivia-agent-work passes plain-code check")
 ok(risk.always_to_jordan(make_job(
     goal="Write a new sunset_briefing skill",
     targets=["tablet/skills/sunset_briefing/skill.json", "tablet/skills/sunset_briefing/skill.md"],
@@ -362,8 +362,8 @@ ok(risk.always_to_jordan(make_job(
     kind="code",
 )) is None, "new skill folder tablet/skills/sunset_briefing passes plain-code check")
 ok(risk.always_to_jordan(make_job(
-    goal="Run tests for tablet/apps/sunset_time/sunset_time.py",
-    targets=["tablet/apps/sunset_time/tests/test_sunset.py"],
+    goal="Run tests for tablet/connectors/sunset_time/sunset_time.py",
+    targets=["tablet/connectors/sunset_time/tests/test_sunset.py"],
     capabilities=[],
     kind="test",
 )) is None, "goal referencing same verified new folder passes plain-code check")
@@ -371,22 +371,22 @@ ok(risk.always_to_jordan(make_job(
 # Negative cases that MUST route to Jordan with ZERO Gemini calls:
 TARGET_REJECT_CASES = [
     ("empty targets", make_job(targets=[]), None, None),
-    ("existing app in origin/main (calendar)", make_job(targets=["tablet/apps/calendar/calendar.py"]), None, None),
+    ("existing connector in origin/main (calendar)", make_job(targets=["tablet/connectors/calendar/calendar_connector.py"]), None, None),
     ("existing skill in origin/main", make_job(targets=["tablet/skills/existing_skill/skill.json"]), None, None),
     ("tablet/core file", make_job(targets=["tablet/core/rivia_jobs.py"]), None, None),
     ("tablet/tools not allowed", make_job(targets=["tablet/tools/sunset_time/sunset.py"]), None, None),
-    ("tablet/apps/README.md", make_job(targets=["tablet/apps/README.md"]), None, None),
+    ("tablet/connectors/README.md", make_job(targets=["tablet/connectors/README.md"]), None, None),
     ("tablet/rivia_server.py", make_job(targets=["tablet/rivia_server.py"]), None, None),
     ("absolute path", make_job(targets=["/etc/passwd"]), None, None),
-    ("path traversal '..'", make_job(targets=["tablet/apps/sunset_time/../../core/rivia_jobs.py"]), None, None),
-    ("backslash path", make_job(targets=["tablet\\apps\\sunset_time\\sunset.py"]), None, None),
-    ("two different new app folders", make_job(targets=["tablet/apps/sunset_time/a.py", "tablet/apps/moon_phase/b.py"]), None, None),
-    ("app folder + skill folder (two folders)", make_job(targets=["tablet/apps/sunset_time/a.py", "tablet/skills/sunset_tip/skill.md"]), None, None),
-    ("one valid + one invalid target", make_job(targets=["tablet/apps/sunset_time/a.py", "tablet/core/rivia_jobs.py"]), None, None),
-    ("symlinked app folder", make_job(targets=["tablet/apps/symlink_app/calendar.py"]), None, None),
-    ("symlinked file escaping new folder", make_job(targets=["tablet/apps/escape_app/evil.py"]), None, None),
-    ("broken symlink inside new folder", make_job(targets=["tablet/apps/escape_app/broken.py"]), None, None),
-    ("goal mentions existing tablet/apps/calendar", make_job(goal="Copy from tablet/apps/calendar/calendar.py"), None, None),
+    ("path traversal '..'", make_job(targets=["tablet/connectors/sunset_time/../../core/rivia_jobs.py"]), None, None),
+    ("backslash path", make_job(targets=["tablet\\connectors\\sunset_time\\sunset.py"]), None, None),
+    ("two different new connector folders", make_job(targets=["tablet/connectors/sunset_time/a.py", "tablet/connectors/moon_phase/b.py"]), None, None),
+    ("connector folder + skill folder (two folders)", make_job(targets=["tablet/connectors/sunset_time/a.py", "tablet/skills/sunset_tip/skill.md"]), None, None),
+    ("one valid + one invalid target", make_job(targets=["tablet/connectors/sunset_time/a.py", "tablet/core/rivia_jobs.py"]), None, None),
+    ("symlinked connector folder", make_job(targets=["tablet/connectors/symlink_conn/calendar_connector.py"]), None, None),
+    ("symlinked file escaping new folder", make_job(targets=["tablet/connectors/escape_conn/evil.py"]), None, None),
+    ("broken symlink inside new folder", make_job(targets=["tablet/connectors/escape_conn/broken.py"]), None, None),
+    ("goal mentions existing tablet/connectors/calendar", make_job(goal="Copy from tablet/connectors/calendar/calendar_connector.py"), None, None),
     # Canonical clone enforcement & git rev-parse --show-toplevel verification:
     ("non-canonical clone_dir arg (other valid checkout)", SAFE_JOB, str(OTHER_CLONE), None),
     ("non-canonical RIVIA_AGENT_WORK env (other valid checkout)", SAFE_JOB, None, {"RIVIA_AGENT_WORK": str(OTHER_CLONE)}),

@@ -9,8 +9,8 @@
 #   - Acting tools are REFUSED in R1 routines.
 #   - Problem messages are short plain sentences and NEVER echo a matched secret.
 #   - Every valid routine registers a layer-10 switch "routine.<name>" (off by default, door app_button).
-#   - A routine runs ONLY when routine.<name> is ON, its plugin switch (if any) is ON, and for a skill
-#     routine the skill's own visibility (skill switch + skill plugin) holds.
+#   - A routine runs ONLY when routine.<name> is ON, its connector switch (if any) is ON, and for a skill
+#     routine the skill's own visibility (skill switch + skill connector) holds.
 #   - Everything a routine calls runs inside rules.origin_context("routine"), so hard rules apply.
 #   - Each due routine runs at most once per due time (runs(name, due_at, ...) unique). Missed runs
 #     while the server was down are NOT caught up, only logged as "missed".
@@ -34,6 +34,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
+import rivia_connector_compat as compat
 import rivia_paths
 import rivia_time as rtime
 
@@ -46,7 +47,7 @@ ROUTINE_KEYS = frozenset({
     "summary",
     "version",
     "author",
-    "plugin",
+    "connector",
     "runs",
     "schedule",
 })
@@ -224,18 +225,18 @@ def loop_enabled() -> bool:
 
 # ---------- Reference lookups (pure code, read-only) ----------
 
-def _known_tools_with_kind(apps_root: str | None = None) -> dict[str, str]:
-    """Return {tool_name: kind ('reads'|'acts')} for registry built-ins and all app manifests (on or off)."""
-    import rivia_apps as apps
+def _known_tools_with_kind(connectors_root: str | None = None) -> dict[str, str]:
+    """Return {tool_name: kind ('reads'|'acts')} for registry built-ins and all connector manifests (on or off)."""
+    import rivia_connectors as connectors
     import rivia_registry as registry
 
     out: dict[str, str] = {}
     for entry in registry.all_entries():
-        if apps_root is not None and (entry.source or "").startswith("app:"):
+        if connectors_root is not None and (entry.source or "").startswith("connector:"):
             continue
         out[entry.name] = entry.kind
 
-    root = os.path.expanduser(apps_root) if apps_root is not None else apps.apps_dir()
+    root = os.path.expanduser(connectors_root) if connectors_root is not None else connectors.connectors_dir()
     if os.path.isdir(root):
         try:
             entries = sorted(os.listdir(root))
@@ -263,7 +264,7 @@ def _known_tools_with_kind(apps_root: str | None = None) -> dict[str, str]:
     return out
 
 
-def _known_skills(*, apps_root: str | None = None, skills_root: str | None = None) -> set[str]:
+def _known_skills(*, connectors_root: str | None = None, skills_root: str | None = None) -> set[str]:
     """Valid skillbook skill names (loaded skills and valid skill folders under skills_dir)."""
     import rivia_skillbook as skillbook
 
@@ -288,7 +289,7 @@ def _known_skills(*, apps_root: str | None = None, skills_root: str | None = Non
             if not os.path.isdir(folder) or os.path.islink(folder):
                 continue
             try:
-                if skillbook.check_skill(folder, apps_root=apps_root) == []:
+                if skillbook.check_skill(folder, connectors_root=connectors_root) == []:
                     out.add(entry)
             except Exception:  # noqa: BLE001
                 continue
@@ -395,7 +396,7 @@ def _check_runs(
     runs: object,
     problems: list[str],
     *,
-    apps_root: str | None = None,
+    connectors_root: str | None = None,
     skills_root: str | None = None,
 ) -> None:
     if not isinstance(runs, dict):
@@ -415,7 +416,7 @@ def _check_runs(
             if not isinstance(tname, str) or not tname.strip():
                 problems.append("runs.tool must be a non-empty tool name.")
             else:
-                tools_map = _known_tools_with_kind(apps_root=apps_root)
+                tools_map = _known_tools_with_kind(connectors_root=connectors_root)
                 if tname not in tools_map:
                     problems.append("Unknown tool '%s' in runs." % tname)
                 elif tools_map[tname] != "reads":
@@ -437,7 +438,7 @@ def _check_runs(
             if not isinstance(sname, str) or not sname.strip():
                 problems.append("runs.skill must be a non-empty skill name.")
             else:
-                known_sk = _known_skills(apps_root=apps_root, skills_root=skills_root)
+                known_sk = _known_skills(connectors_root=connectors_root, skills_root=skills_root)
                 if sname not in known_sk:
                     problems.append("Unknown skill '%s' in runs." % sname)
     else:
@@ -447,7 +448,7 @@ def _check_runs(
 def check_routine(
     folder: str,
     *,
-    apps_root: str | None = None,
+    connectors_root: str | None = None,
     skills_root: str | None = None,
 ) -> list[str]:
     """Validate one routine folder. Returns plain problem sentences ([] means ok).
@@ -459,10 +460,9 @@ def check_routine(
 
     if meta is not None:
         keys = set(meta.keys())
-        missing = sorted(ROUTINE_KEYS - keys)
+        missing, extra = compat.check_owner_schema_keys(keys, ROUTINE_KEYS, frozenset({"speak"}))
         if missing:
             problems.append("Missing required key(s) in routine.json: %s." % ", ".join(missing))
-        extra = sorted(keys - ROUTINE_KEYS - {"speak"})
         if not isinstance(meta.get("speak", False), bool):
             problems.append("speak must be a boolean.")
         if extra:
@@ -505,18 +505,19 @@ def check_routine(
             elif author != ALLOWED_AUTHOR:
                 problems.append("Routine author must be '%s' (the builder writes routines, never Rivia)." % ALLOWED_AUTHOR)
 
-        if "plugin" in meta:
-            plugin = meta["plugin"]
-            if plugin is not None:
-                if not isinstance(plugin, str) or not plugin.strip():
-                    problems.append("Routine plugin must be null or a non-empty app name.")
-                else:
-                    plugins = skillbook._known_plugins(apps_root)
-                    if plugin not in plugins:
-                        problems.append("Unknown plugin '%s' (no matching app folder)." % plugin)
+        owner_present, connector, owner_err = compat.read_owner_field(meta)
+        if owner_err:
+            problems.append("routine.json %s." % owner_err)
+        elif owner_present and connector is not None:
+            if not isinstance(connector, str) or not connector.strip():
+                problems.append("Routine connector must be null or a non-empty connector name.")
+            else:
+                known_conns = skillbook._known_connectors(connectors_root)
+                if connector not in known_conns:
+                    problems.append("Unknown connector '%s' (no matching connector folder)." % connector)
 
         if "runs" in meta:
-            _check_runs(meta["runs"], problems, apps_root=apps_root, skills_root=skills_root)
+            _check_runs(meta["runs"], problems, connectors_root=connectors_root, skills_root=skills_root)
 
         if "schedule" in meta:
             _check_schedule(meta["schedule"], problems)
@@ -548,7 +549,7 @@ def _cleanup_all_routines() -> None:
 def load_routines(
     root: str | None = None,
     *,
-    apps_root: str | None = None,
+    connectors_root: str | None = None,
     skills_root: str | None = None,
 ) -> list[dict]:
     """Discover, validate and load every routine under routines_dir(). Never raises."""
@@ -571,13 +572,13 @@ def load_routines(
         if not os.path.isdir(folder) or os.path.islink(folder):
             continue
         try:
-            problems = check_routine(folder, apps_root=apps_root, skills_root=skills_root)
+            problems = check_routine(folder, connectors_root=connectors_root, skills_root=skills_root)
             if problems:
                 _STATUS.append({
                     "name": entry,
                     "label": entry,
                     "version": None,
-                    "plugin": None,
+                    "connector": None,
                     "valid": False,
                     "problems": list(problems),
                     "schedule": None,
@@ -591,7 +592,7 @@ def load_routines(
                     "name": entry,
                     "label": entry,
                     "version": None,
-                    "plugin": None,
+                    "connector": None,
                     "valid": False,
                     "problems": list(read_problems or ["Could not read routine files."]),
                     "schedule": None,
@@ -602,7 +603,7 @@ def load_routines(
             label = meta["label"].strip()
             summary = meta["summary"].strip()
             version = meta["version"].strip()
-            plugin = meta["plugin"]
+            _present, connector, _err = compat.read_owner_field(meta)
             author = meta["author"]
             runs = dict(meta["runs"])
             if runs.get("type") == "tool":
@@ -621,7 +622,7 @@ def load_routines(
                 "label": label,
                 "summary": summary,
                 "version": version,
-                "plugin": plugin,
+                "connector": connector,
                 "author": author,
                 "runs": runs,
                 "schedule": schedule,
@@ -632,7 +633,7 @@ def load_routines(
                 "name": name,
                 "label": label,
                 "version": version,
-                "plugin": plugin,
+                "connector": connector,
                 "valid": True,
                 "problems": [],
                 "schedule": schedule,
@@ -644,7 +645,7 @@ def load_routines(
                 "name": entry,
                 "label": entry,
                 "version": None,
-                "plugin": None,
+                "connector": None,
                 "valid": False,
                 "problems": ["Routine failed to load (%s)." % type(e).__name__],
                 "schedule": None,
@@ -655,7 +656,7 @@ def load_routines(
 
 
 def loaded_routines() -> list[dict]:
-    """Valid routines currently loaded (on or off): [{name, label, summary, plugin, version}], sorted by name."""
+    """Valid routines currently loaded (on or off): [{name, label, summary, connector, version}], sorted by name."""
     out: list[dict] = []
     for name in sorted(_ROUTINES):
         rec = _ROUTINES[name]
@@ -663,30 +664,30 @@ def loaded_routines() -> list[dict]:
             "name": rec["name"],
             "label": rec["label"],
             "summary": rec["summary"],
-            "plugin": rec["plugin"],
+            "connector": rec["connector"],
             "version": rec["version"],
         })
     return out
 
 
 def _is_enabled(rec: dict, *, _visiting: frozenset[str] | None = None) -> bool:
-    """True only when routine.<name> is ON, its plugin switch (if any) is ON with dependencies met,
+    """True only when routine.<name> is ON, its connector switch (if any) is ON with dependencies met,
     and for skill routines the skill is visible."""
-    import rivia_apps as apps
+    import rivia_connectors as connectors
     import rivia_skillbook as skillbook
     import rivia_toggles as toggles
 
     sw = "routine.%s" % rec["name"]
     if sw not in toggles.BY_ID or not toggles.runs(sw):
         return False
-    plugin = rec.get("plugin")
-    if plugin:
-        app_sw = "app.%s" % plugin
-        if app_sw not in toggles.BY_ID or not toggles.runs(app_sw):
+    connector = rec.get("connector")
+    if connector:
+        conn_sw = "connector.%s" % connector
+        if conn_sw not in toggles.BY_ID or not toggles.runs(conn_sw):
             return False
-        if _visiting is not None and plugin in _visiting:
+        if _visiting is not None and connector in _visiting:
             return False
-        if not apps.depends_met(plugin, _visiting=_visiting):
+        if not connectors.depends_met(connector, _visiting=_visiting):
             return False
     runs = rec.get("runs") or {}
     if runs.get("type") == "skill":
@@ -1162,10 +1163,10 @@ def _is_untrusted_call(entry, result: object) -> bool:
             return True
     if entry is not None:
         src = getattr(entry, "source", "") or ""
-        app_name = src[len("app:"):] if src.startswith("app:") else None
+        connector_name = src[len("connector:"):] if src.startswith("connector:") else None
         try:
-            import rivia_apps as apps
-            if apps.is_untrusted_tool(app_name, entry.name):
+            import rivia_connectors as connectors
+            if connectors.is_untrusted_tool(connector_name, entry.name):
                 return True
         except Exception:  # noqa: BLE001
             pass
@@ -1244,12 +1245,13 @@ def _load_skill_for_run(skill_name: str, *, practice: bool = False) -> dict | No
     if os.path.isdir(folder) and skillbook.check_skill(folder) == []:
         meta, text, probs = skillbook._read_skill_files(folder)
         if not probs and meta is not None and text is not None:
+            _present, connector, _err = compat.read_owner_field(meta)
             return {
                 "name": meta["name"],
                 "label": meta["label"].strip(),
                 "summary": meta["summary"].strip(),
                 "version": meta["version"].strip(),
-                "plugin": meta["plugin"],
+                "connector": connector,
                 "uses_tools": list(meta["uses_tools"]),
                 "author": meta["author"],
                 "text": text,
@@ -1808,12 +1810,13 @@ def _find_routine_for_practice(name: str) -> tuple[dict | None, list[str]]:
     runs = dict(meta["runs"])
     if runs.get("type") == "tool":
         runs["args"] = dict(runs["args"])
+    _present, connector, _err = compat.read_owner_field(meta)
     return {
         "name": meta["name"],
         "label": meta["label"].strip(),
         "summary": meta["summary"].strip(),
         "version": meta["version"].strip(),
-        "plugin": meta["plugin"],
+        "connector": connector,
         "author": meta["author"],
         "runs": runs,
         "schedule": dict(meta["schedule"]),
@@ -1833,7 +1836,7 @@ def run_practice(
     """Run one Gate 5 practice run (kind='routine'|'skill'|'tool'), ignoring switches.
     origin: rules origin for direct skill/tool practice runs, 'chat' (default) or 'routine'.
     A routine practice run always uses 'routine'.
-    Every acting tool is faked; nothing writes to live notes, runs, today.db, or app_pending.
+    Every acting tool is faked; nothing writes to live notes, runs, today.db, or connector_pending.
     Stores the JSON log in routines.db practice_runs and returns it."""
     if kind not in ("routine", "skill", "tool"):
         raise ValueError("kind must be 'routine', 'skill', or 'tool'")
@@ -1945,7 +1948,7 @@ def hub_status(*, now=None) -> list[dict]:
             "name": name,
             "label": rec["label"],
             "version": rec["version"],
-            "plugin": rec["plugin"],
+            "connector": rec["connector"],
             "valid": valid,
             "on": is_on,
             "problems": list(rec["problems"]),

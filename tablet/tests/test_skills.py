@@ -379,12 +379,12 @@ slow = sk.compute(c9, NOW, half_life_days=300)["scores"]["hallucination"]["misse
 fast = sk.compute(c9, NOW, half_life_days=3)["scores"]["hallucination"]["misses"]
 ok(slow > 0.8 and fast < 0.01, "the fade days setting changes how long an old miss counts")
 # 10. One outcome per real attempt, including decisions made outside the call log.
-import rivia_apps as apps  # noqa: E402
-import rivia_apps_settings as settings  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
+import rivia_connector_settings as settings  # noqa: E402
 c9.execute("delete from skill_evidence")
 c9.execute("delete from skill_attempts")
 core = tools.open_db()
-core.executescript(apps.PENDING_SCHEMA)
+core.executescript(connectors.PENDING_SCHEMA)
 core.execute("delete from calls")
 base = int(NOW) - 11000
 grades = []
@@ -396,8 +396,8 @@ for i, (code, grade, response) in enumerate((
         (None, "unsure", None), (None, "yes", None))):
     t = base + i * 1000
     if code in ("confirmed", "declined"):
-        pid = apps.create_pending("test", "ride_time", {}, "test", now=t-1)
-        core.execute("update app_pending set state=?, decided_at=? where id=?", (code, t, pid))
+        pid = connectors.create_pending("test", "ride_time", {}, "test", now=t-1)
+        core.execute("update connector_pending set state=?, decided_at=? where id=?", (code, t, pid))
         if code == "confirmed":
             core.execute("insert into calls values(?,?,?,?,?,?,?)",
                          (iso(t), "app", "ride_time", "confirmed.ride_time", 1, None, 1))
@@ -426,7 +426,7 @@ sk._accuracy(c9, NOW-DAY, NOW)
 sk._accuracy(c9, NOW-DAY, NOW)
 ok(len(outcomes()) == 8 and outcomes()[-1] == "verified", "ten minute wait, replay safe")
 
-own = ["bad_request", "bad_value", "bad_check", "unknown_plugin", "not_found"]
+own = ["bad_request", "bad_value", "bad_check", "unknown_connector", "not_found"]
 external = ["network", "calendar_http", "gmail_http", "maps_http", "timeout"]
 core = tools.open_db()
 core.execute("delete from calls")
@@ -495,11 +495,11 @@ for mode in (2, 3):
 ok(not next(t for t in reg.my_tools()["tools"] if t["name"] == "ride_time")["offer"], "offer consumed")
 cal = "calendar_add_event"
 entry = reg.ToolEntry(name=cal, description="test", label="Calendar", switch=None, kind="acts",
-                      time_budget_s=5, fn=lambda: None, source="app:calendar",
+                      time_budget_s=5, fn=lambda: None, source="connector:calendar",
                       gate=lambda: settings.is_unlocked("calendar", cal))
 reg.REGISTRY.append(entry)
 delete_entry = reg.ToolEntry(name="calendar_delete_event", description="test", label="Delete", switch=None,
-                             kind="acts", time_budget_s=5, fn=lambda: None, source="app:calendar", gate=lambda: False)
+                             kind="acts", time_budget_s=5, fn=lambda: None, source="connector:calendar", gate=lambda: False)
 reg.REGISTRY.append(delete_entry)
 try:
     body = {"skill": "tool:" + cal, "mode": 1}
@@ -516,7 +516,7 @@ try:
     body["note"] = "x" * 201
     ok(tapp.handle_skill(dict(body, mode=2), c9, NOW)[0] == 403 and cal not in reg.listed_names(),
        "cannot bypass the lock")
-    ok(tapp.handle_skill(body, c9, NOW)[0] == 200 and cal in reg.listed_names() and apps._tool_mode(cal) == 1,
+    ok(tapp.handle_skill(body, c9, NOW)[0] == 200 and cal in reg.listed_names() and connectors._tool_mode(cal) == 1,
        "Jordan accepts and calendar asks first")
     ok(c9.execute("select note from skill_modes where skill=?", (body["skill"],)).fetchone()[0] == "x" * 200,
        "unlock note truncated")

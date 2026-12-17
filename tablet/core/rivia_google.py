@@ -41,16 +41,16 @@ OIDC_SCOPES = frozenset({
     "https://www.googleapis.com/auth/userinfo.profile",
 })
 # Legacy scope still requested by the current Android APK (GoogleRiviaAuthHelper.kt) until the next app build
-# drops it; expected on phone sign-in, never added to allowed_scopes() or app manifests.
+# drops it; expected on phone sign-in, never added to allowed_scopes() or connector manifests.
 LEGACY_PHONE_SCOPES = frozenset({"https://www.googleapis.com/auth/calendar.app.created"})
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 HTTP_TIMEOUT = 10
-APP_API_PREFIX = "https://www.googleapis.com/"
-APP_CONNECT_TIMEOUT = 5
-APP_READ_TIMEOUT = 15
-APP_TOTAL_BUDGET_S = 20.0
-APP_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+CONNECTOR_API_PREFIX = "https://www.googleapis.com/"
+CONNECTOR_CONNECT_TIMEOUT = 5
+CONNECTOR_READ_TIMEOUT = 15
+CONNECTOR_TOTAL_BUDGET_S = 20.0
+CONNECTOR_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 CLOCK_GAP_S = 120
 TOKEN_SKEW_S = 60
 
@@ -227,7 +227,7 @@ def missing_scopes(*needed, tokens=None):
 
 def scopes_payload(tokens=None):
     """Granted OAuth scopes on the saved token. Safe if no token is present.
-    scopes_complete checks REQUIRED_SCOPES only, so extra per-app scopes never break the 05:30 check."""
+    scopes_complete checks REQUIRED_SCOPES only, so extra per-connector scopes never break the 05:30 check."""
     if tokens is None:
         try:
             tokens = load_tokens()
@@ -238,11 +238,11 @@ def scopes_payload(tokens=None):
 
 
 def allowed_scopes() -> set[str]:
-    """REQUIRED_SCOPES union every loaded app's manifest google_scopes."""
+    """REQUIRED_SCOPES union every loaded connector's manifest google_scopes."""
     out = set(REQUIRED_SCOPES)
     try:
-        import rivia_apps as apps
-        for s in apps.declared_google_scopes():
+        import rivia_connectors as connectors
+        for s in connectors.declared_google_scopes():
             if isinstance(s, str) and s.strip():
                 out.add(s.strip())
     except Exception:  # noqa: BLE001
@@ -444,7 +444,7 @@ def access_token(*, timeout=HTTP_TIMEOUT, retries=1):
     return tokens["access_token"], tokens
 
 
-# ---------- Apps part 2: per-app Google API requests (apps never see a token) ----------
+# ---------- Per-connector Google API requests (connectors never see a token) ----------
 
 def _is_drive_path(path: str) -> bool:
     """True when URL path targets Google Drive (/drive/ or /upload/drive/, including decoded/normalized)."""
@@ -457,7 +457,7 @@ def _is_drive_path(path: str) -> bool:
 
 
 def _is_allowed_google_api_url(url) -> bool:
-    if not isinstance(url, str) or not url.startswith(APP_API_PREFIX):
+    if not isinstance(url, str) or not url.startswith(CONNECTOR_API_PREFIX):
         return False
     if any(ch.isspace() or ord(ch) < 32 for ch in url):
         return False
@@ -476,7 +476,7 @@ def _is_allowed_google_api_url(url) -> bool:
 
 
 def _scrub_secrets(obj, secret_values):
-    """Remove any token value from a response object or error message before returning to an app."""
+    """Remove any token value from a response object or error message before returning to a connector."""
     secrets_list = [s for s in secret_values if isinstance(s, str) and len(s) >= 4]
     if not secrets_list:
         return obj
@@ -494,7 +494,7 @@ def _scrub_secrets(obj, secret_values):
     return obj
 
 
-def _app_http(method, url, headers, data, connect_timeout=APP_CONNECT_TIMEOUT, read_timeout=APP_READ_TIMEOUT):
+def _connector_http(method, url, headers, data, connect_timeout=CONNECTOR_CONNECT_TIMEOUT, read_timeout=CONNECTOR_READ_TIMEOUT):
     """Plain HTTPS request with separate connect (5 s) and read (15 s) timeouts."""
     u = urllib.parse.urlsplit(url)
     target = u.path or "/"
@@ -515,78 +515,78 @@ def _app_http(method, url, headers, data, connect_timeout=APP_CONNECT_TIMEOUT, r
         conn.close()
 
 
-# Test hooks: tests replace APP_HTTP or APP_MONO to fake Google API responses and clocks.
-APP_HTTP = _app_http
-APP_MONO = time.monotonic
+# Test hooks: tests replace CONNECTOR_HTTP or CONNECTOR_MONO to fake Google API responses and clocks.
+CONNECTOR_HTTP = _connector_http
+CONNECTOR_MONO = time.monotonic
 
 
-def _app_err(code, msg):
+def _connector_err(code, msg):
     return 0, {"ok": False, "code": code, "error": {"code": code, "msg": msg}}
 
 
-APP_MIN_TIMEOUT_S = 1.0
+CONNECTOR_MIN_TIMEOUT_S = 1.0
 
 
-def clamp_app_timeout(timeout_s=None):
-    """Overall deadline in seconds for one app request: default and max APP_TOTAL_BUDGET_S, min APP_MIN_TIMEOUT_S."""
-    cap = float(APP_TOTAL_BUDGET_S)
+def clamp_connector_timeout(timeout_s=None):
+    """Overall deadline in seconds for one connector request: default and max CONNECTOR_TOTAL_BUDGET_S, min CONNECTOR_MIN_TIMEOUT_S."""
+    cap = float(CONNECTOR_TOTAL_BUDGET_S)
     if timeout_s is None or isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
         return cap
     if timeout_s != timeout_s:  # NaN
         return cap
-    return max(min(APP_MIN_TIMEOUT_S, cap), min(float(timeout_s), cap))
+    return max(min(CONNECTOR_MIN_TIMEOUT_S, cap), min(float(timeout_s), cap))
 
 
-def app_api_request(app_name, method, url, *, params=None, body=None, scopes, timeout_s=None):
-    """Make an authenticated Google API call on behalf of the currently executing loaded app.
+def connector_api_request(connector_name, method, url, *, params=None, body=None, scopes, timeout_s=None):
+    """Make an authenticated Google API call on behalf of the currently executing loaded connector.
 
-    - must be called inside a loaded app tool call (or confirmed run) matching app_name
+    - must be called inside a loaded connector tool call (or confirmed run) matching connector_name
     - url must start with https://www.googleapis.com/ and never target /drive/ or /upload/drive/
-    - scopes must be a subset of that app's manifest google_scopes (never /auth/drive)
+    - scopes must be a subset of that connector's manifest google_scopes (never /auth/drive)
     - enforces an overall deadline across refresh and 401 retry: 20 s by default, or timeout_s (clamped to 1..20 s)
     - fetches/refreshes tokens internally (one refresh on 401), never returns or logs a token
     - never raises; returns (status, json_or_None)
     """
     secret_vals = []
     try:
-        if not isinstance(app_name, str) or not app_name.strip():
-            return _app_err("bad_app", "invalid app name")
+        if not isinstance(connector_name, str) or not connector_name.strip():
+            return _connector_err("bad_connector", "invalid connector name")
 
-        import rivia_apps as apps
-        active_app = apps.current_app()
-        if active_app is None or active_app != app_name:
-            return _app_err("wrong_app", "google_request must be called from inside the matching app tool")
+        import rivia_connectors as connectors
+        active_connector = connectors.current_connector()
+        if active_connector is None or active_connector != connector_name:
+            return _connector_err("wrong_connector", "google_request must be called from inside the matching connector tool")
 
-        if not isinstance(method, str) or method.strip().upper() not in APP_HTTP_METHODS:
-            return _app_err("bad_method", "unsupported HTTP method")
+        if not isinstance(method, str) or method.strip().upper() not in CONNECTOR_HTTP_METHODS:
+            return _connector_err("bad_method", "unsupported HTTP method")
         verb = method.strip().upper()
         if not _is_allowed_google_api_url(url):
-            return _app_err("bad_url", "URL must start with https://www.googleapis.com/")
+            return _connector_err("bad_url", "URL must start with https://www.googleapis.com/")
         if _is_drive_path(urllib.parse.urlsplit(url).path):
-            return _app_err("bad_url", "Google Drive URLs are reserved for the backup")
+            return _connector_err("bad_url", "Google Drive URLs are reserved for the backup")
         if not isinstance(scopes, (list, tuple, set, frozenset)) or not scopes:
-            return _app_err("bad_scope", "scopes must be a non-empty list of strings")
+            return _connector_err("bad_scope", "scopes must be a non-empty list of strings")
         req_scopes = []
         for s in scopes:
             if not isinstance(s, str) or not s.strip():
-                return _app_err("bad_scope", "every scope must be a non-empty string")
+                return _connector_err("bad_scope", "every scope must be a non-empty string")
             cs = s.strip()
             if "/auth/drive" in cs.lower():
-                return _app_err("undeclared_scope", "Google Drive scopes are not available to apps")
+                return _connector_err("undeclared_scope", "Google Drive scopes are not available to connectors")
             if cs not in req_scopes:
                 req_scopes.append(cs)
 
-        manifest_scopes = apps.app_google_scopes(app_name)
+        manifest_scopes = connectors.connector_google_scopes(connector_name)
         if manifest_scopes is None:
-            return _app_err("bad_app", "app is not loaded")
-        app_allowed = {s for s in manifest_scopes if "/auth/drive" not in s.lower()}
-        if any(s not in app_allowed for s in req_scopes):
-            return _app_err("undeclared_scope", "scope is not declared in this app's manifest")
+            return _connector_err("bad_connector", "connector is not loaded")
+        connector_allowed = {s for s in manifest_scopes if "/auth/drive" not in s.lower()}
+        if any(s not in connector_allowed for s in req_scopes):
+            return _connector_err("undeclared_scope", "scope is not declared in this connector's manifest")
 
         full_url = url
         if params is not None:
             if not isinstance(params, dict):
-                return _app_err("bad_params", "params must be a dict")
+                return _connector_err("bad_params", "params must be a dict")
             if params:
                 qs = urllib.parse.urlencode(params, doseq=True)
                 full_url = "%s%s%s" % (url, "&" if "?" in url else "?", qs)
@@ -596,17 +596,17 @@ def app_api_request(app_name, method, url, *, params=None, body=None, scopes, ti
             try:
                 data = json.dumps(body).encode("utf-8")
             except (TypeError, ValueError):
-                return _app_err("bad_body", "body must be JSON-serializable")
+                return _connector_err("bad_body", "body must be JSON-serializable")
 
-        deadline = APP_MONO() + clamp_app_timeout(timeout_s)
+        deadline = CONNECTOR_MONO() + clamp_connector_timeout(timeout_s)
 
         def _remaining():
-            return deadline - APP_MONO()
+            return deadline - CONNECTOR_MONO()
 
         try:
             tokens = load_tokens()
         except GcalError as e:
-            return _app_err(e.code, str(e))
+            return _connector_err(e.code, str(e))
         if tokens.get("refresh_token"):
             secret_vals.append(tokens["refresh_token"])
         if tokens.get("access_token"):
@@ -618,14 +618,14 @@ def app_api_request(app_name, method, url, *, params=None, body=None, scopes, ti
 
         rem = _remaining()
         if rem <= 0:
-            return _app_err("timeout", "Google request exceeded overall time budget")
+            return _connector_err("timeout", "Google request exceeded overall time budget")
 
         try:
             tok, tokens = access_token(timeout=min(HTTP_TIMEOUT, rem), retries=0)
         except GcalError as e:
             if _remaining() <= 0 or "timed out" in str(e).lower():
-                return _app_err("timeout", "Google request exceeded overall time budget")
-            return _app_err(e.code, _scrub_secrets(str(e), secret_vals))
+                return _connector_err("timeout", "Google request exceeded overall time budget")
+            return _connector_err(e.code, _scrub_secrets(str(e), secret_vals))
         secret_vals.append(tok)
         if tokens.get("refresh_token"):
             secret_vals.append(tokens["refresh_token"])
@@ -638,32 +638,32 @@ def app_api_request(app_name, method, url, *, params=None, body=None, scopes, ti
             rem_now = _remaining()
             if rem_now <= 0:
                 return None, None, None
-            ct = min(APP_CONNECT_TIMEOUT, rem_now)
-            rt = min(APP_READ_TIMEOUT, rem_now)
+            ct = min(CONNECTOR_CONNECT_TIMEOUT, rem_now)
+            rt = min(CONNECTOR_READ_TIMEOUT, rem_now)
             hdrs = {"Authorization": "Bearer " + bearer, "Accept": "application/json"}
             if data is not None:
                 hdrs["Content-Type"] = "application/json"
-            return APP_HTTP(verb, full_url, hdrs, data, ct, rt)
+            return CONNECTOR_HTTP(verb, full_url, hdrs, data, ct, rt)
 
         try:
             status, _rh, raw = _do_req(tok)
         except Exception as e:  # noqa: BLE001
             if _is_timeout(e) or _remaining() <= 0:
-                return _app_err("timeout", "Google request exceeded overall time budget")
-            return _app_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
+                return _connector_err("timeout", "Google request exceeded overall time budget")
+            return _connector_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
         if status is None:
-            return _app_err("timeout", "Google request exceeded overall time budget")
+            return _connector_err("timeout", "Google request exceeded overall time budget")
 
         if status == 401:
             rem = _remaining()
             if rem <= 0:
-                return _app_err("timeout", "Google request exceeded overall time budget")
+                return _connector_err("timeout", "Google request exceeded overall time budget")
             try:
                 tokens = refresh_access(tokens, timeout=min(HTTP_TIMEOUT, rem), retries=0)
             except GcalError as e:
                 if _remaining() <= 0 or "timed out" in str(e).lower():
-                    return _app_err("timeout", "Google request exceeded overall time budget")
-                return _app_err(e.code, _scrub_secrets(str(e), secret_vals))
+                    return _connector_err("timeout", "Google request exceeded overall time budget")
+                return _connector_err(e.code, _scrub_secrets(str(e), secret_vals))
             tok = tokens.get("access_token") or ""
             secret_vals.append(tok)
             if tokens.get("refresh_token"):
@@ -672,15 +672,15 @@ def app_api_request(app_name, method, url, *, params=None, body=None, scopes, ti
             if miss:
                 return 0, {"ok": False, "code": "needs_google_permission", "scopes": miss}
             if _remaining() <= 0:
-                return _app_err("timeout", "Google request exceeded overall time budget")
+                return _connector_err("timeout", "Google request exceeded overall time budget")
             try:
                 status, _rh, raw = _do_req(tok)
             except Exception as e:  # noqa: BLE001
                 if _is_timeout(e) or _remaining() <= 0:
-                    return _app_err("timeout", "Google request exceeded overall time budget")
-                return _app_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
+                    return _connector_err("timeout", "Google request exceeded overall time budget")
+                return _connector_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
             if status is None:
-                return _app_err("timeout", "Google request exceeded overall time budget")
+                return _connector_err("timeout", "Google request exceeded overall time budget")
             if status == 401:
                 return 401, {"ok": False, "code": "calendar_login_expired",
                              "error": {"code": "calendar_login_expired", "msg": FIX_LOGIN}}
@@ -694,4 +694,4 @@ def app_api_request(app_name, method, url, *, params=None, body=None, scopes, ti
         parsed = _scrub_secrets(parsed, secret_vals)
         return int(status), parsed
     except Exception as e:  # noqa: BLE001
-        return _app_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
+        return _connector_err("calendar_http", "Google request failed (%s)" % type(e).__name__)

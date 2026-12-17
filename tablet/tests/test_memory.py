@@ -302,7 +302,7 @@ ptext, _dropped = dream.prompt_text({"events": [{"id": 7, "at": NOW_MS / 1000.0,
 ok("Jordan sent a photo" in ptext and "Rivia" not in ptext.split("[7]")[1].split("\n")[0].replace("her reply", ""),
    "the dream reads it as his photo, not her line")
 
-# 12. Apps part 2: log_tool, TOOL_MAX, l9 switch, and Earlier today recall
+# 12. Connectors part 2: log_tool, TOOL_MAX, l9 switch, and Earlier today recall
 tool_secret = "private tool summary about the orthodontist appointment"
 ok(memory.TOOL_MAX == 2000, "TOOL_MAX is 2000")
 n_tool = memory.log_tool("hello", "hello_peek", "Checked hello dentist notes for Thursday.",
@@ -310,8 +310,8 @@ n_tool = memory.log_tool("hello", "hello_peek", "Checked hello dentist notes for
 ok(n_tool == 1, "log_tool writes one kind='tool' row when l9 is on")
 tool_rows = [x for x in rows() if x["kind"] == "tool"]
 ok(len(tool_rows) == 1 and tool_rows[0]["text"] == "Checked hello dentist notes for Thursday."
-   and json.loads(tool_rows[0]["meta"]) == {"app": "hello", "tool": "hello_peek", "remember": "note", "label": "Hello"},
-   "tool row carries text and app/tool/remember/label meta")
+   and json.loads(tool_rows[0]["meta"]) == {"connector": "hello", "tool": "hello_peek", "remember": "note", "label": "Hello"},
+   "tool row carries text and connector/tool/remember/label meta")
 long_tool = "Z" * 2500
 ok(memory.log_tool("hello", "hello_peek", long_tool, meta={"remember": "details"}, now=NOW_MS / 1000.0 + 121) == 1,
    "log_tool truncates text at TOOL_MAX")

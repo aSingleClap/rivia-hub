@@ -502,8 +502,8 @@ finally:
 ok(out_w["ok"] and out_w["scope"] == g.SCOPE_ALL, "google-login with an old --write flag requests the same two scopes")
 ok(out_p["ok"] and out_p["scope"] == g.SCOPE_ALL, "google-login without flags requests the two scopes")
 
-# Apps part 2: google_login accepts REQUIRED + loaded app scopes, refuses unknown scopes & missing REQUIRED
-import rivia_apps as _apps  # noqa: E402
+# Connectors part 2: google_login accepts REQUIRED + loaded connector scopes, refuses unknown scopes & missing REQUIRED
+import rivia_connectors as _connectors  # noqa: E402
 err_missing = None
 try:
     g.google_login(open_browser=False, timeout=1, stdin=io.StringIO(""), scope=g.SCOPE_READ)
@@ -521,10 +521,10 @@ except g.GcalError as e:
 ok(err_unk is not None and err_unk.code == "bad_scope",
    "google_login refuses an unknown scope outside allowed_scopes()")
 
-prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
-os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
+prev_conns_dir = os.environ.get("RIVIA_CONNECTORS_DIR")
+os.environ["RIVIA_CONNECTORS_DIR"] = str(_paths.FIXTURES / "connectors")
 try:
-    _apps.load_all()
+    _connectors.load_all()
     extra_scope = g.SCOPE_ALL + " https://www.googleapis.com/auth/hello.fake"
     login_out.clear(); login_err.clear(); held.clear(); auth_held.clear(); pkce_held.clear()
 
@@ -550,13 +550,13 @@ try:
     urllib.request.urlopen(held["redirect"] + "?code=%s&state=%s" % (code_e, auth_held["state"]), timeout=5).read()
     th_e.join(timeout=5)
     ok("r" in login_out and login_out["r"]["ok"] is True,
-       "google_login accepts REQUIRED + loaded app's google_scopes (%s)" % login_err)
+       "google_login accepts REQUIRED + loaded connector's google_scopes (%s)" % login_err)
 finally:
-    if prev_apps_dir is None:
-        os.environ.pop("RIVIA_APPS_DIR", None)
+    if prev_conns_dir is None:
+        os.environ.pop("RIVIA_CONNECTORS_DIR", None)
     else:
-        os.environ["RIVIA_APPS_DIR"] = prev_apps_dir
-    _apps.load_all()
+        os.environ["RIVIA_CONNECTORS_DIR"] = prev_conns_dir
+    _connectors.load_all()
 
 # CLI: events tomorrow via main(), mocked now by patching datetime? cmd path uses resolve_day(now=None).
 # Instead call main after seeding events and a valid token with a real "tomorrow"

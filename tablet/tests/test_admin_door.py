@@ -393,7 +393,7 @@ async def main():
            "status reports loaded phone route groups and Rivia's fifteen registry built-ins")
         ok(st["skills"] == [], "status reports empty skills list when no skills are shipped")
         ok(isinstance(st["rules"], dict) and "rivia" in st["rules"],
-           "status reports per-plugin rules counts")
+           "status reports per-connector rules counts")
         ok(st["builder"] == {
             "checked": 0, "needs_jordan": 0, "reuse_suggested": 0,
             "approved": 0, "imported": 0, "declined": 0, "done": 0,

@@ -50,9 +50,10 @@ def read_commit(path=None):
 
 def switches_map():
     """{switch id: True when its state runs (rivia_toggles.RUNS), else False}, from rivia_toggles.states()."""
+    import rivia_connector_compat as compat
     import rivia_toggles as toggles
     sts = toggles.states()
-    return {sid: (sts[sid][0] in toggles.RUNS) for sid in toggles.SWITCHES if sid in sts}
+    return compat.switches_map_for_phone({sid: (sts[sid][0] in toggles.RUNS) for sid in toggles.SWITCHES if sid in sts})
 
 
 def mounted_phone_routes(app):

@@ -41,13 +41,14 @@ DOT = os.path.join(TMP, "dot")
 os.makedirs(DOT, mode=0o700)
 RIVIA_DIR = os.path.join(TMP, "rivia")
 os.makedirs(RIVIA_DIR, exist_ok=True)
-EMPTY_APPS = os.path.join(TMP, "empty_apps")
-os.makedirs(EMPTY_APPS, exist_ok=True)
+EMPTY_CONNECTORS = os.path.join(TMP, "empty_connectors")
+os.makedirs(EMPTY_CONNECTORS, exist_ok=True)
 os.environ.update(
     RIVIA_DIR=RIVIA_DIR,
     RIVIA_HOME=RIVIA_DIR,
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),
@@ -56,9 +57,9 @@ os.environ.update(
     RIVIA_NRC_LEXICON=os.path.join(TMP, "none.txt"),
     RIVIA_BODY_COLLECTOR="0",
     RIVIA_DREAM="0",
-    RIVIA_APPS_DIR=EMPTY_APPS,
+    RIVIA_CONNECTORS_DIR=EMPTY_CONNECTORS,
 )
-for _k in ("RIVIA_TRUST_KILL", "RIVIA_MEMORY_LOG", "GEMINI_API_KEY", "RIVIA_LOGIN_EMAIL"):
+for _k in ("RIVIA_TRUST_KILL", "RIVIA_MEMORY_LOG", "GEMINI_API_KEY", "RIVIA_LOGIN_EMAIL", "RIVIA_APPS_DIR"):
     os.environ.pop(_k, None)
 
 import uvicorn  # noqa: E402
@@ -68,6 +69,7 @@ from starlette.responses import JSONResponse  # noqa: E402
 import rivia_applogin as al  # noqa: E402
 import rivia_appraisal_settings as aset  # noqa: E402
 import rivia_auth as ra  # noqa: E402
+import rivia_connector_compat as compat  # noqa: E402
 import rivia_emotion as emo  # noqa: E402
 import rivia_emotion_app as eapp  # noqa: E402
 import rivia_memory as memory  # noqa: E402
@@ -223,18 +225,19 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 48 registered paths.
-    apps_new_paths = {
-        "/phone/v1/screens/apps",
-        "/phone/v1/screens/apps/pending",
-        "/phone/v1/screens/plugin_rules",
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 56 registered paths
+    # (48 current + 8 phase-1 connector compat routes from rivia_connector_compat.LEGACY_ROUTE_MAP).
+    connectors_new_paths = {
+        "/phone/v1/screens/connectors",
+        "/phone/v1/screens/connectors/pending",
+        "/phone/v1/screens/connector_rules",
         "/phone/v1/screens/approvals",
         "/phone/v1/screens/blueprints",
-        "/phone/v1/settings/apps",
-        "/phone/v1/settings/apps/confirm",
-        "/phone/v1/settings/apps/taint",
-        "/phone/v1/settings/plugin_rules",
-        "/phone/v1/settings/plugin_rules/suggestion",
+        "/phone/v1/settings/connectors",
+        "/phone/v1/settings/connectors/confirm",
+        "/phone/v1/settings/connectors/taint",
+        "/phone/v1/settings/connector_rules",
+        "/phone/v1/settings/connector_rules/suggestion",
         "/phone/v1/screens/jobs",
         "/phone/v1/settings/jobs",
         "/phone/v1/screens/agent_jobs",
@@ -244,12 +247,13 @@ try:
         "/phone/v1/turn/presence",
         "/phone/v1/turn/talk",
     }
-    expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
+    legacy_compat_paths = {p for p, _, _ in compat.LEGACY_ROUTE_MAP}
+    expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | legacy_compat_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 48,
-       "ROUTE_MAP has 48 unique entries")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 56,
+       "ROUTE_MAP has 56 unique entries (48 + 8 phase-1 compat routes)")
     ok(set(route_map_paths) == expected_new_paths,
-       "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
+       "ROUTE_MAP paths equal new paths + connector paths + phase-1 compat paths + stay paths (zero PR-A old paths)")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -450,40 +454,40 @@ try:
        "POST /phone/v1/settings/reading/pattern -> 200")
     tested_new.add("/phone/v1/settings/reading/pattern")
 
-    # 3b-apps. Apps part 2 routes (GET screens/apps, GET screens/apps/pending, POST settings/apps, POST settings/apps/confirm)
-    st_as, r_as = http(BASE, "/phone/v1/screens/apps", APP)
-    st_ash, _ = http(BASE, "/phone/v1/screens/apps", APP, method="HEAD")
-    ok(st_as == 200 and r_as == {"ok": True, "apps": [], "pending_count": 0} and st_ash == 200,
-       "GET & HEAD /phone/v1/screens/apps -> 200 empty apps list")
-    tested_new.add("/phone/v1/screens/apps")
+    # 3b-connectors. Connector routes (GET screens/connectors, GET screens/connectors/pending, POST settings/connectors, POST settings/connectors/confirm, taint)
+    st_as, r_as = http(BASE, "/phone/v1/screens/connectors", APP)
+    st_ash, _ = http(BASE, "/phone/v1/screens/connectors", APP, method="HEAD")
+    ok(st_as == 200 and r_as == {"ok": True, "connectors": [], "pending_count": 0} and st_ash == 200,
+       "GET & HEAD /phone/v1/screens/connectors -> 200 empty connectors list")
+    tested_new.add("/phone/v1/screens/connectors")
 
-    st_apnd, r_apnd = http(BASE, "/phone/v1/screens/apps/pending", APP)
-    st_apndh, _ = http(BASE, "/phone/v1/screens/apps/pending", APP, method="HEAD")
+    st_apnd, r_apnd = http(BASE, "/phone/v1/screens/connectors/pending", APP)
+    st_apndh, _ = http(BASE, "/phone/v1/screens/connectors/pending", APP, method="HEAD")
     ok(st_apnd == 200 and r_apnd == {"ok": True, "pending": []} and st_apndh == 200,
-       "GET & HEAD /phone/v1/screens/apps/pending -> 200 empty pending list")
-    tested_new.add("/phone/v1/screens/apps/pending")
+       "GET & HEAD /phone/v1/screens/connectors/pending -> 200 empty pending list")
+    tested_new.add("/phone/v1/screens/connectors/pending")
 
-    import rivia_apps as _apps  # noqa: E402
-    _prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
-    os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
+    import rivia_connectors as _connectors  # noqa: E402
+    _prev_conns_dir = os.environ.get("RIVIA_CONNECTORS_DIR")
+    os.environ["RIVIA_CONNECTORS_DIR"] = str(_paths.FIXTURES / "connectors")
     try:
-        _apps.load_all()
-        st_aset, r_aset = http(BASE, "/phone/v1/settings/apps", APP, {"app": "hello", "remember": "note"})
+        _connectors.load_all()
+        st_aset, r_aset = http(BASE, "/phone/v1/settings/connectors", APP, {"connector": "hello", "remember": "note"})
         ok(st_aset == 200 and r_aset["ok"] is True and r_aset["remember"] == "note",
-           "POST /phone/v1/settings/apps -> 200")
-        tested_new.add("/phone/v1/settings/apps")
+           "POST /phone/v1/settings/connectors -> 200")
+        tested_new.add("/phone/v1/settings/connectors")
 
-        _pid_pp = _apps.create_pending("hello", "hello_mark", {"note": "pp"}, "Add hello mark 'pp'")
-        st_acnf, r_acnf = http(BASE, "/phone/v1/settings/apps/confirm", APP, {"id": _pid_pp, "decision": "decline"})
+        _pid_pp = _connectors.create_pending("hello", "hello_mark", {"note": "pp"}, "Add hello mark 'pp'")
+        st_acnf, r_acnf = http(BASE, "/phone/v1/settings/connectors/confirm", APP, {"id": _pid_pp, "decision": "decline"})
         ok(st_acnf == 200 and r_acnf["ok"] is True and r_acnf["state"] == "declined",
-           "POST /phone/v1/settings/apps/confirm -> 200")
-        tested_new.add("/phone/v1/settings/apps/confirm")
+           "POST /phone/v1/settings/connectors/confirm -> 200")
+        tested_new.add("/phone/v1/settings/connectors/confirm")
 
-        st_atnt, r_atnt = http(BASE, "/phone/v1/settings/apps/taint", APP, {"source": "notification"})
+        st_atnt, r_atnt = http(BASE, "/phone/v1/settings/connectors/taint", APP, {"source": "notification"})
         ok(st_atnt == 200 and r_atnt["ok"] is True and r_atnt["tainted"] is True
            and r_atnt["source"] == "notification",
-           "POST /phone/v1/settings/apps/taint -> 200")
-        tested_new.add("/phone/v1/settings/apps/taint")
+           "POST /phone/v1/settings/connectors/taint -> 200")
+        tested_new.add("/phone/v1/settings/connectors/taint")
 
         st_ann, r_ann = http(BASE, "/phone/v1/turn/notifications_note", APP,
                              {"count": 2, "apps": ["Messages", "Navy Federal"], "at": now_ms})
@@ -519,29 +523,39 @@ try:
         ok(st == 200 and reply["status"] == "stopped", "Jordan can stop the job")
         tested_new.add("/phone/v1/settings/jobs")
 
-        # 3b-rules. Plugin rules routes (GET screens/plugin_rules, POST settings/plugin_rules, POST settings/plugin_rules/suggestion)
-        st_pr_scr, r_pr_scr = http(BASE, "/phone/v1/screens/plugin_rules", APP)
-        st_pr_scrh, _ = http(BASE, "/phone/v1/screens/plugin_rules", APP, method="HEAD")
-        ok(st_pr_scr == 200 and r_pr_scr.get("ok") is True and isinstance(r_pr_scr.get("plugins"), list)
+        # 3b-rules. Connector rules routes (GET screens/connector_rules, POST settings/connector_rules, POST settings/connector_rules/suggestion)
+        st_pr_scr, r_pr_scr = http(BASE, "/phone/v1/screens/connector_rules", APP)
+        st_pr_scrh, _ = http(BASE, "/phone/v1/screens/connector_rules", APP, method="HEAD")
+        ok(st_pr_scr == 200 and r_pr_scr.get("ok") is True and isinstance(r_pr_scr.get("connectors"), list)
            and st_pr_scrh == 200,
-           "GET & HEAD /phone/v1/screens/plugin_rules -> 200")
-        tested_new.add("/phone/v1/screens/plugin_rules")
+           "GET & HEAD /phone/v1/screens/connector_rules -> 200")
+        tested_new.add("/phone/v1/screens/connector_rules")
 
-        st_pr_add, r_pr_add = http(BASE, "/phone/v1/settings/plugin_rules", APP, {
-            "action": "add", "plugin": "hello", "kind": "soft", "text": "Keep greetings friendly",
+        st_pr_add, r_pr_add = http(BASE, "/phone/v1/settings/connector_rules", APP, {
+            "action": "add", "connector": "hello", "kind": "soft", "text": "Keep greetings friendly",
         })
         ok(st_pr_add == 200 and r_pr_add.get("ok") is True and r_pr_add.get("action") == "add",
-           "POST /phone/v1/settings/plugin_rules -> 200")
-        tested_new.add("/phone/v1/settings/plugin_rules")
+           "POST /phone/v1/settings/connector_rules -> 200")
+        tested_new.add("/phone/v1/settings/connector_rules")
 
         import rivia_rules as _rules  # noqa: E402
         _sg = _rules.add_suggestion("hello", "soft", "Suggested soft rule", "phone paths test")
-        st_pr_sg, r_pr_sg = http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP, {
-            "plugin": "hello", "id": _sg["id"], "decision": "decline",
+        st_pr_sg, r_pr_sg = http(BASE, "/phone/v1/settings/connector_rules/suggestion", APP, {
+            "connector": "hello", "id": _sg["id"], "decision": "decline",
         })
         ok(st_pr_sg == 200 and r_pr_sg.get("ok") is True and r_pr_sg.get("status") == "declined",
-           "POST /phone/v1/settings/plugin_rules/suggestion -> 200")
-        tested_new.add("/phone/v1/settings/plugin_rules/suggestion")
+           "POST /phone/v1/settings/connector_rules/suggestion -> 200")
+        tested_new.add("/phone/v1/settings/connector_rules/suggestion")
+
+        # 3b-compat. Verify phase-1 compat routes from rivia_connector_compat.LEGACY_ROUTE_MAP are live too
+        for leg_p, leg_methods, _ in compat.LEGACY_ROUTE_MAP:
+            if "GET" in leg_methods:
+                st_lg, r_lg = http(BASE, leg_p, APP)
+                ok(st_lg == 200 and r_lg.get("ok") is True, "compat GET %s -> 200" % leg_p)
+            else:
+                st_lp, r_lp = http(BASE, leg_p, APP, {})
+                ok(st_lp in (200, 400) and isinstance(r_lp, dict), "compat POST %s mounted (%s)" % (leg_p, st_lp))
+            tested_new.add(leg_p)
 
         # 3b-blueprints. Builder blueprints routes (GET screens/blueprints, POST settings/blueprints)
         st_bp_scr, r_bp_scr = http(BASE, "/phone/v1/screens/blueprints", APP)
@@ -573,12 +587,12 @@ try:
            "POST /phone/v1/settings/blueprints -> 200")
         tested_new.add("/phone/v1/settings/blueprints")
     finally:
-        _apps.clear_taint()
-        if _prev_apps_dir is None:
-            os.environ.pop("RIVIA_APPS_DIR", None)
+        _connectors.clear_taint()
+        if _prev_conns_dir is None:
+            os.environ.pop("RIVIA_CONNECTORS_DIR", None)
         else:
-            os.environ["RIVIA_APPS_DIR"] = _prev_apps_dir
-        _apps.load_all()
+            os.environ["RIVIA_CONNECTORS_DIR"] = _prev_conns_dir
+        _connectors.load_all()
 
     # 3c. Stay paths (ping, turn/context, login)
     ok(http(BASE, "/phone/v1/ping", APP)[0] == 200, "GET /phone/v1/ping -> 200")
@@ -651,18 +665,18 @@ try:
         ("POST", "/phone/v1/settings/memory/question", {"id": 999999, "action": "drop"}, None, 404),
         ("POST", "/phone/v1/settings/reading", {"neither": 1}, None, 400),
         ("POST", "/phone/v1/settings/reading/pattern", {"id": 999999, "confirm": True}, None, 404),
-        ("POST", "/phone/v1/settings/apps", {"app": "nope", "remember": "note"}, None, 404),
-        ("POST", "/phone/v1/settings/apps", {"app": "hello", "remember": "invalid"}, None, 400),
-        ("POST", "/phone/v1/settings/apps/confirm", {"id": "0000000000000000", "decision": "confirm"}, None, 404),
-        ("POST", "/phone/v1/settings/apps/confirm", {"id": "abc", "decision": "maybe"}, None, 400),
-        ("POST", "/phone/v1/settings/apps/taint", {"source": "BAD SOURCE!"}, None, 400),
-        ("POST", "/phone/v1/settings/apps/taint", {"source": "notification", "clear": True}, None, 400),
+        ("POST", "/phone/v1/settings/connectors", {"connector": "nope", "remember": "note"}, None, 404),
+        ("POST", "/phone/v1/settings/connectors", {"connector": "hello", "remember": "invalid"}, None, 400),
+        ("POST", "/phone/v1/settings/connectors/confirm", {"id": "0000000000000000", "decision": "confirm"}, None, 404),
+        ("POST", "/phone/v1/settings/connectors/confirm", {"id": "abc", "decision": "maybe"}, None, 400),
+        ("POST", "/phone/v1/settings/connectors/taint", {"source": "BAD SOURCE!"}, None, 400),
+        ("POST", "/phone/v1/settings/connectors/taint", {"source": "notification", "clear": True}, None, 400),
         ("POST", "/phone/v1/turn/notifications_note", {"count": -1, "apps": ["Messages"]}, None, 400),
         ("POST", "/phone/v1/turn/notifications_note", {"count": 1, "apps": ["Messages"], "extra": 1}, None, 400),
         ("POST", "/phone/v1/turn/presence", {"live": True}, None, 400),
         ("POST", "/phone/v1/turn/presence", {"live": 1, "audio_on": False}, None, 400),
-        ("POST", "/phone/v1/settings/plugin_rules", {"action": "bad", "plugin": "rivia"}, None, 400),
-        ("POST", "/phone/v1/settings/plugin_rules/suggestion", {"plugin": "rivia", "id": 999999, "decision": "decline"}, None, 404),
+        ("POST", "/phone/v1/settings/connector_rules", {"action": "bad", "connector": "rivia"}, None, 400),
+        ("POST", "/phone/v1/settings/connector_rules/suggestion", {"connector": "rivia", "id": 999999, "decision": "decline"}, None, 404),
         ("POST", "/phone/v1/settings/blueprints", {"id": 999999, "decision": "decline"}, None, 404),
         ("POST", "/phone/v1/settings/blueprints", {"id": 1, "decision": "unknown"}, None, 400),
         ("POST", "/phone/v1/settings/blueprints", {"id": 1, "decision": "approve"}, None, 409),
@@ -685,11 +699,11 @@ try:
         ("POST", "/phone/v1/turn/usage", APP),
         ("POST", "/phone/v1/settings/toggles", APP),
         ("POST", "/phone/v1/settings/memory/item", APP),
-        ("POST", "/phone/v1/settings/apps", APP),
-        ("POST", "/phone/v1/settings/apps/confirm", APP),
-        ("POST", "/phone/v1/settings/apps/taint", APP),
-        ("POST", "/phone/v1/settings/plugin_rules", APP),
-        ("POST", "/phone/v1/settings/plugin_rules/suggestion", APP),
+        ("POST", "/phone/v1/settings/connectors", APP),
+        ("POST", "/phone/v1/settings/connectors/confirm", APP),
+        ("POST", "/phone/v1/settings/connectors/taint", APP),
+        ("POST", "/phone/v1/settings/connector_rules", APP),
+        ("POST", "/phone/v1/settings/connector_rules/suggestion", APP),
         ("POST", "/phone/v1/settings/blueprints", APP),
         ("POST", "/phone/v1/turn/notifications_note", APP),
         ("POST", "/phone/v1/turn/presence", APP),

@@ -194,7 +194,7 @@ ok(bool(rules_fn)
    and "c.soft" in rules_fn
    and "c.pending" in rules_fn
    and "fillKv(kv, rows)" in rules_fn,
-   "renderStatusRules handles empty/zero and non-empty samples (per-plugin hard/soft/pending counts)")
+   "renderStatusRules handles empty/zero and non-empty samples (per-connector hard/soft/pending counts)")
 
 import rivia_builder as _builder  # noqa: E402
 builder_fn = _js_function_body(src, "renderStatusBuilder")
@@ -234,10 +234,10 @@ if os.path.isfile(PRIVACY):
 
     required_full = set(_google.REQUIRED_SCOPES)
     manifest_full = set()
-    apps_dir = _paths.CODE / "apps"
-    if apps_dir.is_dir():
-        for entry in sorted(os.listdir(apps_dir)):
-            mpath = apps_dir / entry / "manifest.json"
+    connectors_dir = _paths.CODE / "connectors"
+    if connectors_dir.is_dir():
+        for entry in sorted(os.listdir(connectors_dir)):
+            mpath = connectors_dir / entry / "manifest.json"
             if not mpath.is_file():
                 continue
             mdata = json.loads(mpath.read_text(encoding="utf-8"))

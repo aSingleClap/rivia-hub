@@ -472,11 +472,11 @@ def log_line(after_id, mood, style, now=None, con=None):
             con.close()
 
 
-def log_tool(app, tool, text, meta=None, now=None, con=None):
-    """Apps part 2: the only writer of kind='tool' rows in today.db. Checks l9 (logging_on), never raises,
+def log_tool(connector, tool, text, meta=None, now=None, con=None):
+    """The only writer of kind='tool' rows in today.db. Checks l9 (logging_on), never raises,
     returns the number of rows written (0 or 1), and never prints tool text."""
     now = time.time() if now is None else now
-    if not isinstance(app, str) or not app.strip() or not isinstance(tool, str) or not tool.strip():
+    if not isinstance(connector, str) or not connector.strip() or not isinstance(tool, str) or not tool.strip():
         return 0
     if not isinstance(text, str) or not text.strip() or not logging_on():
         return 0
@@ -486,7 +486,7 @@ def log_tool(app, tool, text, meta=None, now=None, con=None):
         if upto > 0 and now < upto:
             return 0
         row_meta = dict(meta) if isinstance(meta, dict) else {}
-        row_meta["app"] = app.strip()
+        row_meta["connector"] = connector.strip()
         row_meta["tool"] = tool.strip()
         row_meta.setdefault("remember", "note")
         if own:

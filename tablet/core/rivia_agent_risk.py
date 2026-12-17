@@ -16,7 +16,7 @@
 #       * LIVE CODE: merging to main, installing, ~/storage/shared/rivia, /storage/emulated/0/rivia,
 #                    any storage/shared, restarting the server, or any target not proven to resolve
 #                    (realpath, no symlinks, no "..", ASCII-only) inside ONE new folder under
-#                    tablet/apps/<name>/ or tablet/skills/<name>/ of the canonical clone
+#                    tablet/connectors/<name>/ or tablet/skills/<name>/ of the canonical clone
 #                    ~/rivia-agent-work (git rev-parse --show-toplevel == resolved clone, and
 #                    absent from origin/main via git ls-tree).
 #   - Otherwise one Gemini API call (low thinking, store=False) sorts the exact validated snapshot as
@@ -74,9 +74,9 @@ FALLBACK_WRITE_UP = {
 # Testable clock hook (matches rivia_routines.NOW and rivia_builder.NOW).
 NOW = time.time
 
-# Verified new-folder exception: ONLY tablet/apps/<name>/ or tablet/skills/<name>/.
+# Verified new-folder exception: ONLY tablet/connectors/<name>/ or tablet/skills/<name>/.
 _NEW_FOLDER_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
-_NEW_FOLDER_KINDS = frozenset({"apps", "skills"})
+_NEW_FOLDER_KINDS = frozenset({"connectors", "skills"})
 
 # Database file extensions (bare *.db, SQLite extensions, and SQLite WAL/SHM/journal sidecars).
 _DB_EXT_RE = r"\.(?:db(?:-(?:wal|shm|journal))?|sqlite3?)"
@@ -579,7 +579,7 @@ def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[boo
 
 def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> tuple[str, str] | None:
     """Every target must resolve (realpath, no symlinks, no '..', ASCII-only) inside ONE new folder
-    under tablet/apps/<name>/ or tablet/skills/<name>/ of canonical ~/rivia-agent-work absent from origin/main."""
+    under tablet/connectors/<name>/ or tablet/skills/<name>/ of canonical ~/rivia-agent-work absent from origin/main."""
     if not targets:
         add_match("live_code", "live_code: job must declare at least one verified target")
         return None
@@ -626,9 +626,9 @@ def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> tup
             all_targets_well_formed = False
             continue
 
-        # 3. Must sit strictly inside tablet/apps/<name>/ or tablet/skills/<name>/.
+        # 3. Must sit strictly inside tablet/connectors/<name>/ or tablet/skills/<name>/.
         if len(parts) < 3 or parts[0] != "tablet" or parts[1] not in _NEW_FOLDER_KINDS:
-            add_match("live_code", "live_code: target outside tablet/apps/<name>/ or tablet/skills/<name>/")
+            add_match("live_code", "live_code: target outside tablet/connectors/<name>/ or tablet/skills/<name>/")
             all_targets_well_formed = False
             continue
         kind, folder_name = parts[1], parts[2]
@@ -765,7 +765,7 @@ def _hard_gate(validated: dict, *, clone_dir: str | None = None) -> dict | None:
         if cat not in categories:
             categories.append(cat)
 
-    # 1. Targets (every target verified in ONE new tablet/apps/<name>/ or tablet/skills/<name>/ folder
+    # 1. Targets (every target verified in ONE new tablet/connectors/<name>/ or tablet/skills/<name>/ folder
     #    of canonical ~/rivia-agent-work, ASCII-only, realpath, no symlinks, no '..', absent from origin/main).
     verified_folder = _verify_targets(validated["targets"], clone_dir, add_match)
 

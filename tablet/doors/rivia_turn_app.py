@@ -36,8 +36,8 @@ async def _run_memory(after, record):
 
 async def _run_actions(record):
     try:
-        import rivia_apps as apps
-        return await asyncio.to_thread(apps.consume_decided_actions, record=record)
+        import rivia_connectors as connectors
+        return await asyncio.to_thread(connectors.consume_decided_actions, record=record)
     except Exception:  # noqa: BLE001
         return []
 

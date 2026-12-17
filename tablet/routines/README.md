@@ -13,7 +13,7 @@ Each routine lives in `tablet/routines/<name>/` (or `$RIVIA_ROUTINES_DIR/<name>/
   - `summary`: what this routine checks, 1–160 characters.
   - `version`: version string (e.g. `"1.0.0"`).
   - `author`: `"claude-code"` (the builder writes routines, never Rivia).
-  - `plugin`: an existing app folder name under `tablet/apps/`, or `null` for a standalone routine.
+  - `connector`: an existing connector folder name under `tablet/connectors/`, or `null` for a standalone routine.
   - `runs`:
     - `{"type": "tool", "tool": "<name>", "args": {...}}`: `<name>` must be a known `"reads"` tool (acting tools are refused in R1).
     - or `{"type": "skill", "skill": "<name>"}`: `<name>` must be a valid skillbook skill.
@@ -28,7 +28,7 @@ Each routine lives in `tablet/routines/<name>/` (or `$RIVIA_ROUTINES_DIR/<name>/
 ## Checker, switches, notes and practice runs (`core/rivia_routines.py`)
 
 - **Checker (`check_routine`)**: pure code (never a model, never network). Validates schema, tool/skill references (refusing acting tools), schedule bounds, and runs the skillbook's banned-content scan on `label`, `summary`, and `routine.md` without echoing matched secrets.
-- **Switches**: every valid routine registers a layer-10 switch `routine.<name>` that installs **OFF** (changed only via door `app_button`). A routine runs only when its switch is ON, its `plugin` switch (if any) is ON, and for a skill routine the skill itself is visible.
+- **Switches**: every valid routine registers a layer-10 switch `routine.<name>` that installs **OFF** (changed only via door `app_button`). A routine runs only when its switch is ON, its `connector` switch (if any) is ON, and for a skill routine the skill itself is visible.
 - **Runner**: checks once a minute (`RIVIA_ROUTINES=0` keeps the background task off). Each due time runs at most once; missed runs while the server was down are logged as `"missed"` and never caught up. Calls run inside `rules.origin_context("routine")`, so hard rules such as `only_when_asked` apply.
 - **Silent notes**: a routine never pushes or sends messages; it only writes a short note (`<= 600` characters) to `~/rivia/routines.db`. When the phone recently reported live/audio presence (`POST /phone/v1/turn/presence`, 2-minute TTL), the note is marked `"speak_ok": true`. Rivia reads waiting notes with `my_routine_notes()` (marks them seen; any untrusted note starts the 10-minute safety rule).
 - **Gate 5 practice runs**: `tablet/ops/practice_run.py --routine NAME | --skill NAME | --tool NAME --args JSON` runs directly with `practice_mode` active (acting tools faked, no Confirm cards, no Google writes, no day-log rows, no live notes) and stores the JSON log in `routines.db` `practice_runs`.
