@@ -15,7 +15,7 @@
 #   - Each due routine runs at most once per due time (runs(name, due_at, ...) unique). Missed runs
 #     while the server was down are NOT caught up, only logged as "missed".
 #   - A run never sends anything anywhere; its only output is a note (<=600 chars) in ~/rivia/routines.db.
-#   - ~/rivia/routines.db is created ONLY on the first run/note/practice_run; read-only calls never create it.
+#   - ~/rivia/routines.db is created on first write; read-only calls never create it.
 #   - Presence lives in memory for 2 minutes. Legacy speak_ok is independent of the talk queue.
 #   - Reading waiting notes via my_routine_notes() marks them seen; any untrusted=1 note starts the 10-min taint.
 #   - Gate 5 practice_mode fakes every "acts" tool without running, confirming, writing Google, or logging day-log rows.
