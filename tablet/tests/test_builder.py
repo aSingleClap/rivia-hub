@@ -810,6 +810,14 @@ try:
        and builder.get_request(6)["status"] == "checked",
        "Rivia's door and the admin token cannot approve a checked blueprint")
 
+    try:
+        builder.decide_request(6, "approve", door="rivia")
+    except builder.BuilderError as exc:
+        ok(exc.status == 403 and exc.code == "not_allowed",
+           "decide_request refuses approval from Rivia's door")
+    else:
+        ok(False, "decide_request refuses approval from Rivia's door")
+
     # Bad payloads -> 400 / 404
     for payload, want_st, label in (
         ({"id": 9, "decision": "unknown"}, 400, "unknown decision"),

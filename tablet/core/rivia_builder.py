@@ -1416,7 +1416,7 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
                 gate1 = json.loads(gate1_json)
                 con.execute("rollback")
                 return {"id": rid, "decision": decision, "status": cur_status,
-                        "grants_needed": gate1["questions"], "problems": gate1["problems"]}
+                        "grants_needed": gate1.get("questions", []), "problems": gate1.get("problems", [])}
             if decision == "approve" and cur_status != "checked":
                 raise BuilderError("cannot_approve", "Blueprint request is %s." % cur_status, status=409)
             if cur_status in ("declined", "done"):

@@ -84,8 +84,12 @@ async def _ping_reply(request: Request, server_sha: str, started: int):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
     try:
-        import rivia_approvals
         tools_ver, budgets = tools_info()
+        try:
+            import rivia_approvals
+            approvals_waiting = await asyncio.to_thread(rivia_approvals.waiting_count)
+        except Exception:  # noqa: BLE001
+            approvals_waiting = 0
         return JSONResponse({
             "ok": True,
             "server": server_sha,
@@ -95,7 +99,7 @@ async def _ping_reply(request: Request, server_sha: str, started: int):
             "late_copy_min": late_copy_min(),
             "tools_version": tools_ver,
             "tool_budgets": budgets,
-            "approvals_waiting": await asyncio.to_thread(rivia_approvals.waiting_count),
+            "approvals_waiting": approvals_waiting,
         })
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

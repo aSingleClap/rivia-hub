@@ -54,7 +54,6 @@ async def context(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
     try:
-        import rivia_approvals
         after = request.query_params.get("after")
         record = request.query_params.get("preview") != "1"
         line_res, mem_res = await asyncio.gather(
@@ -87,7 +86,11 @@ async def context(request: Request):
         out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
         out["actions"] = await _run_actions(record)
         out["routine_notes_waiting"] = await _run_routine_notes_waiting()
-        out["approvals_waiting"] = await asyncio.to_thread(rivia_approvals.waiting_count)
+        try:
+            import rivia_approvals
+            out["approvals_waiting"] = await asyncio.to_thread(rivia_approvals.waiting_count)
+        except Exception:  # noqa: BLE001
+            out["approvals_waiting"] = 0
         try:
             import rivia_speak
             out["talk"] = await asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD")

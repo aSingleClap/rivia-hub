@@ -125,14 +125,20 @@ def suggest(name, steps, why):
 
 def pending_suggestions(*, count_only=False):
     """Read pending goals without creating or upgrading routines.db."""
-    with closing(rt._open_ro()) as db:
-        if db is None or not db.execute(
-            "select 1 from sqlite_master where type='table' and name='jobs'"
-        ).fetchone():
+    try:
+        db = rt._open_ro()
+        if db is None:
             return 0 if count_only else []
-        fields = "count(*)" if count_only else "id, name, why, created"
-        rows = db.execute(f"select {fields} from jobs where kind='goal' and status='pending'")
-        return rows.fetchone()[0] if count_only else rows.fetchall()
+        with closing(db):
+            if not db.execute(
+                "select 1 from sqlite_master where type='table' and name='jobs'"
+            ).fetchone():
+                return 0 if count_only else []
+            fields = "count(*)" if count_only else "id, name, why, created"
+            rows = db.execute(f"select {fields} from jobs where kind='goal' and status='pending'")
+            return rows.fetchone()[0] if count_only else rows.fetchall()
+    except sqlite3.OperationalError:
+        return 0 if count_only else []
 
 
 def screen():
