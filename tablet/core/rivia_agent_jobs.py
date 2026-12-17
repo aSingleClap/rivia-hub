@@ -1,5 +1,6 @@
 """Server-owned agent jobs and the routines.db worker interface."""
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -16,6 +17,7 @@ import rivia_toggles
 SWITCH = "agent.jobs.on"
 AGENTS = ("claude", "codex", "antigravity")
 LIMITS = {"code": 1800, "test": 900, "read": 900}
+_WRITE_UP_KEYS = ("changes", "could_break", "best_case", "worst_case", "expect")
 _ANSWER_LOCK = threading.Lock()
 _ANSWER_TTL_S = 24 * 60 * 60
 SCHEMA = """
@@ -85,6 +87,33 @@ def _risk(job):
     return risk
 
 
+def _plain_write_up(value):
+    value = value if isinstance(value, dict) else {}
+    result = {}
+    for key in _WRITE_UP_KEYS:
+        text = value.get(key)
+        if isinstance(text, str):
+            text = re.sub(r"!?\[([^\]\n]+)\]\([^\n)]*\)", r"\1", text)
+            text = re.sub(r"<(?:https?://|mailto:)[^>]+>|\b(?:https?://|www\.|mailto:)\S+", "", text,
+                          flags=re.IGNORECASE)
+            text = re.sub(r"(?m)^\s*(?:#{1,6}\s+|>\s*|[-+*]\s+|\d+[.)]\s+)", "", text)
+            text = re.sub(r"`+|\*+|~~+|(?<!\w)_+|_+(?!\w)", "", text)
+            text = " ".join(text.split())[:600].rstrip()
+        result[key] = text if isinstance(text, str) and text else "Not available."
+    return result
+
+
+def _job_write_up(job, risk):
+    try:
+        from rivia_agent_risk import write_up
+
+        scope = {key: job[key] for key in ("goal", "targets", "capabilities", "kind")}
+        with rivia_rules.origin_context("agent"):
+            return _plain_write_up(write_up(dict(scope, risk=risk)))
+    except Exception:
+        return _plain_write_up(None)
+
+
 def _relative_path(target):
     return (bool(target) and target == target.strip() and not target.startswith(("~", "/"))
             and not any(char in target for char in "\n\r\x00\\")
@@ -119,9 +148,10 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
             return {"ok": False, "code": "daily_limit"}
         targets_json, capabilities_json = json.dumps(targets), json.dumps(capabilities)
         job_id = db.execute(
-            "insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,status) "
-            "values(?,'rivia',?,?,?,?,?,'proposed')",
-            (now, agent, kind, goal, targets_json, capabilities_json)).lastrowid
+            "insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,risk_json,status) "
+            "values(?,'rivia',?,?,?,?,?,?,'proposed')",
+            (now, agent, kind, goal, targets_json, capabilities_json,
+             json.dumps({"write_up": _plain_write_up(None)}))).lastrowid
     job = dict(id=job_id, created=now, by="rivia", agent=agent, kind=kind, goal=goal,
                targets=targets, capabilities=capabilities, targets_json=targets_json,
                capabilities_json=capabilities_json, status="proposed")
@@ -132,7 +162,7 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
         risk = {"why": [f"risk check failed: {type(exc).__name__}"]}
         refusal = "risk_failed"
     route = risk.get("route")
-    risk_json = json.dumps(risk)
+    risk_json = json.dumps(dict(risk, write_up=_job_write_up(job, risk)))
 
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
@@ -214,21 +244,31 @@ def sweep(now=None):
             (now, now, LIMITS["code"], LIMITS["test"], LIMITS["read"])).rowcount
 
 
+def _add_scope_and_risk(rows):
+    for row in rows:
+        row["targets"] = json.loads(row.pop("targets_json"))
+        row["capabilities"] = json.loads(row.pop("capabilities_json"))
+        risk = json.loads(row.pop("risk_json") or "{}")
+        risk["write_up"] = _plain_write_up(risk.get("write_up"))
+        row["risk"] = risk
+    return rows
+
+
 def waiting(count_only=False):
     query = " from agent_jobs where status='waiting_jordan'"
     if count_only:
         rows = _rows("select count(*) as total" + query)
         return rows[0]["total"] if rows else 0
-    rows = _rows("select id,created,agent,kind,goal,risk_json,status" + query + " order by id desc")
-    for row in rows:
-        row["risk"] = json.loads(row.pop("risk_json") or "{}")
-    return rows
+    return _add_scope_and_risk(_rows(
+        "select id,created,agent,kind,goal,targets_json,capabilities_json,risk_json,status"
+        + query + " order by id desc"))
 
 
 def screen():
-    return {"ok": True, "jobs": _rows(
-        "select id,created,by,agent,kind,goal,status,started_at,finished_at,branch,pr_url,"
-        "exit_code,substr(answer,1,4000) as answer,jordan_verdict,verdict_at from agent_jobs order by id desc")}
+    return {"ok": True, "jobs": _add_scope_and_risk(_rows(
+        "select id,created,by,agent,kind,goal,targets_json,capabilities_json,risk_json,"
+        "status,started_at,finished_at,branch,pr_url,exit_code,substr(answer,1,4000) as answer,"
+        "jordan_verdict,verdict_at from agent_jobs order by id desc"))}
 
 
 def agent_scores():
