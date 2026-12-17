@@ -313,6 +313,11 @@
       <div class="empty" id="statusRoutinesEmpty">No routines yet.</div>
       <dl class="kv hidden" id="statusRoutinesKv"></dl>
     </div>
+    <div class="card hidden" id="statusAgentsCard">
+      <div class="group-title"><span>Agents</span></div>
+      <div class="empty" id="statusAgentsEmpty">No agent data yet.</div>
+      <dl class="kv hidden" id="statusAgentsKv"></dl>
+    </div>
   </main>
 
   <main id="view-doors" class="page-view">
@@ -1151,7 +1156,7 @@
         return;
       }
       card.classList.remove('hidden');
-      const order = ['checked', 'needs_jordan', 'reuse_suggested', 'imported', 'declined', 'done'];
+      const order = ['checked', 'needs_jordan', 'reuse_suggested', 'approved', 'imported', 'declined', 'done'];
       const keys = [];
       for (const k of order) {
         if (Object.prototype.hasOwnProperty.call(st.builder, k)) keys.push(k);
@@ -1220,12 +1225,61 @@
       fillKv(kv, rows);
     }
 
+    function renderStatusAgents(st) {
+      const card = document.getElementById('statusAgentsCard');
+      const empty = document.getElementById('statusAgentsEmpty');
+      const kv = document.getElementById('statusAgentsKv');
+      if (!st || !st.agents || typeof st.agents !== 'object' || Array.isArray(st.agents)) {
+        card.classList.add('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      card.classList.remove('hidden');
+      const rows = [];
+      for (const tool of ['claude', 'codex']) {
+        const info = st.agents[tool];
+        if (!info || typeof info !== 'object') continue;
+        const lvl = String(info.level || 'unknown');
+        const bits = [lvl];
+        if (info.percent_5h != null) bits.push('5h ' + info.percent_5h + '%');
+        if (info.percent_week != null) bits.push('7d ' + info.percent_week + '%');
+        if (info.tokens_5h != null) bits.push(info.tokens_5h + ' tok (5h)');
+        if (info.tokens_7d != null) bits.push(info.tokens_7d + ' tok (7d)');
+        rows.push([
+          tool === 'claude' ? 'Claude Code' : 'Codex',
+          bits.join(' · '),
+          lvl === 'high' ? 'warn-text' : ''
+        ]);
+      }
+      const heat = st.agents.heat;
+      if (heat && typeof heat === 'object') {
+        const tempText = heat.temperature_c != null ? (heat.temperature_c + ' °C') : 'unknown';
+        const thrText = heat.threshold_c != null ? (' (limit ' + heat.threshold_c + ' °C)') : '';
+        rows.push([
+          'Heat',
+          tempText + (heat.hot ? ' · hot' : '') + thrText,
+          heat.hot ? 'err-text' : ''
+        ]);
+      }
+      if (!rows.length) {
+        empty.classList.remove('hidden');
+        kv.classList.add('hidden');
+        kv.textContent = '';
+        return;
+      }
+      empty.classList.add('hidden');
+      kv.classList.remove('hidden');
+      fillKv(kv, rows);
+    }
+
     function renderStatusSections(st) {
       renderStatusApps(st);
       renderStatusSkills(st);
       renderStatusRules(st);
       renderStatusBuilder(st);
       renderStatusRoutines(st);
+      renderStatusAgents(st);
     }
 
     async function loadStatus() {

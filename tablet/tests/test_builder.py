@@ -62,6 +62,7 @@ import rivia_builder as builder  # noqa: E402
 import rivia_embed as embed  # noqa: E402
 import rivia_gcal as gcal  # noqa: E402
 import rivia_google as google  # noqa: E402
+import rivia_jobs as jobs  # noqa: E402
 import rivia_memory as memory  # noqa: E402
 import rivia_registry as reg  # noqa: E402
 import rivia_server as rs  # noqa: E402
@@ -290,7 +291,8 @@ ok(builder.my_blueprints() == [], "my_blueprints returns [] without builder.db")
 ok(builder.screen_view() == {
     "ok": True,
     "requests": [],
-    "counts": {"checked": 0, "needs_jordan": 0, "reuse_suggested": 0, "imported": 0, "declined": 0, "done": 0},
+    "counts": {"checked": 0, "needs_jordan": 0, "reuse_suggested": 0, "approved": 0,
+               "imported": 0, "declined": 0, "done": 0},
 }, "screen_view returns empty list and zero counts without builder.db")
 ok("builder" not in gcal._top_backup_names(), "rivia_gcal skips builder when builder.db does not exist yet")
 
@@ -757,6 +759,10 @@ try:
             }, raise_on_error=False)).structured_content or {}
             ok(rb_600.get("ok") is True and rb_600.get("id") == 10 and rb_600.get("status") == "checked",
                "request_blueprint succeeds via MCP once 10-minute taint expires: %s" % rb_600)
+            await c.call_tool("my_blueprints", {"id": 10, "decision": "approve", "door": "app_button"},
+                              raise_on_error=False)
+            ok(builder.get_request(10)["status"] == "checked",
+               "Rivia's blueprint tool cannot record an approval with forged decision arguments")
 
         # Hub status 'builder' section: counts by status, NO request text
         async with Client(HUB_URL, auth=ADMIN_TOK) as hc:
@@ -766,7 +772,7 @@ try:
         # Requests 1..10: checked={1,6,8,9,10}=5, needs_jordan={2,3,4,5}=4, reuse_suggested={7}=1
         ok(hub_st["builder"] == {
             "checked": 5, "needs_jordan": 4, "reuse_suggested": 1,
-            "imported": 0, "declined": 0, "done": 0,
+            "approved": 0, "imported": 0, "declined": 0, "done": 0,
         }, "Hub builder section reports exact counts by status: %s" % hub_st["builder"])
         ok(SENTINEL_TEXT not in json.dumps(hub_st) and "hydration" not in json.dumps(hub_st),
            "Hub status leaks zero request text")
@@ -776,6 +782,7 @@ try:
     # 7b. Jordan's HTTP routes: GET /phone/v1/screens/blueprints & POST /phone/v1/settings/blueprints
     for path, method in (
         ("/phone/v1/screens/blueprints", "GET"),
+        ("/phone/v1/screens/approvals", "GET"),
         ("/phone/v1/settings/blueprints", "POST"),
     ):
         st_no, _ = http(BASE, path, None, method=method, raw=b"{}" if method == "POST" else None)
@@ -795,19 +802,58 @@ try:
        "GET /phone/v1/screens/blueprints returns list with gates and status")
 
     # Non-app_button door refused on direct handler
-    st_door, r_door = apps_app.handle_blueprints_settings({"id": 9, "decision": "decline"}, door="rivia")
-    ok(st_door == 403 and r_door.get("code") == "not_allowed",
-       "non-app_button door refused on blueprints decline: %s" % r_door)
+    settings_path = "/phone/v1/settings/blueprints"
+    approval = {"id": 6, "decision": "approve", "note": "Ready for intake"}
+    st_door, r_door = apps_app.handle_blueprints_settings(approval, door="rivia")
+    ok(st_door == 403 and r_door.get("code") == "not_allowed"
+       and http(BASE, settings_path, ADMIN_TOK, approval)[0] == 403
+       and builder.get_request(6)["status"] == "checked",
+       "Rivia's door and the admin token cannot approve a checked blueprint")
+
+    try:
+        builder.decide_request(6, "approve", door="rivia")
+    except builder.BuilderError as exc:
+        ok(exc.status == 403 and exc.code == "not_allowed",
+           "decide_request refuses approval from Rivia's door")
+    else:
+        ok(False, "decide_request refuses approval from Rivia's door")
 
     # Bad payloads -> 400 / 404
     for payload, want_st, label in (
-        ({"id": 9, "decision": "approve"}, 400, "non-decline decision"),
+        ({"id": 9, "decision": "unknown"}, 400, "unknown decision"),
+        ({"id": 7, "decision": "approve"}, 409, "reuse suggested"),
         ({"id": 9, "decision": "decline", "extra": 1}, 400, "unknown key"),
         ({"id": "nine", "decision": "decline"}, 400, "non-int id"),
         ({"id": 9999, "decision": "decline"}, 404, "missing id"),
     ):
         st_b, r_b = http(BASE, "/phone/v1/settings/blueprints", APP_TOK, payload)
         ok(st_b == want_st and r_b.get("ok") is False, "POST settings/blueprints %s -> %d: %s" % (label, want_st, r_b))
+
+    before = builder.get_request(2)
+    st_blocked, blocked = http(BASE, settings_path, APP_TOK, {"id": 2, "decision": "approve"})
+    ok(st_blocked == 200 and blocked.get("status") == "needs_jordan"
+       and blocked.get("grants_needed") == before["gate1"]["questions"]
+       and any("maps.maps_find_place" in grant for grant in blocked["grants_needed"])
+       and builder.get_request(2) == before,
+       "approval with outstanding grants returns the grant questions and preserves the request")
+
+    goal = jobs.suggest("Review local notes", [{"tool": "check_myself"}], "Reason " * 40)
+    ok(goal.get("status") == "pending", "Rivia can only file a pending goal suggestion")
+    approvals_path = "/phone/v1/screens/approvals"
+    st_feed, feed = http(BASE, approvals_path, APP_TOK)
+    items = feed.get("items", [])
+    ok(st_feed == 200 and feed.get("agent_jobs") == [] and feed.get("approvals_waiting") == len(items) == 10
+       and {item["id"] for item in items if item["kind"] == "blueprint"} == {1, 2, 3, 4, 5, 6, 8, 9, 10}
+       and [item["id"] for item in items if item["kind"] == "goal_suggestion"] == [goal.get("id")]
+       and [item["created"] for item in items] == sorted((item["created"] for item in items), reverse=True)
+       and all(len(item["title"]) <= 120 and len(item["why"]) <= 200 and item["approve_effect"] for item in items),
+       "approvals feed includes waiting blueprints and goal suggestions in time order, with an agent jobs placeholder")
+
+    st_approve, approved = http(BASE, settings_path, APP_TOK, approval)
+    ok(st_approve == 200 and approved.get("status") == "approved"
+       and builder.get_request(6)["note"] == approval["note"],
+       "Jordan can approve a checked blueprint and store a note")
+    ok(http(BASE, settings_path, APP_TOK, approval)[0] == 409, "approving again returns 409")
 
     # Decline request #9
     st_d, r_d = http(BASE, "/phone/v1/settings/blueprints", APP_TOK, {
@@ -821,6 +867,14 @@ try:
     st_d2, r_d2 = http(BASE, "/phone/v1/settings/blueprints", APP_TOK, {"id": 9, "decision": "decline"})
     ok(st_d2 == 409 and r_d2.get("code") == "already_decided",
        "declining an already-declined blueprint returns 409 already_decided: %s" % r_d2)
+    ok(http(BASE, settings_path, APP_TOK, {"id": 9, "decision": "approve"})[0] == 409,
+       "approval cannot revive a declined blueprint")
+    ok(http(BASE, "/phone/v1/settings/jobs", APP_TOK, {"id": goal.get("id"), "action": "decline"})[0] == 200,
+       "Jordan can clear the pending goal through the jobs settings route")
+    for path in (approvals_path, "/phone/v1/ping", "/phone/v1/turn/context?preview=1"):
+        st_poll, poll = http(BASE, path, APP_TOK)
+        ok(st_poll == 200 and poll.get("approvals_waiting") == 7,
+           "%s reports the count after decisions remove three approvals" % path)
 
 finally:
     server.should_exit = True
@@ -864,8 +918,8 @@ r_list = run_intake("--list")
 ok(r_list.returncode == 0, "builder_intake.py --list exits 0 (%s)" % r_list.stderr)
 listed_items = json.loads(r_list.stdout)
 listed_ids = [x["id"] for x in listed_items]
-ok(9 not in listed_ids and set(listed_ids) == {1, 2, 3, 4, 5, 6, 7, 8, 10},
-   "builder_intake.py --list returns open requests as JSON (omitting declined #9): %s" % listed_ids)
+ok(listed_ids[0] == 6 and set(listed_ids) == {1, 2, 3, 4, 5, 6, 7, 8, 10},
+   "builder_intake.py --list puts the approved request first: %s" % listed_ids)
 
 # --export 2 prints board-ready instructions draft with goal, pieces, gates, rules, reads/changes
 r_exp = run_intake("--export", "2")
@@ -907,8 +961,8 @@ ok(set(listed_ids2) == {3, 4, 5, 6, 7, 8, 10},
 # Verify Hub counts reflect the marks and decline
 h_counts = builder.hub_status()
 ok(h_counts == {
-    "checked": 3, "needs_jordan": 3, "reuse_suggested": 1,
-    "imported": 1, "declined": 1, "done": 1,
+    "checked": 2, "needs_jordan": 3, "reuse_suggested": 1,
+    "approved": 1, "imported": 1, "declined": 1, "done": 1,
 }, "hub_status counts reflect imported, declined and done marks: %s" % h_counts)
 
 # =============================================================================
@@ -945,7 +999,7 @@ ok(reg.my_blueprints() == [] and not os.path.exists(os.path.join(FRESH_DIR, "bui
    "my_blueprints() returns [] at fresh startup without creating builder.db")
 ok(builder.hub_status() == {
     "checked": 0, "needs_jordan": 0, "reuse_suggested": 0,
-    "imported": 0, "declined": 0, "done": 0,
+    "approved": 0, "imported": 0, "declined": 0, "done": 0,
 } and not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
    "hub_status() returns all zeros at fresh startup without creating builder.db")
 fresh_env = dict(cli_env, RIVIA_DIR=FRESH_DIR, RIVIA_HOME=FRESH_DIR)
@@ -956,6 +1010,19 @@ r_fresh_list = subprocess.run(
 ok(r_fresh_list.returncode == 0 and json.loads(r_fresh_list.stdout) == []
    and not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
    "builder_intake.py --list on missing builder.db returns [] without creating builder.db")
+
+with sqlite3.connect(builder.db_path()) as legacy:
+    legacy.executescript(builder.SCHEMA.replace(" 'approved',", ""))
+    legacy.execute("insert into requests values (42, 100, ?, 'checked', '{}', '[]', null, 'existing note')",
+                   (json.dumps({"goal": "A stored blueprint from the old schema"}),))
+    legacy.execute("insert into requests values (43, 200, '{}', 'declined', '{}', '[]', 300, 'prior decision')")
+legacy.close()
+old_declined = builder.get_request(43)
+result = builder.decide_request(42, "approve", door="app_button", now=400)
+ok(result["status"] == "approved" and result["note"] == "existing note"
+   and builder.get_request(42)["goal"] == "A stored blueprint from the old schema"
+   and builder.get_request(43) == old_declined,
+   "approval migrates the legacy status constraint and preserves existing data")
 
 if FAILURES:
     print("\nFAILURES:")

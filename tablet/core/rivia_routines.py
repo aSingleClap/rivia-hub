@@ -15,7 +15,7 @@
 #   - Each due routine runs at most once per due time (runs(name, due_at, ...) unique). Missed runs
 #     while the server was down are NOT caught up, only logged as "missed".
 #   - A run never sends anything anywhere; its only output is a note (<=600 chars) in ~/rivia/routines.db.
-#   - ~/rivia/routines.db is created ONLY on the first run/note/practice_run; read-only calls never create it.
+#   - ~/rivia/routines.db is created on first write; read-only calls never create it.
 #   - Presence lives in memory for 2 minutes. Legacy speak_ok is independent of the talk queue.
 #   - Reading waiting notes via my_routine_notes() marks them seen; any untrusted=1 note starts the 10-min taint.
 #   - Gate 5 practice_mode fakes every "acts" tool without running, confirming, writing Google, or logging day-log rows.
@@ -1607,6 +1607,16 @@ def _finish_due_run(name, slot, finished_ts, status, res):
 def reset_tick_state() -> None:
     """Clear in-memory last-tick cache (tests simulating a server restart)."""
     _LAST_TICK_BY_DB.clear()
+    try:
+        import rivia_heat
+        rivia_heat.reset_state()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import rivia_agent_usage
+        rivia_agent_usage.reset_state()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def tick(now=None) -> list[dict]:
@@ -1614,6 +1624,16 @@ def tick(now=None) -> list[dict]:
     Never logs OFF-period slots as missed, and never creates routines.db when nothing is due or missed. Never raises."""
     import rivia_jobs
     now_ts = _now(now)
+    try:
+        import rivia_heat
+        rivia_heat.tick_check(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("heat check failed (%s)" % type(exc).__name__)
+    try:
+        import rivia_agent_usage
+        rivia_agent_usage.tick_check(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("agent usage check failed (%s)" % type(exc).__name__)
     try:
         events = rivia_jobs.tick(now)
     except Exception as exc:
