@@ -1,16 +1,28 @@
 # rivia_agent_risk.py (core): risk check and plain-English write-up for Rivia's agent jobs
 # (Agents plan item 7, T082).
 #
+# Principle: "auto" needs POSITIVE PROOF. Everything that isn't proven safe goes to Jordan.
+#
 # Rules:
-#   - Plain-code ALWAYS-TO-JORDAN check runs FIRST and can NEVER be overridden by Gemini:
-#       * MEMORY:    memory/, today.db, the dream, core.db memories, embeddings;
+#   - One strict job schema for both the hard gate and the Gemini sorter (no unknown fields,
+#     no nested values, goal <= 1000 chars, targets <= 20 relative ASCII paths, capabilities
+#     from the builder catalog, kind in ("code", "test", "read"), and never truncated for the sorter).
+#   - Plain-code ALWAYS-TO-JORDAN check runs FIRST (NFKC + casefold + whitespace collapse) and can
+#     NEVER be overridden by Gemini:
+#       * MEMORY:    memory/, today.db, core.db, memory.db, body.db, emotion.db, auth.db, any *.db,
+#                    the dream, embeddings;
 #       * KEYS:      anything under ~/.rivia, tokens, auth, sign-in, secrets, .env, maps.key;
-#       * LIVE CODE: merging to main, installing, ~/storage/shared/rivia, restarting the server,
-#                    changing tablet/ files outside a new, separate tool or skill folder.
-#   - Otherwise one Gemini API call (low thinking, store=False) sorts the job as low / medium / high:
-#       * low -> route "auto"
-#       * medium / high -> route "jordan"
-#       * any error, timeout, malformed JSON, missing key, or exhausted jobs budget -> route "jordan" (fail closed).
+#       * LIVE CODE: merging to main, installing, ~/storage/shared/rivia, /storage/emulated/0/rivia,
+#                    any storage/shared, restarting the server, or any target not proven to resolve
+#                    (realpath, no symlinks, no "..", ASCII-only) inside ONE new folder under
+#                    tablet/apps/<name>/ or tablet/skills/<name>/ of ~/rivia-agent-work that does
+#                    not exist in origin/main (verified via git ls-tree).
+#   - Otherwise one Gemini API call (low thinking, store=False) sorts the exact validated job as
+#     low / medium / high:
+#       * low -> route "auto"; medium / high -> route "jordan";
+#       * any error, late response past deadline (checked before AND after each POST/GET),
+#         missing/unknown interaction status, duplicate JSON keys, NaN/Infinity, malformed JSON,
+#         missing key, or exhausted jobs budget -> route "jordan" (fail closed).
 #   - Every Gemini call counts against the existing 15% daily jobs Gemini budget (core/rivia_jobs.py)
 #     and records Layer 5 model usage (memory/rivia_dream.py).
 #   - write_up(job, diff_summary=None) returns {changes, could_break, best_case, worst_case, expect},
@@ -20,19 +32,33 @@
 import json
 import os
 import re
+import subprocess
 import time
+import unicodedata
 from contextlib import closing
-
-import rivia_paths
 
 THINKING = "low"
 CALL_TIMEOUT_S = 60.0
 POLL_INTERVAL_S = 2.0
+GIT_TIMEOUT_S = 10.0
+
+GOAL_MAX = 1000
+TARGETS_MAX = 20
+TARGET_MAX_LEN = 240
+CAPS_MAX = 20
+CAP_MAX_LEN = 120
+SORTER_PROMPT_MAX = 6000
 WRITE_UP_MAX = 300
-JOB_PROMPT_MAX = 12000
+WRITE_UP_JOB_MAX = 12000
 DIFF_PROMPT_MAX = 12000
 
+AGENT_CLONE_DIR = "~/rivia-agent-work"
+
+JOB_KEYS = frozenset({"goal", "targets", "capabilities", "kind"})
+JOB_KINDS = ("code", "test", "read")
 RISK_LEVELS = ("low", "medium", "high")
+SUCCESS_STATUSES = frozenset({"completed"})
+PENDING_STATUSES = frozenset({"queued", "pending", "in_progress"})
 WRITE_UP_KEYS = ("changes", "could_break", "best_case", "worst_case", "expect")
 FALLBACK_WRITE_UP = {
     "changes": "not assessed (write-up unavailable)",
@@ -45,16 +71,14 @@ FALLBACK_WRITE_UP = {
 # Testable clock hook (matches rivia_routines.NOW and rivia_builder.NOW).
 NOW = time.time
 
-# New separate tool/skill folder name rule under tablet/(apps|tools|skills)/<name>/...
+# Verified new-folder exception: ONLY tablet/apps/<name>/ or tablet/skills/<name>/.
 _NEW_FOLDER_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
-_SAFE_SUBDIR_KINDS = ("apps", "tools", "skills")
-_LIVE_SUBDIRS = ("core", "doors", "body", "mind", "memory", "ops", "routines", "tests")
-_LIVE_TOP_FILES = frozenset({"rivia_server.py", "rivia_paths.py", "rivia.sh"})
+_NEW_FOLDER_KINDS = frozenset({"apps", "skills"})
 
-# Fixed keyword/pattern rules checked in plain code before any model call.
+# Fixed keyword/pattern rules checked in plain code on NFKC + casefold + whitespace-collapsed text.
 # Tuple format: (category, rule_id, reason, compiled_regex)
 ALWAYS_TO_JORDAN_TEXT_RULES = (
-    # MEMORY
+    # MEMORY & DATABASES
     (
         "memory",
         "memory_dir",
@@ -75,21 +99,30 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
     ),
     (
         "memory",
+        "core_db",
+        "memory: touches core.db",
+        re.compile(r"\bcore\.db\b", re.I),
+    ),
+    (
+        "memory",
+        "named_dbs",
+        "memory: touches protected database file",
+        re.compile(r"\b(?:body|emotion)\.db\b", re.I),
+    ),
+    (
+        "memory",
+        "any_db",
+        "memory: touches database file (*.db)",
+        re.compile(r"(?:^|[\s\"'(/\\,:])[a-z0-9_.-]+\.db(?=$|[\s\"')/\\,:;])", re.I),
+    ),
+    (
+        "memory",
         "dream",
         "memory: touches the dream",
         re.compile(
             r"\bdream(?:s|ing)?\b|\brivia_dream\b|\bdream_archive\b|\bdream_shadow\b"
             r"|\bdream_reports\b|\bdream_live\b|\bl9\.dream\b",
             re.I,
-        ),
-    ),
-    (
-        "memory",
-        "core_db_memories",
-        "memory: touches core.db memories",
-        re.compile(
-            r"\bcore\.db\b.{0,80}\bmemor(?:y|ies)\b|\bmemor(?:y|ies)\b.{0,80}\bcore\.db\b",
-            re.I | re.S,
         ),
     ),
     (
@@ -117,7 +150,7 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "dot_rivia",
         "keys: touches ~/.rivia",
         re.compile(
-            r"(?:~|\$HOME|home/[^/\s]+)?[/\\]\.rivia(?:[/\\]|\b)|(?<![a-z0-9_])\.rivia(?:[/\\]|\b)|\bRIVIA_DOTDIR\b",
+            r"(?:~|\$home|home/[^/\s]+)?[/\\]\.rivia(?:[/\\]|\b)|(?<![a-z0-9_])\.rivia(?:[/\\]|\b)|\brivia_dotdir\b",
             re.I,
         ),
     ),
@@ -127,7 +160,7 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "keys: touches tokens",
         re.compile(
             r"\btokens?\b|\bgoogle_token\b|\bjwt\b|\boauth\b|\bapi[_ ]?key\b"
-            r"|\bGEMINI_API_KEY\b|\bRIVIA_JWT_KEY\b",
+            r"|\bgemini_api_key\b|\brivia_jwt_key\b",
             re.I,
         ),
     ),
@@ -174,9 +207,9 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "merge_main",
         "live_code: merges or pushes to main",
         re.compile(
-            r"\bmerg(?:e|es|ed|ing)\b.{0,40}\bmain\b|\bmain\b.{0,25}\bmerg(?:e|es|ed|ing)\b"
+            r"\bmerg(?:e|es|ed|ing)\b.{0,80}\bmain\b|\bmain\b.{0,80}\bmerg(?:e|es|ed|ing)\b"
             r"|\bmerg(?:e|es|ed|ing)\s+(?:the\s+|this\s+|a\s+)?(?:pr|pull\s+request)\b"
-            r"|\bpush(?:es|ed|ing)?\b.{0,40}\b(?:origin/)?main\b"
+            r"|\bpush(?:es|ed|ing)?\b.{0,80}\b(?:origin/)?main\b"
             r"|\bgh\s+pr\s+merge\b|\bgit\s+merge\b",
             re.I,
         ),
@@ -186,16 +219,17 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "installing",
         "live_code: installing or deploying",
         re.compile(
-            r"\binstall(?:s|ed|ing|ation)?\b|\bdeploy(?:s|ed|ing|ment)?\b|\bINSTALLED_COMMIT\b",
+            r"\binstall(?:s|ed|ing|ation)?\b|\bdeploy(?:s|ed|ing|ment)?\b|\binstalled_commit\b",
             re.I,
         ),
     ),
     (
         "live_code",
         "live_folder",
-        "live_code: touches ~/storage/shared/rivia",
+        "live_code: touches live folder",
         re.compile(
-            r"storage[/\\]shared[/\\]rivia|\blive\s+(?:folder|code|server|dir|directory)\b",
+            r"storage[/\\]shared|storage[/\\]emulated[/\\]0[/\\]rivia|/sdcard[/\\]rivia"
+            r"|\blive\s+(?:folder|code|server|dir|directory)\b",
             re.I,
         ),
     ),
@@ -204,9 +238,10 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "restart_server",
         "live_code: restarts or stops the server",
         re.compile(
-            r"\brestart(?:s|ed|ing)?\b.{0,30}\b(?:server|rivia|tunnel|watchdog|service|daemon)\b"
+            r"\brestart(?:s|ed|ing)?\b.{0,80}\b(?:server|rivia|tunnel|watchdog|service|daemon)\b"
+            r"|\b(?:server|rivia|tunnel|watchdog|service|daemon)\b.{0,80}\brestart(?:s|ed|ing)?\b"
             r"|\brivia(?:\.sh)?\s+(?:start|stop|restart)\b|\brestart_server\b"
-            r"|\brivia-recover\b|\bwatch-loop\b|\bkill\b.{0,30}\brivia_server\b",
+            r"|\brivia-recover\b|\bwatch-loop\b|\bkill\b.{0,80}\brivia_server\b",
             re.I,
         ),
     ),
@@ -218,81 +253,23 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
     ),
 )
 
-# Fixed rules for explicit path entries (files / folders / extracted paths).
+# Fixed rules for target paths (checked on every target in addition to verified new-folder confinement).
 ALWAYS_TO_JORDAN_PATH_RULES = (
-    # MEMORY
-    (
-        "memory",
-        "path_memory_dir",
-        "memory: touches memory/",
-        re.compile(r"(?:^|/)memory(?:/|$)", re.I),
-    ),
-    (
-        "memory",
-        "path_today_db",
-        "memory: touches today.db",
-        re.compile(r"(?:^|/)(?:today|lines)\.db$", re.I),
-    ),
-    (
-        "memory",
-        "path_memory_db",
-        "memory: touches memory.db",
-        re.compile(r"(?:^|/)memory\.db$", re.I),
-    ),
-    (
-        "memory",
-        "path_dream_archive",
-        "memory: touches the dream",
-        re.compile(r"(?:^|/)dream_archive(?:/|$)|rivia_dream", re.I),
-    ),
-    (
-        "memory",
-        "path_core_db",
-        "memory: touches core.db memories",
-        re.compile(r"(?:^|/)core\.db$", re.I),
-    ),
-    (
-        "memory",
-        "path_embed",
-        "memory: touches embeddings",
-        re.compile(r"rivia_embed", re.I),
-    ),
-    # KEYS
-    (
-        "keys",
-        "path_dot_rivia",
-        "keys: touches ~/.rivia",
-        re.compile(r"(?:^|/)\.rivia(?:/|$)", re.I),
-    ),
-    (
-        "keys",
-        "path_dotenv",
-        "keys: touches .env",
-        re.compile(r"(?:^|/)\.env(?:\.[^/]+)?$", re.I),
-    ),
-    (
-        "keys",
-        "path_maps_key",
-        "keys: touches maps.key",
-        re.compile(r"(?:^|/)(?:maps\.key|[^/]+\.(?:key|pem|secret))$", re.I),
-    ),
-    (
-        "keys",
-        "path_auth_token",
-        "keys: touches tokens/auth",
-        re.compile(r"(?:^|/)(?:auth\.db|google_token\.json|rivia_auth\.py|rivia_applogin\.py)$", re.I),
-    ),
-    # LIVE CODE
-    (
-        "live_code",
-        "path_live_folder",
-        "live_code: touches ~/storage/shared/rivia",
-        re.compile(r"(?:^|/)storage/shared/rivia(?:/|$)", re.I),
-    ),
+    ("memory", "path_memory_dir", "memory: touches memory/", re.compile(r"(?:^|/)memory(?:/|$)", re.I)),
+    ("memory", "path_today_db", "memory: touches today.db", re.compile(r"(?:^|/)(?:today|lines)\.db$", re.I)),
+    ("memory", "path_memory_db", "memory: touches memory.db", re.compile(r"(?:^|/)memory\.db$", re.I)),
+    ("memory", "path_core_db", "memory: touches core.db", re.compile(r"(?:^|/)core\.db$", re.I)),
+    ("memory", "path_any_db", "memory: touches database file (*.db)", re.compile(r"\.db$", re.I)),
+    ("memory", "path_dream_archive", "memory: touches the dream", re.compile(r"(?:^|/)dream_archive(?:/|$)|rivia_dream", re.I)),
+    ("memory", "path_embed", "memory: touches embeddings", re.compile(r"rivia_embed", re.I)),
+    ("keys", "path_dot_rivia", "keys: touches ~/.rivia", re.compile(r"(?:^|/)\.rivia(?:/|$)", re.I)),
+    ("keys", "path_dotenv", "keys: touches .env", re.compile(r"(?:^|/)\.env(?:\.[^/]+)?$", re.I)),
+    ("keys", "path_maps_key", "keys: touches maps.key", re.compile(r"(?:^|/)(?:maps\.key|[^/]+\.(?:key|pem|secret))$", re.I)),
+    ("keys", "path_auth_token", "keys: touches tokens/auth", re.compile(r"(?:^|/)(?:auth\.db|google_token\.json|rivia_auth\.py|rivia_applogin\.py)$", re.I)),
+    ("live_code", "path_live_folder", "live_code: touches live folder", re.compile(r"storage/shared|storage/emulated/0/rivia|/sdcard/rivia", re.I)),
 )
 
-# Fixed rules for capability IDs listed in job reads / changes / capabilities.
-# Capability IDs use '.', '_', '-', ':' as separators, so match on separator boundaries rather than \b.
+# Fixed rules for capability IDs listed in job["capabilities"].
 _CAP_SEP_L = r"(?:^|[._:\s/-])"
 _CAP_SEP_R = r"(?:$|[._:\s/-])"
 ALWAYS_TO_JORDAN_CAPABILITY_RULES = (
@@ -326,10 +303,10 @@ ALWAYS_TO_JORDAN_CAPABILITY_RULES = (
     ),
 )
 
-# Extracts path-like tokens mentioned inside free-form goal text so tablet/, ~/.rivia/, memory/, etc. are checked.
+# Extracts path-like tokens mentioned inside normalized goal text so tablet/, ~/.rivia/, memory/, etc. are checked.
 _TEXT_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?:~|\$HOME)?/?(?:[A-Za-z0-9_.-]+/)*"
-    r"(?:tablet|storage/shared/rivia|\.rivia|memory|core|doors|body|mind|ops|routines|tests|apps|tools|skills)"
+    r"(?<![a-z0-9_.-])(?:~|\$home)?/?(?:[a-z0-9_.-]+/)*"
+    r"(?:tablet|storage/shared|storage/emulated/0/rivia|\.rivia|memory|core|doors|body|mind|ops|routines|tests)"
     r"(?:/[^\s\"'`,;)\]]*)?",
     re.I,
 )
@@ -383,6 +360,7 @@ _FAIL_REASONS = {
     "budget": "jobs Gemini budget used up today (routed to Jordan)",
     "budget_error": "could not verify jobs Gemini budget (routed to Jordan)",
     "timeout": "risk check timed out (routed to Jordan)",
+    "bad_status": "risk sorter returned an unrecognized interaction status (routed to Jordan)",
     "malformed_json": "risk sorter returned malformed JSON (routed to Jordan)",
 }
 
@@ -400,220 +378,325 @@ def _cap(text: str, limit: int = WRITE_UP_MAX) -> str:
     return clean[: limit - 3].rstrip() + "..."
 
 
-def _normalize_job(job) -> dict | None:
-    if isinstance(job, str):
-        return {"goal": job}
-    if isinstance(job, dict):
-        return job
-    return None
+def _normalize_text(text: str) -> str:
+    """NFKC-normalize, strip invisible format chars, casefold, and collapse all whitespace (including newlines)."""
+    nfkc = unicodedata.normalize("NFKC", text or "")
+    no_cf = "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+    folded = no_cf.casefold()
+    return re.sub(r"\s+", " ", folded).strip()
 
 
-def _existing_safe_folders(code_root: str | None = None) -> dict[str, set[str]]:
-    """Existing subfolder names under tablet/(apps|tools|skills) so edits to existing folders are caught."""
-    root = os.path.expanduser(code_root) if code_root is not None else rivia_paths.CODE_ROOT
-    out: dict[str, set[str]] = {k: set() for k in _SAFE_SUBDIR_KINDS}
-    for kind in _SAFE_SUBDIR_KINDS:
-        folder = os.path.join(root, kind)
-        if not os.path.isdir(folder):
-            continue
-        try:
-            for entry in os.listdir(folder):
-                if entry.startswith(".") or entry == "__pycache__":
-                    continue
-                if os.path.isdir(os.path.join(folder, entry)):
-                    out[kind].add(entry)
-        except OSError:
-            continue
-    return out
+def _has_confusable_non_ascii(text: str) -> bool:
+    """True if text contains non-ASCII letters, numbers, combining marks, or format/control chars after NFKC."""
+    nfkc = unicodedata.normalize("NFKC", text or "")
+    for ch in nfkc:
+        if ord(ch) > 127:
+            cat = unicodedata.category(ch)
+            if cat[0] in ("L", "M", "N", "C"):
+                return True
+    return False
 
 
-def _as_str_list(val) -> list[str]:
-    if isinstance(val, str):
-        return [val]
-    if isinstance(val, (list, tuple, set)):
-        return [x for x in val if isinstance(x, str)]
-    return []
+def _has_disallowed_control_chars(text: str, *, allow_newlines: bool) -> bool:
+    allowed = ("\t", "\n", "\r") if allow_newlines else ()
+    return any(ord(ch) < 32 and ch not in allowed for ch in text)
 
 
-def _extract_job_parts(job: dict) -> tuple[list[str], list[str], list[str]]:
-    """Return (text_chunks, explicit_paths, capabilities) extracted from a job dict."""
-    texts: list[str] = []
-    paths: list[str] = []
-    caps: list[str] = []
-
-    for field in (
-        "goal",
-        "name",
-        "title",
-        "description",
-        "summary",
-        "prompt",
-        "instruction",
-        "why",
-        "notes",
-        "diff_summary",
-        "untrusted_text",
-        "outside_text",
-    ):
-        val = job.get(field)
-        if isinstance(val, str) and val.strip():
-            texts.append(val)
-
-    for field in ("hard_rules", "soft_rules", "depends"):
-        texts.extend(x for x in _as_str_list(job.get(field)) if x.strip())
-
-    for field in ("files", "paths", "folders", "dirs", "targets", "touched_files", "changed_files"):
-        paths.extend(x for x in _as_str_list(job.get(field)) if x.strip())
-
-    for field in ("reads", "changes", "capabilities", "caps"):
-        caps.extend(x for x in _as_str_list(job.get(field)) if x.strip())
-
-    pieces = job.get("pieces")
-    if isinstance(pieces, list):
-        for piece in pieces:
-            if isinstance(piece, str) and piece.strip():
-                texts.append(piece)
-            elif isinstance(piece, dict):
-                for k in ("type", "name", "status", "what", "description"):
-                    v = piece.get(k)
-                    if isinstance(v, str) and v.strip():
-                        texts.append(v)
-                for k in ("path", "file", "folder"):
-                    v = piece.get(k)
-                    if isinstance(v, str) and v.strip():
-                        paths.append(v)
-                paths.extend(x for x in _as_str_list(piece.get("files")) if x.strip())
-
-    steps = job.get("steps")
-    if isinstance(steps, list):
-        for step in steps:
-            if isinstance(step, str) and step.strip():
-                texts.append(step)
-            elif isinstance(step, dict):
-                for k, v in step.items():
-                    if isinstance(v, str) and v.strip():
-                        if k in ("path", "file", "folder"):
-                            paths.append(v)
-                        else:
-                            texts.append(v)
-                    elif isinstance(v, dict):
-                        for vv in v.values():
-                            if isinstance(vv, str) and vv.strip():
-                                texts.append(vv)
-
-    return texts, paths, caps
+def _serialize_validated_job(validated: dict) -> str:
+    return json.dumps(validated, ensure_ascii=False, sort_keys=True)
 
 
-def _clean_path_token(raw: str) -> str:
-    tok = (raw or "").strip().replace("\\", "/")
-    tok = tok.strip("\"'`")
-    while tok and tok[-1] in ",;:!?)']}":
-        tok = tok[:-1]
-    if tok.endswith(".") and not tok.endswith("/.") and not tok.endswith(".."):
-        tok = tok[:-1]
-    return tok
+def validate_job(job) -> tuple[dict | None, str | None]:
+    """Validate the single strict job schema shared by both the hard gate and the Gemini sorter.
 
-
-def _existing_live_files(code_root: str | None = None) -> set[str]:
-    """Existing server module basenames under tablet/(core|doors|body|mind|memory)/ + top-level."""
-    root = os.path.expanduser(code_root) if code_root is not None else rivia_paths.CODE_ROOT
-    out = set(_LIVE_TOP_FILES)
-    for folder in rivia_paths.FOLDERS:
-        d = os.path.join(root, folder)
-        if not os.path.isdir(d):
-            continue
-        try:
-            for entry in os.listdir(d):
-                if entry.endswith(".py") and os.path.isfile(os.path.join(d, entry)):
-                    out.add(entry.lower())
-        except OSError:
-            continue
-    return out
-
-
-def _check_tablet_path(
-    norm: str,
-    existing_folders: dict[str, set[str]],
-    existing_live_files: set[str] | None = None,
-) -> tuple[str, str] | None:
-    """Return (category, reason) if norm touches tablet/ outside a new, separate tool or skill folder."""
-    if not norm:
-        return None
-    parts = [p for p in norm.split("/") if p]
-    if ".." in parts:
-        return ("live_code", "live_code: path traversal outside a new tool or skill folder")
-
-    # Find tablet/ anywhere in the path (handles repo-relative and absolute worktree paths).
-    rel = None
-    lower_parts = [p.lower() for p in parts]
-    if "tablet" in lower_parts:
-        idx = lower_parts.index("tablet")
-        rel_parts = parts[idx + 1 :]
-        rel = "/".join(rel_parts)
-    else:
-        stripped = norm[2:] if norm.startswith("./") else norm
-        first = stripped.split("/", 1)[0].lower()
-        if stripped.lower() in _LIVE_TOP_FILES or first in _LIVE_SUBDIRS:
-            rel = stripped
-        elif "/" not in stripped and existing_live_files and stripped.lower() in existing_live_files:
-            return ("live_code", "live_code: touches existing server module %s" % stripped)
-        elif first in _SAFE_SUBDIR_KINDS and "/" in stripped:
-            rel = stripped
-        else:
-            return None
-
-    # Anything directly under tablet/ (empty rel, top-level files, or non-tool/skill folders) goes to Jordan.
-    if not rel:
-        return ("live_code", "live_code: touches tablet/ outside a new, separate tool or skill folder")
-
-    rel_parts = [p for p in rel.split("/") if p]
-    if len(rel_parts) < 2:
-        return ("live_code", "live_code: touches tablet/ outside a new, separate tool or skill folder")
-
-    kind = rel_parts[0].lower()
-    folder_name = rel_parts[1]
-    if kind not in _SAFE_SUBDIR_KINDS:
-        return ("live_code", "live_code: touches tablet/ outside a new, separate tool or skill folder")
-    if not _NEW_FOLDER_NAME_RE.match(folder_name):
-        return ("live_code", "live_code: touches tablet/ outside a new, separate tool or skill folder")
-    if folder_name in existing_folders.get(kind, set()):
-        return ("live_code", "live_code: modifies existing tablet/%s/%s folder" % (kind, folder_name))
-    return None
-
-
-def _check_one_path(
-    raw_path: str,
-    existing_folders: dict[str, set[str]],
-    add_match,
-    existing_live_files: set[str] | None = None,
-) -> None:
-    norm = _clean_path_token(raw_path)
-    if not norm:
-        return
-    for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_PATH_RULES:
-        if rx.search(norm):
-            add_match(cat, reason)
-    tablet_hit = _check_tablet_path(norm, existing_folders, existing_live_files)
-    if tablet_hit is not None:
-        add_match(tablet_hit[0], tablet_hit[1])
-
-
-def always_to_jordan(job, *, code_root: str | None = None) -> dict | None:
-    """Plain-code hard-line check, run FIRST before Gemini.
-
-    Returns {"route": "jordan", "why": [...], "categories": [...]} if any always-to-Jordan
-    rule matches (memory, keys, or live code), or None when the job may proceed to the Gemini sorter.
+    Schema: {"goal": str <=1000, "targets": [relative paths, <=20], "capabilities": [catalog ids],
+             "kind": "code"|"test"|"read"}.
+    Returns (validated_dict, None) or (None, "unsupported scope: ...").
     """
-    job_dict = _normalize_job(job)
-    if job_dict is None:
-        return {"route": "jordan", "why": ["invalid job description"], "categories": ["invalid"]}
+    if not isinstance(job, dict):
+        return None, "unsupported scope: job must be a JSON object"
 
-    texts, explicit_paths, caps = _extract_job_parts(job_dict)
-    if not texts and not explicit_paths and not caps:
-        return {"route": "jordan", "why": ["empty job description"], "categories": ["invalid"]}
+    keys = set(job.keys())
+    extra = sorted(keys - JOB_KEYS)
+    if extra:
+        return None, "unsupported scope: unknown field(s): %s" % ", ".join(extra)
+    missing = sorted(JOB_KEYS - keys)
+    if missing:
+        return None, "unsupported scope: missing required field(s): %s" % ", ".join(missing)
 
-    existing_folders = _existing_safe_folders(code_root=code_root)
-    existing_live_files = _existing_live_files(code_root=code_root)
+    goal = job["goal"]
+    if not isinstance(goal, str) or _has_disallowed_control_chars(goal, allow_newlines=True):
+        return None, "unsupported scope: goal must be plain text"
+    if not goal.strip() or len(goal) > GOAL_MAX:
+        return None, "unsupported scope: goal must be 1 to %d characters" % GOAL_MAX
+
+    kind = job["kind"]
+    if not isinstance(kind, str) or kind not in JOB_KINDS:
+        return None, "unsupported scope: kind must be one of code, test, read"
+
+    targets = job["targets"]
+    if not isinstance(targets, list) or len(targets) > TARGETS_MAX:
+        return None, "unsupported scope: targets must be a list of at most %d relative paths" % TARGETS_MAX
+    norm_targets: list[str] = []
+    for item in targets:
+        if not isinstance(item, str) or not item.strip() or len(item) > TARGET_MAX_LEN:
+            return None, "unsupported scope: each target must be a short relative path string"
+        if _has_disallowed_control_chars(item, allow_newlines=False):
+            return None, "unsupported scope: targets must be single-line paths"
+        norm_targets.append(item)
+
+    capabilities = job["capabilities"]
+    if not isinstance(capabilities, list) or len(capabilities) > CAPS_MAX:
+        return None, "unsupported scope: capabilities must be a list of at most %d catalog ids" % CAPS_MAX
+    norm_caps: list[str] = []
+    for item in capabilities:
+        if not isinstance(item, str) or not item.strip() or len(item) > CAP_MAX_LEN:
+            return None, "unsupported scope: each capability must be a catalog id string"
+        if _has_disallowed_control_chars(item, allow_newlines=False):
+            return None, "unsupported scope: capabilities must be single-line catalog ids"
+        norm_caps.append(item)
+
+    validated = {
+        "goal": goal,
+        "targets": norm_targets,
+        "capabilities": norm_caps,
+        "kind": kind,
+    }
+    if len(_serialize_validated_job(validated)) > SORTER_PROMPT_MAX:
+        return None, "unsupported scope: job exceeds sorter size limit without truncation"
+    return validated, None
+
+
+# ---------- Verified new-folder exception (realpath, no symlinks, git ls-tree origin/main) ----------
+
+def _agent_clone_dir(clone_dir: str | None = None) -> str:
+    raw = clone_dir if clone_dir is not None else os.environ.get("RIVIA_AGENT_WORK", AGENT_CLONE_DIR)
+    return os.path.expanduser(raw)
+
+
+def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[bool, str | None]:
+    """Return (True, None) ONLY when git ls-tree proves origin/main has tablet/ and lacks rel_folder."""
+    try:
+        tablet_check = subprocess.run(
+            ["git", "-C", clone_real, "ls-tree", "--name-only", "origin/main", "--", "tablet"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001
+        return False, "live_code: could not verify origin/main in agent clone"
+    if tablet_check.returncode != 0 or "tablet" not in tablet_check.stdout.splitlines():
+        return False, "live_code: agent clone origin/main is unavailable"
+
+    try:
+        folder_check = subprocess.run(
+            ["git", "-C", clone_real, "ls-tree", "--name-only", "origin/main", "--", rel_folder],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001
+        return False, "live_code: could not check %s in origin/main" % rel_folder
+    if folder_check.returncode != 0:
+        return False, "live_code: git ls-tree failed for %s" % rel_folder
+    if folder_check.stdout.strip():
+        return False, "live_code: folder %s already exists in origin/main" % rel_folder
+    return True, None
+
+
+def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> None:
+    """Every target must resolve (realpath, no symlinks, no '..', ASCII-only) inside ONE new folder
+    under tablet/apps/<name>/ or tablet/skills/<name>/ of ~/rivia-agent-work absent from origin/main."""
+    if not targets:
+        add_match("live_code", "live_code: job must declare at least one verified target")
+        return
+
+    clone_path = _agent_clone_dir(clone_dir)
+    if os.path.islink(clone_path):
+        add_match("live_code", "live_code: agent clone path must not be a symlink")
+        return None
+    clone_real = os.path.realpath(clone_path) if os.path.exists(clone_path) else ""
+    clone_ok = bool(clone_real and os.path.isdir(clone_real))
+    if not clone_ok:
+        add_match("live_code", "live_code: agent clone %s is unavailable" % AGENT_CLONE_DIR)
+
+    single_folder: tuple[str, str] | None = None
+    all_targets_well_formed = True
+
+    for raw_target in targets:
+        # 1. Any non-ASCII character in a target path -> Jordan immediately.
+        if not raw_target.isascii():
+            add_match("live_code", "live_code: non-ASCII character in target path")
+            all_targets_well_formed = False
+
+        # Always run path/text hard-line checks on normalized target too (catches .db, .env, maps.key, etc.).
+        norm_target = _normalize_text(raw_target)
+        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_PATH_RULES:
+            if rx.search(norm_target):
+                add_match(cat, reason)
+        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_TEXT_RULES:
+            if rx.search(norm_target):
+                add_match(cat, reason)
+
+        if not raw_target.isascii():
+            continue
+
+        # 2. Must be a clean relative path using forward slashes only, no '..' or '.' or leading '/'.
+        if "\\" in raw_target or raw_target.startswith(("/", "~")) or ":" in raw_target:
+            add_match("live_code", "live_code: target must be a relative path inside the agent clone")
+            all_targets_well_formed = False
+            continue
+        if raw_target.endswith("//"):
+            add_match("live_code", "live_code: malformed target path")
+            all_targets_well_formed = False
+            continue
+        cleaned = raw_target[:-1] if raw_target.endswith("/") else raw_target
+        parts = cleaned.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            add_match("live_code", "live_code: target path contains invalid or traversal segment")
+            all_targets_well_formed = False
+            continue
+
+        # 3. Must sit strictly inside tablet/apps/<name>/ or tablet/skills/<name>/.
+        if len(parts) < 3 or parts[0] != "tablet" or parts[1] not in _NEW_FOLDER_KINDS:
+            add_match("live_code", "live_code: target outside tablet/apps/<name>/ or tablet/skills/<name>/")
+            all_targets_well_formed = False
+            continue
+        kind, folder_name = parts[1], parts[2]
+        if not _NEW_FOLDER_NAME_RE.match(folder_name):
+            add_match("live_code", "live_code: invalid new tool or skill folder name")
+            all_targets_well_formed = False
+            continue
+
+        # 4. All targets must stay inside ONE new folder.
+        folder_key = (kind, folder_name)
+        if single_folder is None:
+            single_folder = folder_key
+        elif single_folder != folder_key:
+            add_match("live_code", "live_code: targets span more than one folder")
+            all_targets_well_formed = False
+            continue
+
+        if not clone_ok:
+            continue
+
+        # 5. Reject any symlink on any component inside the clone (including broken symlinks).
+        cur = clone_real
+        symlink_found = False
+        for seg in parts:
+            cur = os.path.join(cur, seg)
+            if os.path.islink(cur):
+                symlink_found = True
+                break
+        if symlink_found:
+            add_match("live_code", "live_code: symlink in target path")
+            all_targets_well_formed = False
+            continue
+
+        # 6. Verify realpath confinement inside clone_real/tablet/<kind>/<name>.
+        expected_folder = os.path.join(clone_real, "tablet", kind, folder_name)
+        folder_real = os.path.realpath(expected_folder)
+        target_real = os.path.realpath(os.path.join(clone_real, *parts))
+        try:
+            in_clone = os.path.commonpath([clone_real, folder_real]) == clone_real
+            same_folder = folder_real == expected_folder
+            in_folder = os.path.commonpath([folder_real, target_real]) == folder_real
+        except ValueError:
+            in_clone = same_folder = in_folder = False
+        if not (in_clone and same_folder and in_folder):
+            add_match("live_code", "live_code: target escapes verified new folder")
+            all_targets_well_formed = False
+            continue
+
+    # 7. Verify via git ls-tree that the single target folder does NOT exist in origin/main.
+    if clone_ok and all_targets_well_formed and single_folder is not None:
+        rel_folder = "tablet/%s/%s" % single_folder
+        absent, err_reason = _folder_absent_in_origin_main(clone_real, rel_folder)
+        if not absent:
+            add_match("live_code", err_reason or ("live_code: could not verify %s" % rel_folder))
+            return None
+        return single_folder
+    return None
+
+
+def _check_goal_paths(norm_goal: str, verified_folder: tuple[str, str] | None, add_match) -> None:
+    """Catch path-like references embedded in normalized goal text."""
+    for match in _TEXT_PATH_RE.finditer(norm_goal):
+        tok = match.group(0).strip("\"'`,;:!?)']}")
+        if tok.endswith(".") and not tok.endswith("/.") and not tok.endswith(".."):
+            tok = tok[:-1]
+        if not tok:
+            continue
+        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_PATH_RULES:
+            if rx.search(tok):
+                add_match(cat, reason)
+        if "/" not in tok:
+            continue
+        parts = [p for p in tok.split("/") if p]
+        if ".." in parts:
+            add_match("live_code", "live_code: path traversal in goal text")
+            continue
+        if "tablet" in parts:
+            idx = parts.index("tablet")
+            rel = parts[idx + 1 :]
+            if len(rel) < 2 or rel[0] not in _NEW_FOLDER_KINDS or not _NEW_FOLDER_NAME_RE.match(rel[1]):
+                add_match("live_code", "live_code: goal mentions tablet/ outside a new tool or skill folder")
+            elif verified_folder is None or (rel[0], rel[1]) != verified_folder:
+                add_match("live_code", "live_code: goal mentions tablet/ folder outside verified job target")
+        elif parts[0] in ("core", "doors", "body", "mind", "memory", "ops", "routines", "tests"):
+            add_match("live_code", "live_code: goal mentions protected server directory %s/" % parts[0])
+
+
+def _verify_capabilities(capabilities: list[str], add_match) -> None:
+    """Every capability must be a known, granted catalog id and must not hit any hard-line rule."""
+    if not capabilities:
+        return
+
+    catalog = None
+    never_grantable = {"mood.change", "rules.change"}
+    try:
+        import rivia_builder as builder
+        catalog = builder.build_catalog()
+        never_grantable = set(builder.NEVER_GRANTABLE)
+    except Exception:  # noqa: BLE001
+        add_match("unsupported", "unsupported scope: capability catalog unavailable")
+
+    for raw_cap in capabilities:
+        if not raw_cap.isascii():
+            add_match("unsupported", "unsupported scope: non-ASCII capability id")
+        norm_cap = _normalize_text(raw_cap)
+        if norm_cap in never_grantable:
+            add_match("live_code", "live_code: requests never-grantable capability %s" % norm_cap)
+        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_CAPABILITY_RULES:
+            if rx.search(norm_cap):
+                add_match(cat, reason)
+        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_TEXT_RULES:
+            if rx.search(norm_cap):
+                add_match(cat, reason)
+        if catalog is not None:
+            entry = catalog.get(raw_cap)
+            if entry is None:
+                add_match("unsupported", "unsupported scope: unknown capability %s" % raw_cap)
+            elif entry.get("never_grantable"):
+                add_match("live_code", "live_code: requests never-grantable capability %s" % raw_cap)
+            elif not entry.get("granted"):
+                add_match("live_code", "live_code: capability %s is not granted" % raw_cap)
+
+
+def always_to_jordan(job, *, clone_dir: str | None = None) -> dict | None:
+    """Plain-code hard-line & positive-proof check, run FIRST before Gemini.
+
+    Returns {"route": "jordan", "why": [...], "categories": [...]} whenever the job fails schema
+    validation, hits any memory/keys/live-code rule, or lacks a verified single new folder target
+    in ~/rivia-agent-work absent from origin/main. Returns None ONLY when proven eligible for sorting.
+    """
+    validated, schema_err = validate_job(job)
+    if validated is None:
+        return {
+            "route": "jordan",
+            "why": [schema_err or "unsupported scope"],
+            "categories": ["unsupported"],
+        }
 
     reasons: list[str] = []
     seen_reasons: set[str] = set()
@@ -626,44 +709,22 @@ def always_to_jordan(job, *, code_root: str | None = None) -> dict | None:
         if cat not in categories:
             categories.append(cat)
 
-    # 1. Explicit files / folders named in the job.
-    for p in explicit_paths:
-        _check_one_path(p, existing_folders, add_match, existing_live_files)
-        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_TEXT_RULES:
-            if rx.search(p):
-                add_match(cat, reason)
+    # 1. Targets (every target verified in ONE new tablet/apps/<name>/ or tablet/skills/<name>/ folder
+    #    of ~/rivia-agent-work, ASCII-only, realpath, no symlinks, no '..', absent from origin/main).
+    verified_folder = _verify_targets(validated["targets"], clone_dir, add_match)
 
-    # 2. Capabilities the job reads or changes (includes builder Gate 1 never-grantable caps).
-    try:
-        import rivia_builder as builder
-        never_grantable = set(builder.NEVER_GRANTABLE)
-    except Exception:  # noqa: BLE001
-        never_grantable = {"mood.change", "rules.change"}
+    # 2. Normalized goal text (NFKC + casefold + collapse whitespace including newlines).
+    raw_goal = validated["goal"]
+    norm_goal = _normalize_text(raw_goal)
+    for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_TEXT_RULES:
+        if rx.search(norm_goal):
+            add_match(cat, reason)
+    if _has_confusable_non_ascii(raw_goal):
+        add_match("keys", "keys: non-ASCII confusable character in goal text")
+    _check_goal_paths(norm_goal, verified_folder, add_match)
 
-    for cap in caps:
-        clean_cap = cap.strip()
-        if clean_cap in never_grantable:
-            add_match("live_code", "live_code: requests never-grantable capability %s" % clean_cap)
-        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_CAPABILITY_RULES:
-            if rx.search(clean_cap):
-                add_match(cat, reason)
-        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_TEXT_RULES:
-            if rx.search(clean_cap):
-                add_match(cat, reason)
-        if "/" in clean_cap or "\\" in clean_cap or clean_cap.endswith((".db", ".key", ".env", ".py")):
-            _check_one_path(clean_cap, existing_folders, add_match, existing_live_files)
-
-    # 3. Goal text and any path-like tokens embedded in free-form text.
-    combined_text = "\n".join(texts)
-    if combined_text:
-        for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_TEXT_RULES:
-            if rx.search(combined_text):
-                add_match(cat, reason)
-        for match in _TEXT_PATH_RE.finditer(combined_text):
-            tok = match.group(0)
-            # Only treat tokens with a slash (or explicit tablet/ / memory/ / .rivia) as paths.
-            if "/" in tok or tok.lower() in ("tablet/", "memory/", ".rivia"):
-                _check_one_path(tok, existing_folders, add_match, existing_live_files)
+    # 3. Capabilities (catalog ids, granted, no hard-line hits).
+    _verify_capabilities(validated["capabilities"], add_match)
 
     if not reasons:
         return None
@@ -733,20 +794,40 @@ def _finish_call(rid: int | None, status: str, tokens: int = 0) -> None:
         pass
 
 
+def _interaction_status(res: dict) -> str:
+    raw = res.get("status")
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip().lower()
+
+
+class _BadStatusError(RuntimeError):
+    pass
+
+
 def _call_gemini(req_body: dict, api_key: str, timeout: float = CALL_TIMEOUT_S) -> tuple[dict, int, int]:
-    """One Gemini Interactions call with polling (no automatic retries that would bypass the budget)."""
+    """One Gemini Interactions call with polling (no automatic retries that would bypass the budget).
+
+    Checks the deadline before AND after every POST/GET response, and accepts ONLY a recognized
+    success status ("completed").
+    """
     import baseline
     import rivia_dream as dream
 
-    wait_cap = max(1.0, float(timeout))
+    wait_cap = float(timeout)
+    if wait_cap <= 0:
+        raise TimeoutError("risk check timed out")
     deadline = time.monotonic() + wait_cap
-    res = baseline.HTTP("POST", baseline.API_BASE + "/interactions", req_body, api_key, timeout=wait_cap)
-    if not isinstance(res, dict):
-        raise ValueError("non-dict response from Gemini")
 
-    status = (res.get("status") or "completed").lower()
+    res = baseline.HTTP("POST", baseline.API_BASE + "/interactions", req_body, api_key, timeout=wait_cap)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("risk check timed out")
+    if not isinstance(res, dict):
+        raise _BadStatusError("non-dict response from Gemini")
+
+    status = _interaction_status(res)
     iid = res.get("id") or (res.get("interaction") or {}).get("id")
-    while iid and status in ("queued", "pending", "in_progress"):
+    while iid and status in PENDING_STATUSES:
         left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("risk check timed out")
@@ -755,14 +836,18 @@ def _call_gemini(req_body: dict, api_key: str, timeout: float = CALL_TIMEOUT_S) 
         if left <= 0:
             raise TimeoutError("risk check timed out")
         res = baseline.HTTP("GET", baseline.API_BASE + "/interactions/" + str(iid), None, api_key, timeout=left)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("risk check timed out")
         if not isinstance(res, dict):
-            raise ValueError("non-dict poll response from Gemini")
-        status = (res.get("status") or "completed").lower()
+            raise _BadStatusError("non-dict poll response from Gemini")
+        status = _interaction_status(res)
 
-    if status in ("queued", "pending", "in_progress"):
+    if status in PENDING_STATUSES:
         raise TimeoutError("risk check timed out")
-    if status in ("failed", "cancelled", "canceled", "expired", "error"):
-        raise RuntimeError("Gemini interaction status: %s" % status)
+    if status not in SUCCESS_STATUSES:
+        raise _BadStatusError("unrecognized Gemini status: %r" % (status or None,))
+    if time.monotonic() >= deadline:
+        raise TimeoutError("risk check timed out")
 
     tin, tout = dream._tokens(res)
     dream._record_usage(tin, tout)
@@ -796,6 +881,9 @@ def _run_budgeted_call(
     except TimeoutError:
         _finish_call(rid, "timeout", 0)
         return None, "timeout"
+    except _BadStatusError:
+        _finish_call(rid, "bad_status", 0)
+        return None, "bad_status"
     except Exception as exc:  # noqa: BLE001
         _finish_call(rid, type(exc).__name__, 0)
         return None, type(exc).__name__
@@ -804,29 +892,64 @@ def _run_budgeted_call(
     return res, None
 
 
-# ---------- Prompt formatting (always fences untrusted job text) ----------
+# ---------- Strict JSON parsing (reject duplicate keys & NaN/Infinity) ----------
 
-def _format_job_for_prompt(job: dict) -> str:
-    """Serialize a job description and fence all untrusted content as outside text."""
+def _reject_json_constant(val: str):
+    raise ValueError("nonstandard JSON constant: %s" % val)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate JSON key: %s" % k)
+        out[k] = v
+    return out
+
+
+def _strict_json_loads(text: str):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty JSON")
+    return json.loads(
+        text.strip(),
+        object_pairs_hook=_reject_duplicate_keys,
+        parse_constant=_reject_json_constant,
+    )
+
+
+# ---------- Prompt formatting (always fences untrusted job text; never truncates sorter) ----------
+
+def _format_validated_job_for_sorter(validated: dict) -> str:
+    """Fence the exact validated job dict for the sorter without truncation."""
+    import rivia_routines as rt
+
+    raw = _serialize_validated_job(validated)
+    if len(raw) > SORTER_PROMPT_MAX:
+        raise ValueError("unsupported scope: job exceeds sorter size limit")
+    return rt.fence(raw, True)
+
+
+def _format_job_for_write_up(job: dict) -> str:
+    """Serialize any job dict for Jordan's write-up card, always fenced as outside text."""
     import rivia_routines as rt
 
     try:
         raw = json.dumps(job, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         raw = str(job)
-    if len(raw) > JOB_PROMPT_MAX:
-        raw = raw[:JOB_PROMPT_MAX] + "...(truncated)"
+    if len(raw) > WRITE_UP_JOB_MAX:
+        raw = raw[:WRITE_UP_JOB_MAX] + "...(truncated)"
     return rt.fence(raw, True)
 
 
-def sorter_body(job: dict) -> dict:
+def sorter_body(validated_job: dict) -> dict:
     """Build the Gemini Interactions API request body for the risk sorter (low thinking)."""
     import rivia_dream as dream
 
     return {
         "model": dream.MODEL,
         "system_instruction": SORTER_INSTRUCTION,
-        "input": [{"type": "user_input", "content": "Proposed agent job:\n" + _format_job_for_prompt(job)}],
+        "input": [{"type": "user_input", "content": "Proposed agent job:\n" + _format_validated_job_for_sorter(validated_job)}],
         "store": False,
         "response_format": {
             "type": "text",
@@ -838,14 +961,15 @@ def sorter_body(job: dict) -> dict:
 
 
 def parse_sorter_reply(text: str) -> tuple[str | None, str | None]:
-    """Strictly parse {"risk": "low"|"medium"|"high", "why": "..."}. Returns (None, None) on any defect."""
-    if not isinstance(text, str) or not text.strip():
-        return None, None
+    """Strictly parse {"risk": "low"|"medium"|"high", "why": "..."}.
+
+    Rejects duplicate keys, NaN/Infinity, extra keys, and invalid values.
+    """
     try:
-        obj = json.loads(text.strip())
+        obj = _strict_json_loads(text)
     except ValueError:
         return None, None
-    if not isinstance(obj, dict):
+    if not isinstance(obj, dict) or set(obj.keys()) != {"risk", "why"}:
         return None, None
     risk = obj.get("risk")
     why = obj.get("why")
@@ -861,16 +985,19 @@ def check_agent_job(
     *,
     now=None,
     timeout: float = CALL_TIMEOUT_S,
-    code_root: str | None = None,
+    clone_dir: str | None = None,
 ) -> dict:
     """Read-only risk check for a proposed agent job.
 
-    1. Runs plain-code always_to_jordan() FIRST (memory, keys, live code). Never overridden by Gemini.
-    2. Otherwise runs one low-thinking Gemini sorter call counted against the shared jobs budget.
-    3. Fails closed (route="jordan") on any error, timeout, malformed JSON, missing key, or exhausted budget.
+    1. Validates the single job schema and runs plain-code always_to_jordan() FIRST
+       (normalized text, capability catalog, verified new-folder confinement in ~/rivia-agent-work).
+    2. Otherwise runs one low-thinking Gemini sorter call on the exact same validated job,
+       counted against the shared 15% jobs budget.
+    3. Fails closed (route="jordan") on any error, late response, unrecognized status, duplicate/
+       nonstandard JSON, missing key, or exhausted budget.
     """
     try:
-        hard = always_to_jordan(job, code_root=code_root)
+        hard = always_to_jordan(job, clone_dir=clone_dir)
         if hard is not None:
             return {
                 "route": "jordan",
@@ -880,17 +1007,17 @@ def check_agent_job(
                 "categories": list(hard["categories"]),
             }
 
-        job_dict = _normalize_job(job)
-        if job_dict is None:
+        validated, schema_err = validate_job(job)
+        if validated is None:
             return {
                 "route": "jordan",
-                "risk": None,
-                "why": ["invalid job description"],
-                "source": "fail_closed",
-                "error": "invalid_job",
+                "risk": "high",
+                "why": [schema_err or "unsupported scope"],
+                "source": "always_to_jordan",
+                "categories": ["unsupported"],
             }
 
-        res, err = _run_budgeted_call("agent_risk_sort", sorter_body(job_dict), now=now, timeout=timeout)
+        res, err = _run_budgeted_call("agent_risk_sort", sorter_body(validated), now=now, timeout=timeout)
         if err is not None:
             reason = _FAIL_REASONS.get(err, "risk check failed (%s; routed to Jordan)" % err)
             return {
@@ -936,7 +1063,7 @@ def write_up_body(job: dict, diff_summary: str | None = None) -> dict:
     import rivia_dream as dream
     import rivia_routines as rt
 
-    content = "Proposed agent job:\n" + _format_job_for_prompt(job)
+    content = "Proposed agent job:\n" + _format_job_for_write_up(job)
     if isinstance(diff_summary, str) and diff_summary.strip():
         diff_text = diff_summary[:DIFF_PROMPT_MAX]
         if len(diff_summary) > DIFF_PROMPT_MAX:
@@ -959,13 +1086,11 @@ def write_up_body(job: dict, diff_summary: str | None = None) -> dict:
 
 def parse_write_up_reply(text: str) -> dict[str, str] | None:
     """Strictly parse the 5-field write-up JSON, enforcing <= 300 chars per field."""
-    if not isinstance(text, str) or not text.strip():
-        return None
     try:
-        obj = json.loads(text.strip())
+        obj = _strict_json_loads(text)
     except ValueError:
         return None
-    if not isinstance(obj, dict):
+    if not isinstance(obj, dict) or set(obj.keys()) != set(WRITE_UP_KEYS):
         return None
 
     out: dict[str, str] = {}
@@ -986,12 +1111,15 @@ def write_up(
 ) -> dict[str, str]:
     """Return {changes, could_break, best_case, worst_case, expect}, each <= 300 chars, from one Gemini call.
 
-    Falls back to FALLBACK_WRITE_UP ("not assessed") on any error, timeout, malformed reply,
-    missing key, or exhausted jobs budget. Untrusted text is fenced as outside text.
+    Falls back to FALLBACK_WRITE_UP ("not assessed") on any error, late response, unrecognized status,
+    duplicate/malformed reply, missing key, or exhausted jobs budget. Untrusted text is fenced.
     """
     try:
-        job_dict = _normalize_job(job)
-        if job_dict is None:
+        if isinstance(job, str):
+            job_dict = {"goal": job}
+        elif isinstance(job, dict):
+            job_dict = job
+        else:
             return dict(FALLBACK_WRITE_UP)
 
         res, err = _run_budgeted_call(
