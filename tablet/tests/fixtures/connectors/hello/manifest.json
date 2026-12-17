@@ -2,7 +2,7 @@
   "name": "hello",
   "label": "Hello",
   "version": "1.0.0",
-  "description": "Test-only greeting, peek, cloud and mark-recording connector.",
+  "description": "Test-only greeting, peek, cloud and mark-recording app.",
   "switch_title": "Hello connector",
   "module": "hello_connector.py",
   "remember_default": "none",

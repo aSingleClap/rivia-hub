@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "body": {
+    "ok": false,
+    "code": "unknown_plugin",
+    "error": "unknown plugin 'ghost'"
+  }
+}

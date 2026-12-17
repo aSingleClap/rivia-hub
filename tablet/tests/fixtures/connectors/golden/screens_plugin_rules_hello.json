@@ -1,0 +1,125 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "plugin": "hello",
+    "rules": [
+      {
+        "id": 1,
+        "kind": "soft",
+        "text": "Greet warmly and briefly.",
+        "check": null,
+        "source": "jordan",
+        "active": true,
+        "created": 1797521285.2496114,
+        "updated": 1797521285.538521
+      }
+    ],
+    "suggestions": [],
+    "log": [
+      {
+        "id": 4,
+        "rule_id": 1,
+        "action": "enable",
+        "before": {
+          "active": false,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Greet warmly and briefly.",
+          "updated": 1797521285.4989855
+        },
+        "after": {
+          "active": true,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Greet warmly and briefly.",
+          "updated": 1797521285.538521
+        },
+        "by": "app_button",
+        "at": 1797521285.538521,
+        "note": null
+      },
+      {
+        "id": 3,
+        "rule_id": 1,
+        "action": "disable",
+        "before": {
+          "active": true,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Greet warmly and briefly.",
+          "updated": 1797521285.4416573
+        },
+        "after": {
+          "active": false,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Greet warmly and briefly.",
+          "updated": 1797521285.4989855
+        },
+        "by": "app_button",
+        "at": 1797521285.4989855,
+        "note": null
+      },
+      {
+        "id": 2,
+        "rule_id": 1,
+        "action": "edit",
+        "before": {
+          "active": true,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Always greet warmly.",
+          "updated": 1797521285.2496114
+        },
+        "after": {
+          "active": true,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Greet warmly and briefly.",
+          "updated": 1797521285.4416573
+        },
+        "by": "app_button",
+        "at": 1797521285.4416573,
+        "note": null
+      },
+      {
+        "id": 1,
+        "rule_id": 1,
+        "action": "add",
+        "before": null,
+        "after": {
+          "active": true,
+          "check": null,
+          "created": 1797521285.2496114,
+          "id": 1,
+          "kind": "soft",
+          "source": "jordan",
+          "text": "Always greet warmly.",
+          "updated": 1797521285.2496114
+        },
+        "by": "app_button",
+        "at": 1797521285.2496114,
+        "note": null
+      }
+    ]
+  }
+}

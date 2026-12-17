@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "plugin": "hello",
+    "id": 2,
+    "decision": "decline",
+    "status": "declined"
+  }
+}

@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -69,6 +70,7 @@ import rivia_tools as tools  # noqa: E402
 
 FAILED = 0
 CHECKS = 0
+FAIL_LABELS = []
 
 
 def ok(cond, label):
@@ -78,6 +80,7 @@ def ok(cond, label):
         print("  ok ·", label)
     else:
         print("FAIL ·", label)
+        FAIL_LABELS.append(label)
         FAILED += 1
 
 
@@ -283,6 +286,8 @@ def ast_scan_tree(connectors_root):
     for conn_name in sorted(os.listdir(connectors_root)):
         conn_folder = os.path.join(connectors_root, conn_name)
         if not os.path.isdir(conn_folder) or conn_name.startswith(".") or conn_name == "__pycache__":
+            continue
+        if conn_name == "golden" and not os.path.isfile(os.path.join(conn_folder, "manifest.json")):
             continue
         abs_conn = os.path.abspath(conn_folder)
         for root, dirs, files in os.walk(conn_folder):
@@ -594,8 +599,10 @@ async def run_e2e():
 
     st_t0, t0 = get_json("/phone/v1/screens/toggles", APP_TOK)
     p_hello = [p for p in t0["pieces"] if p["id"] == "app.hello"][0]
-    ok(st_t0 == 200 and p_hello["layer"] == 10 and p_hello["state"] == "off" and p_hello["title"] == "Hello connector",
-       "GET /phone/v1/screens/toggles includes app.hello at layer 10 (off) for phone compat")
+    ok(toggles.BY_ID["connector.hello"]["title"] == "Hello connector",
+       "internal toggles.BY_ID['connector.hello'] uses renamed title 'Hello connector'")
+    ok(st_t0 == 200 and p_hello["layer"] == 10 and p_hello["state"] == "off" and p_hello["title"] == "Hello app",
+       "GET /phone/v1/screens/toggles includes app.hello at layer 10 (off) with legacy title 'Hello app' for phone compat: %s" % p_hello.get("title"))
 
     # (3) Turn connector.hello ON via toggles.set_switch (door app_button): reads tools appear, acting tool stays locked.
     toggles.set_switch("connector.hello", True, door="app_button", note="enable hello connector")
@@ -836,20 +843,53 @@ ok(bool(conn_test_files) and any("calendar" in p for p in conn_test_files),
 # =============================================================================
 print("7. Grep check: zero connector-sense 'plugin' remaining under tablet/")
 # =============================================================================
-ALLOWED_PLUGIN_FILES = {
-    # BUNDLE sense (spec 3.6)
-    "core/rivia_builder.py",
-    "doors/rivia_registry.py",
-    "tests/test_builder.py",
+COMPAT_ONLY_PLUGIN_FILES = {
     # Phase-1 compatibility shim and its tests
     "core/rivia_connector_compat.py",
     "tests/test_connector_compat.py",
     # This grep check itself
     "tests/test_connectors.py",
-    # Coordinator-owned runner (updated separately)
-    "rivia.sh",
 }
+COMPAT_GOLDEN_PREFIX = "tests/fixtures/connectors/golden/"
+# Mixed files containing BUNDLE-sense 'plugin' (spec 3.6): NEVER exempted as whole files;
+# every line mentioning 'plugin' must match one of the explicit BUNDLE line patterns below.
+BUNDLE_PLUGIN_FILES = {
+    "core/rivia_builder.py",
+    "doors/rivia_registry.py",
+    "tests/test_builder.py",
+}
+ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
+    # Piece-type tuple / prompt / docstring listing ("tool", "skill", "routine", "plugin")
+    re.compile(r'tool["\']?,\s*["\']?skill["\']?,\s*["\']?routine["\']?(?:,\s*|\s+or\s+)["\']?plugin', re.I),
+    # Blueprint piece dict {"type": "plugin", ...} or piece_type/ptype check
+    re.compile(r'["\']type["\']\s*:\s*["\']plugin["\']'),
+    re.compile(r'\b(?:ptype|piece_type)\s*[=!]=\s*["\']plugin["\']'),
+    re.compile(r'["\']plugin["\']\s*:\s*bundles_set\b'),
+    # Explicit bundle / piece explanations in comments, descriptions, error messages, test labels
+    re.compile(r'plugin\s*(?:=\s*a\s+bundle|\(bundle\)|bundles?)', re.I),
+    re.compile(r'piece\s+of\s+type\s+[\'"]plugin[\'"]', re.I),
+    re.compile(r'new\s+tool\s+piece,\s*not\s+a\s+plugin\b', re.I),
+)
+
+
+def _is_allowed_bundle_plugin_line(line):
+    return any(p.search(line) for p in ALLOWED_BUNDLE_PLUGIN_PATTERNS)
+
+
+# Guard self-check: connector-sense 'plugin' lines MUST NOT match the BUNDLE allow-patterns.
+for bad_sample in (
+    'def clean_plugin(name):',
+    'return {"plugin": "hello"}',
+    'def search_rules(query: str, plugin: str | None = None):',
+    'return 404, {"ok": False, "code": "unknown_plugin", "error": "unknown plugin"}',
+    'if kind == "plugin":',
+    'missing.append("plugin %s (off)" % name)',
+):
+    ok(not _is_allowed_bundle_plugin_line(bad_sample),
+       "BUNDLE line-pattern guard rejects connector-sense line: %s" % bad_sample)
+
 stray_plugin_hits = []
+bundle_plugin_hits = 0
 tablet_root = str(_paths.CODE)
 for root, dirs, files in os.walk(tablet_root):
     dirs[:] = sorted(d for d in dirs if d != "__pycache__")
@@ -858,7 +898,7 @@ for root, dirs, files in os.walk(tablet_root):
             continue
         full = os.path.join(root, fn)
         rel = os.path.relpath(full, tablet_root).replace(os.sep, "/")
-        if rel in ALLOWED_PLUGIN_FILES:
+        if rel in COMPAT_ONLY_PLUGIN_FILES or rel.startswith(COMPAT_GOLDEN_PREFIX):
             continue
         try:
             text = open(full, encoding="utf-8").read()
@@ -866,10 +906,19 @@ for root, dirs, files in os.walk(tablet_root):
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
             if "plugin" in line.lower():
-                stray_plugin_hits.append("%s:%d: %s" % (rel, lineno, line.strip()[:100]))
+                if rel in BUNDLE_PLUGIN_FILES and _is_allowed_bundle_plugin_line(line):
+                    bundle_plugin_hits += 1
+                else:
+                    stray_plugin_hits.append("%s:%d: %s" % (rel, lineno, line.strip()[:100]))
+ok(bundle_plugin_hits >= 10,
+   "line-pattern grep actually inspected BUNDLE-sense 'plugin' lines (non-vacuous: %d lines)" % bundle_plugin_hits)
 ok(not stray_plugin_hits,
-   "no connector-sense 'plugin' remains outside BUNDLE and compat places: %s" % stray_plugin_hits[:10])
+   "no connector-sense 'plugin' remains outside compat module and explicit BUNDLE lines: %s" % stray_plugin_hits[:10])
 
 
+if FAIL_LABELS:
+    print("\nFailed checks:")
+    for _lbl in FAIL_LABELS:
+        print("  FAIL ·", _lbl)
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
 sys.exit(1 if FAILED else 0)

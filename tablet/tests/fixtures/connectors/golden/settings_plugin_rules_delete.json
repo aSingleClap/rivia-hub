@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "action": "delete",
+    "plugin": "hello",
+    "id": 1
+  }
+}

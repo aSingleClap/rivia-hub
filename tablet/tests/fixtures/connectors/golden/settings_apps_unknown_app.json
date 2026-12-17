@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "body": {
+    "ok": false,
+    "code": "unknown_app",
+    "error": "no loaded app called ghost"
+  }
+}

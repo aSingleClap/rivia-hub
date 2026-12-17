@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Phase-1 connector-rename compatibility & migration tests (T090, specs 3.2, 3.4, 3.5, 4, 5.1, 5.2).
+"""Phase-1 connector-rename compatibility & migration tests (T090 / T094, specs 3.2, 3.4, 3.5, 4, 5.1, 5.2, 7).
 
 Verifies:
-  1. Golden response shapes for all 8 legacy phone routes (old field names, error codes, messages, app.<name> switch ids).
-  2. Both switch-id forms (app.<name> and connector.<name>) accepted; phone toggles/ping emit app.<name>.
-  3. Stored data: old keys read, only new keys written (toggles.json, apps_settings.json, skill.json, routine.json,
-     manifest.json depends, today.db meta).
-  4. Legacy MCP parameter alias (plugin= alongside connector=) and needs_google_permission keeping 'app' + adding 'connector'.
+  1. Exact golden response comparison for all 8 legacy phone routes against fixtures recorded from live main 04ca2c5
+     (exact keys, key order, values, titles, env names, messages, error codes; only dynamic ids/timestamps normalized).
+  2. Real switch-ID boundary tests: starts off, POST app.hello=true turns it on and replies with app.hello,
+     unknown app.<id> preserves sent id, env_off reports RIVIA_APPS, both forms accepted, ping routes keep old + new.
+  3. Stored data migration: old keys read, only new keys written (toggles.json, apps_settings.json, skill.json,
+     routine.json, manifest.json depends, today.db meta), while seeded *_edits.jsonl history stays untouched.
+  4. Legacy MCP parameter alias (plugin= alongside connector=) with real multi-owner filtering on search_rules,
+     suggest_rule new connector= arg & reply field names, and needs_google_permission keeping 'app' + adding 'connector'.
   5. Legacy env vars (RIVIA_APPS, RIVIA_APPS_DIR) read when new env vars are unset, overridden by new env vars.
   6. Data-folder fallback: <RIVIA_DIR>/connectors/<name>/ falling back to <RIVIA_DIR>/apps/<name>/ when missing;
      fresh connectors write only to connectors/<name>/.
 """
 import asyncio
+import difflib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -28,6 +33,7 @@ os.makedirs(_RIVIA_DOTDIR, exist_ok=True)
 
 os.environ["HOME"] = _HOME
 os.environ["RIVIA_DIR"] = _RIVIA_DIR
+os.environ["RIVIA_HOME"] = _RIVIA_DIR
 os.environ["RIVIA_DOTDIR"] = _RIVIA_DOTDIR
 os.environ["RIVIA_DB"] = os.path.join(_TMP, "auth.db")
 os.environ["RIVIA_ADMIN_TOKEN_PATH"] = os.path.join(_RIVIA_DOTDIR, "admin.token")
@@ -43,9 +49,10 @@ os.environ["RIVIA_ROUTINES"] = "0"
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _TABLET_DIR = os.path.dirname(_TESTS_DIR)
 _FIXTURES = os.path.join(_TESTS_DIR, "fixtures", "connectors")
+_GOLDEN_DIR = os.path.join(_FIXTURES, "golden")
 
 # Build an isolated connectors dir containing hello + a dependent connector using legacy depends [{"plugin": "hello"}]
-# plus a Google-scoped connector to check needs_google_permission.
+# matching the exact fixture data recorded against live main 04ca2c5.
 _CONN_ROOT = os.path.join(_TMP, "connectors")
 os.makedirs(_CONN_ROOT, exist_ok=True)
 shutil.copytree(os.path.join(_FIXTURES, "hello"), os.path.join(_CONN_ROOT, "hello"))
@@ -57,7 +64,7 @@ with open(os.path.join(_DEP_DIR, "manifest.json"), "w", encoding="utf-8") as _f:
         "name": "depper",
         "label": "Depper",
         "version": "1.0.0",
-        "description": "Connector depending on hello via legacy plugin key.",
+        "description": "Depends on hello for greeting checks.",
         "switch_title": "Depper connector",
         "module": "depper_connector.py",
         "remember_default": "none",
@@ -99,6 +106,8 @@ with open(os.path.join(_DEP_DIR, "depper_connector.py"), "w", encoding="utf-8") 
 
 os.environ["RIVIA_CONNECTORS_DIR"] = _CONN_ROOT
 os.environ["RIVIA_CONNECTORS"] = "1"
+os.environ.pop("RIVIA_APPS", None)
+os.environ.pop("RIVIA_APPS_DIR", None)
 os.environ["RIVIA_SKILLS_DIR"] = os.path.join(_TMP, "skills")
 os.environ["RIVIA_ROUTINES_DIR"] = os.path.join(_TMP, "routines")
 os.makedirs(os.environ["RIVIA_SKILLS_DIR"], exist_ok=True)
@@ -140,6 +149,11 @@ _CLIENT = TestClient(_APP)
 
 PASS = 0
 FAIL = 0
+FAILS = []
+
+_TS_KEYS = frozenset({"at", "created", "updated", "created_at", "expires_at", "decided_at"})
+_INT_ID_KEYS = frozenset({"id", "rule_id"})
+_HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def check(name, cond, detail=""):
@@ -149,340 +163,361 @@ def check(name, cond, detail=""):
         print(f"  ok   {name}")
     else:
         FAIL += 1
+        FAILS.append(name)
         print(f"  FAIL {name}" + (f" -- {detail}" if detail else ""))
 
 
-def _reset_switches():
-    for cname in ("hello", "depper"):
-        sid = f"connector.{cname}"
-        if sid in toggles.BY_ID:
-            toggles.set_switch(sid, False, door="app_button")
-    taint.clear()
+def _normalize_dynamic(obj, *, key=None):
+    """Normalize ONLY dynamic ids (16-hex confirm ids, integer rule/log/suggestion ids) and numeric timestamps,
+    preserving exact dict key order, exact string ids (like 'app.hello'), exact values and exact types."""
+    if isinstance(obj, dict):
+        return {k: _normalize_dynamic(v, key=k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_normalize_dynamic(v) for v in obj]
+    if key in _TS_KEYS and isinstance(obj, (int, float)) and not isinstance(obj, bool):
+        return "<TS>"
+    if key == "id" and isinstance(obj, str) and _HEX16_RE.match(obj):
+        return "<CONFIRM_ID>"
+    if key in _INT_ID_KEYS and isinstance(obj, int) and not isinstance(obj, bool):
+        return "<INT_ID>"
+    return obj
 
 
-# =============================================================================
-# 1. Golden tests for all 8 legacy phone routes
-# =============================================================================
-print("1. Legacy phone route golden shapes (all 8 routes)")
+def _load_golden(name):
+    path = os.path.join(_GOLDEN_DIR, name + ".json")
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
 
-_reset_switches()
 
-# 1a. GET /phone/v1/screens/apps
-r = _CLIENT.get("/phone/v1/screens/apps", headers=_HDR)
-d = r.json()
-check("legacy screens/apps 200", r.status_code == 200, repr(d))
-check("legacy screens/apps top keys exact", set(d.keys()) == {"ok", "apps", "pending_count"}, repr(d.keys()))
-check("legacy screens/apps has no connectors key", "connectors" not in d)
-by_name = {item["name"]: item for item in d["apps"]}
-check("legacy screens/apps lists hello & depper", {"hello", "depper"} <= set(by_name))
-hello_item = by_name["hello"]
-expected_item_keys = {
-    "name", "label", "description", "version", "loaded", "error", "switch",
-    "remember", "google", "depends", "depends_met", "missing", "tools",
-}
-check("legacy screens/apps item keys exact", set(hello_item.keys()) == expected_item_keys, repr(set(hello_item.keys())))
-check("legacy screens/apps switch id is app.hello", hello_item["switch"]["id"] == "app.hello", repr(hello_item["switch"]))
-depper_item = by_name["depper"]
-check("legacy screens/apps depends uses plugin key", depper_item["depends"] == [{"plugin": "hello"}], repr(depper_item["depends"]))
-check("legacy screens/apps missing uses plugin word", depper_item["missing"] == ["plugin hello (off)"], repr(depper_item["missing"]))
-check("legacy screens/apps depends_met False when hello off", depper_item["depends_met"] is False)
+def _format_diff(expected_json, actual_json):
+    lines = list(difflib.unified_diff(
+        expected_json.splitlines(),
+        actual_json.splitlines(),
+        fromfile="golden(04ca2c5)",
+        tofile="actual",
+        lineterm="",
+    ))
+    return "\n    " + "\n    ".join(lines[:30])
 
-# Turn hello ON via legacy switch id and re-check depper depends_met
-toggles.set_switch("app.hello", True, door="app_button")
-r2 = _CLIENT.get("/phone/v1/screens/apps", headers=_HDR)
-depper_on = {i["name"]: i for i in r2.json()["apps"]}["depper"]
-check("legacy screens/apps depends_met True when hello on", depper_on["depends_met"] is True and depper_on["missing"] == [])
 
-# 1b. GET /phone/v1/screens/apps/pending + 1d. POST /phone/v1/settings/apps/confirm
-toggles.set_switch("connector.depper", True, door="app_button")
-connector_settings.set_unlocked("hello", "hello_mark", True, door="app_button")
-connector_settings.set_unlocked("depper", "depper_act", True, door="app_button")
+def check_golden(label, resp, golden_name):
+    """Compare HTTP status and full JSON reply (exact keys, exact key order, exact values) to recorded 04ca2c5 golden."""
+    golden = _load_golden(golden_name)
+    exp_status = golden["status"]
+    exp_body = _normalize_dynamic(golden["body"])
+    act_body = _normalize_dynamic(resp.json())
+    exp_json = json.dumps(exp_body, indent=2)
+    act_json = json.dumps(act_body, indent=2)
+    matched = resp.status_code == exp_status and act_json == exp_json
+    if matched:
+        check(label, True)
+    else:
+        detail = f"status {resp.status_code} (expected {exp_status})"
+        if act_json != exp_json:
+            detail += _format_diff(exp_json, act_json)
+        check(label, False, detail)
+
+
+def check_golden_toggles_app_pieces(label, resp, golden_name):
+    """Compare toggles status, top-level key order, problems, and connector/app pieces against recorded 04ca2c5 golden."""
+    golden = _load_golden(golden_name)
+    body = resp.json()
+    act_rec = {
+        "status": resp.status_code,
+        "top_keys": list(body.keys()),
+        "problems": body.get("problems"),
+        "app_pieces": [
+            p for p in body.get("pieces", [])
+            if isinstance(p, dict) and (
+                str(p.get("id", "")).startswith("app.")
+                or str(p.get("id", "")).startswith("connector.")
+            )
+        ],
+    }
+    exp_json = json.dumps(golden, indent=2)
+    act_json = json.dumps(act_rec, indent=2)
+    if act_json == exp_json:
+        check(label, True)
+    else:
+        check(label, False, _format_diff(exp_json, act_json))
+
 
 async def _call_mcp(tool_name, args):
     async with Client(rs.app_mcp) as c:
         res = await c.call_tool(tool_name, args)
         return json.loads(res.content[0].text)
 
+
+# =============================================================================
+# 1. Exact golden tests for all 8 legacy phone routes (recorded from 04ca2c5)
+# =============================================================================
+print("1. Legacy phone route exact golden replies (all 8 routes vs 04ca2c5)")
+
+# 1a. GET /phone/v1/screens/apps (both off, then hello on)
+check_golden(
+    "GET /phone/v1/screens/apps (off) matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/apps", headers=_HDR),
+    "screens_apps_off",
+)
+
+toggles.set_switch("app.hello", True, door="app_button")
+check_golden(
+    "GET /phone/v1/screens/apps (hello on) matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/apps", headers=_HDR),
+    "screens_apps_hello_on",
+)
+
+# 1b. POST /phone/v1/settings/apps (while hello_mark is still locked & remember is none -> non-empty changes)
+check_golden(
+    "POST /phone/v1/settings/apps remember matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "hello", "remember": "details"}),
+    "settings_apps_remember",
+)
+check_golden(
+    "POST /phone/v1/settings/apps unlock matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "hello", "tool": "hello_mark", "unlocked": True}),
+    "settings_apps_unlock",
+)
+check_golden(
+    "POST /phone/v1/settings/apps unknown_app 404 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "ghost", "remember": "note"}),
+    "settings_apps_unknown_app",
+)
+check_golden(
+    "POST /phone/v1/settings/apps unknown_tool 404 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "hello", "tool": "hello_nope", "unlocked": True}),
+    "settings_apps_unknown_tool",
+)
+check_golden(
+    "POST /phone/v1/settings/apps bad key 400 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"connector": "hello", "remember": "note"}),
+    "settings_apps_bad_key",
+)
+
+# 1c. GET /phone/v1/screens/apps/pending + 1d. POST /phone/v1/settings/apps/confirm
+toggles.set_switch("connector.depper", True, door="app_button")
+connector_settings.set_unlocked("depper", "depper_act", True, door="app_button")
+
 act_res = asyncio.run(_call_mcp("hello_mark", {"note": "golden"}))
 check("hello_mark returns needs_confirm", act_res.get("status") == "needs_confirm", repr(act_res))
 pid = act_res["confirm_id"]
 
-rp = _CLIENT.get("/phone/v1/screens/apps/pending", headers=_HDR)
-dp = rp.json()
-check("legacy screens/apps/pending 200", rp.status_code == 200)
-check("legacy screens/apps/pending top keys exact", set(dp.keys()) == {"ok", "pending"})
-p_row = [x for x in dp["pending"] if x["id"] == pid][0]
-check(
-    "legacy pending item keys exact (app, not connector)",
-    set(p_row.keys()) == {"id", "app", "label", "tool", "summary", "created_at", "expires_at"}
-    and p_row["app"] == "hello",
-    repr(p_row),
+check_golden(
+    "GET /phone/v1/screens/apps/pending matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/apps/pending", headers=_HDR),
+    "screens_apps_pending",
 )
 
-# Confirm while switched off -> 409 with legacy message "app is switched off or not loaded"
 toggles.set_switch("connector.hello", False, door="app_button")
-rc_off = _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": pid, "decision": "confirm"})
-dc_off = rc_off.json()
-check(
-    "legacy confirm switched_off 409 exact shape",
-    rc_off.status_code == 409
-    and dc_off == {"ok": False, "code": "switched_off", "error": "app is switched off or not loaded"},
-    repr((rc_off.status_code, dc_off)),
+check_golden(
+    "POST /phone/v1/settings/apps/confirm switched_off 409 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": pid, "decision": "confirm"}),
+    "settings_apps_confirm_switched_off",
 )
 
-# Confirm a depper action while hello (its dependency) is off -> 409 with legacy "plugin hello (off)"
 toggles.set_switch("connector.hello", True, door="app_button")
-dep_res = asyncio.run(_call_mcp("depper_act", {"label": "wait"}))
-dep_pid = dep_res["confirm_id"]
+dep_pid = asyncio.run(_call_mcp("depper_act", {"label": "wait"}))["confirm_id"]
 toggles.set_switch("connector.hello", False, door="app_button")
-rc_needs = _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": dep_pid, "decision": "confirm"})
-dc_needs = rc_needs.json()
-check(
-    "legacy confirm needs 409 uses plugin word",
-    rc_needs.status_code == 409
-    and dc_needs.get("code") == "needs"
-    and "plugin hello (off)" in dc_needs.get("error", ""),
-    repr((rc_needs.status_code, dc_needs)),
+check_golden(
+    "POST /phone/v1/settings/apps/confirm needs 409 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": dep_pid, "decision": "confirm"}),
+    "settings_apps_confirm_needs",
 )
 
-# Re-enable hello and create fresh pending actions to verify 200 confirm and 200 decline shapes
 toggles.set_switch("connector.hello", True, door="app_button")
 pid2 = asyncio.run(_call_mcp("hello_mark", {"note": "confirm-me"}))["confirm_id"]
 dep_pid2 = asyncio.run(_call_mcp("depper_act", {"label": "decline-me"}))["confirm_id"]
-rc_ok = _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": pid2, "decision": "confirm"})
-dc_ok = rc_ok.json()
-check(
-    "legacy confirm 200 shape",
-    rc_ok.status_code == 200
-    and set(dc_ok.keys()) == {"ok", "state", "result_summary"}
-    and dc_ok["ok"] is True
-    and dc_ok["state"] == "confirmed",
-    repr(dc_ok),
+check_golden(
+    "POST /phone/v1/settings/apps/confirm 200 confirm matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": pid2, "decision": "confirm"}),
+    "settings_apps_confirm_ok",
 )
-rc_dec = _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": dep_pid2, "decision": "decline"})
-dc_dec = rc_dec.json()
-check(
-    "legacy decline 200 shape",
-    rc_dec.status_code == 200
-    and set(dc_dec.keys()) == {"ok", "state", "result_summary"}
-    and dc_dec["ok"] is True
-    and dc_dec["state"] == "declined",
-    repr(dc_dec),
-)
-
-# 1c. POST /phone/v1/settings/apps
-rs_rem = _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "hello", "remember": "details"})
-ds_rem = rs_rem.json()
-check(
-    "legacy settings/apps remember 200 exact keys",
-    rs_rem.status_code == 200
-    and set(ds_rem.keys()) == {"ok", "app", "remember", "changes"}
-    and ds_rem["app"] == "hello"
-    and ds_rem["remember"] == "details",
-    repr(ds_rem),
-)
-
-rs_unl = _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "hello", "tool": "hello_mark", "unlocked": True})
-ds_unl = rs_unl.json()
-check(
-    "legacy settings/apps unlock 200 exact keys",
-    rs_unl.status_code == 200
-    and set(ds_unl.keys()) == {"ok", "app", "tool", "unlocked", "changes"}
-    and ds_unl["app"] == "hello"
-    and ds_unl["tool"] == "hello_mark"
-    and ds_unl["unlocked"] is True,
-    repr(ds_unl),
-)
-
-rs_404 = _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "ghost", "remember": "note"})
-ds_404 = rs_404.json()
-check(
-    "legacy settings/apps unknown_app 404 exact shape",
-    rs_404.status_code == 404
-    and ds_404 == {"ok": False, "code": "unknown_app", "error": "no loaded app called ghost"},
-    repr((rs_404.status_code, ds_404)),
-)
-
-rs_tool = _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"app": "hello", "tool": "hello_nope", "unlocked": True})
-ds_tool = rs_tool.json()
-check(
-    "legacy settings/apps unknown_tool 404 exact shape",
-    rs_tool.status_code == 404
-    and ds_tool == {"ok": False, "code": "unknown_tool", "error": "app hello has no tool called hello_nope"},
-    repr((rs_tool.status_code, ds_tool)),
-)
-
-rs_bad = _CLIENT.post("/phone/v1/settings/apps", headers=_HDR, json={"connector": "hello", "remember": "note"})
-check(
-    "legacy settings/apps rejects connector key with legacy message",
-    rs_bad.status_code == 400 and "send app and either" in rs_bad.json().get("error", ""),
-    repr(rs_bad.json()),
+check_golden(
+    "POST /phone/v1/settings/apps/confirm 200 decline matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps/confirm", headers=_HDR, json={"id": dep_pid2, "decision": "decline"}),
+    "settings_apps_confirm_decline",
 )
 
 # 1e. POST /phone/v1/settings/apps/taint
-rt_ok = _CLIENT.post("/phone/v1/settings/apps/taint", headers=_HDR, json={"source": "notification"})
-dt_ok = rt_ok.json()
-check(
-    "legacy settings/apps/taint 200 exact keys",
-    rt_ok.status_code == 200
-    and set(dt_ok.keys()) == {"ok", "tainted", "source", "at", "expires_at"}
-    and dt_ok["tainted"] is True
-    and dt_ok["source"] == "notification",
-    repr(dt_ok),
+check_golden(
+    "POST /phone/v1/settings/apps/taint 200 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps/taint", headers=_HDR, json={"source": "notification"}),
+    "settings_apps_taint_ok",
 )
-rt_bad = _CLIENT.post("/phone/v1/settings/apps/taint", headers=_HDR, json={"source": "bogus"})
-check("legacy settings/apps/taint 400 on bad source", rt_bad.status_code == 400 and rt_bad.json()["code"] == "bad_value")
+check_golden(
+    "POST /phone/v1/settings/apps/taint 400 bad source matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/apps/taint", headers=_HDR, json={"source": "bogus"}),
+    "settings_apps_taint_bad",
+)
 taint.clear()
 
-# 1f. GET /phone/v1/screens/plugin_rules + 1g. POST /phone/v1/settings/plugin_rules + 1h. POST /phone/v1/settings/plugin_rules/suggestion
+# 1f. POST /phone/v1/settings/plugin_rules
 rr_add = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
     "action": "add", "plugin": "hello", "kind": "soft", "text": "Always greet warmly.",
 })
-dr_add = rr_add.json()
-check(
-    "legacy settings/plugin_rules add 200 exact keys",
-    rr_add.status_code == 200
-    and set(dr_add.keys()) == {"ok", "action", "plugin", "rule"}
-    and dr_add["plugin"] == "hello"
-    and "connector" not in dr_add and "builtin" not in dr_add,
-    repr(dr_add),
+check_golden("POST /phone/v1/settings/plugin_rules add hello matches 04ca2c5 golden", rr_add, "settings_plugin_rules_add_hello")
+rule_id = rr_add.json()["rule"]["id"]
+
+check_golden(
+    "POST /phone/v1/settings/plugin_rules add rivia matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
+        "action": "add", "plugin": "rivia", "kind": "soft", "text": "Keep general replies concise.",
+    }),
+    "settings_plugin_rules_add_rivia",
 )
-rule_id = dr_add["rule"]["id"]
-
-rr_rivia = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
-    "action": "add", "plugin": "rivia", "kind": "soft", "text": "Keep general replies concise.",
-})
-dr_rivia = rr_rivia.json()
-check(
-    "legacy settings/plugin_rules rivia returns plugin='rivia' (no builtin/connector)",
-    rr_rivia.status_code == 200
-    and dr_rivia.get("plugin") == "rivia"
-    and "connector" not in dr_rivia and "builtin" not in dr_rivia,
-    repr(dr_rivia),
+check_golden(
+    "POST /phone/v1/settings/plugin_rules edit matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
+        "action": "edit", "plugin": "hello", "id": rule_id, "text": "Greet warmly and briefly.",
+    }),
+    "settings_plugin_rules_edit",
 )
-
-rr_edit = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
-    "action": "edit", "plugin": "hello", "id": rule_id, "text": "Greet warmly and briefly.",
-})
-check("legacy settings/plugin_rules edit 200", rr_edit.status_code == 200 and rr_edit.json().get("plugin") == "hello")
-
-rr_dis = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
-    "action": "disable", "plugin": "hello", "id": rule_id,
-})
-check("legacy settings/plugin_rules disable 200", rr_dis.status_code == 200 and rr_dis.json().get("plugin") == "hello")
-
-rr_en = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
-    "action": "enable", "plugin": "hello", "id": rule_id,
-})
-check("legacy settings/plugin_rules enable 200", rr_en.status_code == 200 and rr_en.json().get("plugin") == "hello")
-
-rr_404 = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
-    "action": "add", "plugin": "ghost", "kind": "soft", "text": "Nope.",
-})
-check(
-    "legacy settings/plugin_rules unknown_plugin 404 exact shape",
-    rr_404.status_code == 404
-    and rr_404.json() == {"ok": False, "code": "unknown_plugin", "error": "unknown plugin 'ghost'"},
-    repr((rr_404.status_code, rr_404.json())),
+check_golden(
+    "POST /phone/v1/settings/plugin_rules disable matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
+        "action": "disable", "plugin": "hello", "id": rule_id,
+    }),
+    "settings_plugin_rules_disable",
+)
+check_golden(
+    "POST /phone/v1/settings/plugin_rules enable matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
+        "action": "enable", "plugin": "hello", "id": rule_id,
+    }),
+    "settings_plugin_rules_enable",
+)
+check_golden(
+    "POST /phone/v1/settings/plugin_rules unknown_plugin 404 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
+        "action": "add", "plugin": "ghost", "kind": "soft", "text": "Nope.",
+    }),
+    "settings_plugin_rules_unknown",
 )
 
-# Overview + single + rivia + 404 on GET /phone/v1/screens/plugin_rules
-rs_ov = _CLIENT.get("/phone/v1/screens/plugin_rules", headers=_HDR)
-ds_ov = rs_ov.json()
-check("legacy screens/plugin_rules overview exact top keys", rs_ov.status_code == 200 and set(ds_ov.keys()) == {"ok", "plugins"}, repr(ds_ov))
-ov_by_plug = {p["plugin"]: p for p in ds_ov["plugins"]}
-check("legacy screens/plugin_rules overview has rivia & hello", {"rivia", "hello"} <= set(ov_by_plug), repr(ov_by_plug.keys()))
-check(
-    "legacy screens/plugin_rules overview item keys exact",
-    set(ov_by_plug["rivia"].keys()) == {"plugin", "hard", "soft", "pending"}
-    and set(ov_by_plug["hello"].keys()) == {"plugin", "hard", "soft", "pending"},
-    repr(ov_by_plug["rivia"]),
+# 1g. GET /phone/v1/screens/plugin_rules
+check_golden(
+    "GET /phone/v1/screens/plugin_rules overview matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/plugin_rules", headers=_HDR),
+    "screens_plugin_rules_overview",
+)
+check_golden(
+    "GET /phone/v1/screens/plugin_rules?plugin=hello matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/plugin_rules?plugin=hello", headers=_HDR),
+    "screens_plugin_rules_hello",
+)
+check_golden(
+    "GET /phone/v1/screens/plugin_rules?plugin=rivia matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/plugin_rules?plugin=rivia", headers=_HDR),
+    "screens_plugin_rules_rivia",
+)
+check_golden(
+    "GET /phone/v1/screens/plugin_rules?plugin=ghost 404 matches 04ca2c5 golden",
+    _CLIENT.get("/phone/v1/screens/plugin_rules?plugin=ghost", headers=_HDR),
+    "screens_plugin_rules_unknown",
 )
 
-rs_one = _CLIENT.get("/phone/v1/screens/plugin_rules?plugin=hello", headers=_HDR)
-ds_one = rs_one.json()
-check(
-    "legacy screens/plugin_rules?plugin=hello exact keys",
-    rs_one.status_code == 200
-    and set(ds_one.keys()) == {"ok", "plugin", "rules", "suggestions", "log"}
-    and ds_one["plugin"] == "hello",
-    repr(ds_one.keys()),
-)
-
-rs_riv = _CLIENT.get("/phone/v1/screens/plugin_rules?plugin=rivia", headers=_HDR)
-ds_riv = rs_riv.json()
-check(
-    "legacy screens/plugin_rules?plugin=rivia exact keys",
-    rs_riv.status_code == 200
-    and set(ds_riv.keys()) == {"ok", "plugin", "rules", "suggestions", "log"}
-    and ds_riv["plugin"] == "rivia",
-    repr(ds_riv.keys()),
-)
-
-rs_unk = _CLIENT.get("/phone/v1/screens/plugin_rules?plugin=ghost", headers=_HDR)
-check(
-    "legacy screens/plugin_rules?plugin=ghost 404 exact shape",
-    rs_unk.status_code == 404
-    and rs_unk.json() == {"ok": False, "code": "unknown_plugin", "error": "unknown plugin 'ghost'"},
-    repr((rs_unk.status_code, rs_unk.json())),
-)
-
-# Suggestion accept & decline via POST /phone/v1/settings/plugin_rules/suggestion
+# 1h. POST /phone/v1/settings/plugin_rules/suggestion
 sug1 = rules.add_suggestion("hello", "soft", "Offer tea first.", "Jordan likes tea.")
 sug2 = rules.add_suggestion("hello", "soft", "Offer coffee second.", "Jordan also likes coffee.")
-rs_acc = _CLIENT.post("/phone/v1/settings/plugin_rules/suggestion", headers=_HDR, json={
-    "plugin": "hello", "id": sug1["id"], "decision": "accept",
-})
-ds_acc = rs_acc.json()
-check(
-    "legacy suggestion accept 200 uses plugin (not connector/builtin)",
-    rs_acc.status_code == 200
-    and ds_acc.get("plugin") == "hello"
-    and ds_acc.get("decision") == "accept"
-    and "connector" not in ds_acc and "builtin" not in ds_acc,
-    repr(ds_acc),
+check_golden(
+    "POST /phone/v1/settings/plugin_rules/suggestion accept matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules/suggestion", headers=_HDR, json={
+        "plugin": "hello", "id": sug1["id"], "decision": "accept",
+    }),
+    "settings_plugin_rules_suggestion_accept",
 )
-rs_dec = _CLIENT.post("/phone/v1/settings/plugin_rules/suggestion", headers=_HDR, json={
-    "plugin": "hello", "id": sug2["id"], "decision": "decline",
-})
-ds_dec = rs_dec.json()
-check(
-    "legacy suggestion decline 200 uses plugin",
-    rs_dec.status_code == 200 and ds_dec.get("plugin") == "hello" and ds_dec.get("decision") == "decline",
-    repr(ds_dec),
+check_golden(
+    "POST /phone/v1/settings/plugin_rules/suggestion decline matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules/suggestion", headers=_HDR, json={
+        "plugin": "hello", "id": sug2["id"], "decision": "decline",
+    }),
+    "settings_plugin_rules_suggestion_decline",
 )
-rs_s404 = _CLIENT.post("/phone/v1/settings/plugin_rules/suggestion", headers=_HDR, json={
-    "plugin": "ghost", "id": 1, "decision": "accept",
-})
-check(
-    "legacy suggestion unknown_plugin 404 exact shape",
-    rs_s404.status_code == 404
-    and rs_s404.json() == {"ok": False, "code": "unknown_plugin", "error": "unknown plugin 'ghost'"},
-    repr((rs_s404.status_code, rs_s404.json())),
+check_golden(
+    "POST /phone/v1/settings/plugin_rules/suggestion unknown_plugin 404 matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules/suggestion", headers=_HDR, json={
+        "plugin": "ghost", "id": 1, "decision": "accept",
+    }),
+    "settings_plugin_rules_suggestion_unknown",
 )
 
-rr_del = _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
-    "action": "delete", "plugin": "hello", "id": rule_id,
-})
-check(
-    "legacy settings/plugin_rules delete 200 exact keys",
-    rr_del.status_code == 200
-    and set(rr_del.json().keys()) == {"ok", "action", "plugin", "id"}
-    and rr_del.json()["plugin"] == "hello",
-    repr(rr_del.json()),
+check_golden(
+    "POST /phone/v1/settings/plugin_rules delete matches 04ca2c5 golden",
+    _CLIENT.post("/phone/v1/settings/plugin_rules", headers=_HDR, json={
+        "action": "delete", "plugin": "hello", "id": rule_id,
+    }),
+    "settings_plugin_rules_delete",
 )
 
 # =============================================================================
-# 2. Switch-ID boundary & both forms accepted
+# 2. Real switch-ID boundary tests (start OFF -> turn ON -> check reply & errors)
 # =============================================================================
-print("2. Both switch-id forms accepted; phone screens emit app.<name>")
+print("2. Real switch-ID boundary tests; phone screens emit app.<name>, legacy titles & RIVIA_APPS")
+
+# Start explicitly OFF so the POST app.hello=true is a real OFF -> ON transition.
+toggles.set_switch("connector.hello", False, door="app_button")
+check(
+    "hello starts OFF before POST /settings/toggles app.hello=true",
+    toggles.runs("connector.hello") is False and toggles.runs("app.hello") is False,
+)
 
 rt_on = _CLIENT.post("/phone/v1/settings/toggles", headers=_HDR, json={"id": "app.hello", "on": True})
-check("POST /settings/toggles accepts app.hello", rt_on.status_code == 200 and rt_on.json().get("ok") is True, repr(rt_on.json()))
-check("toggles.runs accepts both app.hello and connector.hello", toggles.runs("app.hello") is True and toggles.runs("connector.hello") is True)
+rt_on_body = rt_on.json()
+rt_on_ids = {p["id"] for p in rt_on_body.get("pieces", [])}
+rt_on_hello = [p for p in rt_on_body.get("pieces", []) if p.get("id") == "app.hello"]
+check(
+    "POST /settings/toggles app.hello=true turns hello ON and reply says app.hello (not connector.hello)",
+    rt_on.status_code == 200
+    and rt_on_body.get("ok") is True
+    and toggles.runs("connector.hello") is True
+    and toggles.runs("app.hello") is True
+    and "app.hello" in rt_on_ids
+    and "connector.hello" not in rt_on_ids
+    and len(rt_on_hello) == 1
+    and rt_on_hello[0]["state"] == "on"
+    and rt_on_hello[0]["value"] is True,
+    repr(rt_on_hello),
+)
+check_golden_toggles_app_pieces(
+    "POST /settings/toggles app.hello=true app pieces match 04ca2c5 golden (titles 'Hello app'/'Depper app')",
+    rt_on,
+    "settings_toggles_on_hello",
+)
 
+# Unknown legacy switch id must keep the id the phone sent ('app.ghost', not 'connector.ghost').
+check_golden(
+    "POST /settings/toggles unknown app.ghost preserves sent id (matches 04ca2c5 golden)",
+    _CLIENT.post("/phone/v1/settings/toggles", headers=_HDR, json={"id": "app.ghost", "on": True}),
+    "settings_toggles_unknown",
+)
+
+# Master env off: phone toggles screen and 409 env_off reply must report RIVIA_APPS (not RIVIA_CONNECTORS).
+os.environ["RIVIA_CONNECTORS"] = "0"
+try:
+    check_golden_toggles_app_pieces(
+        "GET /screens/toggles with RIVIA_CONNECTORS=0 reports RIVIA_APPS & legacy titles (matches 04ca2c5 golden)",
+        _CLIENT.get("/phone/v1/screens/toggles", headers=_HDR),
+        "screens_toggles_env_off",
+    )
+    check_golden(
+        "POST /settings/toggles with RIVIA_CONNECTORS=0 reports RIVIA_APPS in 409 env_off (matches 04ca2c5 golden)",
+        _CLIENT.post("/phone/v1/settings/toggles", headers=_HDR, json={"id": "app.depper", "on": True}),
+        "settings_toggles_env_off",
+    )
+finally:
+    os.environ["RIVIA_CONNECTORS"] = "1"
+
+# New switch-id form connector.hello also accepted and turns OFF; reply still emits app.hello for phone.
 rt_off = _CLIENT.post("/phone/v1/settings/toggles", headers=_HDR, json={"id": "connector.hello", "on": False})
-check("POST /settings/toggles accepts connector.hello", rt_off.status_code == 200 and rt_off.json().get("ok") is True, repr(rt_off.json()))
+rt_off_ids = {p["id"] for p in rt_off.json().get("pieces", [])}
+check(
+    "POST /settings/toggles accepts connector.hello=false and reply emits app.hello",
+    rt_off.status_code == 200
+    and rt_off.json().get("ok") is True
+    and "app.hello" in rt_off_ids
+    and "connector.hello" not in rt_off_ids,
+    repr(rt_off.json().get("ok")),
+)
 check("toggles.runs False after connector.hello off", toggles.runs("app.hello") is False and toggles.runs("connector.hello") is False)
 
 rt_scr = _CLIENT.get("/phone/v1/screens/toggles", headers=_HDR).json()
@@ -516,15 +551,28 @@ check(
 )
 
 # =============================================================================
-# 3. Stored data: read old keys, write only new keys
+# 3. Stored data: read old keys, write only new keys; *_edits.jsonl untouched
 # =============================================================================
-print("3. Stored data migration (read old & new, write only new)")
+print("3. Stored data migration (read old & new, write only new, *_edits.jsonl history preserved)")
 
-# 3a. toggles.json: seed app.hello -> read True -> write only connector.* (no app.*)
+# 3a. toggles.json + toggles_edits.jsonl: seed legacy history, read & migrate, check history untouched
 toggles_path = os.path.join(_RIVIA_DIR, "toggles.json")
+toggles_log_path = toggles.log_path()
+legacy_toggles_hist = (
+    '{"action": "set", "at": 1700000001, '
+    '"changes": [{"new": true, "old": false, "what": "app.hello"}], '
+    '"note": "legacy toggle history", "who": "app_button"}\n'
+)
+with open(toggles_log_path, "w", encoding="utf-8") as _f:
+    _f.write(legacy_toggles_hist)
 with open(toggles_path, "w", encoding="utf-8") as _f:
     json.dump({"version": 1, "choices": {"app.hello": True}}, _f)
+
 check("toggles.json reads legacy app.hello", toggles.runs("connector.hello") is True and toggles.runs("app.hello") is True)
+check(
+    "toggles_edits.jsonl untouched by reading legacy toggles.json",
+    open(toggles_log_path, encoding="utf-8").read() == legacy_toggles_hist,
+)
 toggles.set_switch("app.depper", True, door="app_button")
 with open(toggles_path, "r", encoding="utf-8") as _f:
     saved_toggles = json.load(_f)
@@ -535,14 +583,33 @@ check(
     and not any(k.startswith("app.") for k in saved_toggles["choices"]),
     repr(saved_toggles),
 )
+toggles_log_after = open(toggles_log_path, encoding="utf-8").read()
+check(
+    "toggles_edits.jsonl preserves seeded legacy history verbatim after migration write",
+    toggles_log_after.startswith(legacy_toggles_hist) and len(toggles_log_after.splitlines()) == 2,
+    repr(toggles_log_after),
+)
 
-# 3b. apps_settings.json: seed top-level "apps" -> read -> write only "connectors"
+# 3b. apps_settings.json + apps_settings_edits.jsonl: seed legacy history, read & migrate, check history untouched
 settings_path = os.path.join(_RIVIA_DIR, compat.SETTINGS_FILE_NAME)
+settings_log_path = connector_settings.log_path()
+legacy_settings_hist = (
+    '{"action": "set", "app": "hello", "at": 1700000002, '
+    '"changes": [{"new": "details", "old": "none", "what": "hello.remember"}], '
+    '"note": "legacy settings history", "who": "app_button"}\n'
+)
+with open(settings_log_path, "w", encoding="utf-8") as _f:
+    _f.write(legacy_settings_hist)
 with open(settings_path, "w", encoding="utf-8") as _f:
     json.dump({"version": 1, "apps": {"hello": {"remember": "details", "unlocked": ["hello_mark"]}}}, _f)
+
 check(
     "apps_settings.json reads legacy 'apps' key",
     connector_settings.get_remember("hello") == "details" and connector_settings.is_unlocked("hello", "hello_mark") is True,
+)
+check(
+    "apps_settings_edits.jsonl untouched by reading legacy apps_settings.json",
+    open(settings_log_path, encoding="utf-8").read() == legacy_settings_hist,
 )
 connector_settings.set_remember("hello", "note", door="app_button")
 with open(settings_path, "r", encoding="utf-8") as _f:
@@ -553,6 +620,12 @@ check(
     and saved_settings["connectors"]["hello"]["remember"] == "note"
     and saved_settings["connectors"]["hello"]["unlocked"] == ["hello_mark"],
     repr(saved_settings),
+)
+settings_log_after = open(settings_log_path, encoding="utf-8").read()
+check(
+    "apps_settings_edits.jsonl preserves seeded legacy history verbatim after migration write",
+    settings_log_after.startswith(legacy_settings_hist) and len(settings_log_after.splitlines()) == 2,
+    repr(settings_log_after),
 )
 
 # 3c. skill.json with legacy "plugin" key
@@ -624,24 +697,92 @@ check("dream.prompt_text reads legacy meta['app'] row", "Rivia used Hello: old s
 check("dream.prompt_text reads new meta['connector'] row", "Rivia used Hello: new style log" in prompt_str, prompt_str)
 
 # =============================================================================
-# 4. Legacy MCP parameter alias & needs_google_permission
+# 4. Rule search owner filtering, suggest_rule args/fields & needs_google_permission
 # =============================================================================
-print("4. Legacy MCP parameter alias & needs_google_permission")
+print("4. MCP search_rules owner filtering, suggest_rule new/legacy args & needs_google_permission")
 
 toggles.set_switch("connector.hello", True, door="app_button")
-sr_legacy = asyncio.run(_call_mcp("search_rules", {"query": "tea", "plugin": "hello"}))
-sr_new = asyncio.run(_call_mcp("search_rules", {"query": "tea", "connector": "hello"}))
+toggles.set_switch("connector.depper", True, door="app_button")
+
+# Seed different counts of 'tea' rules across owners: hello=2, depper=1, rivia=0 (total=3).
+rules.add_rule("hello", "soft", "Serve herbal tea after dinner.", by="app_button")
+rules.add_rule("depper", "soft", "Check tea inventory before acting.", by="app_button")
+
+sr_all = asyncio.run(_call_mcp("search_rules", {"query": "tea"}))
+sr_hello_new = asyncio.run(_call_mcp("search_rules", {"query": "tea", "connector": "hello"}))
+sr_hello_old = asyncio.run(_call_mcp("search_rules", {"query": "tea", "plugin": "hello"}))
+sr_depper_new = asyncio.run(_call_mcp("search_rules", {"query": "tea", "connector": "depper"}))
+sr_depper_old = asyncio.run(_call_mcp("search_rules", {"query": "tea", "plugin": "depper"}))
+sr_rivia_new = asyncio.run(_call_mcp("search_rules", {"query": "tea", "connector": "rivia"}))
+sr_rivia_old = asyncio.run(_call_mcp("search_rules", {"query": "tea", "plugin": "rivia"}))
+
 check(
-    "search_rules MCP accepts legacy plugin= and new connector=",
-    sr_legacy.get("ok") is True and sr_new.get("ok") is True
-    and len(sr_legacy.get("rules", [])) == len(sr_new.get("rules", [])) >= 1,
-    repr((sr_legacy, sr_new)),
+    "search_rules owner filter really filters across owners (all=3, hello=2, depper=1, rivia=0) for connector= and plugin=",
+    sr_all.get("ok") is True
+    and len(sr_all.get("rules", [])) == 3
+    and len(sr_hello_new.get("rules", [])) == 2
+    and len(sr_hello_old.get("rules", [])) == 2
+    and len(sr_depper_new.get("rules", [])) == 1
+    and len(sr_depper_old.get("rules", [])) == 1
+    and len(sr_rivia_new.get("rules", [])) == 0
+    and len(sr_rivia_old.get("rules", [])) == 0
+    and all(r.get("connector") == "hello" and r.get("builtin") is False and "plugin" not in r for r in sr_hello_new["rules"])
+    and all(r.get("connector") == "hello" and r.get("builtin") is False and "plugin" not in r for r in sr_hello_old["rules"])
+    and all(r.get("connector") == "depper" and r.get("builtin") is False and "plugin" not in r for r in sr_depper_new["rules"])
+    and all(r.get("connector") == "depper" and r.get("builtin") is False and "plugin" not in r for r in sr_depper_old["rules"]),
+    repr({
+        "all": len(sr_all.get("rules", [])),
+        "hello_new": len(sr_hello_new.get("rules", [])),
+        "hello_old": len(sr_hello_old.get("rules", [])),
+        "depper_new": len(sr_depper_new.get("rules", [])),
+        "depper_old": len(sr_depper_old.get("rules", [])),
+        "rivia_new": len(sr_rivia_new.get("rules", [])),
+        "rivia_old": len(sr_rivia_old.get("rules", [])),
+    }),
+)
+
+# suggest_rule: verify new 'connector' arg, legacy 'plugin' alias, built-in 'rivia', and exact reply field names.
+sg_new = asyncio.run(_call_mcp("suggest_rule", {
+    "connector": "hello", "kind": "soft", "text": "Use concise greetings.", "why": "New connector arg test",
+}))
+check(
+    "suggest_rule MCP accepts new connector= arg and returns exact new reply fields",
+    sg_new.get("ok") is True
+    and set(sg_new.keys()) == {"ok", "status", "connector", "builtin", "id", "say"}
+    and sg_new["status"] == "pending"
+    and sg_new["connector"] == "hello"
+    and sg_new["builtin"] is False
+    and isinstance(sg_new["id"], int)
+    and "plugin" not in sg_new,
+    repr(sg_new),
+)
+
+sg_rivia = asyncio.run(_call_mcp("suggest_rule", {
+    "connector": "rivia", "kind": "soft", "text": "Stay calm during busy days.", "why": "Builtin test",
+}))
+check(
+    "suggest_rule MCP for connector='rivia' returns connector=None, builtin=True (no plugin field)",
+    sg_rivia.get("ok") is True
+    and set(sg_rivia.keys()) == {"ok", "status", "connector", "builtin", "id", "say"}
+    and sg_rivia["connector"] is None
+    and sg_rivia["builtin"] is True
+    and "plugin" not in sg_rivia,
+    repr(sg_rivia),
 )
 
 sg_legacy = asyncio.run(_call_mcp("suggest_rule", {
     "plugin": "hello", "kind": "soft", "text": "Use polite closings.", "why": "Compat test",
 }))
-check("suggest_rule MCP accepts legacy plugin=", sg_legacy.get("ok") is True and sg_legacy.get("status") == "pending", repr(sg_legacy))
+check(
+    "suggest_rule MCP accepts legacy plugin= alias and returns new reply fields",
+    sg_legacy.get("ok") is True
+    and set(sg_legacy.keys()) == {"ok", "status", "connector", "builtin", "id", "say"}
+    and sg_legacy["status"] == "pending"
+    and sg_legacy["connector"] == "hello"
+    and sg_legacy["builtin"] is False
+    and "plugin" not in sg_legacy,
+    repr(sg_legacy),
+)
 
 # needs_google_permission keeps 'app' and adds 'connector'
 with open(os.environ["RIVIA_GOOGLE_TOKEN_PATH"], "w", encoding="utf-8") as _f:
@@ -742,5 +883,9 @@ check("open_db reads from connectors/legacydb when both exist", val2 == "new_con
 
 shutil.rmtree(_TMP, ignore_errors=True)
 
+if FAILS:
+    print("\nFailed checks summary:")
+    for _m in FAILS:
+        print(_m)
 print(f"\nResult: {PASS} passed, {FAIL} failed")
 sys.exit(0 if FAIL == 0 else 1)

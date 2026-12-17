@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "app": "hello",
+    "remember": "details",
+    "changes": [
+      {
+        "what": "hello.remember",
+        "old": "none",
+        "new": "details"
+      }
+    ]
+  }
+}

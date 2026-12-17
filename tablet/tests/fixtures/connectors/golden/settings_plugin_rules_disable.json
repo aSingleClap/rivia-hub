@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "action": "disable",
+    "plugin": "hello",
+    "rule": {
+      "id": 1,
+      "kind": "soft",
+      "text": "Greet warmly and briefly.",
+      "check": null,
+      "source": "jordan",
+      "active": false,
+      "created": 1797521285.2496114,
+      "updated": 1797521285.4989855
+    }
+  }
+}
