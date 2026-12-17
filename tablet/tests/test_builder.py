@@ -40,6 +40,7 @@ os.environ.update(
     RIVIA_HOME=RIVIA_DIR,
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),
@@ -54,9 +55,9 @@ os.environ.update(
 import uvicorn  # noqa: E402
 from fastmcp import Client  # noqa: E402
 
-import rivia_apps as apps  # noqa: E402
-import rivia_apps_app as apps_app  # noqa: E402
-import rivia_apps_settings as apps_settings  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
+import rivia_connectors_app as connectors_app  # noqa: E402
+import rivia_connector_settings as connector_settings  # noqa: E402
 import rivia_auth as ra  # noqa: E402
 import rivia_builder as builder  # noqa: E402
 import rivia_embed as embed  # noqa: E402
@@ -193,7 +194,7 @@ with open(os.path.join(test_skill_dir, "skill.json"), "w", encoding="utf-8") as 
         "label": "Morning Brief",
         "summary": "Briefing at dawn summarizing today's sunrise readiness.",
         "version": "1.0.0",
-        "plugin": None,
+        "connector": None,
         "uses_tools": ["check_myself"],
         "author": "claude-code",
     }, fh)
@@ -207,8 +208,8 @@ builder.EMBED_RUNNER = lambda texts: None  # start with unavailable (word overla
 taint.NOW = lambda: FAKE_NOW[0]
 taint.clear()
 
-# Load real tablet/apps/ (calendar, gmail, maps) + temp skillbook
-apps.load_all()
+# Load real tablet/connectors/ (calendar, gmail, maps) + temp skillbook
+connectors.load_all()
 clear_fake_scopes()
 
 # =============================================================================
@@ -240,21 +241,21 @@ ok(cat0["mood.change"]["never_grantable"] is True and cat0["rules.change"]["neve
 ok(all(cat0[c]["never_grantable"] is False for c in expected_fixed if c not in ("mood.change", "rules.change")),
    "other fixed capabilities are not never_grantable")
 
-# Condition: plugin switch off (maps is OFF by default)
+# Condition: connector switch off (maps is OFF by default)
 ok(cat0["maps.maps_find_place"]["granted"] is False
-   and "plugin_switch_off" in cat0["maps.maps_find_place"]["failed"]
-   and "app.maps" in cat0["maps.maps_find_place"]["reason"],
-   "maps.maps_find_place reports plugin_switch_off when app.maps is off: %s" % cat0["maps.maps_find_place"]["reason"])
+   and "connector_switch_off" in cat0["maps.maps_find_place"]["failed"]
+   and "connector.maps" in cat0["maps.maps_find_place"]["reason"],
+   "maps.maps_find_place reports connector_switch_off when connector.maps is off: %s" % cat0["maps.maps_find_place"]["reason"])
 
-# Turn app.maps ON -> maps.maps_find_place becomes granted immediately (rebuilt live)
-toggles.set_switch("app.maps", True, door="app_button", note="catalog test")
+# Turn connector.maps ON -> maps.maps_find_place becomes granted immediately (rebuilt live)
+toggles.set_switch("connector.maps", True, door="app_button", note="catalog test")
 cat_maps_on = builder.build_catalog()
 ok(cat_maps_on["maps.maps_find_place"]["granted"] is True and cat_maps_on["maps.maps_find_place"]["failed"] == [],
-   "turning app.maps ON immediately grants maps.maps_find_place in rebuilt catalog")
-toggles.set_switch("app.maps", False, door="app_button", note="restore maps off")
+   "turning connector.maps ON immediately grants maps.maps_find_place in rebuilt catalog")
+toggles.set_switch("connector.maps", False, door="app_button", note="restore maps off")
 
-# Condition: Google scope missing (app.calendar ON, no token -> missing readonly scope)
-toggles.set_switch("app.calendar", True, door="app_button", note="catalog test")
+# Condition: Google scope missing (connector.calendar ON, no token -> missing readonly scope)
+toggles.set_switch("connector.calendar", True, door="app_button", note="catalog test")
 cat_no_scope = builder.build_catalog()
 ok(cat_no_scope["calendar.calendar_list_events"]["granted"] is False
    and "missing_scopes" in cat_no_scope["calendar.calendar_list_events"]["failed"]
@@ -277,11 +278,11 @@ ok(cat_locked["calendar.calendar_add_event"]["granted"] is False
    % cat_locked["calendar.calendar_add_event"]["failed"])
 
 # Unlock calendar_add_event -> granted! Then re-lock it.
-apps_settings.set_unlocked("calendar", "calendar_add_event", True, door="app_button", note="catalog test")
+connector_settings.set_unlocked("calendar", "calendar_add_event", True, door="app_button", note="catalog test")
 cat_unlocked = builder.build_catalog()
 ok(cat_unlocked["calendar.calendar_add_event"]["granted"] is True,
    "unlocking calendar_add_event makes it granted in live catalog")
-apps_settings.set_unlocked("calendar", "calendar_add_event", False, door="app_button", note="relock")
+connector_settings.set_unlocked("calendar", "calendar_add_event", False, door="app_button", note="relock")
 
 # =============================================================================
 print("2. Clean startup: no builder.db created by reads or failed validations")
@@ -413,8 +414,21 @@ for ng_cap in ("mood.change", "rules.change"):
        and r_ng.get("gate1", {}).get("refused") is True
        and ng_cap in (r_ng.get("error") or ""),
        "Gate 1 refuses %s outright with reason: %s" % (ng_cap, r_ng.get("error")))
+# 3a2. Spec 3.6: an 'existing' plugin (bundle) piece is refused cleanly because no plugin bundles exist yet
+r_ex_bundle = builder.submit_request(
+    goal="Try to reference an existing plugin bundle named calendar.",
+    pieces=[
+        {"type": "plugin", "name": "calendar", "status": "existing", "what": "Calendar plugin bundle"},
+        {"type": "tool", "name": "hydration_bundle_probe", "status": "to_build", "what": "Test bundle refusal"},
+    ],
+)
+ok(r_ex_bundle.get("ok") is False and r_ex_bundle.get("code") == "refused"
+   and r_ex_bundle.get("gate1", {}).get("refused") is True
+   and "bundle" in (r_ex_bundle.get("error") or "").lower()
+   and "calendar" in (r_ex_bundle.get("error") or ""),
+   "Gate 1 refuses existing plugin (bundle) piece cleanly: %s" % r_ex_bundle)
 ok(not os.path.exists(builder.db_path()),
-   "refused requests (mood.change / rules.change) do NOT create builder.db")
+   "refused requests (mood.change / rules.change / existing plugin bundle) do NOT create builder.db")
 
 # 3b. Isolation check on a clean temp RIVIA_DIR (l9 OFF): ONLY builder.db is written!
 ISO_DIR = os.path.join(TMP, "iso_rivia")
@@ -458,12 +472,35 @@ finally:
     os.environ["RIVIA_DIR"] = orig_rivia_dir
     store.RIVIA_DIR = orig_store_dir
 
-# 3c. All granted (including existing tool, plugin & skill) -> checked (Day 1, req #1)
+# 3b2. Spec 3.6: the dotted existing-connector-tool form is accepted by gate 1
+r_dotted = builder.run_gate1({
+    "reads": [], "changes": [],
+    "pieces": [{"type": "tool", "name": "calendar.list_events", "status": "existing", "what": "Read events"}],
+})
+ok(r_dotted.get("ok") is True and not r_dotted.get("problems"),
+   "Gate 1 accepts dotted existing tool calendar.list_events: %s" % r_dotted)
+r_dotted_bad = builder.run_gate1({
+    "reads": [], "changes": [],
+    "pieces": [{"type": "tool", "name": "calendar.no_such_tool", "status": "existing", "what": "x"}],
+})
+ok(r_dotted_bad.get("ok") is False, "Gate 1 still rejects a dotted name that does not exist")
+# The real front-door path (validate_request, used by request_blueprint) accepts the dotted EXISTING tool name too,
+# but not for new pieces or other piece types.
+_body, _errs = builder.validate_request(
+    "Read my calendar", [{"type": "tool", "name": "calendar.list_events", "status": "existing", "what": "Read events"}])
+ok(not _errs and _body is not None, "validate_request accepts the dotted existing tool calendar.list_events: %s" % _errs)
+_body2, _errs2 = builder.validate_request(
+    "Make a tool", [{"type": "tool", "name": "calendar.new_thing", "status": "new", "what": "x"}])
+ok(_errs2 and any("name must" in e for e in _errs2), "validate_request still refuses a dotted NEW piece name: %s" % _errs2)
+_body3, _errs3 = builder.validate_request(
+    "Use a skill", [{"type": "skill", "name": "calendar.list_events", "status": "existing", "what": "x"}])
+ok(_errs3 and any("name must" in e for e in _errs3), "validate_request refuses a dotted name for non-tool pieces: %s" % _errs3)
+
+# 3c. All granted (including existing tool & skill) -> checked (Day 1, req #1)
 r_checked = builder.submit_request(
     goal="Build a hydration tracker using calendar reads and morning brief skill.",
     pieces=[
         {"type": "tool", "name": "calendar_list_events", "status": "existing", "what": "Read today's events"},
-        {"type": "plugin", "name": "calendar", "status": "existing", "what": "Calendar plugin"},
         {"type": "skill", "name": "morning_brief", "status": "existing", "what": "Existing readiness skill"},
         {"type": "tool", "name": "hydration_count", "status": "to_build", "what": "Count glasses of water drank today"},
     ],
@@ -476,11 +513,11 @@ ok(r_checked.get("ok") is True and r_checked["id"] == 1 and r_checked["status"] 
    "all granted + valid existing pieces + new to_build -> checked: %s" % r_checked)
 
 # 3d. maps.* with maps OFF -> needs_jordan + question referencing request #2 (Day 1, req #2)
-ok(not toggles.runs("app.maps"), "app.maps is OFF")
+ok(not toggles.runs("connector.maps"), "connector.maps is OFF")
 r_maps = builder.submit_request(
     goal="Keep short notes about the weather Jordan mentions.",
     pieces=[
-        {"type": "plugin", "name": "weather_notes", "status": "to_build", "what": "Plugin that keeps short weather notes"},
+        {"type": "plugin", "name": "weather_notes", "status": "to_build", "what": "Plugin bundle that keeps short weather notes"},
         {"type": "tool", "name": "weather_notes_read", "status": "to_build", "what": "Read back the saved weather notes"},
         {"type": "tool", "name": "maps_find_place", "status": "existing", "what": "Look up a place by name"},
         {"type": "routine", "name": "weather_notes_morning", "status": "to_build", "what": "Morning recap of the weather notes"},
@@ -492,7 +529,7 @@ r_maps = builder.submit_request(
     changes=[],
 )
 ok(r_maps.get("ok") is True and r_maps["id"] == 2 and r_maps["status"] == "needs_jordan"
-   and any("maps.maps_find_place" in p and "app.maps" in p for p in r_maps["gate1"]["problems"])
+   and any("maps.maps_find_place" in p and "connector.maps" in p for p in r_maps["gate1"]["problems"])
    and any("Rivia's request #2 needs maps.maps_find_place" in q and "Grant it?" in q for q in r_maps["gate1"]["questions"]),
    "maps.* with maps OFF -> needs_jordan + condition + question for Jordan (#2): %s" % r_maps["gate1"])
 
@@ -557,7 +594,7 @@ ok(r_next_day.get("ok") is True and r_next_day["id"] == 6 and r_next_day["status
 # =============================================================================
 print("5. Gate 2: exact name, prefix, meaning >= 0.85, word-overlap fallback, and new")
 # =============================================================================
-# 5a. Exact name match (tool & plugin)
+# 5a. Exact name match (tool & connector)
 g2_exact = builder.run_gate2({
     "pieces": [
         {"type": "tool", "name": "calendar_list_events", "status": "to_build", "what": "Completely different words"},
@@ -571,11 +608,11 @@ ok(len(g2_exact) == 2
    "Gate 2 exact tool name match -> duplicate ('use calendar_list_events'): %s" % g2_exact[0])
 ok(g2_exact[1]["piece"] == "maps"
    and g2_exact[1]["advice"] == "use maps"
-   and any(m["kind"] == "plugin" and m["name"] == "maps" and m["score"] == 1.0 for m in g2_exact[1]["matches"]),
-   "Gate 2 exact plugin name match -> duplicate ('use maps'): %s" % g2_exact[1])
+   and any(m["kind"] == "connector" and m["name"] == "maps" and m["score"] == 1.0 for m in g2_exact[1]["matches"]),
+   "Gate 2 exact connector name match -> duplicate ('use maps'): %s" % g2_exact[1])
 
-# 5b. Prefix name match (both longer and shorter prefixes, plus plugin prefix for plugin piece;
-#     and verify <plugin>_<new_tool> does NOT falsely match the plugin name!)
+# 5b. Prefix name match (both longer and shorter prefixes, plus connector prefix for plugin bundle piece;
+#     and verify <connector>_<new_tool> does NOT falsely match the connector name!)
 g2_prefix = builder.run_gate2({
     "pieces": [
         {"type": "tool", "name": "calendar_list_events_week", "status": "to_build", "what": "Unrelated words xyz"},
@@ -591,10 +628,10 @@ ok(g2_prefix[1]["advice"] == "extend gmail_check_important"
    and any(m["name"] == "gmail_check_important" for m in g2_prefix[1]["matches"]),
    "Gate 2 prefix match (piece is prefix of existing tool) -> extend: %s" % g2_prefix[1])
 ok(g2_prefix[2]["advice"] == "extend maps"
-   and any(m["kind"] == "plugin" and m["name"] == "maps" for m in g2_prefix[2]["matches"]),
-   "Gate 2 prefix match (plugin piece extends existing plugin) -> extend: %s" % g2_prefix[2])
+   and any(m["kind"] == "connector" and m["name"] == "maps" for m in g2_prefix[2]["matches"]),
+   "Gate 2 prefix match (plugin bundle piece extends existing connector) -> extend: %s" % g2_prefix[2])
 ok(g2_prefix[3]["advice"] == "new" and g2_prefix[3]["matches"] == [],
-   "Gate 2 does NOT falsely flag new tool '<plugin>_<new>' against plugin name: %s" % g2_prefix[3])
+   "Gate 2 does NOT falsely flag new tool '<connector>_<new>' against connector name: %s" % g2_prefix[3])
 
 # 5c. Meaning similarity >= 0.85 via fake embed runner (no shared words!)
 g2_meaning = builder.run_gate2({
@@ -675,10 +712,10 @@ r_sent = builder.submit_request(
 )
 ok(r_sent.get("ok") is True and r_sent["id"] == 9, "sentinel request stored as #9")
 
-# Keep app.calendar ON, app.gmail ON, app.maps OFF, calendar acts locked (live state!)
-toggles.set_switch("app.calendar", True, door="app_button", note="live sim")
-toggles.set_switch("app.gmail", True, door="app_button", note="live sim")
-toggles.set_switch("app.maps", False, door="app_button", note="live sim")
+# Keep connector.calendar ON, connector.gmail ON, connector.maps OFF, calendar acts locked (live state!)
+toggles.set_switch("connector.calendar", True, door="app_button", note="live sim")
+toggles.set_switch("connector.gmail", True, door="app_button", note="live sim")
+toggles.set_switch("connector.maps", False, door="app_button", note="live sim")
 
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
@@ -804,7 +841,7 @@ try:
     # Non-app_button door refused on direct handler
     settings_path = "/phone/v1/settings/blueprints"
     approval = {"id": 6, "decision": "approve", "note": "Ready for intake"}
-    st_door, r_door = apps_app.handle_blueprints_settings(approval, door="rivia")
+    st_door, r_door = connectors_app.handle_blueprints_settings(approval, door="rivia")
     ok(st_door == 403 and r_door.get("code") == "not_allowed"
        and http(BASE, settings_path, ADMIN_TOK, approval)[0] == 403
        and builder.get_request(6)["status"] == "checked",
@@ -991,7 +1028,7 @@ os.environ["RIVIA_DIR"] = FRESH_DIR
 os.environ["RIVIA_HOME"] = FRESH_DIR
 store.RIVIA_DIR = FRESH_DIR
 os.environ.pop("RIVIA_SKILLS_DIR", None)
-apps.load_all()
+connectors.load_all()
 rs.build_doors()
 ok(not os.path.exists(os.path.join(FRESH_DIR, "builder.db")),
    "fresh startup creates NO builder.db")

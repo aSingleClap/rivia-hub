@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "state": "declined",
+    "result_summary": "Declined: Depper act decline-me"
+  }
+}

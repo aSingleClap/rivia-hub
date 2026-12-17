@@ -1,14 +1,14 @@
-# rivia_rules.py (core): per-plugin rules tables, plain-code hard-rule checker,
+# rivia_rules.py (core): per-connector rules tables, plain-code hard-rule checker,
 # meaning+text rule search, and Rivia's pending rule suggestions (Builder K2).
 #
-# Each plugin (code name: app; built-ins use plugin name "rivia") stores its rules in
-# ~/rivia/apps/<plugin>/rules.db, opened via rivia_appkit.open_db(plugin, "rules.db").
+# Each connector (built-ins use folder name "rivia") stores its rules in
+# ~/rivia/connectors/<connector>/rules.db, opened via rivia_appkit.open_db(connector, "rules.db").
 #
 # Rules:
 #   - rules.db is created ONLY on the first write; reading a missing file means "no rules".
 #   - Every write to `rules` goes through write_rule(), writing a `rules_log` row in the same transaction.
 #   - Only Jordan's app (door "app_button") can write rules or accept/decline suggestions.
-#   - Rivia can only check, search, and suggest (pending suggestions only, cap 10 per plugin).
+#   - Rivia can only check, search, and suggest (pending suggestions only, cap 10 per connector).
 #   - Hard rules are evaluated by ONE plain-code checker (evaluate), never a model.
 #   - check_my_plan and search_rules can never be blocked or targeted by a hard rule.
 #   - Meaning search uses bge-small via rivia_embed.embed and falls back to FTS5 when embed returns None.
@@ -23,6 +23,8 @@ import sqlite3
 import time
 from datetime import datetime
 
+import rivia_connector_compat as compat
+from rivia_connector_settings import CONNECTOR_NAME_RE
 import rivia_time as rtime
 
 DOOR = "app_button"
@@ -56,7 +58,6 @@ NEVER_BLOCKED_TOOLS = frozenset({
     "search_rules",
 })
 
-PLUGIN_NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
 HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _WORD_RE = re.compile(r"[A-Za-z0-9]+")
 
@@ -188,76 +189,85 @@ def _rivia_root() -> str:
     return os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
 
 
-def _check_plugin_format(plugin: object) -> str:
-    if not isinstance(plugin, str) or not PLUGIN_NAME_RE.match(plugin):
-        raise RuleError("bad_request", "plugin must be 2-24 lowercase letters, digits or underscores")
-    return plugin
+def _owner_fields(owner: str | None) -> dict:
+    """Return {'connector': ..., 'builtin': bool} for a rule owner ('rivia' -> connector=None, builtin=True)."""
+    if owner == "rivia":
+        return {"connector": None, "builtin": True}
+    if owner is None:
+        return {"connector": None, "builtin": False}
+    return {"connector": owner, "builtin": False}
 
 
-def db_path(plugin: str) -> str:
-    """Path to ~/rivia/apps/<plugin>/rules.db without creating any folder or file."""
-    clean = _check_plugin_format(plugin)
-    return os.path.join(_rivia_root(), "apps", clean, "rules.db")
+def _check_connector_format(connector: object) -> str:
+    if not isinstance(connector, str) or not CONNECTOR_NAME_RE.match(connector):
+        raise RuleError("bad_request", "connector must be 2-24 lowercase letters, digits or underscores")
+    return connector
 
 
-def _open_ro(plugin: str) -> sqlite3.Connection | None:
+def db_path(connector: str) -> str:
+    """Path to ~/rivia/connectors/<connector>/rules.db (with legacy folder fallback) without creating any file."""
+    clean = _check_connector_format(connector)
+    return compat.resolve_data_file(_rivia_root(), clean, "rules.db")
+
+
+def _open_ro(connector: str) -> sqlite3.Connection | None:
     """Open rules.db read-only if it exists, else return None without creating any file."""
-    path = db_path(plugin)
+    path = db_path(connector)
     if not os.path.isfile(path):
         return None
     return sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
 
 
-def _open_rw(plugin: str) -> sqlite3.Connection:
-    """Open rules.db via rivia_appkit.open_db(plugin, 'rules.db') and ensure the schema exists."""
+def _open_rw(connector: str) -> sqlite3.Connection:
+    """Open rules.db via rivia_appkit.open_db(connector, 'rules.db') and ensure the schema exists."""
     import rivia_appkit as appkit
 
-    clean = _check_plugin_format(plugin)
+    clean = _check_connector_format(connector)
     con = appkit.open_db(clean, "rules.db")
     con.executescript(SCHEMA)
     return con
 
 
-# ---------- Plugin and tool ownership discovery (read-only) ----------
+# ---------- Connector and tool ownership discovery (read-only) ----------
 
-def _plugin_tools_map() -> dict[str, dict[str, str]]:
-    """Return {plugin: {tool_name: kind ('reads'|'acts')}} for 'rivia' and every known app."""
-    import rivia_apps as apps
+def _connector_tools_map() -> dict[str, dict[str, str]]:
+    """Return {connector: {tool_name: kind ('reads'|'acts')}} for 'rivia' (built-ins) and every known connector."""
+    import rivia_connectors as connectors
     import rivia_registry as registry
 
     out: dict[str, dict[str, str]] = {"rivia": {}}
 
     for entry in registry.all_entries():
         src = entry.source or ""
-        if src.startswith("app:"):
-            pname = src[len("app:"):]
-            if PLUGIN_NAME_RE.match(pname):
-                out.setdefault(pname, {})[entry.name] = entry.kind
+        if src.startswith("connector:"):
+            cname = src[len("connector:"):]
+            if CONNECTOR_NAME_RE.match(cname):
+                out.setdefault(cname, {})[entry.name] = entry.kind
         else:
             out["rivia"][entry.name] = entry.kind
 
-    loaded_apps = list(getattr(apps, "_APPS", ()) or ())
-    if loaded_apps:
-        for rec in loaded_apps:
+    loaded_connectors = list(getattr(connectors, "_CONNECTORS", ()) or ())
+    if loaded_connectors:
+        for rec in loaded_connectors:
             if not isinstance(rec, dict) or not rec.get("ok"):
                 continue
-            pname = rec.get("name")
-            if not isinstance(pname, str) or not PLUGIN_NAME_RE.match(pname):
+            cname = rec.get("name")
+            if not isinstance(cname, str) or not CONNECTOR_NAME_RE.match(cname):
                 continue
-            tmap = out.setdefault(pname, {})
+            tmap = out.setdefault(cname, {})
             for t in rec.get("tool_defs") or ():
                 if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"].strip():
                     kind = t.get("kind") if t.get("kind") in ("reads", "acts") else "reads"
                     tmap[t["name"].strip()] = kind
-    elif apps.apps_enabled():
-        root = apps.apps_dir()
+    elif connectors.connectors_enabled():
+        root = connectors.connectors_dir()
         if os.path.isdir(root):
             try:
                 entries = sorted(os.listdir(root))
             except OSError:
                 entries = []
             for entry in entries:
-                if entry.startswith(".") or entry == "__pycache__" or not PLUGIN_NAME_RE.match(entry):
+                if entry.startswith(".") or entry == "__pycache__" or not CONNECTOR_NAME_RE.match(entry):
                     continue
                 folder = os.path.join(root, entry)
                 mpath = os.path.join(folder, "manifest.json")
@@ -279,38 +289,38 @@ def _plugin_tools_map() -> dict[str, dict[str, str]]:
     return out
 
 
-def known_plugins() -> list[str]:
-    """Sorted list of known plugin names ('rivia' plus known apps)."""
-    return sorted(_plugin_tools_map().keys())
+def known_connectors() -> list[str]:
+    """Sorted list of known connector names ('rivia' for built-ins plus known connectors)."""
+    return sorted(_connector_tools_map().keys())
 
 
-def _all_plugins_with_existing_dbs() -> list[str]:
-    """Known plugins plus any valid plugin folder under ~/rivia/apps/ that already has a rules.db."""
-    plugins = set(_plugin_tools_map().keys())
-    apps_root = os.path.join(_rivia_root(), "apps")
-    if os.path.isdir(apps_root):
-        try:
-            for entry in os.listdir(apps_root):
-                if PLUGIN_NAME_RE.match(entry) and os.path.isfile(os.path.join(apps_root, entry, "rules.db")):
-                    plugins.add(entry)
-        except OSError:
-            pass
-    return sorted(plugins)
+def _all_connectors_with_existing_dbs() -> list[str]:
+    """Known connectors plus any valid connector folder under ~/rivia/connectors/ (or legacy) with rules.db."""
+    found = set(_connector_tools_map().keys())
+    for data_root in compat.existing_data_roots(_rivia_root()):
+        if os.path.isdir(data_root):
+            try:
+                for entry in os.listdir(data_root):
+                    if CONNECTOR_NAME_RE.match(entry) and os.path.isfile(os.path.join(data_root, entry, "rules.db")):
+                        found.add(entry)
+            except OSError:
+                pass
+    return sorted(found)
 
 
-def _tool_owner(tool_name: str, pmap: dict[str, dict[str, str]] | None = None) -> tuple[str, str] | None:
-    """Return (plugin, kind) for tool_name, or None if unknown."""
+def _tool_owner(tool_name: str, cmap: dict[str, dict[str, str]] | None = None) -> tuple[str, str] | None:
+    """Return (connector, kind) for tool_name, or None if unknown."""
     if not isinstance(tool_name, str) or not tool_name:
         return None
-    mapping = _plugin_tools_map() if pmap is None else pmap
-    for pname, tools_dict in mapping.items():
+    mapping = _connector_tools_map() if cmap is None else cmap
+    for cname, tools_dict in mapping.items():
         if tool_name in tools_dict:
-            return pname, tools_dict[tool_name]
+            return cname, tools_dict[tool_name]
     return None
 
 
-def plugin_for_tool(tool_name: str) -> str | None:
-    """Return the owning plugin name for tool_name ('rivia' for built-ins), or None if unknown."""
+def connector_for_tool(tool_name: str) -> str | None:
+    """Return the owning connector name for tool_name ('rivia' for built-ins), or None if unknown."""
     found = _tool_owner(tool_name)
     return found[0] if found else None
 
@@ -324,26 +334,26 @@ def _parse_hhmm(value: object, field: str) -> tuple[str, int]:
     return value, h * 60 + m
 
 
-def _check_owned_tool(plugin: str, tool: object, plugin_tools: dict[str, str]) -> str:
+def _check_owned_tool(connector: str, tool: object, connector_tools: dict[str, str]) -> str:
     if not isinstance(tool, str) or not tool.strip():
         raise RuleError("bad_check", "tool must be a non-empty string")
     if tool in NEVER_BLOCKED_TOOLS:
         raise RuleError("bad_check", "tool %r cannot be restricted by a rule" % tool)
-    if tool not in plugin_tools:
-        raise RuleError("bad_check", "tool %r does not belong to plugin %r" % (tool, plugin))
+    if tool not in connector_tools:
+        raise RuleError("bad_check", "tool %r does not belong to connector %r" % (tool, connector))
     return tool
 
 
-def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] | None = None) -> dict:
+def validate_check(connector: str, check: object, *, connector_tools: dict[str, str] | None = None) -> dict:
     """Validate and normalize a hard-rule check object (dict or JSON string). Raises RuleError on any violation."""
-    if plugin_tools is None:
-        pmap = _plugin_tools_map()
-        clean_plugin = _check_plugin_format(plugin)
-        if clean_plugin not in pmap:
-            raise RuleError("unknown_plugin", "unknown plugin %r" % clean_plugin, status=404)
-        plugin_tools = pmap[clean_plugin]
+    if connector_tools is None:
+        cmap = _connector_tools_map()
+        clean_connector = _check_connector_format(connector)
+        if clean_connector not in cmap:
+            raise RuleError("unknown_connector", "unknown connector %r" % clean_connector, status=404)
+        connector_tools = cmap[clean_connector]
     else:
-        clean_plugin = _check_plugin_format(plugin)
+        clean_connector = _check_connector_format(connector)
 
     if isinstance(check, str):
         try:
@@ -367,7 +377,7 @@ def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] |
     if ctype == "forbid_tool":
         if keys != {"type", "tool"}:
             raise RuleError("bad_check", "forbid_tool requires exact keys: type, tool")
-        t = _check_owned_tool(clean_plugin, obj["tool"], plugin_tools)
+        t = _check_owned_tool(clean_connector, obj["tool"], connector_tools)
         return {"type": "forbid_tool", "tool": t}
 
     if ctype == "quiet_hours":
@@ -382,7 +392,7 @@ def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] |
             raise RuleError("bad_check", "quiet_hours tools must be a list")
         norm_tools: list[str] = []
         for item in raw_tools:
-            t = _check_owned_tool(clean_plugin, item, plugin_tools)
+            t = _check_owned_tool(clean_connector, item, connector_tools)
             if t not in norm_tools:
                 norm_tools.append(t)
         return {"type": "quiet_hours", "start": start_s, "end": end_s, "tools": norm_tools}
@@ -390,7 +400,7 @@ def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] |
     if ctype == "max_per_day":
         if keys != {"type", "tool", "n"}:
             raise RuleError("bad_check", "max_per_day requires exact keys: type, tool, n")
-        t = _check_owned_tool(clean_plugin, obj["tool"], plugin_tools)
+        t = _check_owned_tool(clean_connector, obj["tool"], connector_tools)
         n = obj["n"]
         if isinstance(n, bool) or not isinstance(n, int) or not (1 <= n <= MAX_DAILY_N):
             raise RuleError("bad_check", "max_per_day n must be an integer from 1 to %d" % MAX_DAILY_N)
@@ -399,9 +409,9 @@ def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] |
     if ctype == "needs_confirm":
         if keys != {"type", "tool"}:
             raise RuleError("bad_check", "needs_confirm requires exact keys: type, tool")
-        t = _check_owned_tool(clean_plugin, obj["tool"], plugin_tools)
-        if clean_plugin == "rivia" or plugin_tools.get(t) != "acts":
-            raise RuleError("bad_check", "needs_confirm applies only to an app acting tool")
+        t = _check_owned_tool(clean_connector, obj["tool"], connector_tools)
+        if clean_connector == "rivia" or connector_tools.get(t) != "acts":
+            raise RuleError("bad_check", "needs_confirm applies only to a connector acting tool")
         return {"type": "needs_confirm", "tool": t}
 
     if ctype == "forbid_arg":
@@ -412,7 +422,7 @@ def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] |
         want_keys = {"type", "tool", "arg", "equals" if has_eq else "contains"}
         if keys != want_keys:
             raise RuleError("bad_check", "forbid_arg has unexpected keys")
-        t = _check_owned_tool(clean_plugin, obj["tool"], plugin_tools)
+        t = _check_owned_tool(clean_connector, obj["tool"], connector_tools)
         arg = obj["arg"]
         if not isinstance(arg, str) or not (1 <= len(arg.strip()) <= 64) or any(ord(c) < 32 for c in arg):
             raise RuleError("bad_check", "forbid_arg arg must be a non-empty string (1-64 chars)")
@@ -447,17 +457,17 @@ def validate_check(plugin: str, check: object, *, plugin_tools: dict[str, str] |
     if ctype == "only_when_asked":
         if keys != {"type", "tool"}:
             raise RuleError("bad_check", "only_when_asked requires exact keys: type, tool")
-        t = _check_owned_tool(clean_plugin, obj["tool"], plugin_tools)
+        t = _check_owned_tool(clean_connector, obj["tool"], connector_tools)
         return {"type": "only_when_asked", "tool": t}
 
     raise RuleError("bad_check", "unknown hard-rule type %r" % (ctype,))
 
 
-def _validate_rule_fields(plugin: str, kind: object, text: object, check: object) -> tuple[str, str, str, str | None]:
-    clean_plugin = _check_plugin_format(plugin)
-    pmap = _plugin_tools_map()
-    if clean_plugin not in pmap:
-        raise RuleError("unknown_plugin", "unknown plugin %r" % clean_plugin, status=404)
+def _validate_rule_fields(connector: str, kind: object, text: object, check: object) -> tuple[str, str, str, str | None]:
+    clean_connector = _check_connector_format(connector)
+    cmap = _connector_tools_map()
+    if clean_connector not in cmap:
+        raise RuleError("unknown_connector", "unknown connector %r" % clean_connector, status=404)
     if not isinstance(kind, str) or kind not in KINDS:
         raise RuleError("bad_value", "kind must be 'hard' or 'soft'")
     if not isinstance(text, str):
@@ -472,9 +482,9 @@ def _validate_rule_fields(plugin: str, kind: object, text: object, check: object
     else:
         if check is None:
             raise RuleError("bad_check", "hard rules require check")
-        norm_check = validate_check(clean_plugin, check, plugin_tools=pmap[clean_plugin])
+        norm_check = validate_check(clean_connector, check, connector_tools=cmap[clean_connector])
         check_json = json.dumps(norm_check, sort_keys=True, separators=(",", ":"))
-    return clean_plugin, kind, clean_text, check_json
+    return clean_connector, kind, clean_text, check_json
 
 
 def _validate_note(note: object) -> str | None:
@@ -546,7 +556,7 @@ def _embed_texts(texts: list[str], runner=None, *, allow_subprocess: bool = True
     return vecs
 
 
-def _index_one_rule(plugin: str, rule_id: int, text: str, *, runner=None) -> bool:
+def _index_one_rule(connector: str, rule_id: int, text: str, *, runner=None) -> bool:
     """Best-effort index one rule into rule_vectors after a rule write commits. Never raises."""
     try:
         import rivia_embed as embed
@@ -554,10 +564,10 @@ def _index_one_rule(plugin: str, rule_id: int, text: str, *, runner=None) -> boo
         vecs = _embed_texts([text], runner=runner)
         if not vecs:
             return False
-        path = db_path(plugin)
+        path = db_path(connector)
         if not os.path.isfile(path):
             return False
-        con = _open_rw(plugin)
+        con = _open_rw(connector)
         try:
             con.execute("begin immediate")
             try:
@@ -579,7 +589,7 @@ def _index_one_rule(plugin: str, rule_id: int, text: str, *, runner=None) -> boo
 
 
 def _ensure_rule_vectors(
-    plugin: str,
+    connector: str,
     rules_rows: list[tuple[int, str]],
     *,
     runner=None,
@@ -592,7 +602,7 @@ def _ensure_rule_vectors(
     import rivia_embed as embed
 
     have: dict[int, object] = {}
-    ro = _open_ro(plugin)
+    ro = _open_ro(connector)
     if ro is None:
         return {}
     try:
@@ -617,9 +627,9 @@ def _ensure_rule_vectors(
                 packed = embed._pack(v)
                 have[rid] = embed._unpack(packed)
                 new_rows.append((rid, embed.MODEL_NAME, packed))
-            if new_rows and os.path.isfile(db_path(plugin)):
+            if new_rows and os.path.isfile(db_path(connector)):
                 try:
-                    rw = _open_rw(plugin)
+                    rw = _open_rw(connector)
                     try:
                         rw.execute("begin immediate")
                         try:
@@ -660,7 +670,7 @@ def _fts_query(text: str, max_terms: int = 16) -> str:
 # ---------- Single rule-write function (atomic with rules_log) ----------
 
 def write_rule(
-    plugin: str,
+    connector: str,
     action: str,
     *,
     rule_id: int | None = None,
@@ -683,25 +693,25 @@ def write_rule(
         raise RuleError("not_allowed", "only Jordan's app can change rules", status=403)
     if action not in ACTIONS:
         raise RuleError("bad_request", "action must be one of: add, edit, disable, enable, delete")
-    clean_plugin = _check_plugin_format(plugin)
-    pmap = _plugin_tools_map()
-    if clean_plugin not in pmap:
-        raise RuleError("unknown_plugin", "unknown plugin %r" % clean_plugin, status=404)
+    clean_connector = _check_connector_format(connector)
+    cmap = _connector_tools_map()
+    if clean_connector not in cmap:
+        raise RuleError("unknown_connector", "unknown connector %r" % clean_connector, status=404)
     clean_note = _validate_note(note)
     ts = _now_ts(now)
 
     if action == "add":
         if source not in SOURCES:
             raise RuleError("bad_value", "source must be 'jordan' or 'suggestion'")
-        _, norm_kind, norm_text, norm_check_json = _validate_rule_fields(clean_plugin, kind, text, check)
+        _, norm_kind, norm_text, norm_check_json = _validate_rule_fields(clean_connector, kind, text, check)
     else:
         rid = _validate_id(rule_id, "id")
-        if con is None and not os.path.isfile(db_path(clean_plugin)):
+        if con is None and not os.path.isfile(db_path(clean_connector)):
             raise RuleError("not_found", "no such rule", status=404)
 
     own_con = con is None
     if own_con:
-        con = _open_rw(clean_plugin)
+        con = _open_rw(clean_connector)
 
     result_rule: dict | None = None
     index_target: tuple[int, str] | None = None
@@ -746,7 +756,7 @@ def write_rule(
                     else:
                         new_check = check if check is not None else before_rule["check"]
                     _, norm_kind, norm_text, norm_check_json = _validate_rule_fields(
-                        clean_plugin, new_kind, new_text, new_check
+                        clean_connector, new_kind, new_text, new_check
                     )
                     con.execute(
                         "update rules set kind = ?, text = ?, check_json = ?, updated = ? where id = ?",
@@ -808,37 +818,37 @@ def write_rule(
             con.close()
 
     if index_target is not None and not in_transaction:
-        _index_one_rule(clean_plugin, index_target[0], index_target[1])
+        _index_one_rule(clean_connector, index_target[0], index_target[1])
 
     return result_rule
 
 
-def add_rule(plugin: str, kind: str, text: str, check=None, *, source: str = "jordan", by: str = DOOR, note=None, now=None) -> dict:
-    return write_rule(plugin, "add", kind=kind, text=text, check=check, source=source, by=by, note=note, now=now)
+def add_rule(connector: str, kind: str, text: str, check=None, *, source: str = "jordan", by: str = DOOR, note=None, now=None) -> dict:
+    return write_rule(connector, "add", kind=kind, text=text, check=check, source=source, by=by, note=note, now=now)
 
 
-def edit_rule(plugin: str, rule_id: int, *, kind=None, text=None, check=None, by: str = DOOR, note=None, now=None) -> dict:
-    return write_rule(plugin, "edit", rule_id=rule_id, kind=kind, text=text, check=check, by=by, note=note, now=now)
+def edit_rule(connector: str, rule_id: int, *, kind=None, text=None, check=None, by: str = DOOR, note=None, now=None) -> dict:
+    return write_rule(connector, "edit", rule_id=rule_id, kind=kind, text=text, check=check, by=by, note=note, now=now)
 
 
-def disable_rule(plugin: str, rule_id: int, *, by: str = DOOR, note=None, now=None) -> dict:
-    return write_rule(plugin, "disable", rule_id=rule_id, by=by, note=note, now=now)
+def disable_rule(connector: str, rule_id: int, *, by: str = DOOR, note=None, now=None) -> dict:
+    return write_rule(connector, "disable", rule_id=rule_id, by=by, note=note, now=now)
 
 
-def enable_rule(plugin: str, rule_id: int, *, by: str = DOOR, note=None, now=None) -> dict:
-    return write_rule(plugin, "enable", rule_id=rule_id, by=by, note=note, now=now)
+def enable_rule(connector: str, rule_id: int, *, by: str = DOOR, note=None, now=None) -> dict:
+    return write_rule(connector, "enable", rule_id=rule_id, by=by, note=note, now=now)
 
 
-def delete_rule(plugin: str, rule_id: int, *, by: str = DOOR, note=None, now=None) -> None:
-    write_rule(plugin, "delete", rule_id=rule_id, by=by, note=note, now=now)
+def delete_rule(connector: str, rule_id: int, *, by: str = DOOR, note=None, now=None) -> None:
+    write_rule(connector, "delete", rule_id=rule_id, by=by, note=note, now=now)
 
 
 # ---------- Suggestions ----------
 
-def add_suggestion(plugin: str, kind: str, text: str, why: str, check=None, *, now=None) -> dict:
-    """Store a PENDING rule suggestion from Rivia. Validated like a real rule; cap 10 pending per plugin.
+def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *, now=None) -> dict:
+    """Store a PENDING rule suggestion from Rivia. Validated like a real rule; cap 10 pending per connector.
     Never creates or activates a rule."""
-    clean_plugin, norm_kind, norm_text, norm_check_json = _validate_rule_fields(plugin, kind, text, check)
+    clean_connector, norm_kind, norm_text, norm_check_json = _validate_rule_fields(connector, kind, text, check)
     if not isinstance(why, str):
         raise RuleError("bad_value", "why must be a string (1-%d chars)" % WHY_MAX)
     clean_why = why.strip()
@@ -846,7 +856,7 @@ def add_suggestion(plugin: str, kind: str, text: str, why: str, check=None, *, n
         raise RuleError("bad_value", "why must be 1-%d characters" % WHY_MAX)
     ts = _now_ts(now)
 
-    con = _open_rw(clean_plugin)
+    con = _open_rw(clean_connector)
     try:
         con.execute("begin immediate")
         try:
@@ -854,7 +864,7 @@ def add_suggestion(plugin: str, kind: str, text: str, why: str, check=None, *, n
             if pending_n >= PENDING_CAP:
                 raise RuleError(
                     "too_many_pending",
-                    "plugin %r already has %d pending suggestions" % (clean_plugin, PENDING_CAP),
+                    "connector %r already has %d pending suggestions" % (clean_connector, PENDING_CAP),
                     status=409,
                 )
             cur = con.execute(
@@ -872,7 +882,7 @@ def add_suggestion(plugin: str, kind: str, text: str, why: str, check=None, *, n
 
     return {
         "id": sid,
-        "plugin": clean_plugin,
+        **_owner_fields(clean_connector),
         "kind": norm_kind,
         "text": norm_text,
         "check": json.loads(norm_check_json) if norm_check_json is not None else None,
@@ -882,24 +892,24 @@ def add_suggestion(plugin: str, kind: str, text: str, why: str, check=None, *, n
     }
 
 
-def decide_suggestion(plugin: str, suggestion_id: int, decision: str, *, by: str = DOOR, now=None) -> dict:
+def decide_suggestion(connector: str, suggestion_id: int, decision: str, *, by: str = DOOR, now=None) -> dict:
     """Accept or decline a pending suggestion (Jordan only, door 'app_button').
     Accepting creates the rule (source='suggestion') through write_rule() in the same transaction."""
     if by != DOOR:
         raise RuleError("not_allowed", "only Jordan's app can decide rule suggestions", status=403)
-    clean_plugin = _check_plugin_format(plugin)
-    pmap = _plugin_tools_map()
-    if clean_plugin not in pmap:
-        raise RuleError("unknown_plugin", "unknown plugin %r" % clean_plugin, status=404)
+    clean_connector = _check_connector_format(connector)
+    cmap = _connector_tools_map()
+    if clean_connector not in cmap:
+        raise RuleError("unknown_connector", "unknown connector %r" % clean_connector, status=404)
     sid = _validate_id(suggestion_id, "id")
     if decision not in DECISIONS:
         raise RuleError("bad_value", "decision must be 'accept' or 'decline'")
-    if not os.path.isfile(db_path(clean_plugin)):
+    if not os.path.isfile(db_path(clean_connector)):
         raise RuleError("not_found", "no such suggestion", status=404)
 
     ts = _now_ts(now)
     created_rule: dict | None = None
-    con = _open_rw(clean_plugin)
+    con = _open_rw(clean_connector)
     try:
         con.execute("begin immediate")
         try:
@@ -921,7 +931,7 @@ def decide_suggestion(plugin: str, suggestion_id: int, decision: str, *, by: str
             else:
                 s_check = json.loads(s_check_json) if s_check_json is not None else None
                 created_rule = write_rule(
-                    clean_plugin,
+                    clean_connector,
                     "add",
                     kind=s_kind,
                     text=s_text,
@@ -945,10 +955,10 @@ def decide_suggestion(plugin: str, suggestion_id: int, decision: str, *, by: str
         con.close()
 
     if created_rule is not None:
-        _index_one_rule(clean_plugin, created_rule["id"], created_rule["text"])
+        _index_one_rule(clean_connector, created_rule["id"], created_rule["text"])
 
     out = {
-        "plugin": clean_plugin,
+        **_owner_fields(clean_connector),
         "id": sid,
         "decision": decision,
         "status": "accepted" if decision == "accept" else "declined",
@@ -960,9 +970,9 @@ def decide_suggestion(plugin: str, suggestion_id: int, decision: str, *, by: str
 
 # ---------- Read-only queries (never create rules.db) ----------
 
-def list_rules(plugin: str, *, active_only: bool = False) -> list[dict]:
-    """Read rules for one plugin. Missing rules.db returns [] without creating a file."""
-    con = _open_ro(plugin)
+def list_rules(connector: str, *, active_only: bool = False) -> list[dict]:
+    """Read rules for one connector. Missing rules.db returns [] without creating a file."""
+    con = _open_ro(connector)
     if con is None:
         return []
     try:
@@ -979,9 +989,9 @@ def list_rules(plugin: str, *, active_only: bool = False) -> list[dict]:
         con.close()
 
 
-def list_suggestions(plugin: str, *, status: str | None = "pending") -> list[dict]:
-    """Read suggestions for one plugin (default: pending only). Missing rules.db returns []."""
-    con = _open_ro(plugin)
+def list_suggestions(connector: str, *, status: str | None = "pending") -> list[dict]:
+    """Read suggestions for one connector (default: pending only). Missing rules.db returns []."""
+    con = _open_ro(connector)
     if con is None:
         return []
     try:
@@ -1021,9 +1031,9 @@ def list_suggestions(plugin: str, *, status: str | None = "pending") -> list[dic
         con.close()
 
 
-def list_log(plugin: str, *, limit: int = MAX_LOG_ROWS) -> list[dict]:
-    """Last `limit` rows of rules_log for one plugin, newest first. Missing rules.db returns []."""
-    con = _open_ro(plugin)
+def list_log(connector: str, *, limit: int = MAX_LOG_ROWS) -> list[dict]:
+    """Last `limit` rows of rules_log for one connector, newest first. Missing rules.db returns []."""
+    con = _open_ro(connector)
     if con is None:
         return []
     try:
@@ -1052,9 +1062,9 @@ def list_log(plugin: str, *, limit: int = MAX_LOG_ROWS) -> list[dict]:
         con.close()
 
 
-def _plugin_counts(plugin: str) -> dict[str, int]:
-    """Active hard count, active soft count, and pending suggestion count for one plugin. Never creates rules.db."""
-    con = _open_ro(plugin)
+def _connector_counts(connector: str) -> dict[str, int]:
+    """Active hard count, active soft count, and pending suggestion count for one connector. Never creates rules.db."""
+    con = _open_ro(connector)
     if con is None:
         return {"hard": 0, "soft": 0, "pending": 0}
     try:
@@ -1073,25 +1083,30 @@ def _plugin_counts(plugin: str) -> dict[str, int]:
 
 
 def hub_status() -> dict[str, dict[str, int]]:
-    """Hub status 'rules' section: per plugin, counts of active hard/soft rules and pending suggestions. No rule text."""
-    return {p: _plugin_counts(p) for p in _all_plugins_with_existing_dbs()}
+    """Hub status 'rules' section: per connector, counts of active hard/soft rules and pending suggestions. No rule text."""
+    return {c: _connector_counts(c) for c in _all_connectors_with_existing_dbs()}
 
 
-def screen_view(plugin: str | None = None) -> dict:
-    """Data for GET /phone/v1/screens/plugin_rules (with or without ?plugin=P). Never creates rules.db."""
-    if plugin is None or plugin == "":
-        plugins = []
-        for p in _all_plugins_with_existing_dbs():
-            c = _plugin_counts(p)
-            plugins.append({"plugin": p, "hard": c["hard"], "soft": c["soft"], "pending": c["pending"]})
-        return {"ok": True, "plugins": plugins}
+def screen_view(connector: str | None = None) -> dict:
+    """Data for GET /phone/v1/screens/connector_rules (with or without ?connector=C). Never creates rules.db."""
+    if connector is None or connector == "":
+        connectors_list = []
+        for c in _all_connectors_with_existing_dbs():
+            cnt = _connector_counts(c)
+            connectors_list.append({
+                **_owner_fields(c),
+                "hard": cnt["hard"],
+                "soft": cnt["soft"],
+                "pending": cnt["pending"],
+            })
+        return {"ok": True, "connectors": connectors_list}
 
-    clean = _check_plugin_format(plugin)
-    if clean not in _plugin_tools_map():
-        raise RuleError("unknown_plugin", "unknown plugin %r" % clean, status=404)
+    clean = _check_connector_format(connector)
+    if clean not in _connector_tools_map():
+        raise RuleError("unknown_connector", "unknown connector %r" % clean, status=404)
     return {
         "ok": True,
-        "plugin": clean,
+        **_owner_fields(clean),
         "rules": list_rules(clean),
         "suggestions": list_suggestions(clean, status="pending"),
         "log": list_log(clean, limit=MAX_LOG_ROWS),
@@ -1100,12 +1115,12 @@ def screen_view(plugin: str | None = None) -> dict:
 
 # ---------- Search (meaning via bge-small + FTS5 fallback) ----------
 
-def _fts_search_plugin(plugin: str, query: str, *, kind: str | None = None, limit: int = 20) -> list[tuple[int, str, str, float]]:
+def _fts_search_connector(connector: str, query: str, *, kind: str | None = None, limit: int = 20) -> list[tuple[int, str, str, float]]:
     """Return [(id, kind, text, bm25_score)] for active rules matching FTS query."""
     q = _fts_query(query)
     if not q:
         return []
-    con = _open_ro(plugin)
+    con = _open_ro(connector)
     if con is None:
         return []
     try:
@@ -1135,13 +1150,13 @@ def _fts_search_plugin(plugin: str, query: str, *, kind: str | None = None, limi
 
 def search_rules(
     query: str,
-    plugin: str | None = None,
+    connector: str | None = None,
     *,
     limit: int = MAX_SEARCH_RESULTS,
     runner=None,
     min_score: float | None = None,
 ) -> list[dict]:
-    """Search active rules by meaning (bge-small) plus FTS5 text, max 10: [{plugin, id, kind, text}].
+    """Search active rules by meaning (bge-small) plus FTS5 text, max 10: [{connector, builtin, id, kind, text}].
     When embed returns None, meaning search is skipped and FTS5 is used."""
     import rivia_embed as embed
 
@@ -1153,37 +1168,37 @@ def search_rules(
     q_text = query.strip() if isinstance(query, str) else ""
     threshold = embed.MIN_SCORE if min_score is None else float(min_score)
 
-    if plugin is not None and plugin != "":
-        if not isinstance(plugin, str) or not PLUGIN_NAME_RE.match(plugin):
+    if connector is not None and connector != "":
+        if not isinstance(connector, str) or not CONNECTOR_NAME_RE.match(connector):
             return []
-        plugins = [plugin] if os.path.isfile(db_path(plugin)) else []
+        owners = [connector] if os.path.isfile(db_path(connector)) else []
     else:
-        plugins = [p for p in _all_plugins_with_existing_dbs() if os.path.isfile(db_path(p))]
+        owners = [c for c in _all_connectors_with_existing_dbs() if os.path.isfile(db_path(c))]
 
-    if not plugins:
+    if not owners:
         return []
 
     if not q_text:
         out: list[dict] = []
-        for p in plugins:
-            for r in list_rules(p, active_only=True):
-                out.append({"plugin": p, "id": r["id"], "kind": r["kind"], "text": r["text"]})
+        for c in owners:
+            for r in list_rules(c, active_only=True):
+                out.append({**_owner_fields(c), "id": r["id"], "kind": r["kind"], "text": r["text"]})
                 if len(out) >= lim:
                     return out
         return out
 
-    # Collect active rules per plugin and FTS matches.
-    active_by_plugin: dict[str, list[dict]] = {}
+    # Collect active rules per connector and FTS matches.
+    active_by_connector: dict[str, list[dict]] = {}
     fts_hits: list[tuple[float, str, int, str, str]] = []
-    for p in plugins:
-        active = list_rules(p, active_only=True)
+    for c in owners:
+        active = list_rules(c, active_only=True)
         if not active:
             continue
-        active_by_plugin[p] = active
-        for rid, kind, text, bm in _fts_search_plugin(p, q_text, limit=lim * 2):
-            fts_hits.append((bm, p, rid, kind, text))
+        active_by_connector[c] = active
+        for rid, kind, text, bm in _fts_search_connector(c, q_text, limit=lim * 2):
+            fts_hits.append((bm, c, rid, kind, text))
 
-    if not active_by_plugin:
+    if not active_by_connector:
         return []
 
     # Try meaning search via rivia_embed.embed.
@@ -1191,34 +1206,34 @@ def search_rules(
     q_vecs = _embed_texts([embed.QUERY_PREFIX + q_text], runner=runner)
     if q_vecs:
         qv = q_vecs[0]
-        for p, rules_list in active_by_plugin.items():
-            vec_map = _ensure_rule_vectors(p, [(r["id"], r["text"]) for r in rules_list], runner=runner)
+        for c, rules_list in active_by_connector.items():
+            vec_map = _ensure_rule_vectors(c, [(r["id"], r["text"]) for r in rules_list], runner=runner)
             for r in rules_list:
                 rv = vec_map.get(r["id"])
                 if rv is None:
                     continue
                 score = sum(a * b for a, b in zip(qv, rv))
                 if not math.isnan(score) and score >= threshold:
-                    meaning_hits.append((score, p, r["id"], r["kind"], r["text"]))
+                    meaning_hits.append((score, c, r["id"], r["kind"], r["text"]))
 
     out = []
     seen: set[tuple[str, int]] = set()
     if meaning_hits:
         meaning_hits.sort(key=lambda item: (-item[0], item[1], item[2]))
-        for _score, p, rid, kind, text in meaning_hits:
-            if (p, rid) in seen:
+        for _score, c, rid, kind, text in meaning_hits:
+            if (c, rid) in seen:
                 continue
-            seen.add((p, rid))
-            out.append({"plugin": p, "id": rid, "kind": kind, "text": text})
+            seen.add((c, rid))
+            out.append({**_owner_fields(c), "id": rid, "kind": kind, "text": text})
             if len(out) >= lim:
                 return out
 
     fts_hits.sort(key=lambda item: (item[0], item[1], item[2]))
-    for _bm, p, rid, kind, text in fts_hits:
-        if (p, rid) in seen:
+    for _bm, c, rid, kind, text in fts_hits:
+        if (c, rid) in seen:
             continue
-        seen.add((p, rid))
-        out.append({"plugin": p, "id": rid, "kind": kind, "text": text})
+        seen.add((c, rid))
+        out.append({**_owner_fields(c), "id": rid, "kind": kind, "text": text})
         if len(out) >= lim:
             return out
 
@@ -1266,8 +1281,8 @@ def _forbid_arg_matches(chk: dict, args: dict) -> bool:
     return False
 
 
-def _read_day_count(plugin: str, day: str, tool_name: str) -> int:
-    con = _open_ro(plugin)
+def _read_day_count(connector: str, day: str, tool_name: str) -> int:
+    con = _open_ro(connector)
     if con is None:
         return 0
     try:
@@ -1280,10 +1295,10 @@ def _read_day_count(plugin: str, day: str, tool_name: str) -> int:
         con.close()
 
 
-def _reserve_day_count(plugin: str, day: str, tool_name: str, max_rules: list[tuple[int, str, int]]) -> tuple[int, str, int] | None:
-    """Atomically verify all active max_per_day rules for (plugin, day, tool_name) and increment counts by 1.
+def _reserve_day_count(connector: str, day: str, tool_name: str, max_rules: list[tuple[int, str, int]]) -> tuple[int, str, int] | None:
+    """Atomically verify all active max_per_day rules for (connector, day, tool_name) and increment counts by 1.
     Returns None if allowed and counted, or (rule_id, rule_text, limit_n) of the first blocking rule."""
-    con = _open_rw(plugin)
+    con = _open_rw(connector)
     try:
         con.execute("begin immediate")
         try:
@@ -1331,30 +1346,30 @@ def _step_query_text(steps: list) -> str:
 
 
 def _soft_reminders(
-    touched_plugins: list[str],
+    touched_connectors: list[str],
     query_text: str,
     *,
     limit: int = MAX_REMINDERS,
     runner=None,
     allow_subprocess_embed: bool = True,
 ) -> list[dict]:
-    """Up to `limit` (5) active SOFT rules of touched_plugins, best matches by meaning (FTS when meaning is off)."""
+    """Up to `limit` (5) active SOFT rules of touched_connectors, best matches by meaning (FTS when meaning is off)."""
     import rivia_embed as embed
 
-    soft_by_plugin: dict[str, list[dict]] = {}
-    for p in touched_plugins:
-        softs = [r for r in list_rules(p, active_only=True) if r["kind"] == "soft"]
+    soft_by_connector: dict[str, list[dict]] = {}
+    for c in touched_connectors:
+        softs = [r for r in list_rules(c, active_only=True) if r["kind"] == "soft"]
         if softs:
-            soft_by_plugin[p] = softs
-    if not soft_by_plugin:
+            soft_by_connector[c] = softs
+    if not soft_by_connector:
         return []
 
     q_text = query_text.strip()
     fts_order: list[tuple[float, str, int, str]] = []
     if q_text:
-        for p in soft_by_plugin:
-            for rid, _kind, text, bm in _fts_search_plugin(p, q_text, kind="soft", limit=limit * 2):
-                fts_order.append((bm, p, rid, text))
+        for c in soft_by_connector:
+            for rid, _kind, text, bm in _fts_search_connector(c, q_text, kind="soft", limit=limit * 2):
+                fts_order.append((bm, c, rid, text))
         fts_order.sort(key=lambda item: (item[0], item[1], item[2]))
 
     meaning_scores: dict[tuple[str, int], float] = {}
@@ -1362,9 +1377,9 @@ def _soft_reminders(
         q_vecs = _embed_texts([embed.QUERY_PREFIX + q_text], runner=runner, allow_subprocess=allow_subprocess_embed)
         if q_vecs:
             qv = q_vecs[0]
-            for p, softs in soft_by_plugin.items():
+            for c, softs in soft_by_connector.items():
                 vec_map = _ensure_rule_vectors(
-                    p,
+                    c,
                     [(r["id"], r["text"]) for r in softs],
                     runner=runner,
                     allow_subprocess=allow_subprocess_embed,
@@ -1374,7 +1389,7 @@ def _soft_reminders(
                     if rv is not None:
                         s = sum(a * b for a, b in zip(qv, rv))
                         if not math.isnan(s):
-                            meaning_scores[(p, r["id"])] = s
+                            meaning_scores[(c, r["id"])] = s
 
     out: list[dict] = []
     seen: set[tuple[str, int]] = set()
@@ -1382,36 +1397,36 @@ def _soft_reminders(
     if meaning_scores:
         # Meaning-scored active soft rules first (highest similarity first).
         all_scored = []
-        for p, softs in soft_by_plugin.items():
+        for c, softs in soft_by_connector.items():
             for r in softs:
-                if (p, r["id"]) in meaning_scores:
-                    all_scored.append((meaning_scores[(p, r["id"])], p, r["id"], r["text"]))
+                if (c, r["id"]) in meaning_scores:
+                    all_scored.append((meaning_scores[(c, r["id"])], c, r["id"], r["text"]))
         all_scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-        for score, p, rid, text in all_scored:
+        for score, c, rid, text in all_scored:
             if score >= embed.MIN_SCORE:
-                seen.add((p, rid))
-                out.append({"plugin": p, "rule_id": rid, "rule": text})
+                seen.add((c, rid))
+                out.append({**_owner_fields(c), "rule_id": rid, "rule": text})
                 if len(out) >= limit:
                     return out
 
     # Next: FTS matches not yet included.
-    for _bm, p, rid, text in fts_order:
-        if (p, rid) in seen:
+    for _bm, c, rid, text in fts_order:
+        if (c, rid) in seen:
             continue
-        seen.add((p, rid))
-        out.append({"plugin": p, "rule_id": rid, "rule": text})
+        seen.add((c, rid))
+        out.append({**_owner_fields(c), "rule_id": rid, "rule": text})
         if len(out) >= limit:
             return out
 
-    # Finally: remaining active soft rules of touched plugins (by meaning score if present, else plugin/id).
+    # Finally: remaining active soft rules of touched connectors (by meaning score if present, else connector/id).
     remaining = []
-    for p, softs in soft_by_plugin.items():
+    for c, softs in soft_by_connector.items():
         for r in softs:
-            if (p, r["id"]) not in seen:
-                remaining.append((meaning_scores.get((p, r["id"]), -1.0), p, r["id"], r["text"]))
+            if (c, r["id"]) not in seen:
+                remaining.append((meaning_scores.get((c, r["id"]), -1.0), c, r["id"], r["text"]))
     remaining.sort(key=lambda item: (-item[0], item[1], item[2]))
-    for _score, p, rid, text in remaining:
-        out.append({"plugin": p, "rule_id": rid, "rule": text})
+    for _score, c, rid, text in remaining:
+        out.append({**_owner_fields(c), "rule_id": rid, "rule": text})
         if len(out) >= limit:
             break
 
@@ -1434,7 +1449,7 @@ def evaluate(
     if not isinstance(steps, (list, tuple)):
         return {
             "allowed": False,
-            "blocked": [{"step": 0, "plugin": None, "rule_id": None, "rule": "", "why": "steps must be a list"}],
+            "blocked": [{"step": 0, **_owner_fields(None), "rule_id": None, "rule": "", "why": "steps must be a list"}],
             "reminders": [],
             "needs_confirm": [],
         }
@@ -1443,7 +1458,7 @@ def evaluate(
             "allowed": False,
             "blocked": [{
                 "step": 0,
-                "plugin": None,
+                **_owner_fields(None),
                 "rule_id": None,
                 "rule": "",
                 "why": "too many steps (max %d)" % MAX_EVAL_STEPS,
@@ -1453,33 +1468,33 @@ def evaluate(
         }
 
     base_ts = _now_ts(now)
-    pmap = _plugin_tools_map()
+    cmap = _connector_tools_map()
     hard_cache: dict[str, list[dict]] = {}
     sim_counts: dict[tuple[str, str, str], int] = {}
-    touched_plugins: list[str] = []
+    touched_connectors: list[str] = []
     blocked: list[dict] = []
     needs_confirm: list[dict] = []
     pending_reservations: list[tuple[int, str, str, str, list[tuple[int, str, int]]]] = []
 
-    def _hard_rules(plugin: str) -> list[dict]:
-        if plugin not in hard_cache:
-            hard_cache[plugin] = [r for r in list_rules(plugin, active_only=True) if r["kind"] == "hard"]
-        return hard_cache[plugin]
+    def _hard_rules(connector: str) -> list[dict]:
+        if connector not in hard_cache:
+            hard_cache[connector] = [r for r in list_rules(connector, active_only=True) if r["kind"] == "hard"]
+        return hard_cache[connector]
 
     for idx, step in enumerate(steps):
         if not isinstance(step, dict):
-            blocked.append({"step": idx, "plugin": None, "rule_id": None, "rule": "", "why": "unknown tool"})
+            blocked.append({"step": idx, **_owner_fields(None), "rule_id": None, "rule": "", "why": "unknown tool"})
             continue
 
         tool_name = step.get("tool")
-        owner = _tool_owner(tool_name, pmap)
+        owner = _tool_owner(tool_name, cmap)
         if owner is None:
-            blocked.append({"step": idx, "plugin": None, "rule_id": None, "rule": "", "why": "unknown tool"})
+            blocked.append({"step": idx, **_owner_fields(None), "rule_id": None, "rule": "", "why": "unknown tool"})
             continue
 
-        plugin, _kind = owner
-        if plugin not in touched_plugins:
-            touched_plugins.append(plugin)
+        connector, _kind = owner
+        if connector not in touched_connectors:
+            touched_connectors.append(connector)
 
         raw_args = step.get("args")
         if raw_args is None:
@@ -1487,7 +1502,7 @@ def evaluate(
         elif isinstance(raw_args, dict):
             args = raw_args
         else:
-            blocked.append({"step": idx, "plugin": plugin, "rule_id": None, "rule": "", "why": "args must be an object"})
+            blocked.append({"step": idx, **_owner_fields(connector), "rule_id": None, "rule": "", "why": "args must be an object"})
             continue
 
         when_val = step.get("when")
@@ -1497,14 +1512,14 @@ def evaluate(
             try:
                 step_ts = float(rtime.to_epoch(when_val, name="when"))
             except rtime.RiviaError:
-                blocked.append({"step": idx, "plugin": plugin, "rule_id": None, "rule": "", "why": "invalid time in when"})
+                blocked.append({"step": idx, **_owner_fields(connector), "rule_id": None, "rule": "", "why": "invalid time in when"})
                 continue
 
         # check_my_plan and search_rules are never blocked.
         if tool_name in NEVER_BLOCKED_TOOLS:
             continue
 
-        hard_rules = _hard_rules(plugin)
+        hard_rules = _hard_rules(connector)
         if not hard_rules:
             continue
 
@@ -1520,7 +1535,7 @@ def evaluate(
             if not isinstance(chk, dict) or chk.get("type") not in CHECK_TYPES:
                 blocked.append({
                     "step": idx,
-                    "plugin": plugin,
+                    **_owner_fields(connector),
                     "rule_id": rid,
                     "rule": rtext,
                     "why": "invalid rule check",
@@ -1533,7 +1548,7 @@ def evaluate(
                 if chk.get("tool") == tool_name:
                     blocked.append({
                         "step": idx,
-                        "plugin": plugin,
+                        **_owner_fields(connector),
                         "rule_id": rid,
                         "rule": rtext,
                         "why": "tool %s is forbidden" % tool_name,
@@ -1546,7 +1561,7 @@ def evaluate(
                 if applies and _in_quiet_hours(cur_min, chk["start"], chk["end"]):
                     blocked.append({
                         "step": idx,
-                        "plugin": plugin,
+                        **_owner_fields(connector),
                         "rule_id": rid,
                         "rule": rtext,
                         "why": "quiet hours (%s-%s ET)" % (chk["start"], chk["end"]),
@@ -1560,14 +1575,14 @@ def evaluate(
                 if chk.get("tool") == tool_name:
                     limit_n = int(chk["n"])
                     step_max_rules.append((rid, rtext, limit_n))
-                    ckey = (plugin, day, tool_name)
+                    ckey = (connector, day, tool_name)
                     if ckey not in sim_counts:
-                        sim_counts[ckey] = _read_day_count(plugin, day, tool_name)
+                        sim_counts[ckey] = _read_day_count(connector, day, tool_name)
                     used = sim_counts[ckey]
                     if used >= limit_n:
                         blocked.append({
                             "step": idx,
-                            "plugin": plugin,
+                            **_owner_fields(connector),
                             "rule_id": rid,
                             "rule": rtext,
                             "why": "daily limit reached (%d/%d today)" % (used, limit_n),
@@ -1578,7 +1593,7 @@ def evaluate(
                 if chk.get("tool") == tool_name:
                     needs_confirm.append({
                         "step": idx,
-                        "plugin": plugin,
+                        **_owner_fields(connector),
                         "rule_id": rid,
                         "rule": rtext,
                     })
@@ -1587,7 +1602,7 @@ def evaluate(
                 if chk.get("tool") == tool_name and _forbid_arg_matches(chk, args):
                     blocked.append({
                         "step": idx,
-                        "plugin": plugin,
+                        **_owner_fields(connector),
                         "rule_id": rid,
                         "rule": rtext,
                         "why": "argument %s is forbidden" % chk["arg"],
@@ -1598,7 +1613,7 @@ def evaluate(
                 if chk.get("tool") == tool_name and origin != "chat":
                     blocked.append({
                         "step": idx,
-                        "plugin": plugin,
+                        **_owner_fields(connector),
                         "rule_id": rid,
                         "rule": rtext,
                         "why": "only allowed when Jordan asks",
@@ -1606,20 +1621,20 @@ def evaluate(
                     step_blocked = True
 
         if not step_blocked and step_max_rules:
-            ckey = (plugin, day, tool_name)
+            ckey = (connector, day, tool_name)
             sim_counts[ckey] = sim_counts.get(ckey, 0) + 1
             if count:
-                pending_reservations.append((idx, plugin, day, tool_name, step_max_rules))
+                pending_reservations.append((idx, connector, day, tool_name, step_max_rules))
 
     # Atomically commit daily call counts only when count=True and all steps passed.
     if count and not blocked and pending_reservations:
-        for idx, plugin, day, tool_name, max_rules in pending_reservations:
-            hit = _reserve_day_count(plugin, day, tool_name, max_rules)
+        for idx, connector, day, tool_name, max_rules in pending_reservations:
+            hit = _reserve_day_count(connector, day, tool_name, max_rules)
             if hit is not None:
                 rid, rtext, limit_n = hit
                 blocked.append({
                     "step": idx,
-                    "plugin": plugin,
+                    **_owner_fields(connector),
                     "rule_id": rid,
                     "rule": rtext,
                     "why": "daily limit reached (%d/%d today)" % (limit_n, limit_n),
@@ -1627,7 +1642,7 @@ def evaluate(
 
     # The proactive speech gate uses hard checks only. Never embed or rank soft rules here.
     reminders = [] if origin == "proactive" else _soft_reminders(
-        touched_plugins,
+        touched_connectors,
         _step_query_text(steps),
         limit=MAX_REMINDERS,
         allow_subprocess_embed=(not count),

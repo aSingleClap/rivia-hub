@@ -13,8 +13,8 @@ Each skill lives in `tablet/skills/<name>/` with two files:
   - `label`: short title, 1–40 characters.
   - `summary`: when this skill helps, 1–160 characters.
   - `version`: version string (e.g. `"1.0.0"`).
-  - `plugin`: an existing app folder name under `tablet/apps/`, or `null` for a standalone skill.
-  - `uses_tools`: list of known tool names (registry built-ins or tools in any app manifest, on or off).
+  - `connector`: an existing connector folder name under `tablet/connectors/`, or `null` for a standalone skill.
+  - `uses_tools`: list of known tool names (registry built-ins or tools in any connector manifest, on or off).
   - `author`: `"claude-code"` (the builder writes skills, never Rivia).
   - Unknown keys are rejected.
 - `skill.md`: plain Markdown instructions, UTF-8, non-empty, at most 6,000 characters.
@@ -23,7 +23,7 @@ Each skill lives in `tablet/skills/<name>/` with two files:
 
 Every skill is checked by plain code (never a model, never network) before loading:
 
-- **Schema & references**: exact keys, valid types/lengths, folder-name match, valid `plugin`, known `uses_tools`.
+- **Schema & references**: exact keys, valid types/lengths, folder-name match, valid `connector`, known `uses_tools`.
 - **Banned content** (in `skill.md`, `label`, and `summary`):
   - code: fenced code blocks, `<script`, or lines starting with `import `, `from `, `def `, `class `, `curl `, `$ `, `sudo `, `rm `;
   - links: `http://`, `https://`, `www.`, or `word.tld` domains;
@@ -32,4 +32,4 @@ Every skill is checked by plain code (never a model, never network) before loadi
   - street addresses (a number followed within 3 words by a street suffix like St, Ave, Rd, Blvd, Ln, Dr, Way, Ct, Pl, Pkwy, Hwy);
   - key-like strings (`AIza`, `sk-`, `ghp_`, `xox`, `-----BEGIN`, `Bearer `, or any 24+ char alphanumeric/`_-+/=` run containing both letters and digits);
   - any run of 6+ digits.
-- **Switches & visibility**: every valid skill registers a layer-10 switch `skill.<name>` that installs **OFF** (changed only via door `app_button`). Rivia sees a skill only when `skill.<name>` is ON and, if `plugin` is set, `app.<plugin>` is ON too. Invalid skills are skipped and reported in Hub status.
+- **Switches & visibility**: every valid skill registers a layer-10 switch `skill.<name>` that installs **OFF** (changed only via door `app_button`). Rivia sees a skill only when `skill.<name>` is ON and, if `connector` is set, `connector.<connector>` is ON too. Invalid skills are skipped and reported in Hub status.

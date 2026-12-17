@@ -186,7 +186,7 @@ RUNS = ("on", "waiting")       # states in which a piece's work runs
 
 
 def _refresh():
-    """Rebuild BY_ID, SWITCHES and DEFAULTS in place after adding or removing a layer-10 app switch.
+    """Rebuild BY_ID, SWITCHES and DEFAULTS in place after adding or removing a layer-10 connector switch.
     Update each dict before deleting removed keys so a concurrent reader never sees a switch go missing."""
     new_by_id = {p["id"]: p for p in P}
     BY_ID.update(new_by_id)
@@ -202,13 +202,13 @@ def _refresh():
         DEFAULTS.pop(gone, None)
 
 
-def add_app_switch(name, title):
-    """Register (or update) a layer-10 switch 'app.<name>' (off by default, env RIVIA_APPS). Idempotent."""
+def add_connector_switch(name, title):
+    """Register (or update) a layer-10 switch 'connector.<name>' (off by default, env RIVIA_CONNECTORS). Idempotent."""
     if not isinstance(name, str) or not name.strip():
-        raise ValueError("app switch name must be a non-empty string")
+        raise ValueError("connector switch name must be a non-empty string")
     if not isinstance(title, str) or not title.strip():
-        raise ValueError("app switch title must be a non-empty string")
-    pid = "app.%s" % name
+        raise ValueError("connector switch title must be a non-empty string")
+    pid = "connector.%s" % name
     piece = {
         "id": pid,
         "layer": 10,
@@ -217,7 +217,7 @@ def add_app_switch(name, title):
         "kind": "switch",
         "needs": [],
         "default": False,
-        "env": "RIVIA_APPS",
+        "env": "RIVIA_CONNECTORS",
         "where": "tablet",
         "why": None,
     }
@@ -231,9 +231,9 @@ def add_app_switch(name, title):
     return piece
 
 
-def remove_app_switch(name):
-    """Remove a layer-10 app switch ('app.<name>'). Used only by the apps loader's cleanup."""
-    pid = "app.%s" % name
+def remove_connector_switch(name):
+    """Remove a layer-10 connector switch ('connector.<name>'). Used only by the connectors loader's cleanup."""
+    pid = "connector.%s" % name
     before = len(P)
     P[:] = [p for p in P if not (p["id"] == pid and p["layer"] == 10)]
     if len(P) != before:
@@ -363,7 +363,17 @@ def env_allows(name):
         return True
     if name == "RIVIA_DRIFT_WEEKLY":
         return os.environ.get(name, "") == "1"
+    if name == "RIVIA_CONNECTORS":
+        import rivia_connector_compat as compat
+        return compat.env_enabled_allows(name)
     return _flag_on(name)
+
+
+def _norm_switch_id(piece_id):
+    if not isinstance(piece_id, str):
+        return piece_id
+    import rivia_connector_compat as compat
+    return compat.switch_id_to_new(piece_id)
 
 
 # ---------- Jordan's choices ----------
@@ -372,7 +382,7 @@ def _read_file_parts():
     """(known_choices, unknown_choices, problem or None, file_broken).
     Missing file: no choices. Broken file, wrong shape, known non-switch/Flash entry, or non-bool value for
     a known id: falls back to code defaults with a plain problem. Unknown ids are ignored for state (with a
-    plain note in problem) and kept in the file so saved app switches survive when an app isn't loaded."""
+    plain note in problem) and kept in the file so saved connector switches survive when a connector isn't loaded."""
     try:
         with open(path()) as f:
             raw = json.load(f)
@@ -382,16 +392,24 @@ def _read_file_parts():
         return {}, {}, "the switches file can't be read (%s), so every switch is at the code's default" % type(e).__name__, True
     if not isinstance(raw, dict) or raw.get("version") != VERSION or not isinstance(raw.get("choices"), dict):
         return {}, {}, "the switches file isn't in the right shape, so every switch is at the code's default", True
+    import rivia_connector_compat as compat
+    choices_raw = raw["choices"]
     known = {}
     unknown = {}
-    for k, v in raw["choices"].items():
-        if k in BY_ID:
-            if k not in DEFAULTS or k == FLASH or not isinstance(v, bool):
+    for k, v in choices_raw.items():
+        if compat.is_legacy_switch_id(k):
+            nk = compat.switch_id_to_new(k)
+            if nk in choices_raw:
+                continue  # new key takes precedence when both are present
+        else:
+            nk = k
+        if nk in BY_ID:
+            if nk not in DEFAULTS or nk == FLASH or not isinstance(v, bool):
                 return {}, {}, "the switches file has an invalid switch or a value that isn't on/off, so every " \
                                "switch is at the code's default", True
-            known[k] = v
+            known[nk] = v
         else:
-            unknown[k] = v
+            unknown[nk] = v
     problem = None
     if unknown:
         names = ", ".join(sorted(str(k) for k in unknown))
@@ -471,6 +489,8 @@ def states(vals=None, only=None):
         out[i] = r
         return r
 
+    if only is not None:
+        only = _norm_switch_id(only)
     for p in ([BY_ID[only]] if only else P):
         st(p["id"])
     return out
@@ -478,6 +498,7 @@ def states(vals=None, only=None):
 
 def runs(piece_id):
     """True when the piece's work should run now. Never raises; on any problem, today's behavior (its default)."""
+    piece_id = _norm_switch_id(piece_id)
     try:
         return states(only=piece_id)[piece_id][0] in RUNS
     except Exception:  # noqa: BLE001
@@ -573,6 +594,7 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
         raise ToggleError("not_allowed", "only your app's button can change a switch", 403)
     if not isinstance(piece_id, str) or not isinstance(on, bool):
         raise ToggleError("bad_request", "send id (text) and on (true or false)")
+    piece_id = _norm_switch_id(piece_id)
     note = _note(note)
     p = BY_ID.get(piece_id)
     if p is None:

@@ -32,6 +32,7 @@ os.environ.update(
     RIVIA_HOME=RIVIA_DIR,
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),
@@ -46,7 +47,7 @@ import uvicorn  # noqa: E402
 from fastmcp import Client  # noqa: E402
 
 import rivia_admin as admin  # noqa: E402
-import rivia_apps as apps  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
 import rivia_auth as ra  # noqa: E402
 import rivia_registry as reg  # noqa: E402
 import rivia_server as rs  # noqa: E402
@@ -90,7 +91,7 @@ def valid_meta(name="morning_brief", **overrides):
         "label": "Morning Brief",
         "summary": "Helps summarize the start of Jordan's day using read-only checks.",
         "version": "1.0.0",
-        "plugin": None,
+        "connector": None,
         "uses_tools": ["check_myself", "calendar_list_events"],
         "author": "claude-code",
     }
@@ -118,21 +119,21 @@ real_skill_subdirs = [
 ok(real_skill_subdirs == [], "tablet/skills/ ships with NO real skill folders: %s" % real_skill_subdirs)
 
 # =============================================================================
-print("2. Checker: a good skill passes (standalone and plugin-backed, off-switch app tool accepted)")
+print("2. Checker: a good skill passes (standalone and connector-backed, off-switch connector tool accepted)")
 # =============================================================================
 CHECK_TMP = os.path.join(TMP, "check_cases")
 os.makedirs(CHECK_TMP, exist_ok=True)
 
 good_dir = make_skill(CHECK_TMP, "morning_brief", valid_meta("morning_brief"), VALID_MD)
-ok(sb.check_skill(good_dir) == [], "good standalone skill passes (including off-switch app tool): %s" % sb.check_skill(good_dir))
+ok(sb.check_skill(good_dir) == [], "good standalone skill passes (including off-switch connector tool): %s" % sb.check_skill(good_dir))
 
-good_plug_dir = make_skill(
+good_conn_dir = make_skill(
     CHECK_TMP,
     "cal_helper",
-    valid_meta("cal_helper", label="Calendar Helper", plugin="calendar", uses_tools=["calendar_list_events"]),
+    valid_meta("cal_helper", label="Calendar Helper", connector="calendar", uses_tools=["calendar_list_events"]),
     "Check today's events with calendar_list_events and keep the summary short.\n",
 )
-ok(sb.check_skill(good_plug_dir) == [], "good plugin-backed skill passes: %s" % sb.check_skill(good_plug_dir))
+ok(sb.check_skill(good_conn_dir) == [], "good connector-backed skill passes: %s" % sb.check_skill(good_conn_dir))
 
 # =============================================================================
 print("3. Checker: one test per rule (and never echoes a matched secret)")
@@ -214,9 +215,9 @@ ok(bool(p) and any("unknown key" in s.lower() for s in p), "unknown key in skill
 p = sb.check_skill(make_skill(CHECK_TMP, "folder_a", valid_meta("folder_b"), VALID_MD))
 ok(bool(p) and any("folder" in s.lower() for s in p), "name/folder mismatch rejected: %s" % p)
 
-# 3.14 unknown plugin
-p = sb.check_skill(make_skill(CHECK_TMP, "bad_plugin", valid_meta("bad_plugin", plugin="nonexistent_app"), VALID_MD))
-ok(bool(p) and any("plugin" in s.lower() for s in p), "unknown plugin rejected: %s" % p)
+# 3.14 unknown connector
+p = sb.check_skill(make_skill(CHECK_TMP, "bad_connector", valid_meta("bad_connector", connector="nonexistent_conn"), VALID_MD))
+ok(bool(p) and any("connector" in s.lower() for s in p), "unknown connector rejected: %s" % p)
 
 # 3.15 unknown uses_tools name
 p = sb.check_skill(make_skill(CHECK_TMP, "bad_tool", valid_meta("bad_tool", uses_tools=["totally_fake_tool"]), VALID_MD))
@@ -243,20 +244,20 @@ ok(bool(p_auth) and any("author" in s.lower() for s in p_auth), "non-builder aut
 print("4. Loader, server start with broken skill.json, Hub status, switches, visibility & MCP tools")
 # =============================================================================
 # Populate temp SKILLS_DIR with:
-#   - standalone_skill (valid, plugin=null)
-#   - mail_skill (valid, plugin="gmail")
+#   - standalone_skill (valid, connector=null)
+#   - mail_skill (valid, connector="gmail")
 #   - broken_json (invalid broken JSON)
 #   - banned_skill (invalid: contains key-like string)
 make_skill(
     SKILLS_DIR,
     "standalone_skill",
-    valid_meta("standalone_skill", label="Standalone Guide", summary="General checklist for morning check-ins.", plugin=None, uses_tools=["check_myself"]),
+    valid_meta("standalone_skill", label="Standalone Guide", summary="General checklist for morning check-ins.", connector=None, uses_tools=["check_myself"]),
     "Step one: call check_myself and summarize clearly.\n",
 )
 make_skill(
     SKILLS_DIR,
     "mail_skill",
-    valid_meta("mail_skill", label="Inbox Guide", summary="How to look over important emails.", plugin="gmail", uses_tools=["gmail_check_important"]),
+    valid_meta("mail_skill", label="Inbox Guide", summary="How to look over important emails.", connector="gmail", uses_tools=["gmail_check_important"]),
     "Call gmail_check_important for recent mail and highlight items that need attention.\n",
 )
 make_skill(SKILLS_DIR, "broken_json", raw_json='{"name": "broken_json", bad json', md="Hello.\n")
@@ -267,7 +268,7 @@ make_skill(
     "Never put AIzaSyTopSecret999999 in a skill.\n",
 )
 
-# Start real HTTP server (build_doors -> apps.load_all -> skillbook.load_skills)
+# Start real HTTP server (build_doors -> connectors.load_all -> skillbook.load_skills)
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     PORT = s.getsockname()[1]
@@ -290,7 +291,7 @@ ok("skill.standalone_skill" in toggles.BY_ID and toggles.DEFAULTS["skill.standal
    and not toggles.runs("skill.standalone_skill"),
    "valid skill switch skill.standalone_skill registered at layer 10, OFF by default")
 ok("skill.mail_skill" in toggles.BY_ID and not toggles.runs("skill.mail_skill"),
-   "valid plugin skill switch skill.mail_skill registered OFF by default")
+   "valid connector skill switch skill.mail_skill registered OFF by default")
 ok("skill.broken_json" not in toggles.BY_ID and "skill.banned_skill" not in toggles.BY_ID,
    "invalid skills do NOT register switches")
 
@@ -338,7 +339,7 @@ async def run_mcp_checks():
             "name": "standalone_skill",
             "label": "Standalone Guide",
             "summary": "General checklist for morning check-ins.",
-            "plugin": None,
+            "connector": None,
         }], "after switching standalone_skill on, my_skills lists it: %r" % (ms_on.data,))
         ok(rs_on == {
             "ok": True,
@@ -349,27 +350,27 @@ async def run_mcp_checks():
         }, "read_skill returns full text and uses_tools for visible skill: %r" % (rs_on,))
         ok(not taint.is_tainted(), "reading a skill via my_skills/read_skill does NOT start the 10-minute taint")
 
-        # Plugin-backed skill: skill.mail_skill ON while app.gmail OFF -> STILL hidden!
-        toggles.set_switch("skill.mail_skill", True, door="app_button", note="turn on mail skill while app off")
-        ok(not toggles.runs("app.gmail"), "app.gmail is OFF")
-        ms_plug_off = await c.call_tool("my_skills", {}, raise_on_error=False)
-        rs_plug_off = (await c.call_tool("read_skill", {"name": "mail_skill"}, raise_on_error=False)).structured_content or {}
-        ok([s["name"] for s in ms_plug_off.data] == ["standalone_skill"],
-           "with plugin app.gmail OFF, mail_skill stays hidden even though skill.mail_skill is ON")
-        ok(rs_plug_off == expected_na,
-           "read_skill returns same not_available when plugin switch is off: %r" % (rs_plug_off,))
+        # Connector-backed skill: skill.mail_skill ON while connector.gmail OFF -> STILL hidden!
+        toggles.set_switch("skill.mail_skill", True, door="app_button", note="turn on mail skill while connector off")
+        ok(not toggles.runs("connector.gmail"), "connector.gmail is OFF")
+        ms_conn_off = await c.call_tool("my_skills", {}, raise_on_error=False)
+        rs_conn_off = (await c.call_tool("read_skill", {"name": "mail_skill"}, raise_on_error=False)).structured_content or {}
+        ok([s["name"] for s in ms_conn_off.data] == ["standalone_skill"],
+           "with connector.gmail OFF, mail_skill stays hidden even though skill.mail_skill is ON")
+        ok(rs_conn_off == expected_na,
+           "read_skill returns same not_available when connector switch is off: %r" % (rs_conn_off,))
 
-        # Turn app.gmail ON -> both skills visible, sorted by name (mail_skill before standalone_skill)
-        toggles.set_switch("app.gmail", True, door="app_button", note="turn on gmail plugin")
+        # Turn connector.gmail ON -> both skills visible, sorted by name (mail_skill before standalone_skill)
+        toggles.set_switch("connector.gmail", True, door="app_button", note="turn on gmail connector")
         ms_both = await c.call_tool("my_skills", {}, raise_on_error=False)
         rs_mail = (await c.call_tool("read_skill", {"name": "mail_skill"}, raise_on_error=False)).structured_content or {}
         ok([s["name"] for s in ms_both.data] == ["mail_skill", "standalone_skill"],
-           "turning app.gmail ON exposes mail_skill, sorted by name: %r" % (ms_both.data,))
+           "turning connector.gmail ON exposes mail_skill, sorted by name: %r" % (ms_both.data,))
         ok(rs_mail.get("ok") is True and rs_mail.get("name") == "mail_skill"
            and rs_mail.get("uses_tools") == ["gmail_check_important"]
            and "gmail_check_important" in rs_mail.get("text", ""),
-           "read_skill returns mail_skill text once both skill and plugin switches are ON")
-        ok(not taint.is_tainted(), "reading plugin-backed skill still does NOT start taint")
+           "read_skill returns mail_skill text once both skill and connector switches are ON")
+        ok(not taint.is_tainted(), "reading connector-backed skill still does NOT start taint")
 
     # Hub status reports skills section (valid, on/off, problems, no echoed secrets)
     async with Client(HUB_URL, auth=ADMIN_TOK) as hc:
@@ -383,8 +384,8 @@ async def run_mcp_checks():
        and by_skill["standalone_skill"]["problems"] == [],
        "Hub status reports standalone_skill valid=True, on=True, problems=[]")
     ok(by_skill["mail_skill"]["valid"] is True and by_skill["mail_skill"]["on"] is True
-       and by_skill["mail_skill"]["plugin"] == "gmail",
-       "Hub status reports mail_skill valid=True, on=True, plugin='gmail'")
+       and by_skill["mail_skill"]["connector"] == "gmail",
+       "Hub status reports mail_skill valid=True, on=True, connector='gmail'")
     ok(by_skill["broken_json"]["valid"] is False and by_skill["broken_json"]["on"] is False
        and bool(by_skill["broken_json"]["problems"]),
        "Hub status reports broken_json valid=False, on=False with problems: %s" % by_skill["broken_json"])
@@ -398,16 +399,16 @@ asyncio.run(run_mcp_checks())
 server.should_exit = True
 
 # =============================================================================
-print("5. Reload removes switch for deleted skill folder; apps.load_all reloads skillbook")
+print("5. Reload removes switch for deleted skill folder; connectors.load_all reloads skillbook")
 # =============================================================================
 shutil.rmtree(os.path.join(SKILLS_DIR, "standalone_skill"))
-apps.load_all()
+connectors.load_all()
 ok("skill.standalone_skill" not in toggles.BY_ID and "skill.standalone_skill" not in toggles.SWITCHES,
    "removing a skill folder and reloading removes its switch")
 ok("skill.mail_skill" in toggles.BY_ID and toggles.runs("skill.mail_skill"),
    "remaining skill switch stays registered with its saved state")
 ok([s["name"] for s in reg.my_skills()] == ["mail_skill"],
-   "my_skills reflects removed skill immediately after apps.load_all() reload")
+   "my_skills reflects removed skill immediately after connectors.load_all() reload")
 
 # =============================================================================
 print("6. Trust skill tree (mind/rivia_skills.py) is untouched")

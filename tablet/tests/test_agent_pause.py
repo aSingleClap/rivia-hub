@@ -21,7 +21,7 @@ os.environ.update(HOME=_IMPORT_TMP.name, RIVIA_DIR=_IMPORT_ROOT, RIVIA_HOME=_IMP
 _paths.add_code_to_path()
 
 import rivia_agent_pause as pause
-import rivia_apps as apps
+import rivia_connectors as connectors
 import rivia_registry as registry
 import rivia_rules as rules
 import rivia_routines as routines
@@ -88,22 +88,22 @@ class AgentPauseTests(unittest.TestCase):
                 row = registry._wrap_row_tool(SimpleNamespace(run=run), entry, "app")
                 self.assertEqual(asyncio.run(row.run({})).structured_content, expected)
 
-        self.enterContext(patch.object(apps, "unmet_reply", return_value=None))
-        self.enterContext(patch.object(apps, "is_tool_unlocked", return_value=True))
-        self.enterContext(patch.object(apps, "_missing_scopes_reply", return_value=None))
-        self.enterContext(patch.object(apps, "_tool_mode", return_value=2))
+        self.enterContext(patch.object(connectors, "unmet_reply", return_value=None))
+        self.enterContext(patch.object(connectors, "is_tool_unlocked", return_value=True))
+        self.enterContext(patch.object(connectors, "_missing_scopes_reply", return_value=None))
+        self.enterContext(patch.object(connectors, "_tool_mode", return_value=2))
         self.enterContext(patch.object(rules, "evaluate", return_value={"allowed": True}))
-        with patch.object(apps, "_run_tool_body", return_value=(read, None)) as run_body:
+        with patch.object(connectors, "_run_tool_body", return_value=(read, None)) as run_body:
             runner = {"fn": body, "fn_sig": inspect.signature(body), "kind": "acts",
-                      "app": "fixture", "tool": "pause_probe", "summary": "Fixture action",
+                      "connector": "fixture", "tool": "pause_probe", "summary": "Fixture action",
                       "summary_fn": lambda: "Fixture action"}
-            reply = apps._make_tool_wrapper(runner)()
+            reply = connectors._make_tool_wrapper(runner)()
             self.assertEqual(reply["status"], "needs_confirm")
             self.assertTrue(reply["confirm_id"])
             run_body.assert_not_called()
-            self.assertEqual(apps._make_tool_wrapper({**runner, "kind": "reads"})(), read)
+            self.assertEqual(connectors._make_tool_wrapper({**runner, "kind": "reads"})(), read)
             self.now += 600
-            self.assertEqual(apps._make_tool_wrapper(runner)(), read)
+            self.assertEqual(connectors._make_tool_wrapper(runner)(), read)
 
     def test_agent_origin_leaves_scores_and_counts_unchanged(self):
         tool = "pause_probe"
@@ -112,12 +112,12 @@ class AgentPauseTests(unittest.TestCase):
             self.now).astimezone().isoformat()))
         self.enterContext(patch.object(skills, "tool_names", return_value={tool}))
         logged = tools.log_fixed(lambda: {"ok": True}, door="app", name=tool)
-        runner = {"app": "fixture", "kind": "acts", "fn_sig": inspect.Signature()}
-        self.enterContext(patch.dict(apps._TOOL_RUNNERS, {tool: runner}))
+        runner = {"connector": "fixture", "kind": "acts", "fn_sig": inspect.Signature()}
+        self.enterContext(patch.dict(connectors._TOOL_RUNNERS, {tool: runner}))
         self.enterContext(patch("rivia_toggles.runs", return_value=True))
-        self.enterContext(patch.object(apps, "unmet_reply", return_value=None))
-        self.enterContext(patch.object(apps, "is_tool_unlocked", return_value=True))
-        self.enterContext(patch.object(apps, "_run_tool_body", return_value=({"ok": True}, None)))
+        self.enterContext(patch.object(connectors, "unmet_reply", return_value=None))
+        self.enterContext(patch.object(connectors, "is_tool_unlocked", return_value=True))
+        self.enterContext(patch.object(connectors, "_run_tool_body", return_value=({"ok": True}, None)))
 
         with closing(store.connect("body", skills.SCHEMA)) as con:
             def ratings():
@@ -131,8 +131,8 @@ class AgentPauseTests(unittest.TestCase):
             with rules.origin_context("agent"):
                 self.assertEqual(rules.current_origin(), "agent")
                 logged()
-                pid = apps.create_pending("fixture", tool, {}, "Fixture action", now=self.now)
-            status, reply = apps.decide_pending(pid, "confirm", door="app_button", now=self.now)
+                pid = connectors.create_pending("fixture", tool, {}, "Fixture action", now=self.now)
+            status, reply = connectors.decide_pending(pid, "confirm", door="app_button", now=self.now)
             self.assertEqual((status, reply.get("state")), (200, "confirmed"))
             self.assertEqual(ratings(), before)
 
@@ -142,8 +142,8 @@ class AgentPauseTests(unittest.TestCase):
             self.assertEqual(len(after[2]), len(before[2]) + 1)
 
             with rules.origin_context("chat"):
-                pid = apps.create_pending("fixture", tool, {}, "Fixture action", now=self.now)
-            status, reply = apps.decide_pending(pid, "confirm", door="app_button", now=self.now)
+                pid = connectors.create_pending("fixture", tool, {}, "Fixture action", now=self.now)
+            status, reply = connectors.decide_pending(pid, "confirm", door="app_button", now=self.now)
             self.assertEqual((status, reply.get("state")), (200, "confirmed"))
             skills._accuracy(con, since, self.now)
             self.assertEqual(con.execute("select tool from skill_attempts where ref = ?",

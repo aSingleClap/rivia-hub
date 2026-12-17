@@ -56,7 +56,7 @@ except ValueError:
 else:
     raise AssertionError("Rivia approved a goal suggestion")
 assert jobs.screen()["pending"] == [dict(id=pending["id"], name="check", why="test", steps=["check_myself"])]
-import rivia_apps_app as routes
+import rivia_connectors_app as routes
 from unittest.mock import AsyncMock
 
 screen = asyncio.run(routes.jobs_screen(Mock(method="GET")))

@@ -12,6 +12,8 @@
 #   - Plain HTTP only, never MCP tools, imports no tool module or fastmcp.
 from starlette.responses import JSONResponse
 
+import rivia_connector_compat as compat
+
 PREFIX = "/phone/v1/"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 MAX_BODY_BYTES = 64 * 1024  # 65536 bytes (64 KB)
@@ -27,9 +29,9 @@ ROUTE_MAP = (
     ("/phone/v1/turn/reply", ("POST",), "rivia_appraisal_app.reply_copy"),
     ("/phone/v1/turn/image", ("POST",), "rivia_memory_app.image"),
     ("/phone/v1/turn/usage", ("POST",), "rivia_progress_app.usage_post"),
-    ("/phone/v1/turn/notifications_note", ("POST",), "rivia_apps_app.notifications_note"),
-    ("/phone/v1/turn/presence", ("POST",), "rivia_apps_app.presence"),
-    ("/phone/v1/turn/talk", ("POST",), "rivia_apps_app.talk"),
+    ("/phone/v1/turn/notifications_note", ("POST",), "rivia_connectors_app.notifications_note"),
+    ("/phone/v1/turn/presence", ("POST",), "rivia_connectors_app.presence"),
+    ("/phone/v1/turn/talk", ("POST",), "rivia_connectors_app.talk"),
     # screens/: GET only (cards and lists)
     ("/phone/v1/screens/emotion", ("GET",), "rivia_emotion_app.screen"),
     ("/phone/v1/screens/progress", ("GET",), "rivia_progress_app.screen"),
@@ -41,12 +43,12 @@ ROUTE_MAP = (
     ("/phone/v1/screens/memory", ("GET",), "rivia_memory_app.card"),
     ("/phone/v1/screens/memory/items", ("GET",), "rivia_memory_app.items"),
     ("/phone/v1/screens/reading", ("GET",), "rivia_reading_app.screen"),
-    ("/phone/v1/screens/apps", ("GET",), "rivia_apps_app.screen"),
-    ("/phone/v1/screens/apps/pending", ("GET",), "rivia_apps_app.pending"),
-    ("/phone/v1/screens/plugin_rules", ("GET",), "rivia_apps_app.plugin_rules_screen"),
-    ("/phone/v1/screens/approvals", ("GET",), "rivia_apps_app.approvals_screen"),
+    ("/phone/v1/screens/connectors", ("GET",), "rivia_connectors_app.screen"),
+    ("/phone/v1/screens/connectors/pending", ("GET",), "rivia_connectors_app.pending"),
+    ("/phone/v1/screens/connector_rules", ("GET",), "rivia_connectors_app.connector_rules_screen"),
+    ("/phone/v1/screens/approvals", ("GET",), "rivia_connectors_app.approvals_screen"),
     ("/phone/v1/screens/agent_jobs", ("GET",), "rivia_agent_jobs_app.screen"),
-    ("/phone/v1/screens/blueprints", ("GET",), "rivia_apps_app.blueprints_screen"),
+    ("/phone/v1/screens/blueprints", ("GET",), "rivia_connectors_app.blueprints_screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
     ("/phone/v1/settings/progress", ("POST",), "rivia_progress_app.settings"),
@@ -61,16 +63,16 @@ ROUTE_MAP = (
     ("/phone/v1/settings/memory/question", ("POST",), "rivia_memory_app.question"),
     ("/phone/v1/settings/reading", ("POST",), "rivia_reading_app.settings"),
     ("/phone/v1/settings/reading/pattern", ("POST",), "rivia_reading_app.pattern"),
-    ("/phone/v1/settings/apps", ("POST",), "rivia_apps_app.settings"),
-    ("/phone/v1/settings/apps/confirm", ("POST",), "rivia_apps_app.confirm"),
-    ("/phone/v1/settings/apps/taint", ("POST",), "rivia_apps_app.taint"),
-    ("/phone/v1/settings/plugin_rules", ("POST",), "rivia_apps_app.plugin_rules_settings"),
-    ("/phone/v1/settings/plugin_rules/suggestion", ("POST",), "rivia_apps_app.plugin_rules_suggestion"),
-    ("/phone/v1/screens/jobs", ("GET",), "rivia_apps_app.jobs_screen"),
-    ("/phone/v1/settings/jobs", ("POST",), "rivia_apps_app.jobs_settings"),
+    ("/phone/v1/settings/connectors", ("POST",), "rivia_connectors_app.settings"),
+    ("/phone/v1/settings/connectors/confirm", ("POST",), "rivia_connectors_app.confirm"),
+    ("/phone/v1/settings/connectors/taint", ("POST",), "rivia_connectors_app.taint"),
+    ("/phone/v1/settings/connector_rules", ("POST",), "rivia_connectors_app.connector_rules_settings"),
+    ("/phone/v1/settings/connector_rules/suggestion", ("POST",), "rivia_connectors_app.connector_rules_suggestion"),
+    ("/phone/v1/screens/jobs", ("GET",), "rivia_connectors_app.jobs_screen"),
+    ("/phone/v1/settings/jobs", ("POST",), "rivia_connectors_app.jobs_settings"),
     ("/phone/v1/settings/agent_jobs", ("POST",), "rivia_agent_jobs_app.settings"),
-    ("/phone/v1/settings/blueprints", ("POST",), "rivia_apps_app.blueprints_settings"),
-)
+    ("/phone/v1/settings/blueprints", ("POST",), "rivia_connectors_app.blueprints_settings"),
+) + compat.LEGACY_ROUTE_MAP
 
 PATHS = frozenset(path for path, _, _ in ROUTE_MAP)
 

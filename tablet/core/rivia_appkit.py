@@ -1,16 +1,16 @@
-# rivia_appkit.py (core): the ONLY Rivia module an app under tablet/apps/ may import.
+# rivia_appkit.py (core): the ONLY Rivia module a connector under tablet/connectors/ may import.
 #
-# Apps are plug-and-play tool folders. The kit gives each app a narrow, safe door to:
-#   - its own private data folder under ~/rivia/apps/<name>/ (mode 700, created on first use)
+# Connectors are plug-and-play tool folders. The kit gives each connector a narrow, safe door to:
+#   - its own private data folder under ~/rivia/connectors/<name>/ (mode 700, created on first use)
 #   - its own sqlite databases inside that folder (file mode 600)
-#   - read-only check of its own switch ("app.<name>")
+#   - read-only check of its own switch ("connector.<name>")
 #   - New York time helpers (rivia_time)
 #   - standard ok/fail tool reply builders
-#   - authenticated Google API calls for declared scopes (apps never see a token)
-#   - key-authenticated Google Maps Platform calls with daily caps (apps never see the key)
+#   - authenticated Google API calls for declared scopes (connectors never see a token)
+#   - key-authenticated Google Maps Platform calls with daily caps (connectors never see the key)
 #
 # Safety boundary: this module binds only the specific functions it uses (never whole Rivia
-# modules) and exposes no state writes outside ~/rivia/apps/<name>/, no switch writes, no
+# modules) and exposes no state writes outside ~/rivia/connectors/<name>/, no switch writes, no
 # skill changes, no access to tokens or ~/.rivia (except the Maps key, read only inside maps_request
 # and sent only to Google), and nothing that touches her mood.
 from datetime import datetime
@@ -22,7 +22,6 @@ from os import (
     chmod as _chmod,
     close as _os_close,
     environ as _environ,
-    makedirs as _makedirs,
     open as _os_open,
 )
 from os.path import (
@@ -36,28 +35,32 @@ from re import IGNORECASE as _IGNORECASE, compile as _re_compile
 from sqlite3 import Connection as _Connection, connect as _sqlite_connect
 from urllib.parse import parse_qsl as _parse_qsl, urlencode as _urlencode, urlsplit as _urlsplit
 
-from rivia_apps import current_app as _current_app
+from rivia_connector_compat import (
+    resolve_data_dir as _resolve_data_dir,
+    resolve_data_file as _resolve_data_file,
+)
+from rivia_connector_settings import CONNECTOR_NAME_RE
+from rivia_connectors import current_connector as _current_connector
 from rivia_google import (
-    APP_CONNECT_TIMEOUT as _APP_CONNECT_TIMEOUT,
-    APP_READ_TIMEOUT as _APP_READ_TIMEOUT,
+    CONNECTOR_CONNECT_TIMEOUT as _CONNECTOR_CONNECT_TIMEOUT,
+    CONNECTOR_READ_TIMEOUT as _CONNECTOR_READ_TIMEOUT,
     _is_timeout as _is_timeout,
     _scrub_secrets as _scrub_secrets,
-    app_api_request as _google_api_request,
-    clamp_app_timeout as _clamp_app_timeout,
+    clamp_connector_timeout as _clamp_connector_timeout,
+    connector_api_request as _google_api_request,
     dot_dir as _dot_dir,
     note_clock as _note_clock,
 )
 from rivia_time import day_key as _day_key, dt as _dt, now_s as _now_s
 from rivia_toggles import runs as _runs
 
-APP_NAME_RE = _re_compile(r"^[a-z0-9_]{2,24}$")
 _DB_NAME_RE = _re_compile(r"^[a-z0-9_]{1,40}\.db$")
 _SECRET_WORD_RE = _re_compile(r"(token|secret|credential)", _IGNORECASE)
 
 
-def _check_app_name(name: str) -> str:
-    if not isinstance(name, str) or not APP_NAME_RE.match(name):
-        raise ValueError("invalid app name %r (must be 2-24 lowercase letters, digits or underscores)" % (name,))
+def _check_connector_name(name: str) -> str:
+    if not isinstance(name, str) or not CONNECTOR_NAME_RE.match(name):
+        raise ValueError("invalid connector name %r (must be 2-24 lowercase letters, digits or underscores)" % (name,))
     return name
 
 
@@ -65,20 +68,17 @@ def _rivia_root() -> str:
     return _expanduser(_environ.get("RIVIA_DIR", "~/rivia"))
 
 
-def app_dir(name: str) -> str:
-    """Return this app's data folder (~/rivia/apps/<name>/), creating it with mode 700 on first use."""
-    clean = _check_app_name(name)
-    apps_root = _join(_rivia_root(), "apps")
-    folder = _join(apps_root, clean)
-    _makedirs(apps_root, mode=0o700, exist_ok=True)
-    _makedirs(folder, mode=0o700, exist_ok=True)
+def connector_dir(name: str) -> str:
+    """Return this connector's data folder (~/rivia/connectors/<name>/), creating it with mode 700 on first use."""
+    clean = _check_connector_name(name)
+    folder = _resolve_data_dir(_rivia_root(), clean, create=True)
     _chmod(folder, 0o700)
     return folder
 
 
 def open_db(name: str, filename: str | None = None) -> _Connection:
-    """Open a sqlite database inside ~/rivia/apps/<name>/ (file mode 600, default '<name>.db')."""
-    clean = _check_app_name(name)
+    """Open a sqlite database inside ~/rivia/connectors/<name>/ (file mode 600, default '<name>.db')."""
+    clean = _check_connector_name(name)
     fname = ("%s.db" % clean) if filename is None else filename
     if (
         not isinstance(fname, str)
@@ -88,11 +88,11 @@ def open_db(name: str, filename: str | None = None) -> _Connection:
         or "\\" in fname
         or _SECRET_WORD_RE.search(fname)
     ):
-        raise ValueError("invalid app database filename %r" % (fname,))
-    folder = app_dir(clean)
+        raise ValueError("invalid connector database filename %r" % (fname,))
+    folder = connector_dir(clean)
     db_path = _join(folder, fname)
     if _dirname(_abspath(db_path)) != _abspath(folder):
-        raise ValueError("database path escapes app data folder: %r" % (fname,))
+        raise ValueError("database path escapes connector data folder: %r" % (fname,))
     fd = _os_open(db_path, _O_CREAT | _O_RDWR, 0o600)
     _os_close(fd)
     _chmod(db_path, 0o600)
@@ -102,9 +102,9 @@ def open_db(name: str, filename: str | None = None) -> _Connection:
 
 
 def switch_on(name: str) -> bool:
-    """Read-only check: True when this app's switch ('app.<name>') is currently running."""
-    clean = _check_app_name(name)
-    return bool(_runs("app.%s" % clean))
+    """Read-only check: True when this connector's switch ('connector.<name>') is currently running."""
+    clean = _check_connector_name(name)
+    return bool(_runs("connector.%s" % clean))
 
 
 def now() -> datetime:
@@ -133,7 +133,7 @@ def fail(code: str, msg: str) -> dict:
 
 
 def google_request(
-    app: str,
+    connector: str,
     method: str,
     url: str,
     *,
@@ -142,21 +142,21 @@ def google_request(
     scopes: list[str] | tuple[str, ...],
     timeout_s: float | None = None,
 ) -> tuple[int, dict | list | None]:
-    """Authenticated Google API request for an app's declared scopes (never returns or logs a token).
+    """Authenticated Google API request for a connector's declared scopes (never returns or logs a token).
 
     URL must start with https://www.googleapis.com/ (never /drive/ or /upload/drive/).
-    Scopes must be declared in this app's manifest google_scopes, and app must match the
-    currently running app tool. Never raises; returns (status, json_or_None).
+    Scopes must be declared in this connector's manifest google_scopes, and connector must match the
+    currently running connector tool. Never raises; returns (status, json_or_None).
     timeout_s is the overall deadline for this one request (default and max 20 s, min 1 s; clamped).
     """
     try:
-        clean = _check_app_name(app)
+        clean = _check_connector_name(connector)
     except ValueError:
-        return 0, fail("bad_app", "invalid app name")
+        return 0, fail("bad_connector", "invalid connector name")
     return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
 
 
-# ---------- Google Maps Platform API-key helper (apps never see the key) ----------
+# ---------- Google Maps Platform API-key helper (connectors never see the key) ----------
 
 _MAPS_DEFAULT_CAPS = {
     "routes": 290,
@@ -249,9 +249,9 @@ def _read_maps_key() -> str | None:
     return raw
 
 
-def _maps_daily_cap(app: str, api: str) -> int:
+def _maps_daily_cap(connector: str, api: str) -> int:
     default_cap = _MAPS_DEFAULT_CAPS[api]
-    cfg_path = _join(_rivia_root(), "apps", app, "maps.json")
+    cfg_path = _resolve_data_file(_rivia_root(), connector, "maps.json")
     if not _isfile(cfg_path):
         return default_cap
     try:
@@ -310,8 +310,8 @@ def _maps_today() -> str:
     return today()
 
 
-def _maps_reserve_quota(app: str, api: str, day: str, cost: int, cap: int) -> bool:
-    con = open_db(app, "maps.db")
+def _maps_reserve_quota(connector: str, api: str, day: str, cost: int, cap: int) -> bool:
+    con = open_db(connector, "maps.db")
     try:
         con.execute(_MAPS_CALLS_SCHEMA)
         con.execute("begin immediate")
@@ -336,7 +336,7 @@ def _maps_reserve_quota(app: str, api: str, day: str, cost: int, cap: int) -> bo
 
 
 def maps_request(
-    app: str,
+    connector: str,
     api: str,
     method: str,
     url: str,
@@ -346,19 +346,19 @@ def maps_request(
     field_mask: str | None = None,
     timeout_s: float | None = None,
 ) -> tuple[int, dict | list | None]:
-    """Key-authenticated Google Maps Platform request with per-API daily caps (apps never see the key).
+    """Key-authenticated Google Maps Platform request with per-API daily caps (connectors never see the key).
 
     Reads the API key from ~/.rivia/maps.key on each call and sends it ONLY as the X-Goog-Api-Key
     header (never in a URL, log, exception message, or return value). Enforces exact host allowlist,
     required non-wildcard X-Goog-FieldMask for Routes and Places, and daily per-API caps in
-    ~/rivia/apps/<app>/maps.db. Raises ValueError on disallowed host, API, method, or field_mask.
+    ~/rivia/connectors/<connector>/maps.db. Raises ValueError on disallowed host, API, method, or field_mask.
     """
-    clean_app = _check_app_name(app)
-    if clean_app != "maps":
-        raise ValueError("maps_request is reserved for the 'maps' app")
-    active = _current_app()
-    if active is not None and active != clean_app:
-        raise ValueError("maps_request must be called from inside the matching app tool")
+    clean_connector = _check_connector_name(connector)
+    if clean_connector != "maps":
+        raise ValueError("maps_request is reserved for the 'maps' connector")
+    active = _current_connector()
+    if active is not None and active != clean_connector:
+        raise ValueError("maps_request must be called from inside the matching connector tool")
 
     if not isinstance(api, str) or api not in _MAPS_DEFAULT_CAPS:
         raise ValueError("unsupported maps api %r" % (api,))
@@ -393,15 +393,15 @@ def maps_request(
     if not api_key:
         return 0, {"error": "no_key"}
 
-    cap = _maps_daily_cap(clean_app, api)
+    cap = _maps_daily_cap(clean_connector, api)
     cost = _maps_call_cost(api, body)
     day = _maps_today()
-    if not _maps_reserve_quota(clean_app, api, day, cost, cap):
+    if not _maps_reserve_quota(clean_connector, api, day, cost, cap):
         return 0, {"error": "daily_cap"}
 
-    budget = _clamp_app_timeout(timeout_s)
-    connect_timeout = min(float(_APP_CONNECT_TIMEOUT), budget)
-    read_timeout = min(float(_APP_READ_TIMEOUT), budget)
+    budget = _clamp_connector_timeout(timeout_s)
+    connect_timeout = min(float(_CONNECTOR_CONNECT_TIMEOUT), budget)
+    read_timeout = min(float(_CONNECTOR_READ_TIMEOUT), budget)
 
     headers = {
         "X-Goog-Api-Key": api_key,

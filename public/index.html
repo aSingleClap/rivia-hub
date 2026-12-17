@@ -288,10 +288,10 @@
       <div class="empty" id="statusEmpty">Connect with an admin token to see status.</div>
       <dl class="kv hidden" id="statusKv"></dl>
     </div>
-    <div class="card hidden" id="statusAppsCard">
-      <div class="group-title"><span>Apps</span></div>
-      <div class="empty" id="statusAppsEmpty">No apps installed.</div>
-      <dl class="kv hidden" id="statusAppsKv"></dl>
+    <div class="card hidden" id="statusConnectorsCard">
+      <div class="group-title"><span>Connectors</span></div>
+      <div class="empty" id="statusConnectorsEmpty">No connectors installed.</div>
+      <dl class="kv hidden" id="statusConnectorsKv"></dl>
     </div>
     <div class="card hidden" id="statusSkillsCard">
       <div class="group-title"><span>Skills</span></div>
@@ -1028,38 +1028,38 @@
       return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
     }
 
-    function renderStatusApps(st) {
-      const card = document.getElementById('statusAppsCard');
-      const empty = document.getElementById('statusAppsEmpty');
-      const kv = document.getElementById('statusAppsKv');
+    function renderStatusConnectors(st) {
+      const card = document.getElementById('statusConnectorsCard');
+      const empty = document.getElementById('statusConnectorsEmpty');
+      const kv = document.getElementById('statusConnectorsKv');
       if (!st || !st.parts) {
         card.classList.add('hidden');
         kv.classList.add('hidden');
         kv.textContent = '';
         return;
       }
-      const apps = Array.isArray(st.parts.apps) ? st.parts.apps : [];
+      const connectors = Array.isArray(st.parts.connectors) ? st.parts.connectors : [];
       card.classList.remove('hidden');
-      if (!apps.length) {
+      if (!connectors.length) {
         empty.classList.remove('hidden');
         kv.classList.add('hidden');
         kv.textContent = '';
         return;
       }
       const rows = [];
-      for (const a of apps) {
-        const title = (a.label || a.name || 'app') + (a.version ? (' v' + a.version) : '');
-        const stateText = a.ok ? 'loaded' : ('failed: ' + (a.error || 'unknown error'));
-        const swText = 'switch ' + (a.switch ? 'on' : 'off');
-        const toolsList = (Array.isArray(a.tools) && a.tools.length) ? a.tools.join(', ') : 'none';
-        const sizeText = 'data ' + formatBytes(a.data_bytes);
-        const missingList = Array.isArray(a.missing) ? a.missing.filter(Boolean) : [];
+      for (const c of connectors) {
+        const title = (c.label || c.name || 'connector') + (c.version ? (' v' + c.version) : '');
+        const stateText = c.ok ? 'loaded' : ('failed: ' + (c.error || 'unknown error'));
+        const swText = 'switch ' + (c.switch ? 'on' : 'off');
+        const toolsList = (Array.isArray(c.tools) && c.tools.length) ? c.tools.join(', ') : 'none';
+        const sizeText = 'data ' + formatBytes(c.data_bytes);
+        const missingList = Array.isArray(c.missing) ? c.missing.filter(Boolean) : [];
         rows.push([
           title,
           stateText + ' · ' + swText + ' · tools: ' + toolsList + ' · ' + sizeText,
-          a.ok ? '' : 'err-text'
+          c.ok ? '' : 'err-text'
         ]);
-        if (a.ok && a.depends_met === false) {
+        if (c.ok && c.depends_met === false) {
           rows.push([
             '',
             'needs: ' + (missingList.length ? missingList.join(', ') : 'unmet dependencies'),
@@ -1118,18 +1118,18 @@
         kv.textContent = '';
         return;
       }
-      const plugins = Object.keys(st.rules).sort();
+      const connectors = Object.keys(st.rules).sort();
       card.classList.remove('hidden');
       const rows = [];
       let total = 0;
-      for (const p of plugins) {
-        const c = st.rules[p] || {};
+      for (const cName of connectors) {
+        const c = st.rules[cName] || {};
         const hard = Number(c.hard) || 0;
         const soft = Number(c.soft) || 0;
         const pending = Number(c.pending) || 0;
         total += hard + soft + pending;
         rows.push([
-          p,
+          cName,
           hard + ' hard · ' + soft + ' soft · ' + pending + ' pending',
           pending > 0 ? 'warn-text' : ''
         ]);
@@ -1274,7 +1274,7 @@
     }
 
     function renderStatusSections(st) {
-      renderStatusApps(st);
+      renderStatusConnectors(st);
       renderStatusSkills(st);
       renderStatusRules(st);
       renderStatusBuilder(st);

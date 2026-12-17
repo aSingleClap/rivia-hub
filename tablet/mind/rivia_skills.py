@@ -312,7 +312,7 @@ def _from_tools(con, since, now):
 
 WINDOW = 600
 ARG_ERRORS = {"bad_args", "bad_input", "invalid_args", "invalid_arguments", "validation_error",
-              "bad_request", "bad_value", "bad_check", "unknown_plugin", "not_found"}
+              "bad_request", "bad_value", "bad_check", "unknown_connector", "not_found"}
 
 
 def turn_signals(events):
@@ -334,6 +334,8 @@ def turn_signals(events):
 
 
 def _attempts(core, since):
+    import rivia_connector_compat as compat
+    arg_errors = ARG_ERRORS | compat.LEGACY_ARG_ERRORS
     # Confirm requests are logged as successful calls. Only the card's final disposition counts.
     for rid, ts, tool, ok, code in core.execute(
             "select rowid, ts, tool, ok, code from calls where door='app' and tool not like 'app_%' "
@@ -344,17 +346,18 @@ def _attempts(core, since):
             continue
         if at < since or code in ("needs_confirm", "needs_google_permission"):
             continue
-        if ok or code in ARG_ERRORS or code == "undone":
+        if ok or code in arg_errors or code == "undone":
             yield "call:%s:%s" % (ts, rid), tool, at, None if ok else code
-    if _table(core, "app_pending"):
-        cols = {row[1] for row in core.execute("pragma table_info(app_pending)")}
-        origin_filter = " and coalesce(origin, 'chat') != 'agent'" if "origin" in cols else ""
-        for pid, tool, at, state, result in core.execute(
-                "select id, tool, decided_at, state, result_json from app_pending where decided_at >= ?"
-                + origin_filter, (since,)):
-            code = json.loads(result or "{}").get("code")
-            if state in ("confirmed", "declined", "undone") or code in ARG_ERRORS:
-                yield "card:" + pid, tool, at, None if state == "confirmed" else code or state
+    for tbl in ("connector_pending", compat.LEGACY_PENDING_TABLE):
+        if _table(core, tbl):
+            cols = {row[1] for row in core.execute("pragma table_info(%s)" % tbl)}
+            origin_filter = " and coalesce(origin, 'chat') != 'agent'" if "origin" in cols else ""
+            for pid, tool, at, state, result in core.execute(
+                    "select id, tool, decided_at, state, result_json from %s where decided_at >= ?" % tbl
+                    + origin_filter, (since,)):
+                code = json.loads(result or "{}").get("code")
+                if state in ("confirmed", "declined", "undone") or code in arg_errors:
+                    yield "card:" + pid, tool, at, None if state == "confirmed" else code or state
 
 
 def _turns_and_grades(since):
@@ -606,11 +609,11 @@ def tool_names():
 
 
 def _locked_calendar():
+    import rivia_connector_settings as settings
     import rivia_registry as registry
-    import rivia_apps_settings as settings
     return {e.name for e in registry.all_entries()
-            if e.source == "app:calendar" and e.kind == "acts" and registry._switch_runs(e)
-            and registry._app_depends_unmet(e) is None and not settings.is_unlocked("calendar", e.name)}
+            if e.source == "connector:calendar" and e.kind == "acts" and registry._switch_runs(e)
+            and registry._connector_depends_unmet(e) is None and not settings.is_unlocked("calendar", e.name)}
 
 
 def read_offers():
@@ -819,10 +822,10 @@ def set_mode(con, skill, mode, *, door, note=None, now=None):
         raise SkillError("not_earned", "this step is not available")
     note = (note or "").strip()[:NOTE_MAX] or None
     if old == 0:
-        import rivia_apps_settings as settings
+        import rivia_connector_settings as settings
         try:
             settings.set_unlocked("calendar", skill[5:], True, door=door, note=note, now=now)
-        except settings.AppSettingsError as exc:
+        except settings.ConnectorSettingsError as exc:
             raise SkillError("unlock_failed", str(exc)) from exc
     con.execute("insert or replace into skill_modes values (?,?,?,?,?)", (skill, mode, now, door, note))
     con.execute("insert into skill_log(at, skill, event, from_mode, to_mode, why) values (?,?,?,?,?,?)",

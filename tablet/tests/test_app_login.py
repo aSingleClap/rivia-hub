@@ -315,8 +315,8 @@ ok(all(call(APP, m, p).status == 404 for m, p in (("GET", "/authorize"), ("POST"
    "the removed bot door and its OAuth endpoints answer 404")
 ok(gcal.login_scope() == gcal.SCOPE_ALL, "google-login still asks for the same scopes")
 
-# ── Apps part 2: per-app allowed scopes vs unexpected scopes, scopes_complete unchanged ──
-import rivia_apps as _apps  # noqa: E402
+# ── Connectors part 2: per-connector allowed scopes vs unexpected scopes, scopes_complete unchanged ──
+import rivia_connectors as _connectors  # noqa: E402
 import rivia_google as _google  # noqa: E402
 
 # Without hello loaded, extra scope is still accepted on phone login (never locks Jordan out) and logged as unexpected_scopes
@@ -348,21 +348,21 @@ ok("unexpected_scopes=" not in LOG.getvalue()[log_pos3:],
    "legacy calendar.app.created is not flagged as unexpected")
 
 # With hello fixture loaded, REQUIRED + hello's scope is expected (no unexpected_scopes) and full scope string is saved
-prev_apps_dir = os.environ.get("RIVIA_APPS_DIR")
-os.environ["RIVIA_APPS_DIR"] = str(_paths.FIXTURES / "apps")
+prev_conns_dir = os.environ.get("RIVIA_CONNECTORS_DIR")
+os.environ["RIVIA_CONNECTORS_DIR"] = str(_paths.FIXTURES / "connectors")
 try:
-    _apps.load_all()
+    _connectors.load_all()
     ok("https://www.googleapis.com/auth/hello.fake" in _google.allowed_scopes(),
-       "allowed_scopes() includes loaded app manifest google_scopes")
+       "allowed_scopes() includes loaded connector manifest google_scopes")
     log_pos4 = len(LOG.getvalue())
     r_hs = login(code("helloscope"))
-    ok(r_hs.status == 200, "applogin accepts REQUIRED + loaded app's google_scopes")
+    ok(r_hs.status == 200, "applogin accepts REQUIRED + loaded connector's google_scopes")
     SECRETS_SEEN.append(r_hs.json()["app_token"])
     ok("unexpected_scopes=" not in LOG.getvalue()[log_pos4:],
-       "declared app scope is not flagged in unexpected_scopes when app is loaded")
+       "declared connector scope is not flagged in unexpected_scopes when connector is loaded")
     saved_hs = json.loads(token_bytes())
     ok("https://www.googleapis.com/auth/hello.fake" in _google.scope_set(saved_hs["scope"]),
-       "full granted scope string (including app scope) is saved to google_token.json")
+       "full granted scope string (including connector scope) is saved to google_token.json")
     # Unexpected scope is accepted and logged even when hello is loaded
     log_pos5 = len(LOG.getvalue())
     r_evil2 = login(code("badscope"))
@@ -377,13 +377,13 @@ try:
     # REQUIRED-only token still reports scopes_complete=True (so 05:30 check doesn't notify)
     req_only = _google.scopes_payload(tokens={"scope": _google.SCOPE_ALL})
     ok(req_only["scopes_complete"] is True,
-       "scopes_complete stays True for a REQUIRED-only token even with hello app loaded")
+       "scopes_complete stays True for a REQUIRED-only token even with hello connector loaded")
 finally:
-    if prev_apps_dir is None:
-        os.environ.pop("RIVIA_APPS_DIR", None)
+    if prev_conns_dir is None:
+        os.environ.pop("RIVIA_CONNECTORS_DIR", None)
     else:
-        os.environ["RIVIA_APPS_DIR"] = prev_apps_dir
-    _apps.load_all()
+        os.environ["RIVIA_CONNECTORS_DIR"] = prev_conns_dir
+    _connectors.load_all()
 
 # Re-check that none of the new login logs ever leaked any token, code, secret, or email
 final_text = LOG.getvalue()

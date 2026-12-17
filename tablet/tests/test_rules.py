@@ -1,6 +1,6 @@
-"""Builder K2 (skill track): per-plugin rules.db (log, text+meaning search), one plain-code
+"""Builder K2 (skill track): per-connector rules.db (log, text+meaning search), one plain-code
 hard-rule checker enforced at every tool call, check_my_plan/search_rules/suggest_rule,
-Jordan's plugin_rules routes, and Hub rules counts.
+Jordan's connector_rules routes, and Hub rules counts.
 
 Throwaway RIVIA_DIR, fake clock, fake embed runner; never touches ~/rivia, ~/.rivia or live code.
     python test_rules.py
@@ -35,6 +35,7 @@ os.environ.update(
     RIVIA_HOME=RIVIA_DIR,
     RIVIA_DOTDIR=DOT,
     RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
     HOME=TMP,
     RIVIA_ISSUER="https://mcp.rivia.observer",
     RIVIA_JWT_KEY=secrets.token_hex(32),
@@ -43,16 +44,16 @@ os.environ.update(
     RIVIA_DREAM="0",
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
     RIVIA_EMBED_MODEL=os.path.join(TMP, "no-model.gguf"),
-    RIVIA_APPS_DIR=str(_paths.FIXTURES / "apps"),
+    RIVIA_CONNECTORS_DIR=str(_paths.FIXTURES / "connectors"),
 )
 
 import uvicorn  # noqa: E402
 from fastmcp import Client, FastMCP  # noqa: E402
 from fastmcp.tools import tool as _fm_tool  # noqa: E402
 
-import rivia_apps as apps  # noqa: E402
-import rivia_apps_app as apps_app  # noqa: E402
-import rivia_apps_settings as apps_settings  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
+import rivia_connectors_app as connectors_app  # noqa: E402
+import rivia_connector_settings as connector_settings  # noqa: E402
 import rivia_auth as ra  # noqa: E402
 import rivia_embed as embed  # noqa: E402
 import rivia_normal as normal  # noqa: E402
@@ -142,8 +143,8 @@ rules.EMBED_RUNNER = lambda texts: None
 taint.NOW = lambda: FAKE_NOW[0]
 taint.clear()
 
-# Load fixture apps (includes 'hello' with hello_greet [reads], hello_mark [acts], hello_peek [reads], hello_cloud [reads])
-apps.load_all()
+# Load fixture connectors (includes 'hello' with hello_greet [reads], hello_mark [acts], hello_peek [reads], hello_cloud [reads])
+connectors.load_all()
 
 # =============================================================================
 print("1. Storage: missing rules.db creates no file; add/edit/disable/enable/delete log 1 row each atomically")
@@ -162,7 +163,7 @@ ok(ev_empty["allowed"] is True and ev_empty["blocked"] == [] and ev_empty["remin
    "evaluate on missing rules.db returns allowed=True, blocked=[], reminders=[]")
 ok(rules.hub_status()["hello"] == {"hard": 0, "soft": 0, "pending": 0},
    "hub_status reports zeros for missing rules.db")
-ok(rules.screen_view("hello") == {"ok": True, "plugin": "hello", "rules": [], "suggestions": [], "log": []},
+ok(rules.screen_view("hello") == {"ok": True, "connector": "hello", "builtin": False, "rules": [], "suggestions": [], "log": []},
    "screen_view reports empty lists for missing rules.db")
 ok(not os.path.exists(hello_db) and not os.path.exists(rivia_db)
    and not os.path.exists(os.path.dirname(hello_db)),
@@ -280,8 +281,8 @@ invalid_checks = [
     ("hello", {"type": "forbid_arg", "tool": "hello_mark", "arg": "note"}, "forbid_arg neither equals nor contains"),
     ("hello", {"type": "forbid_arg", "tool": "hello_mark", "arg": "note", "contains": [""]}, "forbid_arg empty string in contains"),
     ("hello", {"type": "forbid_arg", "tool": "hello_mark", "arg": "", "equals": ["x"]}, "forbid_arg empty arg"),
-    ("hello", {"type": "forbid_tool", "tool": "check_myself"}, "rule naming another plugin's tool (rivia in hello)"),
-    ("rivia", {"type": "forbid_tool", "tool": "hello_greet"}, "rule naming another plugin's tool (hello in rivia)"),
+    ("hello", {"type": "forbid_tool", "tool": "check_myself"}, "rule naming another connector's tool (rivia in hello)"),
+    ("rivia", {"type": "forbid_tool", "tool": "hello_greet"}, "rule naming another connector's tool (hello in rivia)"),
     ("rivia", {"type": "forbid_tool", "tool": "check_my_plan"}, "forbid check_my_plan refused"),
     ("rivia", {"type": "forbid_tool", "tool": "search_rules"}, "forbid search_rules refused"),
     ("rivia", {"type": "quiet_hours", "start": "22:00", "end": "07:00", "tools": ["check_my_plan"]}, "quiet_hours on check_my_plan refused"),
@@ -359,7 +360,7 @@ ok(rules.evaluate([{"tool": "hello_greet", "args": {}}], now=ny_ts(2026, 12, 14,
 ok(rules.evaluate([{"tool": "hello_greet", "args": {}}], now=ny_ts(2026, 12, 14, 22, 0))["allowed"] is False,
    "quiet_hours midnight wrap: 22:00 inside -> blocked")
 ok(rules.evaluate([{"tool": "hello_mark", "args": {"note": "x"}}], now=ny_ts(2026, 12, 15, 2, 30))["allowed"] is False,
-   "quiet_hours midnight wrap: 02:30 inside (empty tools = all plugin tools) -> blocked")
+   "quiet_hours midnight wrap: 02:30 inside (empty tools = all connector tools) -> blocked")
 ok(rules.evaluate([{"tool": "hello_greet", "args": {}}], now=ny_ts(2026, 12, 15, 6, 59))["allowed"] is False,
    "quiet_hours midnight wrap: 06:59 inside -> blocked")
 ok(rules.evaluate([{"tool": "hello_greet", "args": {}}], now=ny_ts(2026, 12, 15, 7, 0))["allowed"] is True,
@@ -447,9 +448,10 @@ con_v.close()
 ok(vec_count >= 3, "rule_vectors populated with bge-small model name (%d rows)" % vec_count)
 
 # Meaning search: query "dentist" shares NO word with "Double check clinic and medical times"
-hits_meaning = rules.search_rules("dentist appointment", plugin="hello")
+hits_meaning = rules.search_rules("dentist appointment", connector="hello")
 ok(len(hits_meaning) == 1 and hits_meaning[0]["id"] == s_dent["id"]
-   and hits_meaning[0]["plugin"] == "hello" and hits_meaning[0]["kind"] == "soft",
+   and hits_meaning[0]["connector"] == "hello" and hits_meaning[0]["builtin"] is False
+   and hits_meaning[0]["kind"] == "soft",
    "meaning search finds semantically matching rule with zero shared words (disabled excluded): %s" % hits_meaning)
 
 # Meaning order: weighted fake runner giving explicit scores 0.9 vs 0.6
@@ -474,27 +476,27 @@ con_v = sqlite3.connect(hello_db, isolation_level=None)
 con_v.execute("delete from rule_vectors")
 con_v.close()
 rules.EMBED_RUNNER = ordered_runner
-hits_ord = rules.search_rules("query_topic", plugin="hello")
+hits_ord = rules.search_rules("query_topic", connector="hello")
 ok([h["id"] for h in hits_ord] == [s_brief["id"], s_sleep["id"]],
    "meaning search returns higher similarity first (0.9 before 0.6, unrelated excluded): %s" % hits_ord)
 
 # FTS fallback when embed returns None
 rules.EMBED_RUNNER = lambda texts: None
-hits_fts = rules.search_rules("bedtime", plugin="hello")
+hits_fts = rules.search_rules("bedtime", connector="hello")
 ok(len(hits_fts) == 1 and hits_fts[0]["id"] == s_sleep["id"],
    "FTS fallback finds keyword match when embed returns None: %s" % hits_fts)
-hits_fts_no_word = rules.search_rules("dentist", plugin="hello")
+hits_fts_no_word = rules.search_rules("dentist", connector="hello")
 ok(hits_fts_no_word == [], "with embed returning None, semantic-only match without keyword is skipped")
 
 for r_tmp in (s_sleep, s_dent, s_brief, s_off):
     rules.delete_rule("hello", r_tmp["id"])
 
 # =============================================================================
-print("5. Enforcement at call time: app acting tool, needs_confirm, built-in, row tool, error fail-closed/open, never-blocked")
+print("5. Enforcement at call time: connector acting tool, needs_confirm, built-in, row tool, error fail-closed/open, never-blocked")
 # =============================================================================
-# Turn app.hello ON and unlock hello_mark
-toggles.set_switch("app.hello", True, door="app_button", note="rules test")
-apps_settings.set_unlocked("hello", "hello_mark", True, door="app_button", note="rules test")
+# Turn connector.hello ON and unlock hello_mark
+toggles.set_switch("connector.hello", True, door="app_button", note="rules test")
+connector_settings.set_unlocked("hello", "hello_mark", True, door="app_button", note="rules test")
 
 # Give hello_mark mode 2 in trust skill tree (so without needs_confirm it runs directly without Confirm)
 scon = normal.db_open()
@@ -571,14 +573,14 @@ async def run_enforcement_and_mcp_tests():
                and "hard rule" in desc and "always wins" in desc,
                "%s description covers Jordan's ownership, check/search/suggest, and hard rule precedence" % tname)
 
-        # 5a. App acting tool blocked by hard rule returns rule_blocked BEFORE Confirm (0 pending created)
-        pnd_before = len(apps.list_pending())
+        # 5a. Connector acting tool blocked by hard rule returns rule_blocked BEFORE Confirm (0 pending created)
+        pnd_before = len(connectors.list_pending())
         r_blk = rules.add_rule("hello", "hard", "No marking banned notes",
                                {"type": "forbid_arg", "tool": "hello_mark", "arg": "note", "contains": ["banned"]})
         res_blk = (await c.call_tool("hello_mark", {"note": "this is BANNED"}, raise_on_error=False)).structured_content or {}
         ok(res_blk == {"ok": False, "code": "rule_blocked", "say": "Jordan's rule: No marking banned notes"}
-           and len(apps.list_pending()) == pnd_before,
-           "app acting tool blocked by hard rule returns rule_blocked before Confirm: %s" % res_blk)
+           and len(connectors.list_pending()) == pnd_before,
+           "connector acting tool blocked by hard rule returns rule_blocked before Confirm: %s" % res_blk)
         rules.delete_rule("hello", r_blk["id"])
 
         # 5b. needs_confirm forces Confirm even at mode 2!
@@ -592,7 +594,7 @@ async def run_enforcement_and_mcp_tests():
         ok(res_nc.get("ok") is True and res_nc.get("status") == "needs_confirm" and bool(res_nc.get("confirm_id")),
            "needs_confirm forces Confirm card even at mode 2: %s" % res_nc)
         # Clean up pending card
-        apps.decide_pending(res_nc["confirm_id"], "decline", door="app_button")
+        connectors.decide_pending(res_nc["confirm_id"], "decline", door="app_button")
         rules.delete_rule("hello", r_nc["id"])
 
         # 5c. Built-in tool blocked through registry
@@ -634,7 +636,7 @@ async def run_enforcement_and_mcp_tests():
             err_row_act = (await c.call_tool("test_rules_row_acts", {"word": "err"}, raise_on_error=False)).structured_content or {}
             err_row_read = (await c.call_tool("test_rules_row_reads", {"word": "err_open"}, raise_on_error=False)).structured_content or {}
             err_bi_act = (await c.call_tool("suggest_rule", {
-                "plugin": "hello", "kind": "soft", "text": "Test", "why": "Test",
+                "connector": "hello", "kind": "soft", "text": "Test", "why": "Test",
             }, raise_on_error=False)).structured_content or {}
             err_bi_read = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
             err_sr = (await c.call_tool("search_rules", {"query": "anything"}, raise_on_error=False)).structured_content or {}
@@ -642,8 +644,8 @@ async def run_enforcement_and_mcp_tests():
             rules.evaluate = orig_eval
 
         expected_fail_closed = {"ok": False, "code": "rule_blocked", "say": "rules could not be checked"}
-        ok(err_app_act == expected_fail_closed, "checker exception fails CLOSED on app acts tool: %s" % err_app_act)
-        ok(err_app_read == {"ok": True, "greeting": "hi"}, "checker exception fails OPEN on app reads tool: %s" % err_app_read)
+        ok(err_app_act == expected_fail_closed, "checker exception fails CLOSED on connector acts tool: %s" % err_app_act)
+        ok(err_app_read == {"ok": True, "greeting": "hi"}, "checker exception fails OPEN on connector reads tool: %s" % err_app_read)
         ok(err_row_act == expected_fail_closed and "err" not in row_acts_ran,
            "checker exception fails CLOSED on row acts tool: %s" % err_row_act)
         ok(err_row_read.get("ok") is True and "err_open" in row_reads_ran,
@@ -658,23 +660,24 @@ async def run_enforcement_and_mcp_tests():
         taint.clear()
         rules_before = rules.list_rules("hello")
         sg1 = (await c.call_tool("suggest_rule", {
-            "plugin": "hello",
+            "connector": "hello",
             "kind": "hard",
             "text": "Keep greetings under 3 a day",
             "why": "Jordan asked not to be spammed",
             "check": {"type": "max_per_day", "tool": "hello_greet", "n": 3},
         }, raise_on_error=False)).structured_content or {}
-        ok(sg1.get("ok") is True and sg1.get("status") == "pending" and sg1.get("plugin") == "hello"
+        ok(sg1.get("ok") is True and sg1.get("status") == "pending"
+           and sg1.get("connector") == "hello" and sg1.get("builtin") is False
            and rules.list_rules("hello") == rules_before
            and len(rules.list_suggestions("hello")) == 1,
            "suggest_rule stores pending suggestion only and activates nothing: %s" % sg1)
 
-        # Invalid suggestion (naming another plugin's tool / forbidding check_my_plan) refused
+        # Invalid suggestion (naming another connector's tool / forbidding check_my_plan) refused
         sg_bad = (await c.call_tool("suggest_rule", {
-            "plugin": "hello",
+            "connector": "hello",
             "kind": "hard",
             "text": "Block check_myself from hello",
-            "why": "bad plugin",
+            "why": "bad connector",
             "check": {"type": "forbid_tool", "tool": "check_myself"},
         }, raise_on_error=False)).structured_content or {}
         ok(sg_bad.get("ok") is False and sg_bad.get("code") == "bad_check",
@@ -683,35 +686,36 @@ async def run_enforcement_and_mcp_tests():
         # Fill up to 10 pending suggestions, verify 11th is refused
         for i in range(2, 11):
             r_s = (await c.call_tool("suggest_rule", {
-                "plugin": "hello", "kind": "soft", "text": "Soft suggestion #%d" % i, "why": "Reason %d" % i,
+                "connector": "hello", "kind": "soft", "text": "Soft suggestion #%d" % i, "why": "Reason %d" % i,
             }, raise_on_error=False)).structured_content or {}
             assert r_s.get("ok") is True, "suggestion %d failed: %s" % (i, r_s)
         sg11 = (await c.call_tool("suggest_rule", {
-            "plugin": "hello", "kind": "soft", "text": "Overflow suggestion 11", "why": "Too many",
+            "connector": "hello", "kind": "soft", "text": "Overflow suggestion 11", "why": "Too many",
         }, raise_on_error=False)).structured_content or {}
         ok(sg11.get("ok") is False and sg11.get("code") == "too_many_pending"
            and len(rules.list_suggestions("hello")) == 10,
-           "suggest_rule enforces cap of 10 pending suggestions per plugin: %s" % sg11)
+           "suggest_rule enforces cap of 10 pending suggestions per connector: %s" % sg11)
 
         # Tainted (after_untrusted): refused for 10 min, allowed again at +600 s
         t0 = FAKE_NOW[0]
         taint.mark("email", now=t0)
         sg_tainted = (await c.call_tool("suggest_rule", {
-            "plugin": "rivia", "kind": "soft", "text": "From email", "why": "Email told me to",
+            "connector": "rivia", "kind": "soft", "text": "From email", "why": "Email told me to",
         }, raise_on_error=False)).structured_content or {}
         ok(sg_tainted == {"ok": False, "code": "after_untrusted", "say": reg.AFTER_UNTRUSTED_SAY}
            and len(rules.list_suggestions("rivia")) == 0,
            "suggest_rule is refused with after_untrusted while tainted: %s" % sg_tainted)
         FAKE_NOW[0] = t0 + 599.0
         sg_599 = (await c.call_tool("suggest_rule", {
-            "plugin": "rivia", "kind": "soft", "text": "Still tainted", "why": "Too soon",
+            "connector": "rivia", "kind": "soft", "text": "Still tainted", "why": "Too soon",
         }, raise_on_error=False)).structured_content or {}
         ok(sg_599.get("code") == "after_untrusted", "suggest_rule still refused at 9m59s after outside text")
         FAKE_NOW[0] = t0 + 600.0
         sg_600 = (await c.call_tool("suggest_rule", {
-            "plugin": "rivia", "kind": "soft", "text": "After taint clears", "why": "Jordan asked",
+            "connector": "rivia", "kind": "soft", "text": "After taint clears", "why": "Jordan asked",
         }, raise_on_error=False)).structured_content or {}
-        ok(sg_600.get("ok") is True and sg_600.get("status") == "pending",
+        ok(sg_600.get("ok") is True and sg_600.get("status") == "pending"
+           and sg_600.get("connector") is None and sg_600.get("builtin") is True,
            "suggest_rule succeeds again once 10-minute taint expires")
         taint.clear()
 
@@ -719,39 +723,39 @@ async def run_enforcement_and_mcp_tests():
 asyncio.run(run_enforcement_and_mcp_tests())
 
 # =============================================================================
-print("7. Jordan's HTTP routes: screens/plugin_rules, settings/plugin_rules, settings/plugin_rules/suggestion")
+print("7. Jordan's HTTP routes: screens/connector_rules, settings/connector_rules, settings/connector_rules/suggestion")
 # =============================================================================
 # Auth & method checks
 for path, method in (
-    ("/phone/v1/screens/plugin_rules", "GET"),
-    ("/phone/v1/settings/plugin_rules", "POST"),
-    ("/phone/v1/settings/plugin_rules/suggestion", "POST"),
+    ("/phone/v1/screens/connector_rules", "GET"),
+    ("/phone/v1/settings/connector_rules", "POST"),
+    ("/phone/v1/settings/connector_rules/suggestion", "POST"),
 ):
     raw = b"{}" if method == "POST" else None
     ok(http(BASE, path, None, method=method, raw=raw)[0] == 401, "%s without token -> 401" % path)
     ok(http(BASE, path, ADMIN_TOK, method=method, raw=raw)[0] == 403, "%s with admin token -> 403" % path)
 
-ok(http(BASE, "/phone/v1/screens/plugin_rules", APP_TOK, method="POST", raw=b"{}")[0] == 405,
-   "POST /phone/v1/screens/plugin_rules -> 405")
-ok(http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, method="GET")[0] == 405,
-   "GET /phone/v1/settings/plugin_rules -> 405")
-ok(http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP_TOK, method="GET")[0] == 405,
-   "GET /phone/v1/settings/plugin_rules/suggestion -> 405")
+ok(http(BASE, "/phone/v1/screens/connector_rules", APP_TOK, method="POST", raw=b"{}")[0] == 405,
+   "POST /phone/v1/screens/connector_rules -> 405")
+ok(http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, method="GET")[0] == 405,
+   "GET /phone/v1/settings/connector_rules -> 405")
+ok(http(BASE, "/phone/v1/settings/connector_rules/suggestion", APP_TOK, method="GET")[0] == 405,
+   "GET /phone/v1/settings/connector_rules/suggestion -> 405")
 
 # Body > 4 KB -> 413; bad JSON / bad body / unknown keys -> 400
-over_4k = json.dumps({"action": "add", "plugin": "hello", "kind": "soft", "text": "x" * 4200}).encode()
+over_4k = json.dumps({"action": "add", "connector": "hello", "kind": "soft", "text": "x" * 4200}).encode()
 ok(len(over_4k) > 4096, "over-4KB probe is > 4096 bytes (%d)" % len(over_4k))
-st_413_a, r_413_a = http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, raw=over_4k)
-st_413_b, r_413_b = http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP_TOK, raw=over_4k)
+st_413_a, r_413_a = http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, raw=over_4k)
+st_413_b, r_413_b = http(BASE, "/phone/v1/settings/connector_rules/suggestion", APP_TOK, raw=over_4k)
 ok(st_413_a == 413 and r_413_a["code"] == "too_big" and st_413_b == 413 and r_413_b["code"] == "too_big",
-   "both plugin_rules POST routes reject >4 KB with 413 too_big")
+   "both connector_rules POST routes reject >4 KB with 413 too_big")
 
 for path, raw_or_body, label in (
-    ("/phone/v1/settings/plugin_rules", b"{bad json", "bad json"),
-    ("/phone/v1/settings/plugin_rules", {"action": "add", "plugin": "hello", "kind": "soft", "text": "ok", "extra": 1}, "unknown key on settings"),
-    ("/phone/v1/settings/plugin_rules", {"action": "nope", "plugin": "hello"}, "bad action"),
-    ("/phone/v1/settings/plugin_rules/suggestion", {"plugin": "hello", "id": 1, "decision": "accept", "extra": 1}, "unknown key on suggestion"),
-    ("/phone/v1/settings/plugin_rules/suggestion", {"plugin": "hello", "id": 1, "decision": "maybe"}, "bad decision"),
+    ("/phone/v1/settings/connector_rules", b"{bad json", "bad json"),
+    ("/phone/v1/settings/connector_rules", {"action": "add", "connector": "hello", "kind": "soft", "text": "ok", "extra": 1}, "unknown key on settings"),
+    ("/phone/v1/settings/connector_rules", {"action": "nope", "connector": "hello"}, "bad action"),
+    ("/phone/v1/settings/connector_rules/suggestion", {"connector": "hello", "id": 1, "decision": "accept", "extra": 1}, "unknown key on suggestion"),
+    ("/phone/v1/settings/connector_rules/suggestion", {"connector": "hello", "id": 1, "decision": "maybe"}, "bad decision"),
 ):
     if isinstance(raw_or_body, bytes):
         st_b, r_b = http(BASE, path, APP_TOK, raw=raw_or_body)
@@ -759,46 +763,47 @@ for path, raw_or_body, label in (
         st_b, r_b = http(BASE, path, APP_TOK, body=raw_or_body)
     ok(st_b == 400 and r_b.get("ok") is False, "400 on %s: %s %s" % (label, st_b, r_b))
 
-# GET screens/plugin_rules without plugin -> list of plugins with counts
-st_all, r_all = http(BASE, "/phone/v1/screens/plugin_rules", APP_TOK)
-by_plug = {p["plugin"]: p for p in r_all.get("plugins", [])}
-ok(st_all == 200 and r_all.get("ok") is True and "hello" in by_plug and "rivia" in by_plug
-   and by_plug["hello"]["pending"] == 10 and by_plug["rivia"]["pending"] == 1,
-   "GET /phone/v1/screens/plugin_rules lists plugins with counts: %s" % by_plug)
+# GET screens/connector_rules without connector -> list of connectors (plus builtin) with counts
+st_all, r_all = http(BASE, "/phone/v1/screens/connector_rules", APP_TOK)
+by_owner = {("rivia" if p.get("builtin") else p["connector"]): p for p in r_all.get("connectors", [])}
+ok(st_all == 200 and r_all.get("ok") is True and "hello" in by_owner and "rivia" in by_owner
+   and by_owner["hello"]["pending"] == 10 and by_owner["hello"]["builtin"] is False
+   and by_owner["rivia"]["pending"] == 1 and by_owner["rivia"]["connector"] is None and by_owner["rivia"]["builtin"] is True,
+   "GET /phone/v1/screens/connector_rules lists connectors + builtin with counts: %s" % by_owner)
 
-# POST settings/plugin_rules: add, edit, disable, enable, delete
+# POST settings/connector_rules: add, edit, disable, enable, delete
 SECRET_RULE_TEXT = "ZZ-PRIVATE-RULE-TEXT-9911"
-st_add, r_add = http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, {
-    "action": "add", "plugin": "hello", "kind": "soft", "text": SECRET_RULE_TEXT, "note": "from route",
+st_add, r_add = http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, {
+    "action": "add", "connector": "hello", "kind": "soft", "text": SECRET_RULE_TEXT, "note": "from route",
 })
 rid = r_add.get("rule", {}).get("id")
 ok(st_add == 200 and r_add.get("ok") is True and isinstance(rid, int) and r_add["rule"]["text"] == SECRET_RULE_TEXT,
-   "POST settings/plugin_rules add -> 200: %s" % r_add)
+   "POST settings/connector_rules add -> 200: %s" % r_add)
 
-st_ed, r_ed = http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, {
-    "action": "edit", "plugin": "hello", "id": rid, "text": SECRET_RULE_TEXT + " edited", "note": "edited via route",
+st_ed, r_ed = http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, {
+    "action": "edit", "connector": "hello", "id": rid, "text": SECRET_RULE_TEXT + " edited", "note": "edited via route",
 })
-ok(st_ed == 200 and r_ed["rule"]["text"] == SECRET_RULE_TEXT + " edited", "POST settings/plugin_rules edit -> 200")
+ok(st_ed == 200 and r_ed["rule"]["text"] == SECRET_RULE_TEXT + " edited", "POST settings/connector_rules edit -> 200")
 
-st_dis, r_dis = http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, {
-    "action": "disable", "plugin": "hello", "id": rid,
+st_dis, r_dis = http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, {
+    "action": "disable", "connector": "hello", "id": rid,
 })
-ok(st_dis == 200 and r_dis["rule"]["active"] is False, "POST settings/plugin_rules disable -> 200")
+ok(st_dis == 200 and r_dis["rule"]["active"] is False, "POST settings/connector_rules disable -> 200")
 
-st_en, r_en = http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, {
-    "action": "enable", "plugin": "hello", "id": rid,
+st_en, r_en = http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, {
+    "action": "enable", "connector": "hello", "id": rid,
 })
-ok(st_en == 200 and r_en["rule"]["active"] is True, "POST settings/plugin_rules enable -> 200")
+ok(st_en == 200 and r_en["rule"]["active"] is True, "POST settings/connector_rules enable -> 200")
 
 # Suggestion accept (creates rule with source='suggestion' and logs it) & decline
-st_scr_h, r_scr_h = http(BASE, "/phone/v1/screens/plugin_rules?plugin=hello", APP_TOK)
+st_scr_h, r_scr_h = http(BASE, "/phone/v1/screens/connector_rules?connector=hello", APP_TOK)
 ok(st_scr_h == 200 and len(r_scr_h["suggestions"]) == 10 and len(r_scr_h["log"]) <= 20,
-   "GET screens/plugin_rules?plugin=hello returns rules, pending suggestions, and last <=20 log rows")
+   "GET screens/connector_rules?connector=hello returns rules, pending suggestions, and last <=20 log rows")
 first_sg_id = r_scr_h["suggestions"][0]["id"]
 second_sg_id = r_scr_h["suggestions"][1]["id"]
 
-st_acc, r_acc = http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP_TOK, {
-    "plugin": "hello", "id": first_sg_id, "decision": "accept",
+st_acc, r_acc = http(BASE, "/phone/v1/settings/connector_rules/suggestion", APP_TOK, {
+    "connector": "hello", "id": first_sg_id, "decision": "accept",
 })
 ok(st_acc == 200 and r_acc.get("ok") is True and r_acc.get("status") == "accepted"
    and r_acc["rule"]["source"] == "suggestion" and r_acc["rule"]["kind"] == "hard",
@@ -809,13 +814,13 @@ ok(logs_after_acc[0]["action"] == "add" and logs_after_acc[0]["rule_id"] == r_ac
    "accepting a suggestion logs an add row in rules_log")
 
 # Double-decide returns 409
-st_dup, r_dup = http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP_TOK, {
-    "plugin": "hello", "id": first_sg_id, "decision": "decline",
+st_dup, r_dup = http(BASE, "/phone/v1/settings/connector_rules/suggestion", APP_TOK, {
+    "connector": "hello", "id": first_sg_id, "decision": "decline",
 })
 ok(st_dup == 409 and r_dup.get("code") == "already_decided", "deciding same suggestion twice -> 409")
 
-st_dec, r_dec = http(BASE, "/phone/v1/settings/plugin_rules/suggestion", APP_TOK, {
-    "plugin": "hello", "id": second_sg_id, "decision": "decline",
+st_dec, r_dec = http(BASE, "/phone/v1/settings/connector_rules/suggestion", APP_TOK, {
+    "connector": "hello", "id": second_sg_id, "decision": "decline",
 })
 ok(st_dec == 200 and r_dec.get("status") == "declined" and "rule" not in r_dec,
    "POST suggestion decline marks declined without creating a rule")
@@ -830,21 +835,21 @@ hub_rules = hub_st.get("rules") or {}
 ok(hub_st.get("ok") is True and isinstance(hub_rules, dict)
    and hub_rules.get("hello") == {"hard": 1, "soft": 1, "pending": 8}
    and hub_rules.get("rivia") == {"hard": 0, "soft": 0, "pending": 1},
-   "Hub status rules section has exact hard/soft/pending counts per plugin: %s" % hub_rules)
+   "Hub status rules section has exact hard/soft/pending counts per connector: %s" % hub_rules)
 hub_dump = json.dumps(hub_rules)
 ok(SECRET_RULE_TEXT not in hub_dump and "greetings" not in hub_dump and "Jordan asked" not in hub_dump,
    "Hub status rules section contains NO rule or suggestion text")
 
 # Delete the test rule via route
-st_del, r_del = http(BASE, "/phone/v1/settings/plugin_rules", APP_TOK, {
-    "action": "delete", "plugin": "hello", "id": rid,
+st_del, r_del = http(BASE, "/phone/v1/settings/connector_rules", APP_TOK, {
+    "action": "delete", "connector": "hello", "id": rid,
 })
-ok(st_del == 200 and r_del.get("action") == "delete", "POST settings/plugin_rules delete -> 200")
+ok(st_del == 200 and r_del.get("action") == "delete", "POST settings/connector_rules delete -> 200")
 
 server.should_exit = True
 
 # =============================================================================
-print("8. Live tablet apps: tools/list includes calendar and Gmail reads, check_my_plan on calendar creates no rules.db")
+print("8. Live tablet connectors: tools/list includes calendar and Gmail reads, check_my_plan on calendar creates no rules.db")
 # =============================================================================
 import rivia_store as store  # noqa: E402
 
@@ -852,16 +857,16 @@ tools.ACTIONS.pop("test.rules_row_reads", None)
 tools.ACTIONS.pop("test.rules_row_acts", None)
 tools.SEED.pop("test_rules_row_reads", None)
 tools.SEED.pop("test_rules_row_acts", None)
-os.environ["RIVIA_APPS_DIR"] = str(_paths.CODE / "apps")
+os.environ["RIVIA_CONNECTORS_DIR"] = str(_paths.CODE / "connectors")
 RIVIA_DIR_2 = os.path.join(TMP, "rivia_live_sim")
 os.makedirs(RIVIA_DIR_2, exist_ok=True)
 os.environ["RIVIA_DIR"] = RIVIA_DIR_2
 os.environ["RIVIA_HOME"] = RIVIA_DIR_2
 store.RIVIA_DIR = RIVIA_DIR_2
 
-apps.load_all()
-toggles.set_switch("app.calendar", True, door="app_button", note="sim live")
-toggles.set_switch("app.gmail", True, door="app_button", note="sim live")
+connectors.load_all()
+toggles.set_switch("connector.calendar", True, door="app_button", note="sim live")
+toggles.set_switch("connector.gmail", True, door="app_button", note="sim live")
 # maps stays OFF, calendar acting tools stay locked (live state!)
 rs.build_doors()
 
@@ -885,8 +890,8 @@ ok(len(live_listed) == 20 and live_listed == expected_tools,
    "tools/list matches live built-ins + calendar/gmail reads (20): %s" % live_listed)
 ok(cal_plan.get("allowed") is True and cal_plan.get("blocked") == [] and cal_plan.get("reminders") == [],
    "check_my_plan on calendar_list_events returns allowed=True with no rules: %s" % cal_plan)
-ok(not os.path.exists(os.path.join(RIVIA_DIR_2, "apps", "calendar", "rules.db"))
-   and not os.path.exists(os.path.join(RIVIA_DIR_2, "apps", "rivia", "rules.db")),
+ok(not os.path.exists(os.path.join(RIVIA_DIR_2, "connectors", "calendar", "rules.db"))
+   and not os.path.exists(os.path.join(RIVIA_DIR_2, "connectors", "rivia", "rules.db")),
    "startup + check_my_plan created no rules.db files")
 
 print("\n%d checks, %d failed" % (CHECKS, FAILED))

@@ -654,76 +654,76 @@ ok("+ toggles_routes()" in src and "rivia_toggles_app.routes()" in src and "app_
    "rivia_server hands the switches to build_app as a route, not to app_mcp")
 ok(http("/rivia/v1/mcp", APP)[1] == "mcp mount", "the /app MCP mount still answers beside it")
 
-print("9. Layer 10 app switches and the reset-trap fix")
+print("9. Layer 10 connector switches and the reset-trap fix")
 try:
-    p_app = tg.add_app_switch("demo", "Demo app")
-    ok(p_app["id"] == "app.demo" and p_app["layer"] == 10 and p_app["step"] is None
-       and p_app["title"] == "Demo app" and p_app["kind"] == "switch" and p_app["default"] is False
-       and p_app["env"] == "RIVIA_APPS" and p_app["needs"] == [] and p_app["where"] == "tablet"
-       and p_app["why"] is None, "add_app_switch builds the exact layer-10 app piece")
+    p_conn = tg.add_connector_switch("demo", "Demo connector")
+    ok(p_conn["id"] == "connector.demo" and p_conn["layer"] == 10 and p_conn["step"] is None
+       and p_conn["title"] == "Demo connector" and p_conn["kind"] == "switch" and p_conn["default"] is False
+       and p_conn["env"] == "RIVIA_CONNECTORS" and p_conn["needs"] == [] and p_conn["where"] == "tablet"
+       and p_conn["why"] is None, "add_connector_switch builds the exact layer-10 connector piece")
     count_before = len(tg.P)
-    tg.add_app_switch("demo", "Demo app")
-    ok(len(tg.P) == count_before, "add_app_switch is idempotent")
-    ok("app.demo" in tg.BY_ID and "app.demo" in tg.SWITCHES and tg.DEFAULTS["app.demo"] is False
-       and not tg.runs("app.demo"), "app.demo is registered and off by default")
+    tg.add_connector_switch("demo", "Demo connector")
+    ok(len(tg.P) == count_before, "add_connector_switch is idempotent")
+    ok("connector.demo" in tg.BY_ID and "connector.demo" in tg.SWITCHES and tg.DEFAULTS["connector.demo"] is False
+       and not tg.runs("connector.demo"), "connector.demo is registered and off by default")
 
     s_, r = http("/phone/v1/screens/toggles", APP)
     ok(s_ == 200 and piece(r, "app.demo")["layer"] == 10 and piece(r, "app.demo")["state"] == "off",
-       "GET /phone/v1/screens/toggles includes layer-10 app.demo (off)")
-    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on") or p["id"].startswith(("app.", "skill.")))))
-           for p in r["pieces"]), "with app.demo loaded, layer 10 is still for apps, skills and speak.on_own and agent.jobs.on")
-    layers_with_app = [p["layer"] for p in r["pieces"]]
-    ok(layers_with_app == sorted(layers_with_app) and set(layers_with_app) == set(range(1, 11)),
+       "GET /phone/v1/screens/toggles exposes layer-10 connector as app.demo (off) for phone compat")
+    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on") or p["id"].startswith(("app.", "connector.", "skill.")))))
+           for p in r["pieces"]), "with connector.demo loaded, layer 10 is still for connectors, skills and speak.on_own and agent.jobs.on")
+    layers_with_conn = [p["layer"] for p in r["pieces"]]
+    ok(layers_with_conn == sorted(layers_with_conn) and set(layers_with_conn) == set(range(1, 11)),
        "screen order stays non-decreasing with layer 10 at the end")
 
     import rivia_ping_app as ping_app  # noqa: E402
     ok("app.demo" in ping_app.switches_map() and ping_app.switches_map()["app.demo"] is False,
-       "ping switches_map includes app.demo automatically")
+       "ping switches_map includes app.demo automatically for phone compat")
 
-    os.environ["RIVIA_APPS"] = "0"
-    ok(not tg.runs("app.demo") and piece(tg.view(), "app.demo")["state"] == "off_by_env",
-       "RIVIA_APPS=0 forces app.demo off_by_env")
-    ok(http("/phone/v1/settings/toggles", APP, {"id": "app.demo", "on": True})[0] == 409,
-       "turning app.demo on while RIVIA_APPS=0 returns 409 env_off")
-    os.environ.pop("RIVIA_APPS", None)
+    os.environ["RIVIA_CONNECTORS"] = "0"
+    ok(not tg.runs("connector.demo") and piece(tg.view(), "connector.demo")["state"] == "off_by_env",
+       "RIVIA_CONNECTORS=0 forces connector.demo off_by_env")
+    ok(http("/phone/v1/settings/toggles", APP, {"id": "connector.demo", "on": True})[0] == 409,
+       "turning connector.demo on while RIVIA_CONNECTORS=0 returns 409 env_off")
+    os.environ.pop("RIVIA_CONNECTORS", None)
 
     # Reset-trap fix: an unknown id does NOT reset other switches, and set_switch preserves it.
     clear()
     with open(tg.path(), "w") as f:
-        json.dump({"version": 1, "choices": {"l7": False, "app.later": True}}, f)
+        json.dump({"version": 1, "choices": {"l7": False, "connector.later": True}}, f)
     v_unk = tg.view()
     ok(not tg.runs("l7") and piece(v_unk, "l7")["value"] is False and piece(v_unk, "l7")["state"] == "off",
        "an unknown id in toggles.json does not reset other switches")
-    ok(bool(v_unk["problems"]) and "app.later" in v_unk["problems"][0],
+    ok(bool(v_unk["problems"]) and "connector.later" in v_unk["problems"][0],
        "the unknown id is noted plainly in problems")
 
     tg.set_switch("l5", False, door="app_button")
     saved_after = json.load(open(tg.path()))["choices"]
-    ok(saved_after == {"app.later": True, "l5": False, "l7": False},
+    ok(saved_after == {"connector.later": True, "l5": False, "l7": False},
        "set_switch preserves the unknown id unchanged in toggles.json: %s" % saved_after)
 
     tg.set_switch("l7", True, door="app_button")
     saved_after2 = json.load(open(tg.path()))["choices"]
-    ok(saved_after2 == {"app.later": True, "l5": False},
+    ok(saved_after2 == {"connector.later": True, "l5": False},
        "resetting a known switch to its default still preserves the unknown id: %s" % saved_after2)
 
-    # Once the app loads, its saved choice applies automatically and problems clears.
-    tg.add_app_switch("later", "Later app")
+    # Once the connector loads, its saved choice applies automatically and problems clears.
+    tg.add_connector_switch("later", "Later connector")
     v_loaded = tg.view()
-    ok(tg.runs("app.later") and piece(v_loaded, "app.later")["value"] is True
-       and piece(v_loaded, "app.later")["state"] == "on" and v_loaded["problems"] == [],
-       "an app switch's saved value applies once the app loads and clears problems")
+    ok(tg.runs("connector.later") and piece(v_loaded, "connector.later")["value"] is True
+       and piece(v_loaded, "connector.later")["state"] == "on" and v_loaded["problems"] == [],
+       "a connector switch's saved value applies once the connector loads and clears problems")
 
     # A non-bool value for a KNOWN id still rejects the whole file as today.
     with open(tg.path(), "w") as f:
-        json.dump({"version": 1, "choices": {"l5": "no", "app.later": True}}, f)
+        json.dump({"version": 1, "choices": {"l5": "no", "connector.later": True}}, f)
     v_bad = tg.view()
-    ok(bool(v_bad["problems"]) and tg.runs("l5") and not tg.runs("app.later"),
+    ok(bool(v_bad["problems"]) and tg.runs("l5") and not tg.runs("connector.later"),
        "a non-bool value for a known id still rejects the whole file")
 finally:
-    os.environ.pop("RIVIA_APPS", None)
-    tg.remove_app_switch("demo")
-    tg.remove_app_switch("later")
+    os.environ.pop("RIVIA_CONNECTORS", None)
+    tg.remove_connector_switch("demo")
+    tg.remove_connector_switch("later")
     clear()
 
 server.should_exit = True

@@ -2,12 +2,12 @@
 #
 # Shared across layers so outside text (emails, calendar invites from others, phone notifications)
 # guards every acting tool and Rivia's memory for TTL_S (10 minutes):
-#   - core/rivia_apps.py        starts taint on untrusted_output tools or replies with untrusted=True;
-#                               forces unlocked app acting tools to a phone Confirm card.
-#   - doors/rivia_registry.py   refuses non-app acting tools (built-ins, plugs, core.db row tools).
+#   - core/rivia_connectors.py  starts taint on untrusted_output tools or replies with untrusted=True;
+#                               forces unlocked connector acting tools to a phone Confirm card.
+#   - doors/rivia_registry.py   refuses non-connector acting tools (built-ins, plugs, core.db row tools).
 #   - memory/rivia_memory.py    tags her logged replies with after_untrusted + source while tainted;
 #                               keeps replies after reading notifications as a short note only.
-#   - doors/rivia_apps_app.py   POST /phone/v1/settings/apps/taint and /phone/v1/turn/notifications_note
+#   - doors/rivia_connectors_app.py POST /phone/v1/settings/connectors/taint and /phone/v1/turn/notifications_note
 #                               start taint from the phone (never clear).
 #
 # Standard library only. Nothing here touches mood, files, or tokens.

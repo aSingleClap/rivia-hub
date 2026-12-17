@@ -46,7 +46,7 @@ SCHEDULING = {"loaded": False, "error": "removed"}
 # Which parts loaded on this server instance (read by the hub's status and doors tools).
 _LOADED_PHONE_GROUPS: dict[str, bool] = {}
 _PHONE_ROUTES_CACHE: list = []
-_APPS_LOADER_ERROR: dict | None = None
+_CONNECTORS_LOADER_ERROR: dict | None = None
 
 
 def rivia_tool_names():
@@ -67,42 +67,42 @@ def phone_route_entries():
 
 
 def loaded_parts():
-    """Which phone route groups, Rivia tools and apps loaded on this server."""
+    """Which phone route groups, Rivia tools and connectors loaded on this server."""
     if not _LOADED_PHONE_GROUPS:
         phone_routes()
     try:
-        import rivia_apps
-        apps_list = rivia_apps.loaded()
+        import rivia_connectors
+        connectors_list = rivia_connectors.loaded()
     except Exception:  # noqa: BLE001
-        apps_list = [dict(_APPS_LOADER_ERROR)] if _APPS_LOADER_ERROR else []
-    if not apps_list and _APPS_LOADER_ERROR:
-        apps_list = [dict(_APPS_LOADER_ERROR)]
+        connectors_list = [dict(_CONNECTORS_LOADER_ERROR)] if _CONNECTORS_LOADER_ERROR else []
+    if not connectors_list and _CONNECTORS_LOADER_ERROR:
+        connectors_list = [dict(_CONNECTORS_LOADER_ERROR)]
     return {
         "phone_groups": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if v),
         "phone_groups_failed": sorted(k for k, v in _LOADED_PHONE_GROUPS.items() if not v),
         "rivia_tools": rivia_tool_names(),
-        "apps": apps_list,
+        "connectors": connectors_list,
     }
 
 
 def build_doors():
     """Register every tool on the two FastMCP apps. Returns None."""
-    global _APPS_LOADER_ERROR
+    global _CONNECTORS_LOADER_ERROR
     import rivia_admin
     import rivia_registry as registry
-    _APPS_LOADER_ERROR = None
+    _CONNECTORS_LOADER_ERROR = None
     try:
-        import rivia_apps
-        rivia_apps.load_all()
+        import rivia_connectors
+        rivia_connectors.load_all()
     except KeyboardInterrupt:
         raise
     except BaseException as e:  # noqa: BLE001
         msg = str(e).strip()
         first = msg.splitlines()[0][:200] if msg else ""
         err_text = ("%s: %s" % (type(e).__name__, first)) if first else type(e).__name__
-        _APPS_LOADER_ERROR = {
+        _CONNECTORS_LOADER_ERROR = {
             "name": "*",
-            "label": "Apps loader",
+            "label": "Connectors loader",
             "version": None,
             "ok": False,
             "error": err_text,
@@ -111,11 +111,11 @@ def build_doors():
             "data_bytes": 0,
         }
         try:
-            import rivia_apps as _ra
-            _ra.record_loader_failure(e)
+            import rivia_connectors as _rc
+            _rc.record_loader_failure(e)
         except BaseException:  # noqa: BLE001
             pass
-        print("rivia: apps loader failed (%s); everything else keeps running." % type(e).__name__,
+        print("rivia: connectors loader failed (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
     registry.install_on(app_mcp, door="app")
     rivia_admin.install_on(admin_mcp)
@@ -189,7 +189,7 @@ def phone_routes():
     old phone paths were removed in refactor piece 7 PR B."""
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
-            + appraisal_routes() + toggles_routes() + memory_routes() + apps_routes() + reading_routes())
+            + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -441,18 +441,18 @@ def style_routes():
         return []
 
 
-def apps_routes():
-    """The Apps screen, pending confirmations and per-app settings (GET /phone/v1/screens/apps,
-    GET /phone/v1/screens/apps/pending, POST /phone/v1/settings/apps, POST /phone/v1/settings/apps/confirm; Apps part 2).
+def connectors_routes():
+    """The Connectors screen, pending confirmations and per-connector settings (GET /phone/v1/screens/connectors,
+    GET /phone/v1/screens/connectors/pending, POST /phone/v1/settings/connectors, POST /phone/v1/settings/connectors/confirm).
     Plain routes behind the app token, never MCP tools, so Gemini can't see or call them. If they fail to load,
     the server keeps serving without them."""
     try:
-        import rivia_apps_app
-        out = [_logged_route(r, "app_apps", "route.apps") for r in rivia_apps_app.routes()]
-        _LOADED_PHONE_GROUPS["apps"] = True
+        import rivia_connectors_app
+        out = [_logged_route(r, "app_connectors", "route.connectors") for r in rivia_connectors_app.routes()]
+        _LOADED_PHONE_GROUPS["connectors"] = True
     except Exception as e:  # noqa: BLE001
-        _LOADED_PHONE_GROUPS["apps"] = False
-        print("rivia: apps routes did not load (%s); everything else keeps running." % type(e).__name__,
+        _LOADED_PHONE_GROUPS["connectors"] = False
+        print("rivia: connector routes did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         out = []
     try:

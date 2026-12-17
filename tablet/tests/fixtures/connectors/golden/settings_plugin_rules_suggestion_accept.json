@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "plugin": "hello",
+    "id": 1,
+    "decision": "accept",
+    "status": "accepted",
+    "rule": {
+      "id": 2,
+      "kind": "soft",
+      "text": "Offer tea first.",
+      "check": null,
+      "source": "suggestion",
+      "active": true,
+      "created": 1797521285.9309483,
+      "updated": 1797521285.9309483
+    }
+  }
+}
