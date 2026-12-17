@@ -668,8 +668,9 @@ try:
        and not tg.runs("connector.demo"), "connector.demo is registered and off by default")
 
     s_, r = http("/phone/v1/screens/toggles", APP)
-    ok(s_ == 200 and piece(r, "app.demo")["layer"] == 10 and piece(r, "app.demo")["state"] == "off",
-       "GET /phone/v1/screens/toggles exposes layer-10 connector as app.demo (off) for phone compat")
+    ok(s_ == 200 and piece(r, "connector.demo")["layer"] == 10 and piece(r, "connector.demo")["state"] == "off"
+       and not any(p["id"] == "app.demo" for p in r["pieces"]),
+       "GET /phone/v1/screens/toggles exposes layer-10 connector as connector.demo (off), no app.demo alias")
     ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on") or p["id"].startswith(("app.", "connector.", "skill.")))))
            for p in r["pieces"]), "with connector.demo loaded, layer 10 is still for connectors, skills and speak.on_own and agent.jobs.on")
     layers_with_conn = [p["layer"] for p in r["pieces"]]
@@ -677,8 +678,9 @@ try:
        "screen order stays non-decreasing with layer 10 at the end")
 
     import rivia_ping_app as ping_app  # noqa: E402
-    ok("app.demo" in ping_app.switches_map() and ping_app.switches_map()["app.demo"] is False,
-       "ping switches_map includes app.demo automatically for phone compat")
+    ok("connector.demo" in ping_app.switches_map() and ping_app.switches_map()["connector.demo"] is False
+       and "app.demo" not in ping_app.switches_map(),
+       "ping switches_map includes connector.demo automatically, with no app.demo alias")
 
     os.environ["RIVIA_CONNECTORS"] = "0"
     ok(not tg.runs("connector.demo") and piece(tg.view(), "connector.demo")["state"] == "off_by_env",
