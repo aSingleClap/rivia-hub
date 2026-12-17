@@ -40,11 +40,11 @@ def ok(cond, label):
 # ── 1. the layout ──
 LAYOUT = {
     "core": ["rivia_store", "rivia_time", "rivia_tools", "rivia_toggles", "rivia_auth", "rivia_applogin",
-             "rivia_google", "rivia_gcal", "rivia_apps", "rivia_appkit", "rivia_apps_settings", "rivia_taint",
+             "rivia_google", "rivia_gcal", "rivia_connectors", "rivia_appkit", "rivia_connector_settings", "rivia_connector_compat", "rivia_taint",
              "rivia_skillbook", "rivia_rules", "rivia_builder", "rivia_routines", "rivia_jobs", "rivia_speak",
              "rivia_approval_feed", "rivia_agent_pause", "rivia_agent_usage", "rivia_agent_risk", "rivia_agent_jobs"],
     "doors": ["rivia_registry", "rivia_admin", "rivia_phone_paths", "rivia_ping_app", "rivia_turn_app",
-              "rivia_appraisal_app", "rivia_apps_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
+              "rivia_appraisal_app", "rivia_connectors_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
               "rivia_reading_app", "rivia_style_app", "rivia_toggles_app", "rivia_trust_app", "rivia_agent_jobs_app"],
     "body": ["rivia_battery", "rivia_health", "rivia_body_signals", "rivia_body_collect", "rivia_body_shadow",
              "rivia_body_cap", "rivia_normal", "rivia_stress", "rivia_confidence", "rivia_caution", "rivia_live",
@@ -92,14 +92,14 @@ for folder in rivia_paths.FOLDERS:
     ok(not os.path.exists(os.path.join(CODE, folder, "__init__.py")),
        "%s/ is a plain folder on the path, not a package (names stay rivia_x, not %s.rivia_x)" % (folder, folder))
 
-apps_folder = os.path.join(CODE, "apps")
-ok(os.path.isdir(apps_folder), "apps/ folder exists at CODE_ROOT")
-apps_readme = os.path.join(apps_folder, "README.md")
-apps_lines = [l for l in open(apps_readme, encoding="utf-8").read().splitlines() if l.strip()] if os.path.isfile(apps_readme) else []
-ok(3 <= len(apps_lines) <= 6, "apps/README.md is present and 3-6 lines (%d lines)" % len(apps_lines))
-ok(not os.path.exists(os.path.join(apps_folder, "__init__.py")), "apps/ has no __init__.py")
-ok("apps" not in rivia_paths.FOLDERS and apps_folder not in rivia_paths.dirs(),
-   "apps/ is NOT added to rivia_paths.FOLDERS or sys.path (loader imports by file path)")
+connectors_folder = os.path.join(CODE, "connectors")
+ok(os.path.isdir(connectors_folder), "connectors/ folder exists at CODE_ROOT")
+connectors_readme = os.path.join(connectors_folder, "README.md")
+connectors_lines = [l for l in open(connectors_readme, encoding="utf-8").read().splitlines() if l.strip()] if os.path.isfile(connectors_readme) else []
+ok(3 <= len(connectors_lines) <= 6, "connectors/README.md is present and 3-6 lines (%d lines)" % len(connectors_lines))
+ok(not os.path.exists(os.path.join(connectors_folder, "__init__.py")), "connectors/ has no __init__.py")
+ok("connectors" not in rivia_paths.FOLDERS and connectors_folder not in rivia_paths.dirs(),
+   "connectors/ is NOT added to rivia_paths.FOLDERS or sys.path (loader imports by file path)")
 
 skills_folder = os.path.join(CODE, "skills")
 ok(os.path.isdir(skills_folder), "skills/ folder exists at CODE_ROOT")
