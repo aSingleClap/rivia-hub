@@ -841,7 +841,7 @@ try:
             listed_bi = {t.name for t in await c.list_tools()}
             ok(listed_bi == {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
                 "my_routine_notes", "my_talk_queue",
             }, "tools/list includes both note tools: %s" % sorted(listed_bi))
 
