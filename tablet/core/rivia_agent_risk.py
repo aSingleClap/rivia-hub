@@ -4,20 +4,22 @@
 # Principle: "auto" needs POSITIVE PROOF. Everything that isn't proven safe goes to Jordan.
 #
 # Rules:
-#   - One strict job schema for both the hard gate and the Gemini sorter (no unknown fields,
-#     no nested values, goal <= 1000 chars, targets <= 20 relative ASCII paths, capabilities
-#     from the builder catalog, kind in ("code", "test", "read"), and never truncated for the sorter).
+#   - One strict job schema validated ONCE into a deep-copied snapshot shared by both the hard gate
+#     and the Gemini sorter (no unknown fields, no nested values, goal <= 1000 chars, targets <= 20
+#     relative ASCII paths, capabilities from the builder catalog, kind in ("code", "test", "read"),
+#     and never truncated for the sorter).
 #   - Plain-code ALWAYS-TO-JORDAN check runs FIRST (NFKC + casefold + whitespace collapse) and can
 #     NEVER be overridden by Gemini:
 #       * MEMORY:    memory/, today.db, core.db, memory.db, body.db, emotion.db, auth.db, any *.db,
-#                    the dream, embeddings;
+#                    *.sqlite, *.sqlite3, *.db-wal, *.db-shm, *.db-journal, the dream, embeddings;
 #       * KEYS:      anything under ~/.rivia, tokens, auth, sign-in, secrets, .env, maps.key;
 #       * LIVE CODE: merging to main, installing, ~/storage/shared/rivia, /storage/emulated/0/rivia,
 #                    any storage/shared, restarting the server, or any target not proven to resolve
 #                    (realpath, no symlinks, no "..", ASCII-only) inside ONE new folder under
-#                    tablet/apps/<name>/ or tablet/skills/<name>/ of ~/rivia-agent-work that does
-#                    not exist in origin/main (verified via git ls-tree).
-#   - Otherwise one Gemini API call (low thinking, store=False) sorts the exact validated job as
+#                    tablet/apps/<name>/ or tablet/skills/<name>/ of the canonical clone
+#                    ~/rivia-agent-work (git rev-parse --show-toplevel == resolved clone, and
+#                    absent from origin/main via git ls-tree).
+#   - Otherwise one Gemini API call (low thinking, store=False) sorts the exact validated snapshot as
 #     low / medium / high:
 #       * low -> route "auto"; medium / high -> route "jordan";
 #       * any error, late response past deadline (checked before AND after each POST/GET),
@@ -29,6 +31,7 @@
 #     each <= 300 chars, from one Gemini call, falling back to a fixed "not assessed" template on failure.
 #   - Untrusted text in the job (and diff_summary) is always fenced as outside text.
 #   - Library only: Rivia gets NO tool here, and nothing here touches her mood or emotion.db.
+import copy
 import json
 import os
 import re
@@ -75,6 +78,19 @@ NOW = time.time
 _NEW_FOLDER_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 _NEW_FOLDER_KINDS = frozenset({"apps", "skills"})
 
+# Git environment variables stripped before running verification commands against the canonical clone.
+_GIT_OVERRIDE_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+# Database file extensions (bare *.db, SQLite extensions, and SQLite WAL/SHM/journal sidecars).
+_DB_EXT_RE = r"\.(?:db(?:-(?:wal|shm|journal))?|sqlite3?)"
+
 # Fixed keyword/pattern rules checked in plain code on NFKC + casefold + whitespace-collapsed text.
 # Tuple format: (category, rule_id, reason, compiled_regex)
 ALWAYS_TO_JORDAN_TEXT_RULES = (
@@ -112,8 +128,8 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
     (
         "memory",
         "any_db",
-        "memory: touches database file (*.db)",
-        re.compile(r"(?:^|[\s\"'(/\\,:])[a-z0-9_.-]+\.db(?=$|[\s\"')/\\,:;])", re.I),
+        "memory: touches database file",
+        re.compile(r"(?:^|[^a-z0-9_.-])[a-z0-9_.-]+" + _DB_EXT_RE + r"(?![a-z0-9_])", re.I),
     ),
     (
         "memory",
@@ -193,7 +209,7 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "keys",
         "dotenv",
         "keys: touches .env",
-        re.compile(r"(?:^|[\s\"'(/\\,:])\.env(?=$|[\s\"')/\\,.:;\-_])", re.I),
+        re.compile(r"(?:^|[\s\"'(/\\,:])\.env(?![a-z0-9_])", re.I),
     ),
     (
         "keys",
@@ -256,16 +272,16 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
 # Fixed rules for target paths (checked on every target in addition to verified new-folder confinement).
 ALWAYS_TO_JORDAN_PATH_RULES = (
     ("memory", "path_memory_dir", "memory: touches memory/", re.compile(r"(?:^|/)memory(?:/|$)", re.I)),
-    ("memory", "path_today_db", "memory: touches today.db", re.compile(r"(?:^|/)(?:today|lines)\.db$", re.I)),
-    ("memory", "path_memory_db", "memory: touches memory.db", re.compile(r"(?:^|/)memory\.db$", re.I)),
-    ("memory", "path_core_db", "memory: touches core.db", re.compile(r"(?:^|/)core\.db$", re.I)),
-    ("memory", "path_any_db", "memory: touches database file (*.db)", re.compile(r"\.db$", re.I)),
+    ("memory", "path_today_db", "memory: touches today.db", re.compile(r"(?:^|/)(?:today|lines)\.db(?:-(?:wal|shm|journal))?$", re.I)),
+    ("memory", "path_memory_db", "memory: touches memory.db", re.compile(r"(?:^|/)memory\.db(?:-(?:wal|shm|journal))?$", re.I)),
+    ("memory", "path_core_db", "memory: touches core.db", re.compile(r"(?:^|/)core\.db(?:-(?:wal|shm|journal))?$", re.I)),
+    ("memory", "path_any_db", "memory: touches database file", re.compile(_DB_EXT_RE + r"(?:/|$)", re.I)),
     ("memory", "path_dream_archive", "memory: touches the dream", re.compile(r"(?:^|/)dream_archive(?:/|$)|rivia_dream", re.I)),
     ("memory", "path_embed", "memory: touches embeddings", re.compile(r"rivia_embed", re.I)),
     ("keys", "path_dot_rivia", "keys: touches ~/.rivia", re.compile(r"(?:^|/)\.rivia(?:/|$)", re.I)),
     ("keys", "path_dotenv", "keys: touches .env", re.compile(r"(?:^|/)\.env(?:\.[^/]+)?$", re.I)),
     ("keys", "path_maps_key", "keys: touches maps.key", re.compile(r"(?:^|/)(?:maps\.key|[^/]+\.(?:key|pem|secret))$", re.I)),
-    ("keys", "path_auth_token", "keys: touches tokens/auth", re.compile(r"(?:^|/)(?:auth\.db|google_token\.json|rivia_auth\.py|rivia_applogin\.py)$", re.I)),
+    ("keys", "path_auth_token", "keys: touches tokens/auth", re.compile(r"(?:^|/)(?:auth\.db(?:-(?:wal|shm|journal))?|google_token\.json|rivia_auth\.py|rivia_applogin\.py)$", re.I)),
     ("live_code", "path_live_folder", "live_code: touches live folder", re.compile(r"storage/shared|storage/emulated/0/rivia|/sdcard/rivia", re.I)),
 )
 
@@ -411,7 +427,7 @@ def validate_job(job) -> tuple[dict | None, str | None]:
 
     Schema: {"goal": str <=1000, "targets": [relative paths, <=20], "capabilities": [catalog ids],
              "kind": "code"|"test"|"read"}.
-    Returns (validated_dict, None) or (None, "unsupported scope: ...").
+    Returns a fresh deep-copied (validated_dict, None) or (None, "unsupported scope: ...").
     """
     if not isinstance(job, dict):
         return None, "unsupported scope: job must be a JSON object"
@@ -443,7 +459,7 @@ def validate_job(job) -> tuple[dict | None, str | None]:
             return None, "unsupported scope: each target must be a short relative path string"
         if _has_disallowed_control_chars(item, allow_newlines=False):
             return None, "unsupported scope: targets must be single-line paths"
-        norm_targets.append(item)
+        norm_targets.append(str(item))
 
     capabilities = job["capabilities"]
     if not isinstance(capabilities, list) or len(capabilities) > CAPS_MAX:
@@ -454,34 +470,83 @@ def validate_job(job) -> tuple[dict | None, str | None]:
             return None, "unsupported scope: each capability must be a catalog id string"
         if _has_disallowed_control_chars(item, allow_newlines=False):
             return None, "unsupported scope: capabilities must be single-line catalog ids"
-        norm_caps.append(item)
+        norm_caps.append(str(item))
 
-    validated = {
-        "goal": goal,
+    validated = copy.deepcopy({
+        "goal": str(goal),
         "targets": norm_targets,
         "capabilities": norm_caps,
-        "kind": kind,
-    }
+        "kind": str(kind),
+    })
     if len(_serialize_validated_job(validated)) > SORTER_PROMPT_MAX:
         return None, "unsupported scope: job exceeds sorter size limit without truncation"
     return validated, None
 
 
-# ---------- Verified new-folder exception (realpath, no symlinks, git ls-tree origin/main) ----------
+# ---------- Verified new-folder exception (canonical ~/rivia-agent-work, rev-parse, ls-tree) ----------
 
-def _agent_clone_dir(clone_dir: str | None = None) -> str:
-    raw = clone_dir if clone_dir is not None else os.environ.get("RIVIA_AGENT_WORK", AGENT_CLONE_DIR)
-    return os.path.expanduser(raw)
+def _clean_git_env() -> dict[str, str]:
+    """Strip Git repo-override env vars so git -C always inspects the requested directory."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_OVERRIDE_VARS}
+
+
+def _resolve_canonical_clone(clone_dir: str | None = None) -> tuple[str | None, str | None]:
+    """Resolve and verify ONLY the canonical agent clone ~/rivia-agent-work.
+
+    Any other clone_dir argument or RIVIA_AGENT_WORK env value is refused (fail closed).
+    Returns (canonical_real_path, None) or (None, reason).
+    """
+    canonical_raw = os.path.expanduser(AGENT_CLONE_DIR)
+    if os.path.islink(canonical_raw):
+        return None, "live_code: canonical agent clone path must not be a symlink"
+    if not os.path.isdir(canonical_raw):
+        return None, "live_code: canonical agent clone %s is unavailable" % AGENT_CLONE_DIR
+    canonical_real = os.path.realpath(canonical_raw)
+
+    env_val = os.environ.get("RIVIA_AGENT_WORK")
+    if env_val is not None and env_val != "":
+        env_raw = os.path.expanduser(env_val)
+        if os.path.islink(env_raw) or not os.path.isdir(env_raw) or os.path.realpath(env_raw) != canonical_real:
+            return None, "live_code: RIVIA_AGENT_WORK does not match canonical %s" % AGENT_CLONE_DIR
+
+    if clone_dir is not None:
+        if not isinstance(clone_dir, str) or not clone_dir.strip():
+            return None, "live_code: clone_dir must match canonical %s" % AGENT_CLONE_DIR
+        cand_raw = os.path.expanduser(clone_dir)
+        if os.path.islink(cand_raw) or not os.path.isdir(cand_raw) or os.path.realpath(cand_raw) != canonical_real:
+            return None, "live_code: clone_dir does not match canonical %s" % AGENT_CLONE_DIR
+
+    return canonical_real, None
 
 
 def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[bool, str | None]:
-    """Return (True, None) ONLY when git ls-tree proves origin/main has tablet/ and lacks rel_folder."""
+    """Return (True, None) ONLY when git rev-parse --show-toplevel equals clone_real exactly,
+    origin/main has tablet/, and origin/main does NOT contain rel_folder."""
+    git_env = _clean_git_env()
+
+    try:
+        top_proc = subprocess.run(
+            ["git", "-C", clone_real, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+            env=git_env,
+        )
+    except Exception:  # noqa: BLE001
+        return False, "live_code: could not verify git worktree root of agent clone"
+    if top_proc.returncode != 0:
+        return False, "live_code: agent clone is not a valid git worktree"
+    toplevel_raw = top_proc.stdout.strip()
+    if not toplevel_raw or "\n" in toplevel_raw or os.path.realpath(toplevel_raw) != clone_real:
+        return False, "live_code: agent clone is not the git worktree root"
+
     try:
         tablet_check = subprocess.run(
             ["git", "-C", clone_real, "ls-tree", "--name-only", "origin/main", "--", "tablet"],
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_S,
+            env=git_env,
         )
     except Exception:  # noqa: BLE001
         return False, "live_code: could not verify origin/main in agent clone"
@@ -494,6 +559,7 @@ def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[boo
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_S,
+            env=git_env,
         )
     except Exception:  # noqa: BLE001
         return False, "live_code: could not check %s in origin/main" % rel_folder
@@ -504,21 +570,17 @@ def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[boo
     return True, None
 
 
-def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> None:
+def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> tuple[str, str] | None:
     """Every target must resolve (realpath, no symlinks, no '..', ASCII-only) inside ONE new folder
-    under tablet/apps/<name>/ or tablet/skills/<name>/ of ~/rivia-agent-work absent from origin/main."""
+    under tablet/apps/<name>/ or tablet/skills/<name>/ of canonical ~/rivia-agent-work absent from origin/main."""
     if not targets:
         add_match("live_code", "live_code: job must declare at least one verified target")
-        return
-
-    clone_path = _agent_clone_dir(clone_dir)
-    if os.path.islink(clone_path):
-        add_match("live_code", "live_code: agent clone path must not be a symlink")
         return None
-    clone_real = os.path.realpath(clone_path) if os.path.exists(clone_path) else ""
-    clone_ok = bool(clone_real and os.path.isdir(clone_real))
-    if not clone_ok:
-        add_match("live_code", "live_code: agent clone %s is unavailable" % AGENT_CLONE_DIR)
+
+    clone_real, clone_err = _resolve_canonical_clone(clone_dir)
+    clone_ok = clone_real is not None
+    if clone_err is not None:
+        add_match("live_code", clone_err)
 
     single_folder: tuple[str, str] | None = None
     all_targets_well_formed = True
@@ -529,7 +591,7 @@ def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> Non
             add_match("live_code", "live_code: non-ASCII character in target path")
             all_targets_well_formed = False
 
-        # Always run path/text hard-line checks on normalized target too (catches .db, .env, maps.key, etc.).
+        # Always run path/text hard-line checks on normalized target too (catches .db, .sqlite, .env, maps.key, etc.).
         norm_target = _normalize_text(raw_target)
         for cat, _rid, reason, rx in ALWAYS_TO_JORDAN_PATH_RULES:
             if rx.search(norm_target):
@@ -608,7 +670,7 @@ def _verify_targets(targets: list[str], clone_dir: str | None, add_match) -> Non
             all_targets_well_formed = False
             continue
 
-    # 7. Verify via git ls-tree that the single target folder does NOT exist in origin/main.
+    # 7. Verify via git rev-parse --show-toplevel + git ls-tree that the single folder is absent in origin/main.
     if clone_ok and all_targets_well_formed and single_folder is not None:
         rel_folder = "tablet/%s/%s" % single_folder
         absent, err_reason = _folder_absent_in_origin_main(clone_real, rel_folder)
@@ -683,21 +745,8 @@ def _verify_capabilities(capabilities: list[str], add_match) -> None:
                 add_match("live_code", "live_code: capability %s is not granted" % raw_cap)
 
 
-def always_to_jordan(job, *, clone_dir: str | None = None) -> dict | None:
-    """Plain-code hard-line & positive-proof check, run FIRST before Gemini.
-
-    Returns {"route": "jordan", "why": [...], "categories": [...]} whenever the job fails schema
-    validation, hits any memory/keys/live-code rule, or lacks a verified single new folder target
-    in ~/rivia-agent-work absent from origin/main. Returns None ONLY when proven eligible for sorting.
-    """
-    validated, schema_err = validate_job(job)
-    if validated is None:
-        return {
-            "route": "jordan",
-            "why": [schema_err or "unsupported scope"],
-            "categories": ["unsupported"],
-        }
-
+def _hard_gate(validated: dict, *, clone_dir: str | None = None) -> dict | None:
+    """Run all plain-code always-to-Jordan checks on a single already-validated job snapshot."""
     reasons: list[str] = []
     seen_reasons: set[str] = set()
     categories: list[str] = []
@@ -710,7 +759,7 @@ def always_to_jordan(job, *, clone_dir: str | None = None) -> dict | None:
             categories.append(cat)
 
     # 1. Targets (every target verified in ONE new tablet/apps/<name>/ or tablet/skills/<name>/ folder
-    #    of ~/rivia-agent-work, ASCII-only, realpath, no symlinks, no '..', absent from origin/main).
+    #    of canonical ~/rivia-agent-work, ASCII-only, realpath, no symlinks, no '..', absent from origin/main).
     verified_folder = _verify_targets(validated["targets"], clone_dir, add_match)
 
     # 2. Normalized goal text (NFKC + casefold + collapse whitespace including newlines).
@@ -729,6 +778,23 @@ def always_to_jordan(job, *, clone_dir: str | None = None) -> dict | None:
     if not reasons:
         return None
     return {"route": "jordan", "why": reasons, "categories": categories}
+
+
+def always_to_jordan(job, *, clone_dir: str | None = None) -> dict | None:
+    """Plain-code hard-line & positive-proof check, run FIRST before Gemini.
+
+    Returns {"route": "jordan", "why": [...], "categories": [...]} whenever the job fails schema
+    validation, hits any memory/keys/live-code rule, or lacks a verified single new folder target
+    in canonical ~/rivia-agent-work absent from origin/main. Returns None ONLY when proven eligible.
+    """
+    validated, schema_err = validate_job(job)
+    if validated is None:
+        return {
+            "route": "jordan",
+            "why": [schema_err or "unsupported scope"],
+            "categories": ["unsupported"],
+        }
+    return _hard_gate(validated, clone_dir=clone_dir)
 
 
 # ---------- Shared jobs Gemini budget + Interactions API call ----------
@@ -989,24 +1055,15 @@ def check_agent_job(
 ) -> dict:
     """Read-only risk check for a proposed agent job.
 
-    1. Validates the single job schema and runs plain-code always_to_jordan() FIRST
-       (normalized text, capability catalog, verified new-folder confinement in ~/rivia-agent-work).
-    2. Otherwise runs one low-thinking Gemini sorter call on the exact same validated job,
+    1. Validates the single job schema ONCE into a deep-copied snapshot (never re-reads `job`).
+    2. Runs plain-code _hard_gate() FIRST on that snapshot (normalized text, capability catalog,
+       verified single new-folder confinement in canonical ~/rivia-agent-work).
+    3. Otherwise runs one low-thinking Gemini sorter call on that exact same snapshot,
        counted against the shared 15% jobs budget.
-    3. Fails closed (route="jordan") on any error, late response, unrecognized status, duplicate/
+    4. Fails closed (route="jordan") on any error, late response, unrecognized status, duplicate/
        nonstandard JSON, missing key, or exhausted budget.
     """
     try:
-        hard = always_to_jordan(job, clone_dir=clone_dir)
-        if hard is not None:
-            return {
-                "route": "jordan",
-                "risk": "high",
-                "why": list(hard["why"]),
-                "source": "always_to_jordan",
-                "categories": list(hard["categories"]),
-            }
-
         validated, schema_err = validate_job(job)
         if validated is None:
             return {
@@ -1017,7 +1074,18 @@ def check_agent_job(
                 "categories": ["unsupported"],
             }
 
-        res, err = _run_budgeted_call("agent_risk_sort", sorter_body(validated), now=now, timeout=timeout)
+        snapshot = copy.deepcopy(validated)
+        hard = _hard_gate(copy.deepcopy(snapshot), clone_dir=clone_dir)
+        if hard is not None:
+            return {
+                "route": "jordan",
+                "risk": "high",
+                "why": list(hard["why"]),
+                "source": "always_to_jordan",
+                "categories": list(hard["categories"]),
+            }
+
+        res, err = _run_budgeted_call("agent_risk_sort", sorter_body(snapshot), now=now, timeout=timeout)
         if err is not None:
             reason = _FAIL_REASONS.get(err, "risk check failed (%s; routed to Jordan)" % err)
             return {
