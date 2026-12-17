@@ -1151,7 +1151,7 @@
         return;
       }
       card.classList.remove('hidden');
-      const order = ['checked', 'needs_jordan', 'reuse_suggested', 'imported', 'declined', 'done'];
+      const order = ['checked', 'needs_jordan', 'reuse_suggested', 'approved', 'imported', 'declined', 'done'];
       const keys = [];
       for (const k of order) {
         if (Object.prototype.hasOwnProperty.call(st.builder, k)) keys.push(k);

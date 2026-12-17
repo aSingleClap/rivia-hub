@@ -86,8 +86,8 @@ async def _ping_reply(request: Request, server_sha: str, started: int):
     try:
         tools_ver, budgets = tools_info()
         try:
-            import rivia_approvals
-            approvals_waiting = await asyncio.to_thread(rivia_approvals.waiting_count)
+            import rivia_approval_feed
+            approvals_waiting = await asyncio.to_thread(rivia_approval_feed.waiting_count)
         except Exception:  # noqa: BLE001
             approvals_waiting = 0
         return JSONResponse({

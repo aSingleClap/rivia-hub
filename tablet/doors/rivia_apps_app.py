@@ -522,8 +522,8 @@ async def approvals_screen(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
     try:
-        import rivia_approvals
-        return JSONResponse(await asyncio.to_thread(rivia_approvals.screen))
+        import rivia_approval_feed
+        return JSONResponse(await asyncio.to_thread(rivia_approval_feed.screen))
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 
