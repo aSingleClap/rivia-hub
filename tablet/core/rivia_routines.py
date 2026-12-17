@@ -1607,6 +1607,16 @@ def _finish_due_run(name, slot, finished_ts, status, res):
 def reset_tick_state() -> None:
     """Clear in-memory last-tick cache (tests simulating a server restart)."""
     _LAST_TICK_BY_DB.clear()
+    try:
+        import rivia_heat
+        rivia_heat.reset_state()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import rivia_agent_usage
+        rivia_agent_usage.reset_state()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def tick(now=None) -> list[dict]:
@@ -1614,6 +1624,16 @@ def tick(now=None) -> list[dict]:
     Never logs OFF-period slots as missed, and never creates routines.db when nothing is due or missed. Never raises."""
     import rivia_jobs
     now_ts = _now(now)
+    try:
+        import rivia_heat
+        rivia_heat.tick_check(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("heat check failed (%s)" % type(exc).__name__)
+    try:
+        import rivia_agent_usage
+        rivia_agent_usage.tick_check(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("agent usage check failed (%s)" % type(exc).__name__)
     try:
         events = rivia_jobs.tick(now)
     except Exception as exc:
