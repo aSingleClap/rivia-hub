@@ -37,7 +37,8 @@ def handle_post(body):
     try:
         toggles.set_switch(body["id"], body["on"], door=DOOR, note=body.get("note"))
     except toggles.ToggleError as e:
-        return e.status, {"ok": False, "code": e.code, "error": str(e)}
+        message = compat.toggle_error_for_phone(e.code, str(e), body["id"])
+        return e.status, {"ok": False, "code": e.code, "error": message}
     return 200, compat.toggles_view_for_phone(toggles.view())
 
 

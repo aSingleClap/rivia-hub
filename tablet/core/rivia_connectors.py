@@ -975,7 +975,10 @@ def _core_has_pending_table() -> bool:
     try:
         con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
         try:
-            row = con.execute("select 1 from sqlite_master where type='table' and name='connector_pending'").fetchone()
+            row = con.execute(
+                "select 1 from sqlite_master where type='table' and name in (?, ?)",
+                ("connector_pending", compat.LEGACY_PENDING_TABLE),
+            ).fetchone()
             return row is not None
         finally:
             con.close()
@@ -984,14 +987,47 @@ def _core_has_pending_table() -> bool:
 
 
 def _pending_open() -> sqlite3.Connection:
-    con = store.connect("core", PENDING_SCHEMA)
-    cols = {r[1] for r in con.execute("pragma table_info(connector_pending)").fetchall()}
-    if "reported_at" not in cols:
-        con.execute("alter table connector_pending add column reported_at real")
-    if "started_at" not in cols:
-        con.execute("alter table connector_pending add column started_at real")
-    if "origin" not in cols:
-        con.execute("alter table connector_pending add column origin text default 'chat'")
+    con = store.connect("core", "")
+    legacy = compat.LEGACY_PENDING_TABLE
+    legacy_owner = compat.LEGACY_META_KEY
+    try:
+        con.execute("begin immediate")
+        tables = {row[0] for row in con.execute(
+            "select name from sqlite_master where type='table' and name in (?, ?)",
+            ("connector_pending", legacy),
+        )}
+        if legacy in tables and "connector_pending" not in tables:
+            con.execute(f"alter table {legacy} rename to connector_pending")
+            con.execute(f"alter table connector_pending rename column {legacy_owner} to connector")
+            con.execute(f"drop index if exists {legacy}_state")
+            con.execute(f"drop index if exists {legacy}_created")
+            tables.remove(legacy)
+        for statement in PENDING_SCHEMA.strip().rstrip(";").split(";"):
+            con.execute(statement)
+        cols = [row[1] for row in con.execute("pragma table_info(connector_pending)")]
+        for name, definition in (
+            ("reported_at", "real"),
+            ("started_at", "real"),
+            ("origin", "text default 'chat'"),
+        ):
+            if name not in cols:
+                con.execute(f"alter table connector_pending add column {name} {definition}")
+                cols.append(name)
+        if legacy in tables:
+            legacy_cols = {row[1] for row in con.execute(f"pragma table_info({legacy})")}
+            pairs = [(name, legacy_owner if name == "connector" else name) for name in cols]
+            dest, source = zip(*((name, old) for name, old in pairs if old in legacy_cols))
+            # Preserve the new table's state for IDs it already knows.
+            con.execute(
+                f"insert into connector_pending ({', '.join(dest)}) "
+                f"select {', '.join(source)} from {legacy} where true order by rowid "
+                "on conflict(id) do nothing"
+            )
+            con.execute(f"drop table {legacy}")
+        con.commit()
+    except BaseException:
+        con.close()
+        raise
     return con
 
 

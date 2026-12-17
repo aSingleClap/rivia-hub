@@ -77,7 +77,7 @@ def env_enabled_allows(new_name: str = NEW_ENV_ENABLED) -> bool:
 def env_dir(new_name: str = NEW_ENV_DIR) -> str | None:
     """Read new connectors-dir env var, falling back to legacy RIVIA_APPS_DIR when unset."""
     val = os.environ.get(new_name)
-    if val:
+    if val is not None:
         return os.path.expanduser(val)
     legacy = os.environ.get(LEGACY_ENV_DIR)
     if legacy:
@@ -112,15 +112,8 @@ def resolve_data_dir(rivia_root: str, name: str, *, create: bool = False) -> str
 
 
 def resolve_data_file(rivia_root: str, name: str, filename: str) -> str:
-    """Resolve a file inside the connector data folder, checking connectors/<name>/ then apps/<name>/,
-    and otherwise following resolve_data_dir() so a connector never splits across both folders."""
-    new_path = os.path.join(rivia_root, NEW_DATA_SUBDIR, name, filename)
-    if os.path.isfile(new_path):
-        return new_path
-    old_path = os.path.join(rivia_root, LEGACY_DATA_SUBDIR, name, filename)
-    if os.path.isfile(old_path):
-        return old_path
-    return os.path.join(resolve_data_dir(rivia_root, name, create=False), filename)
+    """Resolve a file within the same folder used for all of this connector's data."""
+    return os.path.join(resolve_data_dir(rivia_root, name), filename)
 
 
 def existing_data_roots(rivia_root: str) -> list[str]:
@@ -149,11 +142,44 @@ def switch_id_to_old(sid):
     return sid
 
 
+def _legacy_switch_title(title: str) -> str:
+    return title.removesuffix(" connector") + " app" if title.endswith(" connector") else title
+
+
+def _legacy_toggle_reason(reason):
+    if not isinstance(reason, str):
+        return reason
+    for start, end in (("Off because ", " is off"), ("Waiting: ", " is off"), ("Turn ", " on first")):
+        if reason.startswith(start):
+            title, sep, tail = reason[len(start):].partition(end)
+            if sep:
+                return start + _legacy_switch_title(title) + sep + tail
+    if reason == "Off by env flag %s; needs a restart" % NEW_ENV_ENABLED:
+        return "Off by env flag %s; needs a restart" % LEGACY_ENV_ENABLED
+    return reason
+
+
+def toggle_error_for_phone(code: str, message: str, sent_id) -> str:
+    if code == "unknown_id":
+        return "there's no piece called %s" % sent_id
+    return _legacy_toggle_reason(message)
+
+
 def toggles_view_for_phone(view: dict) -> dict:
     """Translate connector.<name> switch ids to app.<name> at the phone /screens/toggles boundary."""
     if not isinstance(view, dict):
         return view
     out = dict(view)
+    if isinstance(view.get("problems"), list):
+        prefix = "the switches file has unknown switch id(s) ("
+        problems = []
+        for problem in view["problems"]:
+            if isinstance(problem, str) and problem.startswith(prefix):
+                names, sep, tail = problem[len(prefix):].rpartition("), which")
+                if sep:
+                    problem = prefix + ", ".join(sorted(switch_id_to_old(sid) for sid in names.split(", "))) + sep + tail
+            problems.append(problem)
+        out["problems"] = problems
     pieces = view.get("pieces")
     if isinstance(pieces, list):
         new_pieces = []
@@ -163,6 +189,10 @@ def toggles_view_for_phone(view: dict) -> dict:
                 continue
             item = dict(p)
             item["id"] = switch_id_to_old(item.get("id"))
+            if item["id"] != p.get("id") and isinstance(item.get("title"), str):
+                item["title"] = _legacy_switch_title(item["title"])
+            if "why" in item:
+                item["why"] = _legacy_toggle_reason(item["why"])
             if isinstance(item.get("needs"), list):
                 item["needs"] = [
                     {**n, "id": switch_id_to_old(n.get("id"))} if isinstance(n, dict) else n
@@ -229,8 +259,6 @@ def read_owner_field(meta: dict) -> tuple[bool, object, str | None]:
     Returns (present, value, error_or_None)."""
     has_new = NEW_OWNER_KEY in meta
     has_old = LEGACY_OWNER_KEY in meta
-    if has_new and has_old:
-        return False, None, "cannot specify both 'connector' and 'plugin'"
     if has_new:
         return True, meta[NEW_OWNER_KEY], None
     if has_old:
@@ -245,7 +273,7 @@ def check_owner_schema_keys(
 ) -> tuple[list[str], list[str]]:
     """Compute (missing, extra) keys for skill.json / routine.json, treating legacy 'plugin' as satisfying 'connector'."""
     effective = set(keys)
-    if LEGACY_OWNER_KEY in effective and NEW_OWNER_KEY not in effective:
+    if LEGACY_OWNER_KEY in effective:
         effective.remove(LEGACY_OWNER_KEY)
         effective.add(NEW_OWNER_KEY)
     missing = sorted(required - effective)
@@ -382,6 +410,15 @@ def _translate_depends_item(dep: dict) -> dict:
     return dict(dep) if isinstance(dep, dict) else dep
 
 
+def _legacy_load_error(message):
+    if isinstance(message, str) and message.startswith("ValueError: "):
+        message = message.replace("ValueError: bad connector name ", "ValueError: bad app name ", 1)
+        message = message.replace("file inside the connector folder", "file inside the app folder", 1)
+        message = message.replace("exactly one of: connector, tool, skill, routine",
+                                  "exactly one of: plugin, tool, skill, routine", 1)
+    return message
+
+
 def legacy_screen_payload(data: dict) -> dict:
     """Translate GET /phone/v1/screens/connectors payload -> legacy /phone/v1/screens/apps shape."""
     items = []
@@ -394,6 +431,8 @@ def legacy_screen_payload(data: dict) -> dict:
             row["depends"] = [_translate_depends_item(d) for d in row["depends"]]
         if isinstance(row.get("missing"), list):
             row["missing"] = [_translate_missing_item(m) for m in row["missing"]]
+        if "error" in row:
+            row["error"] = _legacy_load_error(row["error"])
         items.append(row)
     return {
         "ok": bool(data.get("ok", True)),
@@ -404,12 +443,7 @@ def legacy_screen_payload(data: dict) -> dict:
 
 def legacy_pending_payload(items: list[dict]) -> dict:
     """Translate pending items list -> legacy /phone/v1/screens/apps/pending shape."""
-    out = []
-    for item in items or ():
-        row = dict(item)
-        if NEW_OWNER_KEY in row:
-            row[LEGACY_META_KEY] = row.pop(NEW_OWNER_KEY)
-        out.append(row)
+    out = [_legacy_owner_payload(item, LEGACY_META_KEY) for item in items or ()]
     return {"ok": True, "pending": out}
 
 
@@ -441,10 +475,7 @@ def legacy_handle_settings(body, new_handler) -> tuple[int, dict]:
     translated_body[NEW_OWNER_KEY] = translated_body.pop(LEGACY_META_KEY)
     status, reply = new_handler(translated_body)
     if status == 200 and isinstance(reply, dict):
-        out = dict(reply)
-        if NEW_OWNER_KEY in out:
-            out[LEGACY_META_KEY] = out.pop(NEW_OWNER_KEY)
-        return 200, out
+        return 200, _legacy_owner_payload(reply, LEGACY_META_KEY)
     return status, _translate_settings_error(reply)
 
 
@@ -460,7 +491,9 @@ def legacy_handle_confirm(body, new_handler) -> tuple[int, dict]:
             if out.get("code") == "switched_off":
                 msg = msg.replace("connector is switched off or not loaded", "app is switched off or not loaded")
             elif out.get("code") == "needs":
-                msg = msg.replace("connector ", "plugin ")
+                name, sep, missing = msg.partition(" needs ")
+                if sep:
+                    msg = name + sep + ", ".join(_translate_missing_item(item) for item in missing.split(", "))
             out["error"] = msg
     return status, out
 
@@ -469,6 +502,15 @@ def _owner_to_legacy_plugin(obj: dict) -> str:
     if obj.get("builtin") is True or obj.get(NEW_OWNER_KEY) is None:
         return "rivia"
     return str(obj[NEW_OWNER_KEY])
+
+
+def _legacy_owner_payload(obj: dict, key: str) -> dict:
+    """Replace the owner field in place in the wire key order."""
+    owner = _owner_to_legacy_plugin(obj) if key == LEGACY_OWNER_KEY else obj.get(NEW_OWNER_KEY)
+    return {
+        key if k == NEW_OWNER_KEY else k: owner if k == NEW_OWNER_KEY else value
+        for k, value in obj.items() if k != "builtin"
+    }
 
 
 def _translate_rules_error(status: int, code: str, msg: str) -> tuple[int, dict]:
@@ -526,12 +568,7 @@ def legacy_handle_rules_settings(body, new_handler, *, door, now=None) -> tuple[
     translated[NEW_OWNER_KEY] = translated.pop(LEGACY_OWNER_KEY)
     status, reply = new_handler(translated, door=door, now=now)
     if status == 200 and isinstance(reply, dict):
-        out = dict(reply)
-        plug = _owner_to_legacy_plugin(out)
-        out.pop(NEW_OWNER_KEY, None)
-        out.pop("builtin", None)
-        out[LEGACY_OWNER_KEY] = plug
-        return 200, out
+        return 200, _legacy_owner_payload(reply, LEGACY_OWNER_KEY)
     return _translate_rules_error(status, reply.get("code", "bad_request"), reply.get("error", ""))
 
 
@@ -549,12 +586,7 @@ def legacy_handle_rules_suggestion(body, new_handler, *, door, now=None) -> tupl
     translated[NEW_OWNER_KEY] = translated.pop(LEGACY_OWNER_KEY)
     status, reply = new_handler(translated, door=door, now=now)
     if status == 200 and isinstance(reply, dict):
-        out = dict(reply)
-        plug = _owner_to_legacy_plugin(out)
-        out.pop(NEW_OWNER_KEY, None)
-        out.pop("builtin", None)
-        out[LEGACY_OWNER_KEY] = plug
-        return 200, out
+        return 200, _legacy_owner_payload(reply, LEGACY_OWNER_KEY)
     return _translate_rules_error(status, reply.get("code", "bad_request"), reply.get("error", ""))
 
 
