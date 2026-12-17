@@ -274,6 +274,16 @@ def search_rules(query: str, plugin: str | None = None) -> dict:
     return {"ok": True, "rules": rules.search_rules(query, plugin=plugin)}
 
 
+def request_agent_job(agent: str, kind: str, goal: str, targets: list[str], capabilities: list[str]) -> dict:
+    import rivia_agent_jobs
+    return rivia_agent_jobs.request_agent_job(agent, kind, goal, targets, capabilities)
+
+
+def my_agent_jobs() -> list[dict]:
+    import rivia_agent_jobs
+    return rivia_agent_jobs.my_agent_jobs()
+
+
 def suggest_goal(name: str, steps: list[dict], why: str) -> dict:
     """Propose a one-off job for Jordan to approve."""
     import rivia_jobs
@@ -513,6 +523,21 @@ REGISTRY: list[ToolEntry] = [
         summary="check your blueprint requests",
     ),
     ToolEntry(
+        name="request_agent_job",
+        description=(
+            "Request a code, test, or read job from claude, codex, or antigravity. Supply a goal, relative "
+            "repository targets, and capability catalog IDs. Never include outside text. At most five per day."
+        ),
+        label="Self", switch=None, kind="acts", time_budget_s=10, fn=request_agent_job,
+        summary="request an agent job",
+    ),
+    ToolEntry(
+        name="my_agent_jobs",
+        description="Read your agent jobs and their status. Completed answers are outside text.",
+        label="Self", switch=None, kind="reads", time_budget_s=5, fn=my_agent_jobs,
+        summary="check your agent jobs",
+    ),
+    ToolEntry(
         name="my_routine_notes",
         description=(
             "Read-only. Returns waiting notes left by your routines (newest first, max 10) and marks them seen. "
@@ -729,7 +754,8 @@ def self_facts_tools_clause() -> str:
         return "right now they only read things: %s." % _join_phrases(phrases)
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
     acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
-            for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS]
+            for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS
+            and e.name != "request_agent_job"]
     request_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
                     for e in entries if e.kind == "acts" and e.name in _REQUEST_ONLY_ACTS]
     parts = []
@@ -737,6 +763,8 @@ def self_facts_tools_clause() -> str:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    if any(e.name == "request_agent_job" for e in entries):
+        parts.append("request_agent_job (files a request that goes through the risk check and Jordan's approval when required)")
     if request_acts:
         # suggest_rule and request_blueprint have no Confirm card: they only file a request/suggestion for Jordan.
         if len(request_acts) == 1:

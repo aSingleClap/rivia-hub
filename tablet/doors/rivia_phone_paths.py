@@ -45,6 +45,7 @@ ROUTE_MAP = (
     ("/phone/v1/screens/apps/pending", ("GET",), "rivia_apps_app.pending"),
     ("/phone/v1/screens/plugin_rules", ("GET",), "rivia_apps_app.plugin_rules_screen"),
     ("/phone/v1/screens/approvals", ("GET",), "rivia_apps_app.approvals_screen"),
+    ("/phone/v1/screens/agent_jobs", ("GET",), "rivia_agent_jobs_app.screen"),
     ("/phone/v1/screens/blueprints", ("GET",), "rivia_apps_app.blueprints_screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
@@ -67,6 +68,7 @@ ROUTE_MAP = (
     ("/phone/v1/settings/plugin_rules/suggestion", ("POST",), "rivia_apps_app.plugin_rules_suggestion"),
     ("/phone/v1/screens/jobs", ("GET",), "rivia_apps_app.jobs_screen"),
     ("/phone/v1/settings/jobs", ("POST",), "rivia_apps_app.jobs_settings"),
+    ("/phone/v1/settings/agent_jobs", ("POST",), "rivia_agent_jobs_app.settings"),
     ("/phone/v1/settings/blueprints", ("POST",), "rivia_apps_app.blueprints_settings"),
 )
 

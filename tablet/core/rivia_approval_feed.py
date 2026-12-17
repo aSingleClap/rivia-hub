@@ -1,11 +1,13 @@
 """Read-only approvals shared by the phone screen and its polling endpoints."""
 import rivia_builder as builder
 import rivia_jobs as jobs
+import rivia_agent_jobs as agent_jobs
 
 
 def waiting_count():
     counts = builder.hub_status()
-    return sum(counts[status] for status in builder.WAITING_STATUSES) + jobs.pending_suggestions(count_only=True)
+    return (sum(counts[status] for status in builder.WAITING_STATUSES)
+            + jobs.pending_suggestions(count_only=True) + agent_jobs.waiting(count_only=True))
 
 
 def screen():
@@ -33,4 +35,5 @@ def screen():
             "approve_effect": "Makes the goal eligible to run under its configured limits.",
         })
     items.sort(key=lambda item: (item["created"], item["id"]), reverse=True)
-    return {"ok": True, "items": items, "agent_jobs": [], "approvals_waiting": len(items)}
+    waiting = agent_jobs.waiting()
+    return {"ok": True, "items": items, "agent_jobs": waiting, "approvals_waiting": len(items) + len(waiting)}

@@ -176,6 +176,7 @@ _p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch
    default=True)
 
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
+_p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
@@ -603,7 +604,12 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
         ch[piece_id] = on
     merged = dict(unknown)
     merged.update(ch)
-    _atomic_write({"version": VERSION, "choices": merged})
+    saved = {"version": VERSION, "choices": merged}
+    if piece_id == "agent.jobs.on":
+        import rivia_agent_jobs
+        rivia_agent_jobs.save_switch(on, lambda: _atomic_write(saved))
+    else:
+        _atomic_write(saved)
     row = {"at": int(now), "who": door, "action": "set", "changes": [{"what": piece_id, "old": old, "new": on}],
            "note": note}
     _append_log(row)

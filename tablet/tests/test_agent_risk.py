@@ -786,7 +786,9 @@ with patch.object(ml, "current_table", return_value=({dream.MODEL: {"rpd": None}
 
 # ── 9. Library only: Rivia gets NO tool here, and mood is never touched ──
 tool_names = {e.name for e in registry.all_entries()}
-ok(not any("risk" in n or "agent" in n or "write_up" in n for n in tool_names),
+# Her only agent tools are the two agent-job tools (PR #118); none of them exposes the risk check or its write-up.
+AGENT_JOB_TOOLS = {"request_agent_job", "my_agent_jobs"}
+ok(not any("risk" in n or "write_up" in n or ("agent" in n and n not in AGENT_JOB_TOOLS) for n in tool_names),
    "Rivia's registry has no agent-risk tool: %s" % sorted(tool_names))
 src = open(_paths.src("rivia_agent_risk.py"), encoding="utf-8").read()
 tree = ast.parse(src)

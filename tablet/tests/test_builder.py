@@ -705,7 +705,7 @@ try:
             tool_objs = {t.name: t for t in await c.list_tools()}
             expected_tools = {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
-                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
                 "my_routine_notes", "my_talk_queue",
                 "calendar_list_events", "calendar_find_free_time",
                 "gmail_check_important", "gmail_read_email", "gmail_search_email",

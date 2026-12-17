@@ -223,7 +223,7 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering ONLY the 27 + 16 apps/rules/blueprints/presence/jobs/approvals new + 3 stay paths
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 48 registered paths.
     apps_new_paths = {
         "/phone/v1/screens/apps",
         "/phone/v1/screens/apps/pending",
@@ -237,6 +237,8 @@ try:
         "/phone/v1/settings/plugin_rules/suggestion",
         "/phone/v1/screens/jobs",
         "/phone/v1/settings/jobs",
+        "/phone/v1/screens/agent_jobs",
+        "/phone/v1/settings/agent_jobs",
         "/phone/v1/settings/blueprints",
         "/phone/v1/turn/notifications_note",
         "/phone/v1/turn/presence",
@@ -244,8 +246,8 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | apps_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 46,
-       "ROUTE_MAP has 46 unique entries (27 + 16 apps/rules/blueprints/presence/jobs/approvals + login, ping, turn/context)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 48,
+       "ROUTE_MAP has 48 unique entries")
     ok(set(route_map_paths) == expected_new_paths,
        "ROUTE_MAP paths equal new paths + apps paths + stay paths (zero old paths)")
 
@@ -586,8 +588,9 @@ try:
        "POST /phone/v1/login -> 400 on short code")
     tested_new |= pp.STAY_PATHS
 
-    ok(tested_new == pp.PATHS,
-       "every single /phone/v1/ route (%d/%d) answered as before" % (len(tested_new), len(pp.PATHS)))
+    existing_paths = pp.PATHS - {"/phone/v1/screens/agent_jobs", "/phone/v1/settings/agent_jobs"}
+    ok(tested_new == existing_paths,
+       "existing /phone/v1/ routes (%d/%d) answered as before" % (len(tested_new), len(existing_paths)))
 
     # =========================================================================
     print("4. Wrong methods on every new path get 405 (uniform JSON error)")
@@ -778,6 +781,7 @@ try:
     ok(set(app_tools) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+        "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
@@ -796,6 +800,7 @@ try:
             seg in n.lower()
             and not (seg in ("skill", "kill") and n in ("my_skills", "read_skill"))
             and not (seg == "blueprints" and n == "my_blueprints")
+            and not (seg in ("agent_jobs", "jobs") and n == "my_agent_jobs")
             and not (seg == "talk" and n == "my_talk_queue")
             for seg in phone_segments
         )

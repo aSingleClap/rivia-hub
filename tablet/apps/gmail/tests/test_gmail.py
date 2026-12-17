@@ -217,8 +217,9 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+        "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue",
-    }, "with app.gmail OFF (default), Rivia's door still lists only the 13 built-ins")
+    }, "with app.gmail OFF (default), Rivia's door still lists only the 15 built-ins")
 
     scr_gmail = [a for a in apps.screen_view()["apps"] if a["name"] == "gmail"][0]
     ok(scr_gmail["google"] == {"needs": [SCOPE_READ], "missing": [SCOPE_READ]}
@@ -709,8 +710,9 @@ try:
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
+        "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue", "gmail_check_important", "gmail_read_email", "gmail_search_email",
-    }, "turning app.gmail ON lists all 3 read-only Gmail tools alongside the 13 built-ins")
+    }, "turning app.gmail ON lists all 3 read-only Gmail tools alongside the 15 built-ins")
 
     # Missing gmail.readonly scope -> needs_google_permission, zero Google calls, NO taint
     write_fake_scopes([SCOPE_CAL, SCOPE_DRIVE])
