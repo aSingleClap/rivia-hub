@@ -840,7 +840,7 @@ BACKUP_DBS = ("core", "emotion", "body", "auth")
 # copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db, rivia-mailbox.db) stay exactly as they are.
 # mailbox = the old bot door's ticket store, retired Dec 10 2026.
 RETIRED_DBS = ("places", "scheduler", "approvals", "mailbox")
-# Removed apps: never backed up again (neither their DBs in ~/rivia/apps/<name>/ nor their .bak* copies).
+# Removed connectors: neither their DBs nor their .bak* copies are backed up again.
 # Their last Drive copies stay as they are (never deleted in Drive).
 RETIRED_APPS = ()
 DRIVE_NAMES = {"core": "rivia-core.db",
@@ -867,6 +867,7 @@ NOT_BACKED_UP = (
     "*.pid, *.db-wal and *.db-shm (live run files; each .db is copied whole with sqlite's backup API)",
     "~/rivia/today.db (the day log: Jordan's raw messages, kept one day until the nightly dream; Dec 3)",
     "~/rivia/dream_archive (the 3-night safety copies of cleared day logs; Dec 3)",
+    "notifications/lines.db under ~/rivia/connectors or ~/rivia/apps (private notification text)",
     "~/rivia/backup-state.db (the backup's own notes on which Drive file is which; a new device starts them fresh)",
 )
 # Memory spec (Jordan, Dec 3: "Yes"): the day log holds his raw words for one day and must really be gone once the
@@ -903,21 +904,36 @@ def _parse_app_db(name):
     return None
 
 
+def _connector_data_dir(name):
+    root = _store().rivia_dir()
+    folder = os.path.join(root, "connectors", name)
+    return folder if os.path.isdir(folder) else os.path.join(root, "apps", name)
+
+
+def _connector_data_folders():
+    root = _store().rivia_dir()
+    names = set()
+    for layout in ("connectors", "apps"):
+        try:
+            names.update(os.listdir(os.path.join(root, layout)))
+        except OSError:
+            continue
+    for name in sorted(names):
+        if name not in RETIRED_APPS and name not in PRIVATE_DIRS:
+            yield name, _connector_data_dir(name)
+
+
+def _private_connector_file(name, filename):
+    return _private_file(filename) or (name == "notifications" and filename.startswith("lines.db"))
+
+
 def _scan_app_dbs():
-    """Return (keys, skipped_invalid_count) for every valid *.db directly in ~/rivia/apps/<name>/ (non-recursive).
-    Only app folders matching ^[a-z0-9_]{2,24}$ and DB files matching ^[a-z0-9_]{1,40}\\.db$ are included;
+    """Return (keys, skipped_invalid_count) for valid *.db files directly in each connector data folder.
+    Only connector folders matching ^[a-z0-9_]{2,24}$ and DB files matching ^[a-z0-9_]{1,40}\\.db$ are included;
     anything else (other than RETIRED_APPS and private/state names) is skipped silently and counted."""
     out = []
     skipped = 0
-    apps_root = os.path.join(_store().rivia_dir(), "apps")
-    try:
-        app_names = sorted(os.listdir(apps_root))
-    except OSError:
-        return out, skipped
-    for app_name in app_names:
-        if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS:
-            continue
-        app_folder = os.path.join(apps_root, app_name)
+    for app_name, app_folder in _connector_data_folders():
         if not _APP_FOLDER_RE.match(app_name) or not os.path.isdir(app_folder) or os.path.islink(app_folder):
             skipped += 1
             continue
@@ -932,7 +948,7 @@ def _scan_app_dbs():
             if not f.lower().endswith(".db"):
                 continue
             stem = f[:-3]
-            if stem in PRIVATE_DBS or stem == STATE_DB or _private_file(f):
+            if stem == STATE_DB or _private_connector_file(app_name, f):
                 continue
             if not _APP_DB_FILE_RE.match(f) or not os.path.isfile(full) or os.path.islink(full):
                 skipped += 1
@@ -942,7 +958,7 @@ def _scan_app_dbs():
 
 
 def _app_db_names():
-    """Backup keys ('app/<name>/<db>') for every valid *.db directly in ~/rivia/apps/<name>/."""
+    """Backup keys ('app/<name>/<db>') for valid *.db files directly in each connector data folder."""
     return _scan_app_dbs()[0]
 
 
@@ -977,7 +993,7 @@ def _db_path(name):
         return rivia_auth.DB_PATH
     app_db = _parse_app_db(name)
     if app_db:
-        return os.path.join(_store().rivia_dir(), "apps", app_db[0], app_db[1] + ".db")
+        return os.path.join(_connector_data_dir(app_db[0]), app_db[1] + ".db")
     return os.path.join(_store().rivia_dir(), name + ".db")
 
 
@@ -1144,7 +1160,7 @@ backup keeps these files up to date. Older versions are in **Rivia (History Ledg
 - `rivia-embed-model.gguf`: the embedding model memory uses.
 - `images [Rivia-managed]/`: photos and screenshots Jordan sent, one file each, named `<day>_<sha256>.jpg`.
 - The databases, one file each: %s.
-- App databases (when apps are installed): one file each, named `rivia-app-<app>-<db>.db`.
+- Connector databases: one file each, named `rivia-app-<connector>-<db>.db`.
 
 ## Not included
 %s
@@ -1157,7 +1173,7 @@ backup keeps these files up to date. Older versions are in **Rivia (History Ledg
 3. Unpack `rivia-secrets.tar.gz`: `secrets/rivia-dotdir/` goes to ~/.rivia, `secrets/cloudflared/`
    to ~/.cloudflared and `secrets/rivia-data/` to ~/rivia. Keep these files private (chmod 600).
 4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points),
-   and each `rivia-app-<app>-<db>.db` to ~/rivia/apps/<app>/<db>.db (folder chmod 700, file chmod 600).
+   and each `rivia-app-<connector>-<db>.db` to ~/rivia/connectors/<connector>/<db>.db (folder chmod 700, file chmod 600).
 5. Put `rivia-embed-model.gguf` at ~/models/embed/bge-small-en-v1.5-q8_0.gguf, and each
    `images [Rivia-managed]/<day>_<sha256>.jpg` at ~/rivia/images/<day>/<sha256>.jpg.
 6. Make the venv: `python -m venv ~/rivia-venv`, then pip install the Python list from
@@ -1293,8 +1309,8 @@ def _write_archive(kind, entries):
 
 def _bak_items_with_counts():
     """Return (items, skipped_invalid_count) for every .bak* copy Rivia keeps.
-    Includes ~/rivia, ~/.rivia, code root, code/tests, CODE_FOLDERS, tablet/apps/<name>/ (code-apps-<name>),
-    and ~/rivia/apps/<name>/ (app-<name>, enforcing the app folder and DB filename rules)."""
+    Includes ~/rivia, ~/.rivia, code root, code/tests, CODE_FOLDERS, tablet/connectors/<name>/ (code-apps-<name>),
+    and connector data folders (app-<name>, enforcing the folder and DB filename rules)."""
     import rivia_auth
     out = []
     skipped = 0
@@ -1303,10 +1319,12 @@ def _bak_items_with_counts():
     folders = [("data", rdir), ("dotdir", rivia_auth.dot_dir()),
                ("code", code), ("code-tests", os.path.join(code, "tests"))]
     folders += [("code-" + f, os.path.join(code, f)) for f in CODE_FOLDERS]
-    code_apps_root = os.path.join(code, "apps")
+    code_connectors_root = os.path.join(code, "connectors")
+    if not os.path.isdir(code_connectors_root):
+        code_connectors_root = os.path.join(code, "apps")
     try:
-        for app_name in sorted(os.listdir(code_apps_root)):
-            app_code_dir = os.path.join(code_apps_root, app_name)
+        for app_name in sorted(os.listdir(code_connectors_root)):
+            app_code_dir = os.path.join(code_connectors_root, app_name)
             if not os.path.isdir(app_code_dir):
                 continue
             if app_name in RETIRED_APPS:
@@ -1327,32 +1345,23 @@ def _bak_items_with_counts():
             if ".bak" in f and os.path.isfile(full) and not os.path.islink(full) and not _private_file(f) \
                     and not _retired_file(f):
                 out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
-    apps_root = os.path.join(rdir, "apps")
-    try:
-        for app_name in sorted(os.listdir(apps_root)):
-            if app_name in RETIRED_APPS or app_name in PRIVATE_DIRS:
+    for app_name, app_folder in _connector_data_folders():
+        if not _APP_FOLDER_RE.match(app_name) or not os.path.isdir(app_folder) or os.path.islink(app_folder):
+            continue
+        label = "app-" + app_name
+        try:
+            names = sorted(os.listdir(app_folder))
+        except OSError:
+            continue
+        for f in names:
+            if ".bak" not in f or _private_connector_file(app_name, f) or _retired_file(f):
                 continue
-            app_folder = os.path.join(apps_root, app_name)
-            if not _APP_FOLDER_RE.match(app_name) or not os.path.isdir(app_folder) or os.path.islink(app_folder):
+            full = os.path.join(app_folder, f)
+            base = f.split(".bak", 1)[0]
+            if not _APP_DB_FILE_RE.match(base) or not os.path.isfile(full) or os.path.islink(full):
+                skipped += 1
                 continue
-            label = "app-" + app_name
-            try:
-                names = sorted(os.listdir(app_folder))
-            except OSError:
-                continue
-            for f in names:
-                if ".bak" not in f:
-                    continue
-                if _private_file(f) or _retired_file(f):
-                    continue
-                full = os.path.join(app_folder, f)
-                base = f.split(".bak", 1)[0]
-                if not _APP_DB_FILE_RE.match(base) or not os.path.isfile(full) or os.path.islink(full):
-                    skipped += 1
-                    continue
-                out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
-    except OSError:
-        pass
+            out.append(("%s/%s" % (label, f), "%s %s" % (label, f), full, False))
     parent = os.path.dirname(os.path.abspath(code))
     try:
         for f in sorted(os.listdir(parent)):
@@ -1366,7 +1375,7 @@ def _bak_items_with_counts():
 
 def bak_items():
     """Every .bak* copy Rivia keeps, as (key, Drive name, path, is_folder): files in ~/rivia, ~/.rivia,
-    ~/rivia/apps/<name>/ (labelled app-<name>, skipping RETIRED_APPS), tablet/apps/<name>/ (code-apps-<name>),
+    connector data folders (app-<name>, skipping RETIRED_APPS), tablet/connectors/<name>/ (code-apps-<name>),
     the code folder (its tests/ and each module folder: code-core, code-doors, ...), and the old rivia.bak-*
     code folders next to the code folder."""
     return _bak_items_with_counts()[0]
