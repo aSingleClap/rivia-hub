@@ -482,6 +482,32 @@ ok(est_dup["claude"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7
    and est_dup["codex"] == {"tokens_5h": 0, "turns_5h": 0, "tokens_7d": 0, "turns_7d": 0},
    "duplicate payload/info/message/usage/type keys never combine stale state across duplicates: %s" % est_dup)
 
+for case, token_fields, expected_tokens in [
+    ("null", b'"input_tokens":99999,"input_tokens":null', 0),
+    ("negative", b'"input_tokens":99999,"input_tokens":-1', 0),
+    ("oversized", b'"input_tokens":99999,"input_tokens":1000000000000000', 0),
+    ("integer", b'"input_tokens":5,"input_tokens":7', 7),
+]:
+    claude_dir = os.path.join(dup_dir, case, "claude")
+    codex_dir = os.path.join(dup_dir, case, "codex")
+    _write(
+        os.path.join(claude_dir, "dup.jsonl"),
+        b'{"type":"assistant","timestamp":"' + ts_iso + b'",'
+        b'"message":{"usage":{' + token_fields + b'}}}\n',
+        mtime=NOW - 5,
+    )
+    _write(
+        os.path.join(codex_dir, "dup.jsonl"),
+        b'{"type":"event_msg","timestamp":"' + ts_iso + b'",'
+        b'"payload":{"type":"token_count","info":{"last_token_usage":{'
+        + token_fields + b'}}}}\n',
+        mtime=NOW - 5,
+    )
+    estimate_dup_tokens = usage.estimate(NOW, claude_dir=claude_dir, codex_dir=codex_dir)
+    for tool in ("claude", "codex"):
+        ok(estimate_dup_tokens[tool]["tokens_5h"] == expected_tokens,
+           "%s duplicate input_tokens ending in %s counts %d tokens" % (tool, case, expected_tokens))
+
 # Streaming generator + max-alive-record regression + end-to-end NoDecodeBytes guard + whole-module AST check
 ok(inspect.isgeneratorfunction(usage._tail_lines),
    "_tail_lines is a generator function (streams one line at a time, never returns a list)")

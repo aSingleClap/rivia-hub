@@ -415,14 +415,15 @@ with patch.object(baseline, "HTTP", return_value=gemini_reply({"risk": "low", "w
            and any("worktree root" in w for w in res_nested["why"]),
            "plain folder nested inside valid checkout is specifically rejected by rev-parse --show-toplevel")
     # Exact --show-toplevel comparison: strip ONLY the single trailing newline, never other whitespace.
-    clone_real_str = os.path.realpath(str(AGENT_CLONE))
+    clone_real_bytes = os.fsencode(os.path.realpath(AGENT_CLONE))
     for ws_label, bad_stdout in [
-        ("trailing space", clone_real_str + " \n"),
-        ("leading space", " " + clone_real_str + "\n"),
-        ("trailing tab", clone_real_str + "\t\n"),
-        ("extra newline", clone_real_str + "\n\n"),
+        ("trailing space", clone_real_bytes + b" \n"),
+        ("leading space", b" " + clone_real_bytes + b"\n"),
+        ("trailing tab", clone_real_bytes + b"\t\n"),
+        ("extra newline", clone_real_bytes + b"\n\n"),
+        ("literal carriage return", clone_real_bytes + b"\r\n"),
     ]:
-        fake_proc = subprocess.CompletedProcess(["git"], 0, stdout=bad_stdout, stderr="")
+        fake_proc = subprocess.CompletedProcess(["git"], 0, stdout=bad_stdout, stderr=b"")
         with patch.object(risk.subprocess, "run", return_value=fake_proc):
             res_ws = risk.check_agent_job(SAFE_JOB, now=FIXED_NOW)
             ok(res_ws["route"] == "jordan"
@@ -448,7 +449,16 @@ with patch.object(baseline, "HTTP", return_value=gemini_reply({"risk": "low", "w
         res_git_err = risk.check_agent_job(SAFE_JOB, now=FIXED_NOW)
         ok(res_git_err["route"] == "jordan" and res_git_err["source"] == "always_to_jordan",
            "git subprocess OSError fails closed to jordan")
-    ok(http_mock.call_count == 0, "Gemini HTTP mock call_count == 0 for all failed target/clone verifications")
+    with patch.object(risk.subprocess, "run", side_effect=[
+        subprocess.CompletedProcess(["git"], 0, stdout=clone_real_bytes + b"\n", stderr=b""),
+        subprocess.CompletedProcess(["git"], 0, stdout="tablet\n", stderr=""),
+        subprocess.CompletedProcess(["git"], 0, stdout="", stderr=""),
+    ]) as git_mock:
+        ok(risk.always_to_jordan(SAFE_JOB) is None,
+           "--show-toplevel accepts the exact canonical path with one trailing newline")
+        ok(not git_mock.call_args_list[0].kwargs.get("text"),
+           "--show-toplevel requests bytes from git")
+    ok(http_mock.call_count == 0, "target/clone verification cases make zero Gemini HTTP calls")
 
 
 # ── 4. One snapshot (validate once, mutate caller dict mid-gate -> sorter still gets validated snapshot) ──
