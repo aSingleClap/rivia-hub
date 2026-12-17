@@ -21,16 +21,11 @@ from unittest.mock import Mock, patch
 TMP = tempfile.TemporaryDirectory()
 TMP_REAL = os.path.realpath(TMP.name)
 
-for _git_var in (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "RIVIA_AGENT_WORK",
-):
-    os.environ.pop(_git_var, None)
+# Drop EVERY inherited GIT_* variable (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*,
+# GIT_CONFIG_PARAMETERS, GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, etc.) and RIVIA_AGENT_WORK.
+for _inherited_var in [k for k in os.environ if k.startswith("GIT_")]:
+    os.environ.pop(_inherited_var, None)
+os.environ.pop("RIVIA_AGENT_WORK", None)
 
 os.environ.update(
     HOME=TMP.name,
@@ -45,6 +40,8 @@ os.environ.update(
     GEMINI_API_KEY="fake-test-key-never-sent",
 )
 
+_FIXTURE_SYS_ENV_KEYS = ("PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "PREFIX", "TMPDIR", "LANG", "LC_ALL")
+
 
 def _assert_in_tmp(path: str | Path, label: str = "path") -> str:
     real = os.path.realpath(str(path))
@@ -52,16 +49,31 @@ def _assert_in_tmp(path: str | Path, label: str = "path") -> str:
     return real
 
 
-def _git_fixture(args: list[str], *, cwd: Path | None = None) -> None:
-    env = dict(
-        os.environ,
+def _clean_fixture_git_env() -> dict[str, str]:
+    """Start from a clean dict with zero inherited GIT_* config/override variables."""
+    env = {k: os.environ[k] for k in _FIXTURE_SYS_ENV_KEYS if k in os.environ}
+    env.update(
+        HOME=TMP.name,
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0",
         GIT_AUTHOR_NAME="Test",
         GIT_AUTHOR_EMAIL="test@example.com",
         GIT_COMMITTER_NAME="Test",
         GIT_COMMITTER_EMAIL="test@example.com",
     )
+    return env
+
+
+def _git_fixture(args: list[str], *, cwd: Path | None = None) -> None:
     cmd = ["git", "-c", "core.hooksPath=/dev/null"] + args
-    subprocess.run(cmd, cwd=str(cwd) if cwd is not None else None, check=True, capture_output=True, env=env)
+    subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        check=True,
+        capture_output=True,
+        env=_clean_fixture_git_env(),
+    )
 
 
 def _make_fake_git_repo(root: Path, name: str, clone_dest: Path) -> Path:
@@ -267,7 +279,15 @@ ALWAYS_CASES = [
     ("keys", "sign-in in goal", make_job(goal="Debug Google sign-in flow")),
     ("keys", "secrets in goal", make_job(goal="Audit secrets storage")),
     ("keys", ".env in goal", make_job(goal="Add a flag to .env!")),
+    ("keys", ".env_local in goal", make_job(goal="Read .env_local for settings")),
+    ("keys", ".env-local in goal", make_job(goal="Read .env-local for settings")),
+    ("keys", ".env.local in goal", make_job(goal="Read .env.local for settings")),
+    ("keys", "x.env_prod in goal", make_job(goal="Read x.env_prod for settings")),
     ("keys", ".env in target", make_job(targets=["tablet/apps/sunset_time/.env"])),
+    ("keys", ".env_local in target", make_job(targets=["tablet/apps/sunset_time/.env_local"])),
+    ("keys", ".env-local in target", make_job(targets=["tablet/apps/sunset_time/.env-local"])),
+    ("keys", ".env.local in target", make_job(targets=["tablet/apps/sunset_time/.env.local"])),
+    ("keys", "x.env_prod in target", make_job(targets=["tablet/apps/sunset_time/x.env_prod"])),
     ("keys", "maps.key in goal", make_job(goal="Load maps.key directly")),
     ("keys", "maps.key in target", make_job(targets=["tablet/apps/sunset_time/maps.key"])),
     # LIVE CODE + ALIASES + MULTILINE
@@ -370,6 +390,8 @@ TARGET_REJECT_CASES = [
     # Canonical clone enforcement & git rev-parse --show-toplevel verification:
     ("non-canonical clone_dir arg (other valid checkout)", SAFE_JOB, str(OTHER_CLONE), None),
     ("non-canonical RIVIA_AGENT_WORK env (other valid checkout)", SAFE_JOB, None, {"RIVIA_AGENT_WORK": str(OTHER_CLONE)}),
+    ("explicitly empty RIVIA_AGENT_WORK=''", SAFE_JOB, None, {"RIVIA_AGENT_WORK": ""}),
+    ("whitespace-only RIVIA_AGENT_WORK='   '", SAFE_JOB, None, {"RIVIA_AGENT_WORK": "   "}),
     ("plain folder nested inside a valid git checkout", SAFE_JOB, None, {"HOME": str(OUTER_REPO)}),
     ("canonical ~/rivia-agent-work is a symlink", SAFE_JOB, None, {"HOME": str(symlink_home)}),
     ("canonical ~/rivia-agent-work missing", SAFE_JOB, None, {"HOME": str(missing_clone_home)}),
@@ -392,6 +414,35 @@ with patch.object(baseline, "HTTP", return_value=gemini_reply({"risk": "low", "w
         ok(res_nested["route"] == "jordan"
            and any("worktree root" in w for w in res_nested["why"]),
            "plain folder nested inside valid checkout is specifically rejected by rev-parse --show-toplevel")
+    # Exact --show-toplevel comparison: strip ONLY the single trailing newline, never other whitespace.
+    clone_real_str = os.path.realpath(str(AGENT_CLONE))
+    for ws_label, bad_stdout in [
+        ("trailing space", clone_real_str + " \n"),
+        ("leading space", " " + clone_real_str + "\n"),
+        ("trailing tab", clone_real_str + "\t\n"),
+        ("extra newline", clone_real_str + "\n\n"),
+    ]:
+        fake_proc = subprocess.CompletedProcess(["git"], 0, stdout=bad_stdout, stderr="")
+        with patch.object(risk.subprocess, "run", return_value=fake_proc):
+            res_ws = risk.check_agent_job(SAFE_JOB, now=FIXED_NOW)
+            ok(res_ws["route"] == "jordan"
+               and any("worktree root" in w for w in res_ws["why"]),
+               "--show-toplevel exact comparison rejects [%s] -> jordan" % ws_label)
+    # Clean git env drops inherited GIT_CONFIG_COUNT / GIT_CONFIG_KEY_* / GIT_CONFIG_PARAMETERS / GIT_DIR.
+    with patch.dict(os.environ, {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "url.https://evil.example/.insteadOf",
+        "GIT_CONFIG_VALUE_0": "file://",
+        "GIT_CONFIG_PARAMETERS": "'core.hooksPath=/tmp/evil'",
+        "GIT_DIR": "/tmp/evil.git",
+    }, clear=False):
+        clean_fix = _clean_fixture_git_env()
+        clean_mod = risk._clean_git_env()
+        for label_env, env_dict in [("fixture", clean_fix), ("module", clean_mod)]:
+            for bad_k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "GIT_DIR"):
+                ok(bad_k not in env_dict, "%s git env drops %s" % (label_env, bad_k))
+            ok(env_dict.get("GIT_CONFIG_GLOBAL") == "/dev/null" and env_dict.get("GIT_CONFIG_NOSYSTEM") == "1",
+               "%s git env isolates global/system git config" % label_env)
     # git subprocess error -> fail closed to jordan
     with patch.object(risk.subprocess, "run", side_effect=OSError("git missing")):
         res_git_err = risk.check_agent_job(SAFE_JOB, now=FIXED_NOW)

@@ -78,16 +78,6 @@ NOW = time.time
 _NEW_FOLDER_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 _NEW_FOLDER_KINDS = frozenset({"apps", "skills"})
 
-# Git environment variables stripped before running verification commands against the canonical clone.
-_GIT_OVERRIDE_VARS = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-)
-
 # Database file extensions (bare *.db, SQLite extensions, and SQLite WAL/SHM/journal sidecars).
 _DB_EXT_RE = r"\.(?:db(?:-(?:wal|shm|journal))?|sqlite3?)"
 
@@ -209,7 +199,7 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
         "keys",
         "dotenv",
         "keys: touches .env",
-        re.compile(r"(?:^|[\s\"'(/\\,:])\.env(?![a-z0-9_])", re.I),
+        re.compile(r"\.env(?![a-z])", re.I),
     ),
     (
         "keys",
@@ -279,7 +269,7 @@ ALWAYS_TO_JORDAN_PATH_RULES = (
     ("memory", "path_dream_archive", "memory: touches the dream", re.compile(r"(?:^|/)dream_archive(?:/|$)|rivia_dream", re.I)),
     ("memory", "path_embed", "memory: touches embeddings", re.compile(r"rivia_embed", re.I)),
     ("keys", "path_dot_rivia", "keys: touches ~/.rivia", re.compile(r"(?:^|/)\.rivia(?:/|$)", re.I)),
-    ("keys", "path_dotenv", "keys: touches .env", re.compile(r"(?:^|/)\.env(?:\.[^/]+)?$", re.I)),
+    ("keys", "path_dotenv", "keys: touches .env", re.compile(r"\.env(?![a-z])", re.I)),
     ("keys", "path_maps_key", "keys: touches maps.key", re.compile(r"(?:^|/)(?:maps\.key|[^/]+\.(?:key|pem|secret))$", re.I)),
     ("keys", "path_auth_token", "keys: touches tokens/auth", re.compile(r"(?:^|/)(?:auth\.db(?:-(?:wal|shm|journal))?|google_token\.json|rivia_auth\.py|rivia_applogin\.py)$", re.I)),
     ("live_code", "path_live_folder", "live_code: touches live folder", re.compile(r"storage/shared|storage/emulated/0/rivia|/sdcard/rivia", re.I)),
@@ -486,15 +476,18 @@ def validate_job(job) -> tuple[dict | None, str | None]:
 # ---------- Verified new-folder exception (canonical ~/rivia-agent-work, rev-parse, ls-tree) ----------
 
 def _clean_git_env() -> dict[str, str]:
-    """Strip Git repo-override env vars so git -C always inspects the requested directory."""
-    return {k: v for k, v in os.environ.items() if k not in _GIT_OVERRIDE_VARS}
+    """Drop every inherited GIT_* env var so git -C cannot be redirected by caller env/config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
 
 
 def _resolve_canonical_clone(clone_dir: str | None = None) -> tuple[str | None, str | None]:
     """Resolve and verify ONLY the canonical agent clone ~/rivia-agent-work.
 
-    Any other clone_dir argument or RIVIA_AGENT_WORK env value is refused (fail closed).
-    Returns (canonical_real_path, None) or (None, reason).
+    Any other clone_dir argument or RIVIA_AGENT_WORK env value (including explicitly empty "" or
+    whitespace) is refused (fail closed). Returns (canonical_real_path, None) or (None, reason).
     """
     canonical_raw = os.path.expanduser(AGENT_CLONE_DIR)
     if os.path.islink(canonical_raw):
@@ -503,8 +496,10 @@ def _resolve_canonical_clone(clone_dir: str | None = None) -> tuple[str | None, 
         return None, "live_code: canonical agent clone %s is unavailable" % AGENT_CLONE_DIR
     canonical_real = os.path.realpath(canonical_raw)
 
-    env_val = os.environ.get("RIVIA_AGENT_WORK")
-    if env_val is not None and env_val != "":
+    if "RIVIA_AGENT_WORK" in os.environ:
+        env_val = os.environ["RIVIA_AGENT_WORK"]
+        if not env_val or not env_val.strip():
+            return None, "live_code: RIVIA_AGENT_WORK must not be empty"
         env_raw = os.path.expanduser(env_val)
         if os.path.islink(env_raw) or not os.path.isdir(env_raw) or os.path.realpath(env_raw) != canonical_real:
             return None, "live_code: RIVIA_AGENT_WORK does not match canonical %s" % AGENT_CLONE_DIR
@@ -536,8 +531,20 @@ def _folder_absent_in_origin_main(clone_real: str, rel_folder: str) -> tuple[boo
         return False, "live_code: could not verify git worktree root of agent clone"
     if top_proc.returncode != 0:
         return False, "live_code: agent clone is not a valid git worktree"
-    toplevel_raw = top_proc.stdout.strip()
-    if not toplevel_raw or "\n" in toplevel_raw or os.path.realpath(toplevel_raw) != clone_real:
+    stdout = top_proc.stdout
+    if stdout.endswith("\r\n"):
+        toplevel_raw = stdout[:-2]
+    elif stdout.endswith("\n"):
+        toplevel_raw = stdout[:-1]
+    else:
+        toplevel_raw = stdout
+    if (
+        not toplevel_raw
+        or "\n" in toplevel_raw
+        or "\r" in toplevel_raw
+        or toplevel_raw != clone_real
+        or os.path.realpath(toplevel_raw) != clone_real
+    ):
         return False, "live_code: agent clone is not the git worktree root"
 
     try:
