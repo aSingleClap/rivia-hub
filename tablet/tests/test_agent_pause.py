@@ -8,12 +8,16 @@ import json
 import os
 import tempfile
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import _paths
 
+_IMPORT_TMP = tempfile.TemporaryDirectory()
+_IMPORT_ROOT = os.path.join(_IMPORT_TMP.name, "rivia")
+os.environ.update(HOME=_IMPORT_TMP.name, RIVIA_DIR=_IMPORT_ROOT, RIVIA_HOME=_IMPORT_ROOT)
 _paths.add_code_to_path()
 
 import rivia_agent_pause as pause
@@ -31,7 +35,10 @@ class AgentPauseTests(unittest.TestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         root = os.path.join(tmp, "rivia")
         self.enterContext(patch.dict(os.environ, {"HOME": tmp, "RIVIA_DIR": root, "RIVIA_HOME": root}))
-        self.now = 1_800_000_000
+        self.enterContext(patch.object(store, "RIVIA_DIR", root))
+        self.assertIn(Path(tmp).resolve(), Path(store.RIVIA_DIR).resolve().parents,
+                      "Refusing to run with a store outside the test temp folder")
+        self.now = 1_700_000_000
 
     def test_steps_expiry_and_restart(self):
         self.assertFalse(pause.is_paused(self.now))
@@ -105,6 +112,12 @@ class AgentPauseTests(unittest.TestCase):
             self.now).astimezone().isoformat()))
         self.enterContext(patch.object(skills, "tool_names", return_value={tool}))
         logged = tools.log_fixed(lambda: {"ok": True}, door="app", name=tool)
+        runner = {"app": "fixture", "kind": "acts", "fn_sig": inspect.Signature()}
+        self.enterContext(patch.dict(apps._TOOL_RUNNERS, {tool: runner}))
+        self.enterContext(patch("rivia_toggles.runs", return_value=True))
+        self.enterContext(patch.object(apps, "unmet_reply", return_value=None))
+        self.enterContext(patch.object(apps, "is_tool_unlocked", return_value=True))
+        self.enterContext(patch.object(apps, "_run_tool_body", return_value=({"ok": True}, None)))
 
         with closing(store.connect("body", skills.SCHEMA)) as con:
             def ratings():
@@ -119,13 +132,22 @@ class AgentPauseTests(unittest.TestCase):
                 self.assertEqual(rules.current_origin(), "agent")
                 logged()
                 pid = apps.create_pending("fixture", tool, {}, "Fixture action", now=self.now)
-            apps._finalize_pending(pid, "confirmed", {"ok": True}, self.now)
+            status, reply = apps.decide_pending(pid, "confirm", door="app_button", now=self.now)
+            self.assertEqual((status, reply.get("state")), (200, "confirmed"))
             self.assertEqual(ratings(), before)
 
             logged()
             after = ratings()
             self.assertEqual(len(after[1]), len(before[1]) + 1)
             self.assertEqual(len(after[2]), len(before[2]) + 1)
+
+            with rules.origin_context("chat"):
+                pid = apps.create_pending("fixture", tool, {}, "Fixture action", now=self.now)
+            status, reply = apps.decide_pending(pid, "confirm", door="app_button", now=self.now)
+            self.assertEqual((status, reply.get("state")), (200, "confirmed"))
+            skills._accuracy(con, since, self.now)
+            self.assertEqual(con.execute("select tool from skill_attempts where ref = ?",
+                                         ("card:" + pid,)).fetchone(), (tool,))
 
 
 if __name__ == "__main__":

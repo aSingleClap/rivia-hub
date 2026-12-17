@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import sqlite3
 import threading
 import time
 
@@ -38,11 +39,14 @@ def note_agent_answer(now=None):
 def state():
     """Return the window end and next extension in seconds for the Hub."""
     with _LOCK:
-        con = routines._open_ro()
-        if con is None:
+        try:
+            con = routines._open_ro()
+            if con is not None:
+                with closing(con):
+                    return _load(con)
+        except sqlite3.OperationalError:
             return _load(None)
-        with closing(con):
-            return _load(con)
+        return _load(None)
 
 
 def remaining(now=None):
