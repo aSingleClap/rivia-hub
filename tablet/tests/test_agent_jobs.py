@@ -10,15 +10,15 @@ from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import _paths
-_paths.add_code_to_path()
-
 tmp = tempfile.TemporaryDirectory()
 os.environ.update(HOME=tmp.name, RIVIA_HOME=tmp.name, RIVIA_DIR=tmp.name, RIVIA_DOTDIR=tmp.name,
                   RIVIA_DB=os.path.join(tmp.name, "auth.db"),
                   RIVIA_ADMIN_TOKEN_PATH=os.path.join(tmp.name, "admin_token"),
                   RIVIA_GOOGLE_TOKEN_PATH=os.path.join(tmp.name, "google_token.json"),
                   RIVIA_JWT_KEY="agent-jobs-test-only-signing-key")
+
+import _paths
+_paths.add_code_to_path()
 
 from starlette.testclient import TestClient
 import rivia_agent_jobs as jobs
@@ -36,8 +36,14 @@ import rivia_toggles as toggles
 ARGS = dict(agent="codex", kind="read", goal="Summarize the module layout.",
             targets=["tablet"], capabilities=[])
 SCREEN = "/phone/v1/screens/agent_jobs"
+APPROVALS = "/phone/v1/screens/approvals"
 SETTINGS = "/phone/v1/settings/agent_jobs"
 RISK_MODULE = "rivia_agent_risk"
+UNAVAILABLE = dict.fromkeys(("changes", "could_break", "best_case", "worst_case", "expect"),
+                            "Not available.")
+WRITE_UP = dict(changes="Describe the layout.", could_break="A path reference could be stale.",
+                best_case="Jordan gets a clear overview.", worst_case="x" * 600,
+                expect="Read the summary.")
 
 
 def request(**overrides):
@@ -65,6 +71,11 @@ def risk(job):
 
 def row(job_id):
     return next(job for job in jobs.screen()["jobs"] if job["id"] == job_id)
+
+
+def stored_risk(job_id):
+    with closing(rt._open_ro()) as db:
+        return json.loads(db.execute("select risk_json from agent_jobs where id=?", (job_id,)).fetchone()[0])
 
 
 def worker_finishes(job_id, status, answer=None):
@@ -107,13 +118,27 @@ taint.clear()
 
 with patch.dict(sys.modules, {RISK_MODULE: None}):
     review = request()
+
+
+def write_up(job):
+    assert rules.current_origin() == "agent"
+    assert job == dict(goal="x" * 1000, targets=["tablet"], capabilities=["repo.read"], kind="read",
+                       risk={"route": "jordan"})
+    return dict(WRITE_UP, changes="**Describe the layout.**", worst_case="x" * 700,
+                expect="[Read the summary.](https://example.com) https://example.com")
+
+
 with patch.dict(sys.modules, {
-    RISK_MODULE: SimpleNamespace(check_agent_job=lambda job: {"route": "jordan"}),
+    RISK_MODULE: SimpleNamespace(check_agent_job=lambda job: {"route": "jordan"}, write_up=write_up),
 }):
-    decline = request(goal=" " + "x" * 1000 + " ")
+    decline = request(goal=" " + "x" * 1000 + " ", capabilities=["repo.read"])
 assert review["route"] == "jordan" and review["status"] == "waiting_jordan"
 assert decline["route"] == "jordan" and decline["status"] == "waiting_jordan"
 assert row(decline["id"])["goal"] == "x" * 1000
+assert stored_risk(review["id"]) == {
+    "route": "jordan", "why": ["risk check not installed"], "write_up": UNAVAILABLE,
+}
+assert stored_risk(decline["id"]) == {"route": "jordan", "write_up": WRITE_UP}
 assert {job["id"] for job in feed.screen()["agent_jobs"]} == {review["id"], decline["id"]}
 assert feed.screen()["approvals_waiting"] == feed.waiting_count() == 2
 assert jobs.waiting()[1]["risk"]["why"] == ["risk check not installed"]
@@ -126,8 +151,8 @@ with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=risk)
     assert request()["code"] == "daily_limit"
 assert auto["route"] == "auto" and auto["status"] == "queued"
 
-routes = [route for route in rivia_server.phone_routes() if route.path in (SCREEN, SETTINGS)]
-assert {route.path for route in routes} == {SCREEN, SETTINGS}
+routes = [route for route in rivia_server.phone_routes() if route.path in (SCREEN, APPROVALS, SETTINGS)]
+assert {route.path for route in routes} == {SCREEN, APPROVALS, SETTINGS}
 app = auth.build_app(extra_routes=routes)
 with TestClient(app) as client:
     token = auth.mint_door_token("app")["token"]
@@ -140,6 +165,32 @@ with TestClient(app) as client:
                        json={"id": review["id"], "action": "approve"}).status_code == 403
     assert client.get(SETTINGS, headers=headers).status_code == 405
     assert client.post(SCREEN, headers=headers).status_code == 405
+    with patch.object(feed.builder, "list_requests", return_value=[
+        {"id": 7, "status": "needs_jordan", "goal": "Build the panel",
+         "gate1": {"problems": ["Review the grant."]}, "at": 10},
+    ]), patch.object(feed.jobs, "pending_suggestions", return_value=[
+        (8, "Review the layout", "Waiting for review.", 20),
+    ]):
+        approvals = client.get(APPROVALS, headers=headers).json()
+    assert approvals == {
+        "ok": True,
+        "items": [
+            dict(kind="goal_suggestion", id=8, title="Review the layout", why="Waiting for review.",
+                 created=20, approve_effect="Makes the goal eligible to run under its configured limits."),
+            dict(kind="blueprint", id=7, title="Build the panel", why="Review the grant.", created=10,
+                 approve_effect="Shows the outstanding grants and review issues."),
+        ],
+        "approvals_waiting": 4,
+        "agent_jobs": [
+            dict(id=decline["id"], created=row(decline["id"])["created"], agent="codex", kind="read",
+                 goal="x" * 1000, targets=["tablet"], capabilities=["repo.read"],
+                 risk={"route": "jordan", "write_up": WRITE_UP}, status="waiting_jordan"),
+            dict(id=review["id"], created=row(review["id"])["created"], agent="codex", kind="read",
+                 goal=ARGS["goal"], targets=["tablet"], capabilities=[],
+                 risk={"route": "jordan", "why": ["risk check not installed"], "write_up": UNAVAILABLE},
+                 status="waiting_jordan"),
+        ],
+    }
 
     def decide(job, action, **fields):
         return client.post(SETTINGS, headers=headers, json=dict(id=job["id"], action=action, **fields))
@@ -193,6 +244,10 @@ with TestClient(app) as client:
     log = client.get(SCREEN, headers=headers).json()
     assert log == jobs.screen()
     assert len(log["jobs"]) == 5
+    logged_decline = next(job for job in log["jobs"] if job["id"] == decline["id"])
+    assert logged_decline["targets"] == ["tablet"]
+    assert logged_decline["capabilities"] == ["repo.read"]
+    assert logged_decline["risk"] == {"route": "jordan", "write_up": WRITE_UP}
     assert row(auto["id"])["jordan_verdict"] == "approved"
     assert row(auto["id"])["verdict_at"] is not None
     assert row(review["id"])["answer"] == "x" * 4000
@@ -227,12 +282,20 @@ with patch.object(jobs.time, "time", return_value=first_seen + 86401), \
 assert not taint.is_tainted()
 
 tomorrow = time.time() + 2 * 86400
+
+
+def write_up_raises(job):
+    raise RuntimeError("write-up unavailable")
+
+
 with patch.object(jobs.time, "time", return_value=tomorrow):
     with patch.dict(sys.modules, {
-        RISK_MODULE: SimpleNamespace(check_agent_job=lambda job: {"route": "invalid"}),
+        RISK_MODULE: SimpleNamespace(check_agent_job=lambda job: {"route": "invalid"},
+                                     write_up=write_up_raises),
     }):
         invalid_risk = request()
     assert invalid_risk["route"] == "jordan" and invalid_risk["status"] == "waiting_jordan"
+    assert stored_risk(invalid_risk["id"])["write_up"] == UNAVAILABLE
     with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=risk)}):
         code = request(kind="code")
         read = request(kind="read")
@@ -257,14 +320,16 @@ assert rt._read_db_meta("agent_answer_seen:%s" % empty["id"]) is None
 assert not taint.is_tainted()
 
 with closing(rt._open_rw()) as db:
-    db.execute("update agent_jobs set risk_json=NULL where id=?", (invalid_risk["id"],))
+    db.execute("update agent_jobs set risk_json=? where id=?",
+               (json.dumps({"why": ["legacy reason"]}), invalid_risk["id"]))
     db.execute("update agent_jobs set agent='unknown' where id=?", (review["id"],))
     db.executemany(
         "insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,status) "
         "values(?,'rivia','codex','read','Read more','[]','[]','queued')",
         [(tomorrow,)] * 21,
     )
-assert jobs.waiting()[0]["risk"] == {}
+assert feed.screen()["agent_jobs"][0]["risk"] == {"why": ["legacy reason"], "write_up": UNAVAILABLE}
+assert row(invalid_risk["id"])["risk"] == {"why": ["legacy reason"], "write_up": UNAVAILABLE}
 assert jobs.agent_scores()["codex"] == {"approved": 1, "rejected": 0}
 assert [job["id"] for job in jobs.my_agent_jobs()] == [
     job["id"] for job in jobs.screen()["jobs"][:20]
@@ -312,7 +377,7 @@ with patch.object(jobs.time, "time", return_value=tomorrow + 2 * 86400):
         (risk_raises, "risk_failed", None, {"why": ["risk check failed: RuntimeError"]}),
         (risk_disables_jobs, "disabled", "auto", risk_result),
         (risk_marks_taint, "after_untrusted", "auto", risk_result),
-        (risk_changes_job, "changed", None, None),
+        (risk_changes_job, "changed", None, {}),
     ):
         with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=check)}):
             assert request() == {"ok": False, "code": refusal}
@@ -322,7 +387,7 @@ with patch.object(jobs.time, "time", return_value=tomorrow + 2 * 86400):
             ).fetchone()
         assert status == "cancelled"
         assert route == expected_route
-        assert (json.loads(risk_json) if risk_json is not None else None) == expected_risk
+        assert json.loads(risk_json) == dict(expected_risk, write_up=UNAVAILABLE)
         switch(True)
         taint.clear()
 
