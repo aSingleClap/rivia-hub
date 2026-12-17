@@ -417,6 +417,8 @@ def _read_int_dict_bytes(b: bytes, i: int, n: int, allowed_keys: frozenset[bytes
                 return -1
             if num is not None:
                 out[key] = num
+            else:
+                out.pop(key, None)
             return end
         return None
 
