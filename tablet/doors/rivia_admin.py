@@ -347,13 +347,19 @@ def _routines_status():
 
 
 def _agents_status():
+    import rivia_agent_jobs as agent_jobs
     import rivia_agent_usage as agent_usage
     import rivia_heat as heat
     usage = agent_usage.hub_status()
+    try:
+        scores = agent_jobs.agent_scores()
+    except sqlite3.Error:
+        scores = {agent: {"approved": 0, "rejected": 0} for agent in agent_jobs.AGENTS}
     return {
         "claude": usage["claude"],
         "codex": usage["codex"],
         "heat": heat.status(),
+        "scores": scores,
     }
 
 
