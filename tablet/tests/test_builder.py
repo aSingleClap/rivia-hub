@@ -780,41 +780,41 @@ try:
             mb_list = mb.data if isinstance(mb.data, list) else []
             ok(len(mb_list) == 9 and mb_list[0]["id"] == 9 and mb_list[-1]["id"] == 1,
                "my_blueprints returns all 9 requests newest first: ids=%s" % [x["id"] for x in mb_list])
-            ok(all(set(item.keys()) == {"id", "at", "goal", "status", "gate1", "gate2", "next"} for item in mb_list),
-               "my_blueprints items have exact keys {id, at, goal, status, gate1, gate2, next}")
+            ok(all(set(item.keys()) == {"id", "at", "goal", "status", "gate1", "gate2", "next",
+                                        "after_outside_text", "outside_text_source"} for item in mb_list),
+               "my_blueprints items have exact keys {id, at, goal, status, gate1, gate2, next, after_outside_text, "
+               "outside_text_source}")
             goal8 = [x["goal"] for x in mb_list if x["id"] == 8][0]
             ok(len(goal8) == 120 and goal8 == long_goal[:120],
                "my_blueprints truncates long goal to first 120 chars")
 
-            # Outside-text taint refuses request_blueprint for 10 min, my_blueprints still works
+            # Decision 47 (Dec 18): request_blueprint goes THROUGH the outside-text cooldown and is marked with the
+            # source; other acting tools are still refused for 10 min; my_blueprints still works.
             taint.clear()
             t0 = FAKE_NOW[0]
             taint.mark("email", now=t0)
             rb_t0 = (await c.call_tool("request_blueprint", {
                 "goal": "Tainted email trying to file a blueprint request.",
-                "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Should not file"}],
+                "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Files while tainted"}],
             }, raise_on_error=False)).structured_content or {}
-            ok(rb_t0 == {"ok": False, "code": "after_untrusted", "say": reg.AFTER_UNTRUSTED_SAY},
-               "request_blueprint refused while tainted (after_untrusted): %s" % rb_t0)
+            ok(rb_t0.get("ok") is True and rb_t0.get("id") == 10
+               and builder.get_request(10).get("after_outside_text") is True
+               and builder.get_request(10).get("outside_text_source") == "email",
+               "request_blueprint files while tainted, marked after outside text (email): %s" % rb_t0)
 
             mb_tainted = await c.call_tool("my_blueprints", {}, raise_on_error=False)
-            ok(isinstance(mb_tainted.data, list) and len(mb_tainted.data) == 9,
-               "my_blueprints still works while tainted and count did not grow")
+            ok(isinstance(mb_tainted.data, list) and len(mb_tainted.data) == 10
+               and mb_tainted.data[0]["id"] == 10 and mb_tainted.data[0]["after_outside_text"] is True,
+               "my_blueprints still works while tainted and shows the new marked request first")
 
             FAKE_NOW[0] = t0 + 599.0
-            rb_599 = (await c.call_tool("request_blueprint", {
-                "goal": "Still tainted at 9m59s after reading email.",
-                "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Should not file"}],
-            }, raise_on_error=False)).structured_content or {}
-            ok(rb_599.get("code") == "after_untrusted", "request_blueprint still refused at 9m59s")
+            rb_599 = (await c.call_tool("suggest_rule", {}, raise_on_error=False)).structured_content or {}
+            ok(rb_599.get("code") == "after_untrusted", "other acting tools (suggest_rule) still refused at 9m59s: %s" % rb_599)
 
             FAKE_NOW[0] = t0 + 600.0
-            rb_600 = (await c.call_tool("request_blueprint", {
-                "goal": "Untainted after 10 minutes: file a fresh valid request via MCP.",
-                "pieces": [{"type": "tool", "name": "post_taint_tool", "status": "to_build", "what": "Fresh tool after taint"}],
-            }, raise_on_error=False)).structured_content or {}
-            ok(rb_600.get("ok") is True and rb_600.get("id") == 10 and rb_600.get("status") == "checked",
-               "request_blueprint succeeds via MCP once 10-minute taint expires: %s" % rb_600)
+            rb_600 = (await c.call_tool("suggest_rule", {}, raise_on_error=False)).structured_content or {}
+            ok(rb_600.get("code") != "after_untrusted",
+               "once the 10-minute taint expires, acting tools are no longer refused for it: %s" % rb_600)
             await c.call_tool("my_blueprints", {"id": 10, "decision": "approve", "door": "app_button"},
                               raise_on_error=False)
             ok(builder.get_request(10)["status"] == "checked",
