@@ -42,7 +42,13 @@ MAX_DEPENDS = 20
 
 PENDING_TTL_S = 10 * 60
 TAINT_TTL_S = taint.TTL_S
-TAINT_SUMMARY_PREFIX = "(after reading email) "
+TAINT_SUMMARY_PREFIXES = {
+    "calendar_invite": "(after reading your calendar) ",
+    "email": "(after reading email) ",
+    "notification": "(after reading a notification) ",
+    "agent_answer": "(after reading an agent's answer) ",
+    taint.DEFAULT_SOURCE: "(after reading outside text) ",
+}
 PENDING_KEEP_DAYS = 7
 PENDING_MAX_ROWS = 200
 RUNNING_STUCK_S = 120
@@ -1438,8 +1444,8 @@ def _make_tool_wrapper(runner: dict):
         miss_reply = _missing_scopes_reply(connector_name, live.get("needs_scopes"))
         if miss_reply is not None:
             return miss_reply
-        tainted = is_tainted() if kind == "acts" else False
-        if kind == "acts" and (tainted or agent_pause.is_paused() or needs_confirm_rule
+        taint_state = taint.since(now=_taint_now()) if kind == "acts" else None
+        if kind == "acts" and (taint_state or agent_pause.is_paused() or needs_confirm_rule
                                or _tool_mode(tool_name) == 1):
             bound = live["fn_sig"].bind(*args, **kwargs)
             bound.apply_defaults()
@@ -1454,8 +1460,11 @@ def _make_tool_wrapper(runner: dict):
                 _CURRENT_CONNECTOR.reset(cv_tok)
             if not summary_text:
                 summary_text = live.get("summary") or fallback_summary or tool_name
-            if tainted and not summary_text.startswith(TAINT_SUMMARY_PREFIX):
-                summary_text = TAINT_SUMMARY_PREFIX + summary_text
+            if taint_state and not summary_text.startswith(tuple(TAINT_SUMMARY_PREFIXES.values())):
+                prefix = TAINT_SUMMARY_PREFIXES.get(
+                    taint_state["source"], TAINT_SUMMARY_PREFIXES[taint.DEFAULT_SOURCE]
+                )
+                summary_text = prefix + summary_text
             try:
                 args_dict = dict(bound.arguments)
                 pid = create_pending(connector_name, tool_name, args_dict, summary_text)
