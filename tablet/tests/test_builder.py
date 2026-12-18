@@ -687,7 +687,7 @@ g2_ineligible = builder.run_gate2({
         {"type": kind, "name": "calendar_list_events", "status": "to_build", "what": "Tune acoustic guitar strings"}
         for kind in ("skill", "routine", "plugin")
     ] + [
-        # A plugin is never matched against a connector, even by a prefix name (decisions 30 and 46).
+        # A piece of type "plugin" is never matched against a connector, even by a prefix name (decisions 30, 46).
         {"type": "plugin", "name": "calendar_tools_bundle", "status": "to_build", "what": "Tune acoustic guitar strings"},
     ],
 }, runner=lambda texts: None)
@@ -1041,7 +1041,7 @@ ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
 # Submit after the history assertions so these requests do not change their IDs or counts.
 FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
 r_day_planner = reg.request_blueprint(
-    goal="Bundle calendar tools and a day planning skill into a single switchable plugin",
+    goal="Bundle calendar tools and a day planning skill into a single switchable plugin bundle",
     pieces=[
         {"type": "tool", "name": "calendar.calendar_list_events", "status": "existing",
          "what": "Lists events across calendars"},

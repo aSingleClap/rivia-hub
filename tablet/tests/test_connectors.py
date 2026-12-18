@@ -862,7 +862,7 @@ BUNDLE_PLUGIN_FILES = {
 }
 ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     # Piece-type tuple / prompt / docstring listing ("tool", "skill", "routine", "plugin")
-    re.compile(r'tool["\']?,\s*["\']?skill["\']?,\s*["\']?routine["\']?(?:,\s*|\s+or\s+)["\']?plugin', re.I),
+    re.compile(r'(?:tool["\']?,\s*["\']?)?skill["\']?,\s*["\']?routine["\']?(?:,\s*|\s+or\s+)["\']?plugin', re.I),
     # Blueprint piece dict {"type": "plugin", ...} or piece_type/ptype check
     re.compile(r'["\']type["\']\s*:\s*["\']plugin["\']'),
     re.compile(r'\b(?:ptype|piece_type)\s*[=!]=\s*["\']plugin["\']'),
