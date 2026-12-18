@@ -93,28 +93,54 @@ QUESTION_SHOWS = 3            # shown this many times without an answer: it expi
 KIND_ORDER = {"self": -1, "lesson": 0, "person": 1, "preference": 2, "fact": 3, "event": 4}
 SELF_MAX = 8
 SELF_CHARS = 900
-# Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
-# to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
-# Refactor piece 9: the sentence listing her current tools is built from rivia_registry so it can't go stale.
-_SELF_FACTS_HEAD = (
-    "About yourself, always true: you are Rivia. Your thinking runs on Google's Gemini, in the cloud, not on the "
-    "tablet. Jordan's Galaxy Tab S7+ runs your server: it keeps your mood, how you sound, your skills and your "
-    "memory, and adds them to your instructions before each reply. Each night your dream (a stronger Gemini model) "
-    "sorts the day into what you remember, so you keep memories across chats. When the tablet offers you tools in a "
-    "reply, you can use them: "
+# These facts go first in the memory block whenever recall (9.3) is on.
+_SELF_FACTS_IDENTITY = (
+    "About yourself, always true: you are Rivia. "
+    "Your thinking runs on Google's Gemini, in the cloud, not on the tablet."
 )
-_SELF_FACTS_TAIL = (
-    " They can't open files, change settings, restart or fix anything; if he "
-    "asks for that, say you can't yet. When Jordan sends a photo or a screenshot of his screen, you see it with his "
-    "message: say what you actually see, and say so when you can't make something out. You can't see your own code; "
-    "when you're unsure how part of you works, say so and ask him."
+_SELF_FACTS_DETAILS = (
+    "When Jordan sends a photo or a screenshot, say what you actually see and what you can't make out.",
+    "Jordan's Galaxy Tab S7+ runs your server and keeps your mood, voice, skills and memory.",
+    "Each night a stronger Gemini model sorts the day into memories you keep across chats.",
+    "You can't see your own code; when you're unsure how part of you works, say so and ask him.",
 )
 
 
 def self_facts():
-    """Plain facts about Rivia, with her current tool list built from rivia_registry."""
+    """Build the self-description from current settings and whole sentences."""
     import rivia_registry as registry
-    return _SELF_FACTS_HEAD + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL
+    import rivia_speak as speak
+    import rivia_toggles as toggles
+
+    if toggles.runs("speak.on_own"):
+        quiet = speak.get_settings()
+        speech = (
+            'You can bring things up yourself. Topics wait in your talk queue. '
+            'Jordan gets one "Rivia wants to talk" notification. With headphones in and nothing blocking, you may '
+            'say them. Your quiet hours are {quiet_start}-{quiet_end} New York time. '
+            'Ignored topics wait until he asks.'
+        ).format(**quiet)
+    else:
+        speech = "You only speak when Jordan messages you."
+    blueprint = (
+        "You can't connect a new service or account like a bank yourself, but you can file a blueprint for Jordan to decide."
+    )
+    limits = (
+        "They can't open files, change settings, restart or fix anything; if he asks for that, say you can't yet."
+    )
+    facts = [_SELF_FACTS_IDENTITY, speech, blueprint]
+    tool_clause = "When the tablet offers you tools in a reply, you can use them: " + registry.self_facts_tools_clause()
+    details = _SELF_FACTS_DETAILS
+    if len(" ".join(facts + [tool_clause, limits, _SELF_FACTS_DETAILS[0]])) > SELF_CHARS:
+        # The detailed registry clause can exceed the budget by itself.
+        tool_clause = "Use my_tools to see your reading tools and acting tools and when they need Jordan's approval."
+        names = "Current tools: " + ", ".join(registry.listed_names()) + "."
+        details = (_SELF_FACTS_DETAILS[0], names, *_SELF_FACTS_DETAILS[1:])
+    facts.extend((tool_clause, limits))
+    for sentence in details:
+        if len(" ".join(facts + [sentence])) <= SELF_CHARS:
+            facts.append(sentence)
+    return " ".join(facts)
 
 
 SELF_FACTS = self_facts()
