@@ -74,7 +74,7 @@ con.close()
 
 view = mapp.context_view("m5", now=at(15, 1), record=False)
 ok(view["on"], "recall is on")
-block = view["text"].split("Earlier today (word for word):\n", 1)[1].split("\n\n", 1)[0].split("\n")
+block = view["text"].split(mapp.EARLIER_TODAY_HEAD, 1)[1].split("\n\n", 1)[0].split("\n")
 ok(block == ["- 9:05 AM, He said: orthodontist visit is Thursday",
              "- 9:06 AM, You said: Noted, orthodontist on Thursday morning.",
              "(...)",
@@ -106,3 +106,13 @@ toggles.set_switch("l9.dream", True, door="app_button")
 ok(mapp.self_facts() == on, "dream back on: the facts are exactly as before")
 
 print("earlier today lines are timed, the dream sentence follows its switch (%d checks)" % COUNT["n"])
+
+
+# T124 (from T123): the block says what the times and (...) mean, and her self-facts send her to check_myself and to
+# the Memory screen.
+ok(mapp.EARLIER_TODAY_HEAD in view["text"], "the Earlier today block explains the times and the (...) gaps")
+ok("never say one line came right after another across it" in mapp.EARLIER_TODAY_HEAD, "the gap rule is spelled out")
+facts = mapp.self_facts()
+ok("call check_myself first" in facts and "unless it shows no recent errors" in facts, "how-are-you -> check_myself")
+ok("Memory screen in the Rivia app" in facts, "forgetting points to the Memory screen")
+print("T124 checks ok")

@@ -142,6 +142,10 @@ _MOOD_TOOLS_SENTENCE = (
     "You have moods: the tablet works out how you feel from what happens and adds it before each reply; when "
     "nothing is pulling at you, you're calm. "
     "When Jordan asks what you can do or which tools you have, call my_tools instead of answering from memory. "
+    "When he asks how you are, why you feel the way you do, or how the tablet or server is doing, call check_myself "
+    "first, and don't say things are running smoothly unless it shows no recent errors. "
+    "If he wants you to forget or change a memory, you can't do it yourself: he can forget, edit or delete it on the "
+    "Memory screen in the Rivia app. "
 )
 
 
@@ -198,6 +202,14 @@ def _clock(at):
     from datetime import datetime
     d = datetime.fromtimestamp(float(at), memory.TZ)
     return "%d:%02d %s" % (d.hour % 12 or 12, d.minute, "AM" if d.hour < 12 else "PM")
+
+
+# T124 (from T123): the lines alone weren't enough; she still said "right after that" across a gap.
+EARLIER_TODAY_HEAD = (
+    "Earlier today (word for word):\n"
+    "(Each line starts with its time. A (...) line means other talk happened in between, so never say one line came "
+    "right after another across it, and don't add anything the lines don't say. Give the times when they help.)\n"
+)
 
 
 def earlier_today_lines(hits):
@@ -307,7 +319,7 @@ def context_view(after=None, now=None, record=True):
             his_now = " ".join(his.split())
             t = [h for h in today if " ".join(h["text"].split()) != his_now][:TODAY_HITS_MAX]
             if t:
-                parts.append("Earlier today (word for word):\n" + earlier_today_lines(t))
+                parts.append(EARLIER_TODAY_HEAD + earlier_today_lines(t))
                 out["counts"]["today"] = len(t)
         if q:
             parts.append("Something you've been wanting to ask him. Only if he's just chatting and it fits; otherwise "
