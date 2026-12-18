@@ -30,10 +30,23 @@ def facts_in_memory():
     assert facts == memory_app.self_facts()
     assert facts.endswith(".")
     # The complete original self-facts (head + live tool clause + tail) are the exact prefix, in both switch states.
-    original = memory_app._SELF_FACTS_HEAD + registry.self_facts_tools_clause() + memory_app._SELF_FACTS_TAIL
+    # T122: the dream sentence is part of that original only while the dream switch (l9.dream) runs.
+    dream_sentence = memory_app._DREAM_SENTENCE if toggles.runs("l9.dream") else memory_app._DREAM_OFF_SENTENCE
+    original = (memory_app._SELF_FACTS_HEAD_A + dream_sentence + memory_app._SELF_FACTS_HEAD_B
+                + registry.self_facts_tools_clause() + memory_app._SELF_FACTS_TAIL)
     assert facts.startswith(original), "original self-facts must be kept whole and word for word"
-    # The original always-true facts are kept whole (SELF_CHARS is the dream's 'self'-memory budget, not this text).
-    assert "Each night your dream (a stronger Gemini model)" in facts
+    if toggles.runs("l9.dream"):
+        assert facts.startswith(memory_app._SELF_FACTS_HEAD + registry.self_facts_tools_clause()
+                                + memory_app._SELF_FACTS_TAIL)
+        assert "Each night your dream (a stronger Gemini model)" in facts
+    else:
+        assert "Your nightly dream is switched off right now, so today's chats are not being sorted into memories." in facts
+        assert "Each night your dream" not in facts
+    # T122 B3: her moods and my_tools, always.
+    assert ("You have moods: the tablet works out how you feel from what happens and adds it before each reply; "
+            "when nothing is pulling at you, you're calm.") in facts
+    assert ("When Jordan asks what you can do or which tools you have, call my_tools instead of answering from "
+            "memory.") in facts
     assert "You can't see your own code" in facts
     assert "When the tablet offers you tools in a reply, you can use them: " + registry.self_facts_tools_clause() in facts
     assert ("You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint "
@@ -64,5 +77,9 @@ off = facts_in_memory()
 assert "You only speak when Jordan messages you." in off
 assert "You can bring things up yourself" not in off
 assert "quiet hours" not in off
+
+toggles.set_switch("l9.dream", False, door="app_button")
+facts_in_memory()
+toggles.set_switch("l9.dream", True, door="app_button")
 
 print("self facts follow live speaking settings and keep every original fact")
