@@ -380,7 +380,9 @@ REGISTRY: list[ToolEntry] = [
             "Read-only. One 'how am I doing' check for Rivia on Jordan's Galaxy Tab S7+ (NOT the phone he is "
             "talking from): server uptime, recent errors, typical response time, tablet temperature, memory, "
             "battery, last backup and last dream. Numbers, codes and dates only. Use when Jordan asks how she, "
-            "the server or the tablet (including the tablet's battery) is doing."
+            "the server or the tablet (including the tablet's battery) is doing. "
+            "If recent_errors is above 0, mention it plainly; don't say everything is running without errors. "
+            "temperature_c is the tablet's battery temperature, not a CPU core temperature."
         ),
         label="Self",
         switch=None,

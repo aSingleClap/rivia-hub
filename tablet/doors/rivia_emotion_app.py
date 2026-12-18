@@ -5,7 +5,7 @@
 #   POST /phone/v1/settings/emotion   {"set": {"v", "a", "d"}} or {"nudge": {"dv", "da", "dd"}}, optional "note"
 #   line_reply() / line_after()       the injection line half of GET /phone/v1/turn/context (rivia_turn_app) for
 #                                     Gemini's prompt: {"ok": true, "line": "mood: annoyance, intensity 2 of 4",
-#                                     "shadow": false}. "" when she's neutral, Layer 1 is off, or anything fails.
+#                                     "shadow": false}. A calm line at neutral, "" when Layer 1 is off or on failure.
 #                                     Each call logs one inject_log row; with after=<message_id>, waits for the Flash
 #                                     read of that typed message, at most rivia_line_wait.WAIT_S.
 #
@@ -267,11 +267,25 @@ async def settings(request: Request):
         return _err(500, "internal", type(e).__name__)
 
 
-def line_reply():
-    """The mood/style/caution/permissions half of GET /phone/v1/turn/context. for_gemini() never raises and logs one
-    row per call."""
+def _turn_mood_line():
+    """Use the injection snapshot and log the exact line returned to the phone."""
     import rivia_inject as inject
-    out = {"ok": True, "line": inject.for_gemini(), "shadow": bool(inject.SHADOW)}
+
+    try:
+        state, built = inject._build()
+        line = ""
+        if not inject.SHADOW and inject.layer_on():
+            line = "Your mood right now: calm, nothing pulling at you." if built["name"] == "neutral" else built["line"]
+        inject._log(built, state, inject.SHADOW, line)
+        return line
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def line_reply():
+    """The mood/style/caution/permissions half of GET /phone/v1/turn/context."""
+    import rivia_inject as inject
+    out = {"ok": True, "line": _turn_mood_line(), "shadow": bool(inject.SHADOW)}
     # Layer 8 live (8.10, Dec 4): how she should sound for this reply, beside the mood. "" when off or nothing to add.
     try:
         import rivia_style as style

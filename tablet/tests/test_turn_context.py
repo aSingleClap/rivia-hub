@@ -214,10 +214,10 @@ try:
     ok(r_turn["talk"] == {"waiting": 0, "held": 0, "mode": "wait"}, "empty queue waits")
     ok(r_turn["actions"] == [] and r_turn["routine_notes_waiting"] == 0,
        "with ?after: actions is empty list and routine_notes_waiting is 0")
-    ok(r_turn["ok"] is True and r_turn["line"] != "" and r_turn["style"] == "Keep it brief and steady."
+    ok(r_turn["ok"] is True and r_turn["line"].startswith("mood: ") and r_turn["style"] == "Keep it brief and steady."
        and r_turn["caution"] == "Caution (check before answering): verify the timer."
        and r_turn["read"] == "done" and isinstance(r_turn["waited_ms"], int),
-       "with ?after: non-empty line, style, caution, read=done, int waited_ms")
+       "with ?after: non-neutral mood line, style, caution, read=done, int waited_ms")
     for k in ("ok", "line", "shadow", "style", "caution", "permissions", "read"):
         ok(r_turn[k] == r_line[k], "with ?after: field %r matches line_after" % k)
     ok(r_turn["memory"] == r_mem and "greenhouse" in r_turn["memory"]["text"].lower(),
