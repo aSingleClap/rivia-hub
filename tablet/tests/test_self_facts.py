@@ -38,6 +38,7 @@ def facts_in_memory():
     assert "When the tablet offers you tools in a reply, you can use them: " + registry.self_facts_tools_clause() in facts
     assert ("You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint "
             "for Jordan to decide.") in facts
+    assert "talk about it as your own doing" in facts and "only explain what's behind it, such as agents, when Jordan asks how it works" in facts
     return facts
 
 
