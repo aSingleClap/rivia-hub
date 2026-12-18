@@ -27,6 +27,7 @@ for needle in (
     "{type, name, status, what}",
     "status is existing or to_build",
     "<connector>.<tool>",
+    "starts with a lowercase letter and is 3 to 41",
     "Use the smallest type that does the job",  # Jordan's Dec 16 wording is kept
     "that is a new tool piece, not a plugin",
 ):
@@ -35,4 +36,13 @@ for needle in (
 assert set(builder.PIECE_KEYS) == {"type", "name", "status", "what"}, builder.PIECE_KEYS
 assert set(builder.PIECE_TYPES) == {"tool", "skill", "routine", "plugin"}, builder.PIECE_TYPES
 assert set(builder.PIECE_STATUSES) == {"existing", "to_build"}, builder.PIECE_STATUSES
+# The dotted existing-tool form the description offers is really accepted by the front door (validate_request),
+# and a plain name breaking the stated rule is refused (Codex review).
+_body, _errs = builder.validate_request(
+    "Read my calendar", [{"type": "tool", "name": "calendar.calendar_list_events", "status": "existing", "what": "Read events"}])
+assert not _errs and _body is not None, _errs
+_body, _errs = builder.validate_request("x", [{"type": "skill", "name": "9bad", "status": "to_build", "what": "x"}])
+assert _errs and any("name must" in e for e in _errs), _errs
+_body, _errs = builder.validate_request("x", [{"type": "skill", "name": "ab", "status": "to_build", "what": "x"}])
+assert _errs and any("name must" in e for e in _errs), _errs
 print("BLUEPRINT TOOL TEXT PASS")

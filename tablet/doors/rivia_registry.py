@@ -505,8 +505,9 @@ REGISTRY: list[ToolEntry] = [
             "new service, sign-in or data store, that is a new tool piece, not a plugin. Use the smallest type that "
             "does the job, and mark a piece existing if one already does it. If the pieces together make one feature "
             "Jordan would switch on as a whole (like a planner), also add one plugin piece naming that bundle. Each "
-            "piece is {type, name, status, what}: type is tool, skill, routine or plugin; name is lowercase letters, "
-            "digits and underscores (an existing connector tool may be written <connector>.<tool>); status is existing "
+            "piece is {type, name, status, what}: type is tool, skill, routine or plugin; name starts with a lowercase "
+            "letter and is 3 to 41 lowercase letters, digits or underscores (an existing connector tool may be written "
+            "<connector>.<tool>); status is existing "
             "or to_build; what is one short line on what it does."
         ),
         label="Self",
