@@ -21,6 +21,8 @@ os.environ.update(
     RIVIA_ADMIN_TOKEN_PATH=os.path.join(_DOT, "admin_token"),
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(_DOT, "google_token.json"),
 )
+for _k in ("RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR"):
+    os.environ.pop(_k, None)
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
 _paths.add_code_to_path()
@@ -218,6 +220,22 @@ ok(bool(routines_fn)
    and "r.last_run_status" in routines_fn
    and "fillKv(kv, rows)" in routines_fn,
    "renderStatusRoutines handles empty and non-empty samples (name, on/off, valid, next_due, last_run_status)")
+
+import rivia_agent_jobs as _agent_jobs  # noqa: E402
+agents_fn = _js_function_body(src, "renderStatusAgents")
+ok(bool(agents_fn)
+   and "st.agents.scores" in agents_fn
+   and all(("'" + a + "'") in agents_fn for a in _agent_jobs.AGENTS)
+   and "'Claude Code'" in agents_fn
+   and "'Codex'" in agents_fn
+   and "'Antigravity'" in agents_fn
+   and "' approved, '" in agents_fn
+   and "' rejected'" in agents_fn
+   and "fillKv(kv, rows)" in agents_fn
+   and ".goal" not in agents_fn
+   and ".answer" not in agents_fn
+   and ".pr_url" not in agents_fn,
+   "renderStatusAgents shows one score row per agent (approved/rejected counts only, no job text)")
 
 # Phase 1c: Privacy page matches every Google OAuth scope the non-test code can request
 PRIVACY = os.path.join(_paths.REPO, "public", "privacy.html")
