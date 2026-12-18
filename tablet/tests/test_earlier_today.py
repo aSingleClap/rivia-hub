@@ -50,6 +50,13 @@ lines = mapp.earlier_today_lines(hits[:3]).split("\n")
 ok(lines == ["- 9:05 AM, He said: early one", "- 9:06 AM, You said: early answer", "(...)",
              "- 2:41 PM, He said: late one"], "times shown (h:mm AM/PM), day order, gap marked only where it skipped")
 ok(mapp.earlier_today_lines([hits[1], hits[2]]).count("(...)") == 0, "no (...) between adjacent lines")
+# Codex review: adjacency follows the day log's time order ("pos"), not insertion ids (late-logged rows).
+late = mapp.earlier_today_lines([{"id": 1, "pos": 0, "at": at(9, 0), "kind": "message", "text": "x"},
+                                 {"id": 2, "pos": 2, "at": at(9, 10), "kind": "reply", "text": "y"}])
+ok(late.count("(...)") == 1, "a row logged late between them in time still gives (...)")
+near = mapp.earlier_today_lines([{"id": 1, "pos": 0, "at": at(9, 0), "kind": "message", "text": "x"},
+                                 {"id": 7, "pos": 1, "at": at(9, 1), "kind": "reply", "text": "y"}])
+ok(near.count("(...)") == 0, "rows next to each other in time get no (...) even with distant ids")
 noon = mapp.earlier_today_lines([{"id": 1, "at": at(12, 0), "kind": "message", "text": "a"},
                                  {"id": 2, "at": at(0, 7), "kind": "tool", "text": "b"}])
 ok("12:00 PM" in noon and "12:07 AM" in noon, "noon is 12:00 PM, just after midnight is 12:07 AM")

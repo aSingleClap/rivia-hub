@@ -202,14 +202,16 @@ def _clock(at):
 
 def earlier_today_lines(hits):
     """T122 (B1): the 'Earlier today' lines in day order, each with its time; a '(...)' line sits between two lines
-    that were not next to each other in the day log, so she never takes them for back to back."""
+    that were not next to each other in the day log, so she never takes them for back to back. "pos" (the row's place
+    in the day log by time, set by context_view) decides adjacency; without it, the row id does."""
     out, prev = [], None
     for h in sorted(hits, key=lambda x: (float(x["at"]), x["id"])):
-        if prev is not None and abs(h["id"] - prev) != 1:
+        place = h.get("pos", h["id"])
+        if prev is not None and abs(place - prev) != 1:
             out.append("(...)")
         who = "He said" if h["kind"] == "message" else ("You did" if h["kind"] == "tool" else "You said")
         out.append("- %s, %s: %s" % (_clock(h["at"]), who, _cut(h["text"])))
-        prev = h["id"]
+        prev = place
     return "\n".join(out)
 
 
@@ -231,6 +233,10 @@ def context_view(after=None, now=None, record=True):
                 his = r[0] if r else ""
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
                      if h["kind"] in ("message", "reply", "tool")] if his else []
+            for h in today:
+                # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
+                h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",
+                                        (h["at"], h["at"], h["id"])).fetchone()[0]
         finally:
             tcon.close()
         mcon = memory.memory_open()
