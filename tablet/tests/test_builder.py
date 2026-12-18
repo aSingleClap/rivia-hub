@@ -23,9 +23,6 @@ import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import _paths  # tests/_paths.py: the one place tests learn where the code is
-_paths.add_code_to_path()
-
 TMP = tempfile.mkdtemp()
 DOT = os.path.join(TMP, "dot")
 os.makedirs(DOT, mode=0o700)
@@ -51,6 +48,9 @@ os.environ.update(
     RIVIA_EMBED_MODEL=os.path.join(TMP, "no-model.gguf"),
     RIVIA_SKILLS_DIR=SKILLS_DIR,
 )
+
+import _paths  # noqa: E402
+_paths.add_code_to_path()
 
 import uvicorn  # noqa: E402
 from fastmcp import Client  # noqa: E402
@@ -606,10 +606,11 @@ ok(len(g2_exact) == 2
    and g2_exact[0]["advice"] == "use calendar_list_events"
    and g2_exact[0]["matches"][0] == {"kind": "tool", "name": "calendar_list_events", "score": 1.0},
    "Gate 2 exact tool name match -> duplicate ('use calendar_list_events'): %s" % g2_exact[0])
+# Decisions 30/46: a plugin is a bundle, a connector is an outside service; a plugin piece is never matched to a
+# connector, even with the same name (T108).
 ok(g2_exact[1]["piece"] == "maps"
-   and g2_exact[1]["advice"] == "use maps"
-   and any(m["kind"] == "connector" and m["name"] == "maps" and m["score"] == 1.0 for m in g2_exact[1]["matches"]),
-   "Gate 2 exact connector name match -> duplicate ('use maps'): %s" % g2_exact[1])
+   and not any(m["kind"] == "connector" for m in g2_exact[1]["matches"]),
+   "Gate 2: a plugin piece named like a connector is NOT matched to the connector: %s" % g2_exact[1])
 
 # 5b. Prefix name match (both longer and shorter prefixes, plus connector prefix for plugin bundle piece;
 #     and verify <connector>_<new_tool> does NOT falsely match the connector name!)
@@ -627,9 +628,8 @@ ok(g2_prefix[0]["advice"] == "extend calendar_list_events"
 ok(g2_prefix[1]["advice"] == "extend gmail_check_important"
    and any(m["name"] == "gmail_check_important" for m in g2_prefix[1]["matches"]),
    "Gate 2 prefix match (piece is prefix of existing tool) -> extend: %s" % g2_prefix[1])
-ok(g2_prefix[2]["advice"] == "extend maps"
-   and any(m["kind"] == "connector" and m["name"] == "maps" for m in g2_prefix[2]["matches"]),
-   "Gate 2 prefix match (plugin bundle piece extends existing connector) -> extend: %s" % g2_prefix[2])
+ok(not any(m["kind"] == "connector" for m in g2_prefix[2]["matches"]),
+   "Gate 2: a plugin piece with a connector-name prefix is NOT matched to the connector: %s" % g2_prefix[2])
 ok(g2_prefix[3]["advice"] == "new" and g2_prefix[3]["matches"] == [],
    "Gate 2 does NOT falsely flag new tool '<connector>_<new>' against connector name: %s" % g2_prefix[3])
 
@@ -675,6 +675,25 @@ ok(r_reuse.get("ok") is True and r_reuse["id"] == 7 and r_reuse["status"] == "re
    and r_reuse["gate2"][0]["advice"] != "new",
    "Gate 1 pass + Gate 2 duplicate -> status='reuse_suggested': %s" % r_reuse)
 builder.EMBED_RUNNER = lambda texts: None
+
+# Even exact names cannot make a Self tool or an incompatible kind a reuse target.
+self_tools = [entry.name for entry in reg.all_entries()
+              if entry.source == "builtin" and entry.label == "Self"]
+g2_ineligible = builder.run_gate2({
+    "pieces": [
+        {"type": "tool", "name": name, "status": "to_build", "what": "Tune acoustic guitar strings"}
+        for name in self_tools
+    ] + [
+        {"type": kind, "name": "calendar_list_events", "status": "to_build", "what": "Tune acoustic guitar strings"}
+        for kind in ("skill", "routine", "plugin")
+    ] + [
+        # A plugin is never matched against a connector, even by a prefix name (decisions 30 and 46).
+        {"type": "plugin", "name": "calendar_tools_bundle", "status": "to_build", "what": "Tune acoustic guitar strings"},
+    ],
+}, runner=lambda texts: None)
+ok("request_blueprint" in self_tools
+   and all(item["advice"] == "new" and item["matches"] == [] for item in g2_ineligible),
+   "Gate 2 excludes built-in Self tools and tools that cannot replace another piece kind: %s" % g2_ineligible)
 
 # =============================================================================
 print("6. Day Log row on request_blueprint (l9 ON vs OFF)")
@@ -1018,6 +1037,43 @@ mb_20 = builder.my_blueprints()
 ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
    "my_blueprints caps at 20 newest-first items (got len=%d, first=%d, last=%d)"
    % (len(mb_20), mb_20[0]["id"], mb_20[-1]["id"]))
+
+# Submit after the history assertions so these requests do not change their IDs or counts.
+FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
+r_day_planner = reg.request_blueprint(
+    goal="Bundle calendar tools and a day planning skill into a single switchable plugin",
+    pieces=[
+        {"type": "tool", "name": "calendar.calendar_list_events", "status": "existing",
+         "what": "Lists events across calendars"},
+        {"type": "tool", "name": "calendar.calendar_find_free_time", "status": "existing",
+         "what": "Finds free time gaps between events"},
+        {"type": "tool", "name": "calendar.calendar_add_event", "status": "existing",
+         "what": "Adds an event to the calendar"},
+        {"type": "tool", "name": "calendar.calendar_change_event", "status": "existing",
+         "what": "Modifies an existing calendar event"},
+        {"type": "skill", "name": "plan_my_day", "status": "to_build",
+         "what": "Instructions for structuring and planning a daily schedule using calendar tools"},
+        {"type": "plugin", "name": "day_planner", "status": "to_build",
+         "what": "Bundles calendar tools and day planning skill into one switchable feature"},
+    ],
+)
+ok(r_day_planner.get("ok") is True
+   and r_day_planner["status"] == ("checked" if r_day_planner["gate1"]["ok"] else "needs_jordan")
+   and r_day_planner["gate2"] == [
+       {"piece": "plan_my_day", "matches": [], "advice": "new"},
+       {"piece": "day_planner", "matches": [], "advice": "new"},
+   ],
+   "staging day planner blueprint has no Gate 2 reuse suggestions: %s" % r_day_planner)
+
+r_skill_reuse = reg.request_blueprint(
+    goal="Build a skill that summarizes readiness at dawn.",
+    pieces=[{"type": "skill", "name": "dawn_readiness", "status": "to_build",
+             "what": "Briefing at dawn summarizing sunrise readiness"}],
+)
+ok(r_skill_reuse.get("status") == "reuse_suggested"
+   and any(m["kind"] == "skill" and m["name"] == "morning_brief"
+           for m in r_skill_reuse["gate2"][0]["matches"]),
+   "Gate 2 suggests the existing morning briefing skill for a near-duplicate: %s" % r_skill_reuse)
 
 # =============================================================================
 print("10. Startup with empty RIVIA_DIR creates NO builder.db and my_blueprints == []")
