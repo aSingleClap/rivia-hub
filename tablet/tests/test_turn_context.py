@@ -415,15 +415,17 @@ try:
         speak.routines.set_presence(live=False, audio_on=False, headphones=True, app_open=True)
         held = speak.enqueue("held", "reason", "goal", 1)
         speak.acknowledge("ignored", [held], now=noon - 1800)
+        # Decision 48 (Dec 18): no retry. An ignored topic stays held (mode wait) through HEAD, preview and GET,
+        # until Jordan asks or a fresh topic arrives.
         http(BASE, "/phone/v1/turn/context", APP, method="HEAD")
         st, body = http(BASE, "/phone/v1/turn/context?preview=1", APP)
-        ok(st == 200 and body["talk"]["mode"] == "speak", "HEAD preserves retry")
+        ok(st == 200 and body["talk"] == {"waiting": 0, "held": 1, "mode": "wait"}, "ignored topic stays held: preview")
         st, body = http(BASE, "/phone/v1/turn/context", APP)
-        ok(st == 200 and body["talk"] == {"waiting": 0, "held": 1, "mode": "speak"}, "preview preserves retry")
-        ok(speak._summary() == (1, 0), "GET consumes the retry: the topic is now waiting to be said once")
+        ok(st == 200 and body["talk"] == {"waiting": 0, "held": 1, "mode": "wait"}, "ignored topic stays held: GET")
+        ok(speak._summary() == (0, 1), "GET never re-queues an ignored topic (no retry)")
         speak.enqueue("fresh", "reason", "goal", 2)
         st, body = http(BASE, "/phone/v1/turn/context", APP)
-        ok(st == 200 and body["talk"] == {"waiting": 2, "held": 0, "mode": "speak"}, "the claimed topic and the fresh one both wait to be said")
+        ok(st == 200 and body["talk"] == {"waiting": 1, "held": 1, "mode": "speak"}, "a fresh topic may be spoken; the ignored one stays held")
 
     style_mod.for_line = orig_style_for_line
     ap.for_answer = orig_ap_for_answer

@@ -36,7 +36,10 @@ def handle_post(body, *, door=DOOR):
 async def screen(request: Request):
     if request.method not in ("GET", "HEAD"):
         return JSONResponse(_error("method_not_allowed", "use GET"), status_code=405)
-    status, reply = await asyncio.to_thread(handle_get)
+    try:
+        status, reply = await asyncio.to_thread(handle_get)
+    except Exception as exc:  # noqa: BLE001  same 500 shape as the other phone doors
+        return JSONResponse(_error("internal", type(exc).__name__), status_code=500)
     return JSONResponse(reply, status_code=status)
 
 
@@ -47,7 +50,10 @@ async def settings(request: Request):
         body = await request.json()
     except ValueError:
         return JSONResponse(_error("bad_json", "body must be JSON"), status_code=400)
-    status, reply = await asyncio.to_thread(handle_post, body)
+    try:
+        status, reply = await asyncio.to_thread(handle_post, body)
+    except Exception as exc:  # noqa: BLE001  same 500 shape as the other phone doors
+        return JSONResponse(_error("internal", type(exc).__name__), status_code=500)
     return JSONResponse(reply, status_code=status)
 
 
