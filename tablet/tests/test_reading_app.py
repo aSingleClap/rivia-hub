@@ -9,7 +9,7 @@ HTTP through the bearer gate.
   6. never a tool: no tool module imports Step 7, it registers nothing, rivia_server hands it over as routes
     python test_reading_app.py
 """
-import ast, json, os, secrets, socket, sys, tempfile, threading, time, urllib.error, urllib.request
+import ast, json, os, re, secrets, socket, sys, tempfile, threading, time, urllib.error, urllib.request
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
 _paths.add_code_to_path()
