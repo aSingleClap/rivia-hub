@@ -16,12 +16,16 @@ def screen():
         blocked = blueprint["status"] == "needs_jordan"
         problems = blueprint["gate1"].get("problems", [])
         why = " ".join(problems) if blocked else "Both blueprint checks passed."
+        if blueprint["after_outside_text"]:
+            why = f"Filed after reading outside text ({blueprint['outside_text_source']}). {why}"
         items.append({
             "kind": "blueprint",
             "id": blueprint["id"],
             "title": blueprint["goal"][:120],
             "why": why[:200],
             "created": blueprint["at"],
+            "after_outside_text": blueprint["after_outside_text"],
+            "outside_text_source": blueprint["outside_text_source"],
             "approve_effect": ("Shows the outstanding grants and review issues." if blocked else
                                "Marks the blueprint approved for builder intake."),
         })
