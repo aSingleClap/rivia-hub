@@ -247,7 +247,17 @@ reset_talk_queue()
 con = fresh_body_db()
 at = ts(2026, 12, 15, 16, 0)
 err_buf = io.StringIO()
-with patch.object(speak, "enqueue", side_effect=RuntimeError("talk queue unavailable")), redirect_stderr(err_buf):
+_real_enqueue = speak.enqueue
+
+
+def _enqueue_then_fail(*args, **kwargs):
+    # Write the row through the caller's connection FIRST, then fail: proves the transaction is rolled back
+    # (Codex review of T113), not just that nothing was written.
+    _real_enqueue(*args, **kwargs)
+    raise RuntimeError("talk queue unavailable")
+
+
+with patch.object(speak, "enqueue", side_effect=_enqueue_then_fail), redirect_stderr(err_buf):
     row = rd.take(
         {"message_id": "f1", "text": "ugh annoying ugh", "sent_at": at * 1000},
         con=con, now=at, tune=T, lex=LEX,
@@ -256,7 +266,7 @@ ok(row is not None and row["message_id"] == "f1", "take() still returns the stor
 ok(len(rd.log_rows(con, 0, ("would_ask",))) == 1, "would_ask was still logged in body.db")
 ok("enqueue failed" in err_buf.getvalue() and "RuntimeError" in err_buf.getvalue(),
    "enqueue failure is logged to stderr: %r" % err_buf.getvalue().strip())
-ok(talk_rows() == [], "no partial talk_queue row left after failed enqueue")
+ok(talk_rows() == [], "the row written before the failure was rolled back (no partial talk_queue row)")
 
 err_buf2 = io.StringIO()
 with patch.object(routines, "_open_rw", side_effect=OSError("disk full")), redirect_stderr(err_buf2):
