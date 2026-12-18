@@ -51,24 +51,15 @@ def check_mood():
     assert expected.startswith("mood: annoyance, intensity ")
     assert line() == expected
 
-    v, a, d = emotion.REFERENCE_POINTS["contentment"]
-    with patch.object(emotion, "MOOD_HALF_LIFE_S", float("inf")):
-        emotion.write(v, a, d, cause="test mood", door="code", layer="mood")
-        with (
-            patch.object(emotion, "write", side_effect=AssertionError("mood writer called")) as write,
-            patch.object(emotion, "_apply", side_effect=AssertionError("state writer called")) as apply,
-        ):
-            result = registry.check_myself()
-            write.assert_not_called()
-            apply.assert_not_called()
-    assert result["ok"] is True
-    assert result["mood"] == {"label": "contentment", "valence": v, "arousal": a, "dominance": d}
+    # check_myself does NOT carry mood: the hard-rule guard in test_emotion_app keeps every app-door tool free of
+    # mood words (Claude Code, Dec 18). Her mood reaches her only through the turn-context line above.
+    result = registry.check_myself()
+    assert result["ok"] is True and "mood" not in result
 
     entry = next(entry for entry in registry.REGISTRY if entry.name == "check_myself")
     assert entry.kind == "reads"
     assert entry.time_budget_s == 10
     for sentence in (
-        "Your mood here is read only; you can't change it.",
         "If recent_errors is above 0, mention it plainly; don't say everything is running without errors.",
         "temperature_c is the tablet's battery temperature, not a CPU core temperature.",
     ):
