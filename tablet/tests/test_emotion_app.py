@@ -19,6 +19,7 @@ DOT = os.path.join(TMP, "dot")
 os.makedirs(DOT, mode=0o700)
 os.environ.update(RIVIA_DIR=os.path.join(TMP, "rivia"), RIVIA_HOME=os.path.join(TMP, "rivia"), RIVIA_DOTDIR=DOT,
                   RIVIA_DB=os.path.join(TMP, "auth.db"), HOME=TMP, RIVIA_JWT_KEY=secrets.token_hex(32),
+                  RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
                   RIVIA_SIGNIN_CHECK="0", RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"))
 
 import uvicorn  # noqa: E402
@@ -247,13 +248,15 @@ emo.write(0, 0, 0, cause="line test", door="code")
 n0 = inject_rows()
 st, r = http(BASE, "/phone/v1/turn/context", APP)
 ok(st == 200 and {k: r[k] for k in ("ok", "line", "shadow", "style", "caution", "permissions")} ==
-   {"ok": True, "line": "", "shadow": False, "style": "", "caution": "", "permissions": ""},
+   {"ok": True, "line": "Your mood right now: calm, nothing pulling at you.",
+    "shadow": False, "style": "", "caution": "", "permissions": ""},
    "neutral: %s" % json.dumps(r))
 ok(set(r) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"} and isinstance(r["ok"], bool)
    and isinstance(r["line"], str) and isinstance(r["shadow"], bool) and isinstance(r["style"], str)
    and isinstance(r["actions"], list) and isinstance(r["routine_notes_waiting"], int),
    "shape: ok, line, shadow, style, caution, permissions, memory, actions, routine_notes_waiting, talk and approvals_waiting")
-ok(inject_rows() == n0 + 1, "the call wrote one inject_log row")
+ok(inject_rows() == n0 + 1 and inj.recent(1)[0]["line"] == r["line"],
+   "the call logged the calm line it returned")
 emo.write(*(0.5 * x for x in emo.REFERENCE_POINTS["annoyance"]), cause="line test", door="code")
 L_ = emo.read_all()
 lab = emo.label(L_["emotion"]["v"], L_["emotion"]["a"], L_["emotion"]["d"],

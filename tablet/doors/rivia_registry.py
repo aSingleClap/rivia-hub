@@ -11,6 +11,7 @@
 #   - No phone (/phone/ or app_*) or hub tool ever enters this registry or appears on Rivia's door.
 #   - Nothing here changes Rivia's mood, and no tool may.
 from dataclasses import dataclass
+from pathlib import Path
 import functools
 import hashlib
 import inspect
@@ -85,10 +86,25 @@ def _validate_entry(entry: ToolEntry) -> None:
 
 # ---------- Her built-in tools (read-only) ----------
 
-# Carries no outside text (numbers, codes and dates only), so it does not taint.
+def _mood_status():
+    import rivia_emotion as emotion
+
+    uri = Path(store.db_path("emotion")).resolve().as_uri()
+    con = sqlite3.connect(uri + "?mode=ro", uri=True, timeout=0.1)
+    try:
+        layers = emotion.read_all(con)
+    finally:
+        con.close()
+    mood, baseline = layers["mood"], layers["baseline"]
+    v, a, d = mood["v"], mood["a"], mood["d"]
+    label = emotion.label(v, a, d, rest=(baseline["v"], baseline["a"], baseline["d"]))["name"]
+    return {"label": label, "valence": v, "arousal": a, "dominance": d}
+
+
+# Carries no outside text, so it does not taint.
 def check_myself() -> dict:
     """Read-only. One 'how am I doing' check for Rivia: server uptime, recent errors, typical response time,
-    tablet temperature, memory, battery, last backup and last dream. Numbers, codes and dates only."""
+    tablet temperature, memory, battery, last backup, last dream and mood."""
     import rivia_admin as admin
     import rivia_battery as battery
     import rivia_toggles as toggles
@@ -109,6 +125,7 @@ def check_myself() -> dict:
     google_info = _part("google", admin._google_status)
     last_backup = _part("last_backup", admin._backup_value)
     last_dream = _part("last_dream", admin._dream_status)
+    mood = _part("mood", _mood_status)
 
     health_on = True
     try:
@@ -162,6 +179,7 @@ def check_myself() -> dict:
         "google": google_info,
         "last_backup": last_backup,
         "last_dream": last_dream,
+        "mood": mood,
         "errors": errors,
     }
 
@@ -379,8 +397,11 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. One 'how am I doing' check for Rivia on Jordan's Galaxy Tab S7+ (NOT the phone he is "
             "talking from): server uptime, recent errors, typical response time, tablet temperature, memory, "
-            "battery, last backup and last dream. Numbers, codes and dates only. Use when Jordan asks how she, "
-            "the server or the tablet (including the tablet's battery) is doing."
+            "battery, last backup, last dream and mood. Use when Jordan asks how she, "
+            "the server or the tablet (including the tablet's battery) is doing. "
+            "Your mood here is read only; you can't change it. "
+            "If recent_errors is above 0, mention it plainly; don't say everything is running without errors. "
+            "temperature_c is the tablet's battery temperature, not a CPU core temperature."
         ),
         label="Self",
         switch=None,
