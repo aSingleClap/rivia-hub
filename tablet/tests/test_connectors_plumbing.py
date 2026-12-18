@@ -843,7 +843,6 @@ try:
         "ok": True,
         "status": "needs_google_permission",
         "connector": "hello",
-        "app": "hello",
         "scopes": [HELLO_SCOPE],
         "say": connectors.GOOGLE_PERM_SAY,
     }, "wrapper turns needs_google_permission into ok=True status reply for Gemini: %s" % cloud_miss)
@@ -994,7 +993,6 @@ try:
                 "ok": True,
                 "status": "needs_google_permission",
                 "connector": "hello",
-                "app": "hello",
                 "scopes": [HELLO_SCOPE],
                 "say": connectors.GOOGLE_PERM_SAY,
             } and pnd_after == pnd_before and not sfn_calls,

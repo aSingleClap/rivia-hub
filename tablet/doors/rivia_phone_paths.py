@@ -12,8 +12,6 @@
 #   - Plain HTTP only, never MCP tools, imports no tool module or fastmcp.
 from starlette.responses import JSONResponse
 
-import rivia_connector_compat as compat
-
 PREFIX = "/phone/v1/"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 MAX_BODY_BYTES = 64 * 1024  # 65536 bytes (64 KB)
@@ -72,7 +70,7 @@ ROUTE_MAP = (
     ("/phone/v1/settings/jobs", ("POST",), "rivia_connectors_app.jobs_settings"),
     ("/phone/v1/settings/agent_jobs", ("POST",), "rivia_agent_jobs_app.settings"),
     ("/phone/v1/settings/blueprints", ("POST",), "rivia_connectors_app.blueprints_settings"),
-) + compat.LEGACY_ROUTE_MAP
+)
 
 PATHS = frozenset(path for path, _, _ in ROUTE_MAP)
 

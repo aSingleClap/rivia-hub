@@ -733,7 +733,6 @@ try:
             "ok": True,
             "status": "needs_google_permission",
             "connector": "gmail",
-            "app": "gmail",
             "scopes": [SCOPE_READ],
             "say": connectors.GOOGLE_PERM_SAY,
         } and len(FAKE.calls) == 0 and connectors.is_tainted() is False,

@@ -69,7 +69,6 @@ from starlette.responses import JSONResponse  # noqa: E402
 import rivia_applogin as al  # noqa: E402
 import rivia_appraisal_settings as aset  # noqa: E402
 import rivia_auth as ra  # noqa: E402
-import rivia_connector_compat as compat  # noqa: E402
 import rivia_emotion as emo  # noqa: E402
 import rivia_emotion_app as eapp  # noqa: E402
 import rivia_memory as memory  # noqa: E402
@@ -225,8 +224,7 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 56 registered paths
-    # (48 current + 8 phase-1 connector compat routes from rivia_connector_compat.LEGACY_ROUTE_MAP).
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 48 registered paths.
     connectors_new_paths = {
         "/phone/v1/screens/connectors",
         "/phone/v1/screens/connectors/pending",
@@ -247,13 +245,12 @@ try:
         "/phone/v1/turn/presence",
         "/phone/v1/turn/talk",
     }
-    legacy_compat_paths = {p for p, _, _ in compat.LEGACY_ROUTE_MAP}
-    expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | legacy_compat_paths | pp.STAY_PATHS
+    expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 56,
-       "ROUTE_MAP has 56 unique entries (48 + 8 phase-1 compat routes)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 48,
+       "ROUTE_MAP has 48 unique entries")
     ok(set(route_map_paths) == expected_new_paths,
-       "ROUTE_MAP paths equal new paths + connector paths + phase-1 compat paths + stay paths (zero PR-A old paths)")
+       "ROUTE_MAP paths equal the current phone paths")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -546,16 +543,6 @@ try:
         ok(st_pr_sg == 200 and r_pr_sg.get("ok") is True and r_pr_sg.get("status") == "declined",
            "POST /phone/v1/settings/connector_rules/suggestion -> 200")
         tested_new.add("/phone/v1/settings/connector_rules/suggestion")
-
-        # 3b-compat. Verify phase-1 compat routes from rivia_connector_compat.LEGACY_ROUTE_MAP are live too
-        for leg_p, leg_methods, _ in compat.LEGACY_ROUTE_MAP:
-            if "GET" in leg_methods:
-                st_lg, r_lg = http(BASE, leg_p, APP)
-                ok(st_lg == 200 and r_lg.get("ok") is True, "compat GET %s -> 200" % leg_p)
-            else:
-                st_lp, r_lp = http(BASE, leg_p, APP, {})
-                ok(st_lp in (200, 400) and isinstance(r_lp, dict), "compat POST %s mounted (%s)" % (leg_p, st_lp))
-            tested_new.add(leg_p)
 
         # 3b-blueprints. Builder blueprints routes (GET screens/blueprints, POST settings/blueprints)
         st_bp_scr, r_bp_scr = http(BASE, "/phone/v1/screens/blueprints", APP)

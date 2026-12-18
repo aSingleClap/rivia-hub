@@ -1,8 +1,0 @@
-{
-  "status": 200,
-  "body": {
-    "ok": true,
-    "state": "confirmed",
-    "result_summary": "Added hello mark 'confirm-me'."
-  }
-}

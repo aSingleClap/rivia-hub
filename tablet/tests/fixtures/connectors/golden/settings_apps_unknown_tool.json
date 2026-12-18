@@ -1,8 +1,0 @@
-{
-  "status": 404,
-  "body": {
-    "ok": false,
-    "code": "unknown_tool",
-    "error": "app hello has no tool called hello_nope"
-  }
-}

@@ -34,19 +34,21 @@ def handle_post(body):
     """One switch change, already parsed. Returns (status, reply)."""
     if not isinstance(body, dict) or set(body) - {"id", "on", "note"} or "id" not in body or "on" not in body:
         return 400, {"ok": False, "code": "bad_request", "error": "send id and on (true or false), and optionally note"}
+    switch_id, on = body["id"], body["on"]
     try:
-        toggles.set_switch(body["id"], body["on"], door=DOOR, note=body.get("note"))
+        if isinstance(on, bool) and compat.is_legacy_switch_id(switch_id):
+            raise toggles.ToggleError("unknown_id", "there's no piece called %s" % switch_id)
+        toggles.set_switch(switch_id, on, door=DOOR, note=body.get("note"))
     except toggles.ToggleError as e:
-        message = compat.toggle_error_for_phone(e.code, str(e), body["id"])
-        return e.status, {"ok": False, "code": e.code, "error": message}
-    return 200, compat.toggles_view_for_phone(toggles.view())
+        return e.status, {"ok": False, "code": e.code, "error": str(e)}
+    return 200, toggles.view()
 
 
 async def screen(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
     try:
-        return JSONResponse(compat.toggles_view_for_phone(toggles.view()))
+        return JSONResponse(toggles.view())
     except Exception as e:  # noqa: BLE001  (a broken file must not take the server down)
         return _err(500, "internal", type(e).__name__)
 

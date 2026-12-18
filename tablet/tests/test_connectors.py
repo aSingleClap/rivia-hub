@@ -573,7 +573,7 @@ async def run_e2e():
     RIVIA_URL = BASE + "/rivia/v1/mcp"
     HUB_URL = BASE + "/hub/v1/mcp"
 
-    # (2) With app.hello OFF (default): only 3 built-ins listed, direct call returns switched_off.
+    # (2) With connector.hello off by default, only built-ins are listed and direct calls return switched_off.
     async with Client(RIVIA_URL, auth=APP_TOK) as c:
         listed_off = {t.name for t in await c.list_tools()}
         greet_off = (await c.call_tool("hello_greet", {}, raise_on_error=False)).structured_content or {}
@@ -582,27 +582,28 @@ async def run_e2e():
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue",
-    }, "with app.hello OFF (default), tools/list shows only the fifteen built-ins: %s" % sorted(listed_off))
+    }, "with connector.hello OFF (default), tools/list shows only the fifteen built-ins: %s" % sorted(listed_off))
     ok(greet_off == {"ok": False, "code": "switched_off"},
-       "calling hello_greet while app.hello is OFF returns switched_off: %s" % greet_off)
+       "calling hello_greet while connector.hello is OFF returns switched_off: %s" % greet_off)
 
     st_p0, p0 = get_json("/phone/v1/ping", APP_TOK)
-    ok(st_p0 == 200 and p0["switches"].get("app.hello") is False
+    ok(st_p0 == 200 and p0["switches"].get("connector.hello") is False
+       and not any(sid.startswith("app.") for sid in p0["switches"])
        and p0["tool_budgets"] == {
            "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_talk_queue": 5,
            "my_agent_jobs": 5, "request_agent_job": 10,
            "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10,
            "suggest_rule": 5, "suggest_goal": 5,
        },
-       "ping shows app.hello=false and only built-in tool_budgets while off")
+       "ping shows connector.hello=false and only built-in tool_budgets while off")
     ver_off = p0["tools_version"]
 
     st_t0, t0 = get_json("/phone/v1/screens/toggles", APP_TOK)
-    p_hello = [p for p in t0["pieces"] if p["id"] == "app.hello"][0]
+    p_hello = [p for p in t0["pieces"] if p["id"] == "connector.hello"][0]
     ok(toggles.BY_ID["connector.hello"]["title"] == "Hello connector",
        "internal toggles.BY_ID['connector.hello'] uses renamed title 'Hello connector'")
-    ok(st_t0 == 200 and p_hello["layer"] == 10 and p_hello["state"] == "off" and p_hello["title"] == "Hello app",
-       "GET /phone/v1/screens/toggles includes app.hello at layer 10 (off) with legacy title 'Hello app' for phone compat: %s" % p_hello.get("title"))
+    ok(st_t0 == 200 and p_hello["layer"] == 10 and p_hello["state"] == "off" and p_hello["title"] == "Hello connector",
+       "GET /phone/v1/screens/toggles includes connector.hello at layer 10 (off) with title 'Hello connector': %s" % p_hello.get("title"))
 
     # (3) Turn connector.hello ON via toggles.set_switch (door app_button): reads tools appear, acting tool stays locked.
     toggles.set_switch("connector.hello", True, door="app_button", note="enable hello connector")
@@ -656,7 +657,7 @@ async def run_e2e():
 
     st_p1, p1 = get_json("/phone/v1/ping", APP_TOK)
     ok(st_p1 == 200 and p1["tools_version"] != ver_off and p1["tools_version"] != ver_locked
-       and p1["switches"].get("app.hello") is True
+       and p1["switches"].get("connector.hello") is True
        and p1["tool_budgets"].get("hello_greet") == 5
        and p1["tool_budgets"].get("hello_mark") == 8
        and p1["tool_budgets"].get("hello_peek") == 5
@@ -844,14 +845,13 @@ ok(bool(conn_test_files) and any("calendar" in p for p in conn_test_files),
 print("7. Grep check: zero connector-sense 'plugin' remaining under tablet/")
 # =============================================================================
 COMPAT_ONLY_PLUGIN_FILES = {
-    # Phase-1 compatibility shim and its tests
+    # Tablet data and MCP compatibility, plus phone route retirement tests
     "core/rivia_connector_compat.py",
     "tests/test_connector_compat.py",
     "tests/test_connector_data.py",  # old-key read tests (spec 3.4: old "plugin" key still read)
     # This grep check itself
     "tests/test_connectors.py",
 }
-COMPAT_GOLDEN_PREFIX = "tests/fixtures/connectors/golden/"
 # Mixed files containing BUNDLE-sense 'plugin' (spec 3.6): NEVER exempted as whole files;
 # every line mentioning 'plugin' must match one of the explicit BUNDLE line patterns below.
 BUNDLE_PLUGIN_FILES = {
@@ -899,7 +899,7 @@ for root, dirs, files in os.walk(tablet_root):
             continue
         full = os.path.join(root, fn)
         rel = os.path.relpath(full, tablet_root).replace(os.sep, "/")
-        if rel in COMPAT_ONLY_PLUGIN_FILES or rel.startswith(COMPAT_GOLDEN_PREFIX):
+        if rel in COMPAT_ONLY_PLUGIN_FILES:
             continue
         try:
             text = open(full, encoding="utf-8").read()
