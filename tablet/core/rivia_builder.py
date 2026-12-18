@@ -954,9 +954,11 @@ def _word_overlap(what_text: str, target_text: str) -> float:
 
 
 def _reuse_targets() -> list[dict]:
-    """Existing tools (name + description), skills (name + summary), routines (name + summary) and connectors (name + description)."""
+    """Reusable tools, skills, routines and connectors with text for similarity scoring."""
     targets: list[dict] = []
     for tool in _live_tool_records():
+        if tool["is_builtin"] and tool["label"] == "Self":
+            continue
         name = tool["name"]
         desc = tool["description"] or tool["summary"] or ""
         targets.append({
@@ -991,19 +993,13 @@ def _reuse_targets() -> list[dict]:
     return targets
 
 
-def _name_match_score(piece_type: str, piece_name: str, target_kind: str, target_name: str) -> tuple[float, str] | None:
-    """Check exact or prefix name match. Returns (score, 'exact'|'prefix') or None.
-
-    A tool/skill/routine named '<connector>_<something>' is namespaced under an existing connector rather than
-    duplicating the connector itself, so connector-prefix collisions are ignored for tool/skill/routine pieces.
-    """
+def _name_match_score(piece_name: str, target_name: str) -> tuple[float, str] | None:
+    """Check exact or prefix name match. Returns (score, 'exact'|'prefix') or None."""
     a = piece_name.lower()
     b = target_name.lower()
     if a == b:
         return 1.0, "exact"
     if a.startswith(b) or b.startswith(a):
-        if target_kind == "connector" and piece_type != "plugin" and a.startswith(b + "_"):
-            return None
         ratio = min(len(a), len(b)) / float(max(len(a), len(b)))
         score = round(0.9 + 0.09 * ratio, 3)
         return score, "prefix"
@@ -1037,6 +1033,9 @@ def run_gate2(body: dict, *, runner=None) -> list[dict]:
         pname = piece["name"]
         ptype = piece["type"]
         pwhat = piece["what"]
+        # Each piece needs a replacement of its own kind. A plugin is a bundle,
+        # so it can reuse a connector, while a tool or skill is just one component.
+        target_kind = "connector" if ptype == "plugin" else ptype
 
         best_by_key: dict[tuple[str, str], dict] = {}
 
@@ -1054,10 +1053,12 @@ def run_gate2(body: dict, *, runner=None) -> list[dict]:
 
         for tidx, target in enumerate(targets):
             tkind = target["kind"]
+            if tkind != target_kind:
+                continue
             tname = target["name"]
 
             # 1. Exact or prefix name match -> duplicate.
-            nm = _name_match_score(ptype, pname, tkind, tname)
+            nm = _name_match_score(pname, tname)
             if nm is not None:
                 _record(tkind, tname, nm[0], nm[1])
 
@@ -1073,7 +1074,7 @@ def run_gate2(body: dict, *, runner=None) -> list[dict]:
 
         ranked = sorted(
             best_by_key.values(),
-            key=lambda m: (-m["score"], 0 if m["kind"] == ptype else 1, m["kind"], m["name"]),
+            key=lambda m: (-m["score"], m["name"]),
         )[:MAX_MATCHES_PER_PIECE]
         if not ranked:
             advice = "new"
