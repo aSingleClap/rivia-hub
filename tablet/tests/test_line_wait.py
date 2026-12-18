@@ -146,7 +146,8 @@ _c.executescript(sat.SCHEMA)   # the tablet has this table already; a fresh test
 _c.close()
 toggles.set_switch("l9", True, door="app_button", note="enable day log so turn/context memory recall sees words")
 emo.write(0, 0, 0, cause="start neutral", door="code")
-ok(http("/phone/v1/turn/context")[1].get("line") == "", "she starts neutral: no line")
+ok(http("/phone/v1/turn/context")[1].get("line") == "Your mood right now: calm, nothing pulling at you.",
+   "she starts neutral: the calm line (T121)")
 
 
 def get_line_in_thread(path, out):
@@ -180,7 +181,8 @@ emo.write(0, 0, 0, cause="back to neutral", door="code")
 t0 = time.monotonic()
 st, r = http("/phone/v1/turn/context?after=m-lost")
 took = time.monotonic() - t0
-ok(st == 200 and r["read"] == "timeout" and r["line"] == "" and lw.WAIT_S - 0.1 <= took < lw.WAIT_S + 0.7,
+# T121 (introspection A1): a neutral mood now gives the calm line instead of "".
+ok(st == 200 and r["read"] == "timeout" and r["line"] == "Your mood right now: calm, nothing pulling at you." and lw.WAIT_S - 0.1 <= took < lw.WAIT_S + 0.7,
    "a message the tablet never got: waits %.1f s, then the line as it stands (%.2f s)" % (lw.WAIT_S, took))
 
 STAND.update(fail=True, sleep=0.1)
