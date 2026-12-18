@@ -1033,9 +1033,10 @@ def run_gate2(body: dict, *, runner=None) -> list[dict]:
         pname = piece["name"]
         ptype = piece["type"]
         pwhat = piece["what"]
-        # Each piece needs a replacement of its own kind. A plugin is a bundle,
-        # so it can reuse a connector, while a tool or skill is just one component.
-        target_kind = "connector" if ptype == "plugin" else ptype
+        # Each piece needs a replacement of its own kind: a tool by a tool, a skill by a skill, a routine by a
+        # routine, a plugin (a bundle) only by an existing plugin. Connectors are outside services, never a
+        # replacement for a plugin (Jordan's decisions 30 and 46).
+        target_kind = ptype
 
         best_by_key: dict[tuple[str, str], dict] = {}
 

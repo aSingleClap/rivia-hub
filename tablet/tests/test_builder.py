@@ -606,10 +606,11 @@ ok(len(g2_exact) == 2
    and g2_exact[0]["advice"] == "use calendar_list_events"
    and g2_exact[0]["matches"][0] == {"kind": "tool", "name": "calendar_list_events", "score": 1.0},
    "Gate 2 exact tool name match -> duplicate ('use calendar_list_events'): %s" % g2_exact[0])
+# Decisions 30/46: a plugin is a bundle, a connector is an outside service; a plugin piece is never matched to a
+# connector, even with the same name (T108).
 ok(g2_exact[1]["piece"] == "maps"
-   and g2_exact[1]["advice"] == "use maps"
-   and any(m["kind"] == "connector" and m["name"] == "maps" and m["score"] == 1.0 for m in g2_exact[1]["matches"]),
-   "Gate 2 exact connector name match -> duplicate ('use maps'): %s" % g2_exact[1])
+   and not any(m["kind"] == "connector" for m in g2_exact[1]["matches"]),
+   "Gate 2: a plugin piece named like a connector is NOT matched to the connector: %s" % g2_exact[1])
 
 # 5b. Prefix name match (both longer and shorter prefixes, plus connector prefix for plugin bundle piece;
 #     and verify <connector>_<new_tool> does NOT falsely match the connector name!)
@@ -627,9 +628,8 @@ ok(g2_prefix[0]["advice"] == "extend calendar_list_events"
 ok(g2_prefix[1]["advice"] == "extend gmail_check_important"
    and any(m["name"] == "gmail_check_important" for m in g2_prefix[1]["matches"]),
    "Gate 2 prefix match (piece is prefix of existing tool) -> extend: %s" % g2_prefix[1])
-ok(g2_prefix[2]["advice"] == "extend maps"
-   and any(m["kind"] == "connector" and m["name"] == "maps" for m in g2_prefix[2]["matches"]),
-   "Gate 2 prefix match (plugin bundle piece extends existing connector) -> extend: %s" % g2_prefix[2])
+ok(not any(m["kind"] == "connector" for m in g2_prefix[2]["matches"]),
+   "Gate 2: a plugin piece with a connector-name prefix is NOT matched to the connector: %s" % g2_prefix[2])
 ok(g2_prefix[3]["advice"] == "new" and g2_prefix[3]["matches"] == [],
    "Gate 2 does NOT falsely flag new tool '<connector>_<new>' against connector name: %s" % g2_prefix[3])
 
@@ -681,11 +681,14 @@ self_tools = [entry.name for entry in reg.all_entries()
               if entry.source == "builtin" and entry.label == "Self"]
 g2_ineligible = builder.run_gate2({
     "pieces": [
-        {"type": "tool", "name": name, "status": "to_build", "what": name}
+        {"type": "tool", "name": name, "status": "to_build", "what": "Tune acoustic guitar strings"}
         for name in self_tools
     ] + [
         {"type": kind, "name": "calendar_list_events", "status": "to_build", "what": "Tune acoustic guitar strings"}
         for kind in ("skill", "routine", "plugin")
+    ] + [
+        # A plugin is never matched against a connector, even by a prefix name (decisions 30 and 46).
+        {"type": "plugin", "name": "calendar_tools_bundle", "status": "to_build", "what": "Tune acoustic guitar strings"},
     ],
 }, runner=lambda texts: None)
 ok("request_blueprint" in self_tools
