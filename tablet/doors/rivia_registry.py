@@ -508,7 +508,12 @@ REGISTRY: list[ToolEntry] = [
             "piece is {type, name, status, what}: type is tool, skill, routine or plugin; name starts with a lowercase "
             "letter and is 3 to 41 lowercase letters, digits or underscores (an existing connector tool may be written "
             "<connector>.<tool>); status is existing "
-            "or to_build; what is one short line on what it does."
+            "or to_build; what is one short line on what it does. A plugin piece is for a bundle that also uses tools you "
+            "already have, skills or routines; a new tool it needs is listed as its own tool piece too. A request that "
+            "is only a new service (just its own new tools, like a music service) gets tool pieces and no plugin piece. "
+            "reads and changes are catalog ids (like calendar.calendar_list_events or rivia.check_myself) or "
+            "'other:<short text>' for anything not in the catalog. depends lists lowercase names of what it needs, like "
+            "calendar or maps (letters, digits, _, . or -; no colons)."
         ),
         label="Self",
         switch=None,
