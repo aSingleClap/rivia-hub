@@ -1,0 +1,108 @@
+"""T122 (introspection B): 'Earlier today' lines carry their time and a '(...)' where the day skipped; her self-facts
+follow the dream switch and say she has moods and should call my_tools."""
+import os
+import tempfile
+from datetime import datetime
+
+tmp = tempfile.TemporaryDirectory()
+os.environ.update(
+    HOME=tmp.name,
+    RIVIA_HOME=tmp.name,
+    RIVIA_DIR=tmp.name,
+    RIVIA_DOTDIR=tmp.name,
+    RIVIA_DB=os.path.join(tmp.name, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(tmp.name, "admin.token"),
+    RIVIA_MEMORY_LOG="1",
+)
+for k in ("RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR"):
+    os.environ.pop(k, None)
+
+import _paths  # noqa: E402
+_paths.add_code_to_path()
+
+import rivia_memory as memory  # noqa: E402
+import rivia_memory_app as mapp  # noqa: E402
+import rivia_registry as registry  # noqa: E402
+import rivia_toggles as toggles  # noqa: E402
+
+COUNT = {"n": 0}
+
+
+def ok(cond, label):
+    assert cond, label
+    COUNT["n"] += 1
+
+
+def at(h, m):
+    return datetime(2026, 12, 18, h, m, tzinfo=memory.TZ).timestamp()
+
+
+toggles.set_switch("l9", True, door="app_button")
+
+# --- unit: times and gaps -------------------------------------------------------------------------------------
+hits = [
+    {"id": 9, "at": at(14, 41), "kind": "message", "text": "late one"},
+    {"id": 1, "at": at(9, 5), "kind": "message", "text": "early one"},
+    {"id": 2, "at": at(9, 6), "kind": "reply", "text": "early answer"},
+    {"id": 3, "at": at(0, 7), "kind": "tool", "text": "midnight tool"},
+]
+lines = mapp.earlier_today_lines(hits[:3]).split("\n")
+ok(lines == ["- 9:05 AM, He said: early one", "- 9:06 AM, You said: early answer", "(...)",
+             "- 2:41 PM, He said: late one"], "times shown (h:mm AM/PM), day order, gap marked only where it skipped")
+ok(mapp.earlier_today_lines([hits[1], hits[2]]).count("(...)") == 0, "no (...) between adjacent lines")
+# Codex review: adjacency follows the day log's time order ("pos"), not insertion ids (late-logged rows).
+late = mapp.earlier_today_lines([{"id": 1, "pos": 0, "at": at(9, 0), "kind": "message", "text": "x"},
+                                 {"id": 2, "pos": 2, "at": at(9, 10), "kind": "reply", "text": "y"}])
+ok(late.count("(...)") == 1, "a row logged late between them in time still gives (...)")
+near = mapp.earlier_today_lines([{"id": 1, "pos": 0, "at": at(9, 0), "kind": "message", "text": "x"},
+                                 {"id": 7, "pos": 1, "at": at(9, 1), "kind": "reply", "text": "y"}])
+ok(near.count("(...)") == 0, "rows next to each other in time get no (...) even with distant ids")
+noon = mapp.earlier_today_lines([{"id": 1, "at": at(12, 0), "kind": "message", "text": "a"},
+                                 {"id": 2, "at": at(0, 7), "kind": "tool", "text": "b"}])
+ok("12:00 PM" in noon and "12:07 AM" in noon, "noon is 12:00 PM, just after midnight is 12:07 AM")
+ok("(...)" not in noon, "ids 1 and 2 are adjacent even when the times are far apart")
+
+# --- through context_view: a real day log ---------------------------------------------------------------------
+con = memory.today_open()
+memory.add_event(con, "message", "orthodontist visit is Thursday", at=at(9, 5), message_id="m1")
+memory.add_event(con, "reply", "Noted, orthodontist on Thursday morning.", at=at(9, 6), message_id="r1")
+memory.add_event(con, "message", "soup for lunch please", at=at(12, 0), message_id="m3")
+memory.add_event(con, "message", "orthodontist wants x-rays", at=at(14, 41), message_id="m4")
+memory.add_event(con, "message", "orthodontist question", at=at(15, 0), message_id="m5")
+con.commit()
+con.close()
+
+view = mapp.context_view("m5", now=at(15, 1), record=False)
+ok(view["on"], "recall is on")
+block = view["text"].split("Earlier today (word for word):\n", 1)[1].split("\n\n", 1)[0].split("\n")
+ok(block == ["- 9:05 AM, He said: orthodontist visit is Thursday",
+             "- 9:06 AM, You said: Noted, orthodontist on Thursday morning.",
+             "(...)",
+             "- 2:41 PM, He said: orthodontist wants x-rays"],
+   "context_view shows times, and (...) only between the non-adjacent lines")
+ok(view["counts"]["today"] == 3, "the count is of lines, not of (...) markers")
+
+# --- self-facts: dream sentence follows l9.dream; two new sentences -----------------------------------------------
+DREAM = "Each night your dream (a stronger Gemini model) sorts the day into what you remember"
+OFF = "Your nightly dream is switched off right now, so today's chats are not being sorted into memories."
+NEW_MOOD = ("You have moods: the tablet works out how you feel from what happens and adds it before each reply; when "
+            "nothing is pulling at you, you're calm.")
+NEW_TOOLS = "When Jordan asks what you can do or which tools you have, call my_tools instead of answering from memory."
+
+toggles.set_switch("l9.dream", True, door="app_button")
+on = mapp.self_facts()
+ok(DREAM in on and OFF not in on, "dream on: the nightly dream sentence, not the off one")
+ok(on.startswith(mapp._SELF_FACTS_HEAD + registry.self_facts_tools_clause() + mapp._SELF_FACTS_TAIL),
+   "dream on: the original self-facts are the exact prefix")
+ok(NEW_MOOD in on and NEW_TOOLS in on, "dream on: the moods and my_tools sentences are present")
+
+toggles.set_switch("l9.dream", False, door="app_button")
+off = mapp.self_facts()
+ok(OFF in off and DREAM not in off and "Each night your dream" not in off, "dream off: only the switched-off sentence")
+ok(NEW_MOOD in off and NEW_TOOLS in off, "dream off: the moods and my_tools sentences are still present")
+ok(off.endswith("."), "the facts still end with a full stop")
+ok(mapp.context_view(record=False)["text"].split("\n\n", 1)[0] == off, "the memory block uses the live facts")
+toggles.set_switch("l9.dream", True, door="app_button")
+ok(mapp.self_facts() == on, "dream back on: the facts are exactly as before")
+
+print("earlier today lines are timed, the dream sentence follows its switch (%d checks)" % COUNT["n"])

@@ -96,13 +96,25 @@ SELF_CHARS = 900
 # Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
 # to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
 # Refactor piece 9: the sentence listing her current tools is built from rivia_registry so it can't go stale.
-_SELF_FACTS_HEAD = (
+_SELF_FACTS_HEAD_A = (
     "About yourself, always true: you are Rivia. Your thinking runs on Google's Gemini, in the cloud, not on the "
     "tablet. Jordan's Galaxy Tab S7+ runs your server: it keeps your mood, how you sound, your skills and your "
-    "memory, and adds them to your instructions before each reply. Each night your dream (a stronger Gemini model) "
-    "sorts the day into what you remember, so you keep memories across chats. When the tablet offers you tools in a "
+    "memory, and adds them to your instructions before each reply. "
+)
+# T122 (B2): this sentence is only said while the dream switch (l9.dream) runs; otherwise _DREAM_OFF_SENTENCE.
+_DREAM_SENTENCE = (
+    "Each night your dream (a stronger Gemini model) "
+    "sorts the day into what you remember, so you keep memories across chats. "
+)
+_DREAM_OFF_SENTENCE = (
+    "Your nightly dream is switched off right now, so today's chats are not being sorted into memories. "
+)
+_SELF_FACTS_HEAD_B = (
+    "When the tablet offers you tools in a "
     "reply, you can use them: "
 )
+# The complete original head (dream sentence included), word for word.
+_SELF_FACTS_HEAD = _SELF_FACTS_HEAD_A + _DREAM_SENTENCE + _SELF_FACTS_HEAD_B
 _SELF_FACTS_TAIL = (
     " They can't open files, change settings, restart or fix anything; if he "
     "asks for that, say you can't yet. When Jordan sends a photo or a screenshot of his screen, you see it with his "
@@ -125,6 +137,22 @@ def _speaking_up_sentence():
     return "You only speak when Jordan messages you. "
 
 
+# T122 (B3): her mood and her tools, stated honestly.
+_MOOD_TOOLS_SENTENCE = (
+    "You have moods: the tablet works out how you feel from what happens and adds it before each reply; when "
+    "nothing is pulling at you, you're calm. "
+    "When Jordan asks what you can do or which tools you have, call my_tools instead of answering from memory. "
+)
+
+
+def _dream_on():
+    try:
+        import rivia_toggles as toggles
+        return bool(toggles.runs("l9.dream"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 _BLUEPRINT_SENTENCE = (
     "You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint for "
     "Jordan to decide. "
@@ -139,11 +167,16 @@ def self_facts():
     """Plain facts about Rivia, built at call time: speaking up (live settings), blueprints, and her current tool list
     from rivia_registry. Not limited by SELF_CHARS (that budget is for the dream's 'self' memories)."""
     import rivia_registry as registry
-    return (_SELF_FACTS_HEAD + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL + " "
-            + _speaking_up_sentence() + _BLUEPRINT_SENTENCE).rstrip()
+    head = _SELF_FACTS_HEAD if _dream_on() else _SELF_FACTS_HEAD_A + _DREAM_OFF_SENTENCE + _SELF_FACTS_HEAD_B
+    return (head + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL + " "
+            + _speaking_up_sentence() + _BLUEPRINT_SENTENCE + _MOOD_TOOLS_SENTENCE).rstrip()
 
 
-SELF_FACTS = self_facts()
+def __getattr__(name):
+    # T122: SELF_FACTS follows the live switches (l9.dream, speaking up), so it is built on each read, not at import.
+    if name == "SELF_FACTS":
+        return self_facts()
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def recall_on():
@@ -157,6 +190,29 @@ def recall_on():
 def _cut(t, n=LINE_CHARS):
     t = " ".join((t or "").split())
     return t if len(t) <= n else t[:n - 1] + "\u2026"
+
+
+def _clock(at):
+    """h:mm AM/PM in Jordan's day (New York), no leading zero."""
+    import rivia_memory as memory
+    from datetime import datetime
+    d = datetime.fromtimestamp(float(at), memory.TZ)
+    return "%d:%02d %s" % (d.hour % 12 or 12, d.minute, "AM" if d.hour < 12 else "PM")
+
+
+def earlier_today_lines(hits):
+    """T122 (B1): the 'Earlier today' lines in day order, each with its time; a '(...)' line sits between two lines
+    that were not next to each other in the day log, so she never takes them for back to back. "pos" (the row's place
+    in the day log by time, set by context_view) decides adjacency; without it, the row id does."""
+    out, prev = [], None
+    for h in sorted(hits, key=lambda x: (float(x["at"]), x["id"])):
+        place = h.get("pos", h["id"])
+        if prev is not None and abs(place - prev) != 1:
+            out.append("(...)")
+        who = "He said" if h["kind"] == "message" else ("You did" if h["kind"] == "tool" else "You said")
+        out.append("- %s, %s: %s" % (_clock(h["at"]), who, _cut(h["text"])))
+        prev = place
+    return "\n".join(out)
 
 
 def context_view(after=None, now=None, record=True):
@@ -177,6 +233,10 @@ def context_view(after=None, now=None, record=True):
                 his = r[0] if r else ""
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
                      if h["kind"] in ("message", "reply", "tool")] if his else []
+            for h in today:
+                # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
+                h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",
+                                        (h["at"], h["at"], h["id"])).fetchone()[0]
         finally:
             tcon.close()
         mcon = memory.memory_open()
@@ -247,9 +307,7 @@ def context_view(after=None, now=None, record=True):
             his_now = " ".join(his.split())
             t = [h for h in today if " ".join(h["text"].split()) != his_now][:TODAY_HITS_MAX]
             if t:
-                parts.append("Earlier today (word for word):\n" + "\n".join(
-                    "- %s: %s" % ("He said" if h["kind"] == "message" else ("You did" if h["kind"] == "tool" else "You said"),
-                                  _cut(h["text"])) for h in t))
+                parts.append("Earlier today (word for word):\n" + earlier_today_lines(t))
                 out["counts"]["today"] = len(t)
         if q:
             parts.append("Something you've been wanting to ask him. Only if he's just chatting and it fits; otherwise "
