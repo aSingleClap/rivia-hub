@@ -21,6 +21,7 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
+import rivia_taint as taint
 import rivia_time as rtime
 
 DOOR = "app_button"
@@ -1149,6 +1150,8 @@ def _row_to_full(row: tuple) -> dict:
         "depends": list(body.get("depends") or ()),
         "reads": list(body.get("reads") or ()),
         "changes": list(body.get("changes") or ()),
+        "after_outside_text": body.get("after_outside_text", False),
+        "outside_text_source": body.get("outside_text_source"),
         "status": status,
         "gate1": g1,
         "gate2": g2,
@@ -1187,6 +1190,7 @@ def submit_request(
     runner=None,
 ) -> dict:
     """Validate, run Gate 1 and Gate 2, store in ~/rivia/builder.db (max 5 per NY day), and write Day Log row."""
+    outside_text = taint.since()
     catalog = build_catalog()
     body, errors = validate_request(
         goal,
@@ -1232,7 +1236,11 @@ def submit_request(
     ts = _now_ts(now)
     day_start, day_end = _ny_day_bounds(ts)
 
-    body_json = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    body_json = json.dumps({
+        **body,
+        "after_outside_text": outside_text is not None,
+        "outside_text_source": outside_text["source"] if outside_text else None,
+    }, sort_keys=True, separators=(",", ":"))
     g2_json = json.dumps(g2, sort_keys=True, separators=(",", ":"))
 
     # Check daily cap before creating builder.db if it already exists, and atomically inside BEGIN IMMEDIATE.
@@ -1288,7 +1296,7 @@ def submit_request(
 
 
 def my_blueprints(limit: int = MY_BLUEPRINTS_MAX) -> list[dict]:
-    """Rivia's own requests: [{id, at, goal (first 120 chars), status, gate1, gate2, next}], newest first, max 20.
+    """Rivia's own requests with gate results and outside-text markers, newest first, max 20.
     Never creates builder.db."""
     try:
         lim = int(limit)
@@ -1319,6 +1327,8 @@ def my_blueprints(limit: int = MY_BLUEPRINTS_MAX) -> list[dict]:
                 "gate1": full["gate1"],
                 "gate2": full["gate2"],
                 "next": full["next"],
+                "after_outside_text": full["after_outside_text"],
+                "outside_text_source": full["outside_text_source"],
             })
         return out
     finally:

@@ -178,7 +178,8 @@ with TestClient(app) as client:
             dict(kind="goal_suggestion", id=8, title="Review the layout", why="Waiting for review.",
                  created=20, approve_effect="Makes the goal eligible to run under its configured limits."),
             dict(kind="blueprint", id=7, title="Build the panel", why="Review the grant.", created=10,
-                 approve_effect="Shows the outstanding grants and review issues."),
+                 approve_effect="Shows the outstanding grants and review issues.",
+                 after_outside_text=False, outside_text_source=None),
         ],
         "approvals_waiting": 4,
         "agent_jobs": [

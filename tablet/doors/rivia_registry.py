@@ -498,6 +498,8 @@ REGISTRY: list[ToolEntry] = [
             "to_build, proposed hard_rules/soft_rules, depends, reads and changes) and runs Gate 1 (access) and "
             "Gate 2 (reuse) right away. You only file requests; Jordan and the builder decide. Nothing is built or "
             "turned on by filing. Never include addresses, keys or other people's private details. Max 5 per day. "
+            "You may file requests that touch Jordan's private accounts or data (a bank, health, messages); "
+            "Jordan decides, and filing builds nothing. "
             "Piece types: tool = one action you call (reads or changes one thing); skill = written instructions only, "
             "no code, telling you how to use tools you already have; routine = a read-only tool or skill set to run by "
             "itself on a time schedule (it can only read and leave you a note); plugin = a bundle for one job made of "
@@ -856,7 +858,7 @@ def _acting_pause_reply(entry):
         return None
     if agent_pause.is_paused():
         return {"ok": False, "code": "agent_pause", "say": agent_pause.SAY}
-    if taint.is_tainted():
+    if entry.name != "request_blueprint" and taint.is_tainted():
         return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
     return None
 
