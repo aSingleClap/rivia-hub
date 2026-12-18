@@ -111,10 +111,32 @@ _SELF_FACTS_TAIL = (
 )
 
 
+def _speaking_up_sentence():
+    """Decision 48/49: whether she may bring things up herself, with her LIVE quiet hours."""
+    import rivia_speak as speak
+    import rivia_toggles as toggles
+    if toggles.runs("speak.on_own"):
+        quiet = speak.get_settings()
+        return (
+            "You can bring things up yourself: topics you want to raise wait in your talk queue, Jordan gets one "
+            '"Rivia wants to talk" notification, and with his headphones in and nothing blocking you may say them. '
+            "Your quiet hours are {quiet_start}-{quiet_end} New York time, and a topic he ignores waits until he asks. "
+        ).format(**quiet)
+    return "You only speak when Jordan messages you. "
+
+
+_BLUEPRINT_SENTENCE = (
+    "You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint for "
+    "Jordan to decide. "
+)
+
+
 def self_facts():
-    """Plain facts about Rivia, with her current tool list built from rivia_registry."""
+    """Plain facts about Rivia, built at call time: speaking up (live settings), blueprints, and her current tool list
+    from rivia_registry. Not limited by SELF_CHARS (that budget is for the dream's 'self' memories)."""
     import rivia_registry as registry
-    return _SELF_FACTS_HEAD + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL
+    return (_SELF_FACTS_HEAD + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL + " "
+            + _speaking_up_sentence() + _BLUEPRINT_SENTENCE).rstrip()
 
 
 SELF_FACTS = self_facts()
