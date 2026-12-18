@@ -30,6 +30,11 @@ for needle in (
     "starts with a lowercase letter and is 3 to 41",
     "Use the smallest type that does the job",  # Jordan's Dec 16 wording is kept
     "that is a new tool piece, not a plugin",
+    "a new tool it needs is listed as its own tool piece too",
+    "is only a new service (just its own new tools",
+    "gets tool pieces and no plugin piece",
+    "'other:<short text>'",
+    "no colons",
 ):
     assert needle in desc, "missing %r" % needle
 # The words match the builder: the same piece keys, types and statuses.
@@ -45,4 +50,15 @@ _body, _errs = builder.validate_request("x", [{"type": "skill", "name": "9bad", 
 assert _errs and any("name must" in e for e in _errs), _errs
 _body, _errs = builder.validate_request("x", [{"type": "skill", "name": "ab", "status": "to_build", "what": "x"}])
 assert _errs and any("name must" in e for e in _errs), _errs
+# The reads/changes and depends formats the description gives are what the builder accepts (decision 46 wording).
+_body, _errs = builder.validate_request(
+    "Read my calendar", [{"type": "skill", "name": "plan_my_day", "status": "to_build", "what": "x"}],
+    reads=["calendar.calendar_list_events", "other:weather forecast"], depends=["calendar", "maps"])
+assert not _errs and _body is not None, _errs
+_body, _errs = builder.validate_request(
+    "x", [{"type": "skill", "name": "plan_my_day", "status": "to_build", "what": "x"}], depends=["other:weather"])
+assert _errs and any("depends" in e for e in _errs), _errs
+_body, _errs = builder.validate_request(
+    "x", [{"type": "skill", "name": "plan_my_day", "status": "to_build", "what": "x"}], reads=["calendar"])
+assert _errs and any("reads" in e for e in _errs), _errs
 print("BLUEPRINT TOOL TEXT PASS")
