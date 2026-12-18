@@ -116,3 +116,25 @@ facts = mapp.self_facts()
 ok("call check_myself first" in facts and "unless it shows no recent errors" in facts, "how-are-you -> check_myself")
 ok("Memory screen in the Rivia app" in facts, "forgetting points to the Memory screen")
 print("T124 checks ok")
+
+# Memory fit (from T125): the phone drops the whole block above MemoryLine.TEXT_MAX (4000), so context_view must fit,
+# keeping her self-facts and dropping the least important parts first.
+ok(mapp.TEXT_MAX == 4000, "the server's limit matches the phone's MemoryLine.TEXT_MAX")
+mcon = memory.memory_open()
+try:
+    for i in range(40):
+        mcon.execute("insert into memories(kind, text, about, happened, confidence, status, created_at, updated_at) "
+                     "values ('fact', ?, 'jordan', '', 0.9, 'active', ?, ?)",
+                     ("Jordan detail number %d: " % i + "x" * 200, at(8, 0), at(8, 0)))
+    for i in range(10):
+        mcon.execute("insert into memories(kind, text, about, happened, confidence, status, created_at, updated_at) "
+                     "values ('self', ?, 'rivia', '', 0.9, 'active', ?, ?)", ("Self note %d: " % i + "y" * 150, at(8, 0), at(8, 0)))
+    mcon.commit()
+finally:
+    mcon.close()
+big = mapp.context_view("m5", now=at(15, 1), record=False)
+ok(big["ok"] and 0 < len(big["text"]) <= mapp.TEXT_MAX, "a full memory still fits the phone (%d chars)" % len(big["text"]))
+ok(big["text"].startswith(mapp.self_facts()), "her self-facts always stay, first")
+ok("Earlier today (word for word):" in big["text"], "earlier today is kept ahead of the long profile")
+ok(big["counts"]["profile"] < 40, "the profile is trimmed line by line to fit (%d kept)" % big["counts"]["profile"])
+print("memory fit checks ok")
