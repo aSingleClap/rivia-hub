@@ -207,7 +207,9 @@ for m in sorted(STEP7):
     ok("tool" not in calls and not {x for x in mods if x.startswith(("fastmcp", "mcp", "rivia_tools"))},
        "%s registers no tool and doesn't touch the tool table" % m)
 src = open(_paths.src("rivia_server.py")).read()
-ok("+ reading_routes())" in src and "rivia_reading_app.routes()" in src, "rivia_server hands it over as routes")
+# Robust to later route groups being appended after reading_routes() (e.g. speak_routes, Dec 18).
+ok(re.search(r"\+\s*reading_routes\(\)", src) and "rivia_reading_app.routes()" in src,
+   "rivia_server hands it over as routes")
 
 server.should_exit = True
 print("\n%d checks passed" % COUNT["n"])
