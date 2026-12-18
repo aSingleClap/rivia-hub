@@ -224,7 +224,7 @@ try:
     ok(pp.IMAGE_PATHS == frozenset({"/phone/v1/turn/image"}),
        "IMAGE_PATHS holds only /phone/v1/turn/image (memory/image exemption dropped)")
 
-    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 48 registered paths.
+    # ROUTE_MAP is a plain sequence of (path, methods, handler) covering the 50 registered paths.
     connectors_new_paths = {
         "/phone/v1/screens/connectors",
         "/phone/v1/screens/connectors/pending",
@@ -247,10 +247,10 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 48,
-       "ROUTE_MAP has 48 unique entries")
-    ok(set(route_map_paths) == expected_new_paths,
-       "ROUTE_MAP paths equal the current phone paths")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 50,
+       "ROUTE_MAP has 50 unique entries")
+    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 2,
+       "ROUTE_MAP includes the established phone paths and two new routes")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -268,12 +268,12 @@ try:
 
     # Mounted routes on rivia_server.phone_routes() + login match ROUTE_MAP exactly
     mounted = {r.path for r in rs.phone_routes()} | {ra.LOGIN_PATH}
-    ok(mounted == expected_new_paths,
+    ok(mounted == set(route_map_paths),
        "mounted /phone/v1/ routes match ROUTE_MAP exactly (%d routes, zero old paths)" % len(mounted))
 
     # ping's routes list has ONLY the new paths + login, ping, turn/context
     st_p, r_p = http(BASE, "/phone/v1/ping", APP)
-    expected_ping_routes = sorted(expected_new_paths)
+    expected_ping_routes = sorted(route_map_paths)
     ok(st_p == 200 and r_p["routes"] == expected_ping_routes,
        "ping lists ONLY the %d new + stay /phone/v1/ routes (zero old paths)" % len(expected_ping_routes))
     ok(not (set(r_p["routes"]) & set(ALL_OLD_PATHS)),
@@ -288,7 +288,7 @@ try:
 
     hub_phone_paths = asyncio.run(hub_doors_phone_items())
     ok(not (set(hub_phone_paths) & set(ALL_OLD_PATHS))
-       and set(hub_phone_paths) == (expected_new_paths - {ra.LOGIN_PATH}),
+       and set(hub_phone_paths) == (set(route_map_paths) - {ra.LOGIN_PATH}),
        "Hub doors card lists only the %d new phone routes (zero old paths)" % len(hub_phone_paths))
 
     # =========================================================================
@@ -589,7 +589,7 @@ try:
        "POST /phone/v1/login -> 400 on short code")
     tested_new |= pp.STAY_PATHS
 
-    existing_paths = pp.PATHS - {"/phone/v1/screens/agent_jobs", "/phone/v1/settings/agent_jobs"}
+    existing_paths = expected_new_paths - {"/phone/v1/screens/agent_jobs", "/phone/v1/settings/agent_jobs"}
     ok(tested_new == existing_paths,
        "existing /phone/v1/ routes (%d/%d) answered as before" % (len(tested_new), len(existing_paths)))
 

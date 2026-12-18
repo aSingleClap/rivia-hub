@@ -1,18 +1,22 @@
 """Server-side talk queue. Only the phone renders notifications and audio."""
+import re
 import sqlite3
 from contextlib import closing, nullcontext
 from datetime import datetime, time
 
 import rivia_routines as routines
 import rivia_rules as rules
+import rivia_store as store
 import rivia_time as rtime
 import rivia_toggles as toggles
 import rivia_trust as trust
 
-# Jordan on New York quiet hours: "Between 2330 and 0900"
-QUIET_START = time(23, 30)
-QUIET_END = time(9)
-RETRY_SECONDS = 30 * 60
+DEFAULT_SETTINGS = {
+    "quiet_start": "23:30",
+    "quiet_end": "09:00",
+    "ringer_silent_blocks": True,
+}
+_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 NEVER_WITHOUT_JORDAN = {
     "send_as_jordan": "Sending as Jordan",
     "spend_money": "Spending money",
@@ -39,6 +43,44 @@ create table if not exists talk_queue(
     untrusted integer not null default 0
 )
 """
+
+
+def _settings(db):
+    values = dict(db.execute(
+        "select key, value from meta where key in "
+        "('speak_quiet_start', 'speak_quiet_end', 'speak_ringer_silent_blocks')"
+    ))
+    return {
+        "quiet_start": values.get("speak_quiet_start", DEFAULT_SETTINGS["quiet_start"]),
+        "quiet_end": values.get("speak_quiet_end", DEFAULT_SETTINGS["quiet_end"]),
+        "ringer_silent_blocks": values.get("speak_ringer_silent_blocks", "True") == "True",
+    }
+
+
+def get_settings():
+    db = routines._open_ro()
+    if db is None:
+        return DEFAULT_SETTINGS.copy()
+    with closing(db):
+        return _settings(db)
+
+
+def update_settings(changes):
+    if not isinstance(changes, dict) or changes.keys() - DEFAULT_SETTINGS.keys():
+        raise ValueError("send quiet_start, quiet_end and ringer_silent_blocks only")
+    for key, value in changes.items():
+        if key == "ringer_silent_blocks":
+            if type(value) is not bool:
+                raise ValueError("ringer_silent_blocks must be true or false")
+        elif not isinstance(value, str) or not _CLOCK.fullmatch(value):
+            raise ValueError(f"{key} must be HH:MM")
+    if not changes:
+        return get_settings()
+    with closing(routines._open_rw()) as db, db:
+        db.execute("begin immediate")
+        for key, value in changes.items():
+            store.set_meta(db, "speak_" + key, value)
+        return _settings(db)
 
 
 def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False):
@@ -102,7 +144,7 @@ def read_waiting(*, now=None):
 
 
 def may_speak(now=None, *, action="my_talk_queue", preview=False):
-    """Check context and claim eligible retries. Preview never consumes a retry."""
+    """Check context without changing the queue."""
     if action in NEVER_WITHOUT_JORDAN:
         return {"mode": "wait", "why": NEVER_WITHOUT_JORDAN[action] + " requires Jordan"}
     if action != "my_talk_queue":
@@ -111,8 +153,15 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
         return {"mode": "wait", "why": "switched off"}
     ts = routines._now(now)
     local = datetime.fromtimestamp(ts, rtime.TZ).time()
-    if local >= QUIET_START or local < QUIET_END:
+    settings = get_settings()
+    start = time.fromisoformat(settings["quiet_start"])
+    end = time.fromisoformat(settings["quiet_end"])
+    quiet = start <= local < end if start <= end else local >= start or local < end
+    if quiet:
         return {"mode": "wait", "why": "quiet hours"}
+    fresh, held = _summary()
+    if held and not fresh:
+        return {"mode": "wait", "why": "ignored"}
     p = routines.get_presence(now=ts)
     if not p or p.get("in_call") or p.get("dnd"):
         return {"mode": "wait", "why": "unavailable"}
@@ -124,22 +173,8 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
         return {"mode": "wait", "why": "hard rule"}
     if p.get("quiet_place"):
         return {"mode": "notify", "why": "quiet place"}
-    if not p.get("headphones") or p.get("ringer_silent"):
+    if not p.get("headphones") or (settings["ringer_silent_blocks"] and p.get("ringer_silent")):
         return {"mode": "notify", "why": "silent or no headphones"}
-    fresh, held = _summary()
-    if held:
-        eligible = False
-        if p.get("app_open") or p.get("live_open"):
-            where = "where status='waiting' and retried=0 and ignored_at<=?"
-            cutoff = (ts - RETRY_SECONDS,)
-            if preview:
-                with closing(routines._open_ro()) as db:
-                    eligible = db.execute("select 1 from talk_queue " + where, cutoff).fetchone()
-            else:
-                with closing(routines._open_rw()) as db:
-                    eligible = db.execute("update talk_queue set retried=1, ignored_at=null " + where, cutoff).rowcount
-        if not fresh and not eligible:
-            return {"mode": "notify", "why": "ignored"}
     return {"mode": "speak", "why": "headphones"}
 
 
