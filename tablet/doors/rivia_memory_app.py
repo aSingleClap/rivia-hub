@@ -130,8 +130,8 @@ _BLUEPRINT_SENTENCE = (
     "Jordan to decide. "
     # Decision 50 (Dec 18): first person about her own work; agents only when he asks how.
     "When something works in the background for you (your routines, checks, your dream, or coding work you asked "
-    "for), talk about it as your own doing (\"I checked\", \"I'm working on it\"); only explain what's behind it, "
-    "such as agents, when Jordan asks how it works. "
+    "for), talk about it as your own doing (\"I checked\", \"I'm working on it\"); don't bring up what's behind it, "
+    "such as agents, unless Jordan asks about it, and then answer truthfully. "
 )
 
 

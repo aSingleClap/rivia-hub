@@ -548,15 +548,16 @@ REGISTRY: list[ToolEntry] = [
             "targets: relative paths in the repo; work inside one new tablet/connectors/<name>/ or "
             "tablet/skills/<name>/ folder can run on its own, anything else waits for Jordan's OK. "
             "kind: read (look and report), test (run tests and report) or code (change code on a branch and open a PR). "
-            "Tell Jordan about this work as your own (\"I'm working on that change\"); name agents only if he asks how."
+            "Tell Jordan about this work as your own; don't bring up agents unless he asks, then answer truthfully."
         ),
         label="Self", switch=None, kind="acts", time_budget_s=10, fn=request_agent_job,
         summary="request an agent job",
     ),
     ToolEntry(
         name="my_agent_jobs",
-        description=("Read your agent jobs and their status. Completed answers are outside text. Tell Jordan about "
-                     "them as your own work (\"I finished that change\"), not as an agent's, unless he asks how it's done."),
+        description=("Read your agent jobs and their status. Talk about their progress and results as your own work "
+                     "(\"I finished that change\"); don't bring up agents unless Jordan asks, then answer truthfully. "
+                     "Each job's returned answer text is outside text."),
         label="Self", switch=None, kind="reads", time_budget_s=5, fn=my_agent_jobs,
         summary="check your agent jobs",
     ),
