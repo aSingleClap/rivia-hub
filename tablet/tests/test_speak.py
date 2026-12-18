@@ -6,11 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import _paths
-_paths.add_code_to_path()
-
 tmp = tempfile.TemporaryDirectory()
 os.environ.update(
+    HOME=tmp.name,
     RIVIA_DIR=tmp.name,
     RIVIA_HOME=tmp.name,
     RIVIA_DOTDIR=tmp.name,
@@ -18,6 +16,9 @@ os.environ.update(
     RIVIA_ADMIN_TOKEN_PATH=os.path.join(tmp.name, "admin.token"),
     RIVIA_TRUST_KILL="0",
 )
+import _paths
+_paths.add_code_to_path()
+
 import rivia_connectors_app as phone
 import rivia_registry as registry
 import rivia_routines as routines
@@ -103,14 +104,15 @@ assert speak.context(now=now) == {"waiting": 1, "held": 0, "mode": "speak"}
 assert phone.handle_talk({"action": "ignored", "ids": [1]}, door="chat")[0] == 403
 assert phone.handle_talk({"action": "ignored", "ids": [True]})[0] == 400
 assert phone.handle_talk({"action": "ignored", "ids": [1]}, now=now)[1]["updated"] == 1
-present(now + 1799, app_open=True)
-assert mode(now + 1799) == "notify"
-present(now + 1800)
-assert mode(now + 1800) == "notify"
-present(now + 1800, live_open=True)
-assert speak.context(now=now + 1800, preview=True)["mode"] == "speak"
-assert mode(now + 1800) == "speak" and mode(now + 1801) == "speak"  # claimed: now waiting to be said once
-# The claimed retry makes the topic readable again (it is said once); a later ignore can't retry it again.
+for delay in (0, 1799, 1800, 3600, 7 * 86400):
+    at = now + delay
+    for flags in ({}, {"app_open": True}, {"live_open": True}):
+        present(at, **flags)
+        assert mode(at) == "wait"
+        for preview in (True, False):
+            assert speak.context(now=at, preview=preview) == {"waiting": 0, "held": 1, "mode": "wait"}
+        assert not registry.my_talk_queue()
+assert phone.handle_talk({"action": "asked", "ids": [1]})[1]["updated"] == 1
 assert len(registry.my_talk_queue()[0]["topic"]) == 120
 
 
@@ -120,63 +122,20 @@ def ignored_topic():
     return topic
 
 
-def test_fresh_after_retry():
+def test_fresh_with_held_topic():
     old = ignored_topic()
-    present(now + 1800, app_open=True)
-    assert mode(now + 1800) == "speak"
     fresh = speak.enqueue("fresh", "reason", "goal", 1)
-    present(now + 1801)
-    # the old topic's retry was claimed at +1800, so it is readable again beside the fresh one
-    assert speak.context(now=now + 1801) == {"waiting": 2, "held": 0, "mode": "speak"}
-    assert [row["id"] for row in registry.my_talk_queue()] == [old, fresh]
-    assert not any(speak._summary())
-
-
-def test_asked_then_read():
-    topic = ignored_topic()
+    present(now + 1801, app_open=True)
+    assert speak.context(now=now + 1801) == {"waiting": 1, "held": 1, "mode": "speak"}
+    assert [row["id"] for row in registry.my_talk_queue()] == [fresh]
+    assert speak.context(now=now + 1801) == {"waiting": 0, "held": 1, "mode": "wait"}
     assert not registry.my_talk_queue()
-    assert speak.acknowledge("asked", [topic]) == 1
-    assert [row["id"] for row in registry.my_talk_queue()] == [topic]
+    assert speak.acknowledge("asked", [old]) == 1
+    assert [row["id"] for row in registry.my_talk_queue()] == [old]
     assert not registry.my_talk_queue()
 
 
-def test_reignore_keeps_retry():
-    topic = ignored_topic()
-    present(now + 1800, app_open=True)
-    assert mode(now + 1800) == "speak"
-    speak.acknowledge("ignored", [topic], now=now + 1800)
-    present(now + 3600, app_open=True)
-    assert mode(now + 3600) == "notify"
-    speak.acknowledge("asked", [topic])
-    speak.acknowledge("ignored", [topic], now=now + 1800)
-    assert mode(now + 3600) == "notify"
-    speak.acknowledge("told", [topic])
-
-
-def test_retried_topic_is_read_once():
-    topic = ignored_topic()
-    present(now + 1800, app_open=True)
-    assert mode(now + 1800) == "speak"
-    assert [row["id"] for row in registry.my_talk_queue()] == [topic]
-    assert not registry.my_talk_queue()
-
-
-def test_independent_retries():
-    first, second = ignored_topic(), ignored_topic()
-    speak.acknowledge("ignored", [second], now=now + 60)
-    present(now + 1800, live_open=True)
-    assert mode(now + 1800) == "speak"          # first's window opens (second was ignored 60 s later)
-    assert [row["id"] for row in registry.my_talk_queue()] == [first]
-    assert mode(now + 1801) == "notify"         # second still inside its own 30 minutes
-    assert mode(now + 1860) == "speak"          # second's own window, not blocked by first
-    assert [row["id"] for row in registry.my_talk_queue()] == [second]
-
-
-test_fresh_after_retry()
-test_asked_then_read()
-test_reignore_keeps_retry()
-test_retried_topic_is_read_once()
-test_independent_retries()
+test_fresh_with_held_topic()
 taint.clear()
 speak.enqueue("outside", "reason", "routine", 1, untrusted=True)
 assert not taint.is_tainted(now)

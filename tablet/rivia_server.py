@@ -189,7 +189,8 @@ def phone_routes():
     old phone paths were removed in refactor piece 7 PR B."""
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
-            + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes())
+            + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes()
+            + speak_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -302,6 +303,19 @@ def toggles_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["toggles"] = False
         print("rivia: layer switches did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def speak_routes():
+    try:
+        import rivia_speak_app
+        out = [_logged_route(r, "app_speak", "route.speak") for r in rivia_speak_app.routes()]
+        _LOADED_PHONE_GROUPS["speak"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["speak"] = False
+        print("rivia: speaking-up settings did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 
