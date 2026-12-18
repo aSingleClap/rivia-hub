@@ -503,7 +503,11 @@ REGISTRY: list[ToolEntry] = [
             "itself on a time schedule (it can only read and leave you a note); plugin = a bundle for one job made of "
             "tools you already have plus new or existing skills and routines; it adds no new tools. If the job needs a "
             "new service, sign-in or data store, that is a new tool piece, not a plugin. Use the smallest type that "
-            "does the job, and mark a piece existing if one already does it."
+            "does the job, and mark a piece existing if one already does it. If the pieces together make one feature "
+            "Jordan would switch on as a whole (like a planner), also add one plugin piece naming that bundle. Each "
+            "piece is {type, name, status, what}: type is tool, skill, routine or plugin; name is lowercase letters, "
+            "digits and underscores (an existing connector tool may be written <connector>.<tool>); status is existing "
+            "or to_build; what is one short line on what it does."
         ),
         label="Self",
         switch=None,
