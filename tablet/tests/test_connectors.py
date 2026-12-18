@@ -858,6 +858,7 @@ BUNDLE_PLUGIN_FILES = {
     "core/rivia_builder.py",
     "doors/rivia_registry.py",
     "tests/test_builder.py",
+    "tests/test_blueprint_tool_text.py",
 }
 ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     # Piece-type tuple / prompt / docstring listing ("tool", "skill", "routine", "plugin")
@@ -870,6 +871,8 @@ ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     re.compile(r'plugin\s*(?:=\s*a\s+bundle|\(bundle\)|bundles?)', re.I),
     re.compile(r'piece\s+of\s+type\s+[\'"]plugin[\'"]', re.I),
     re.compile(r'new\s+tool\s+piece,\s*not\s+a\s+plugin\b', re.I),
+    # "a plugin piece" is always the bundle piece type (decision 45 wording)
+    re.compile(r'\bplugin\s+piece\b', re.I),
 )
 
 
