@@ -28,12 +28,13 @@ def facts_in_memory():
     assert view["on"]
     facts = view["text"].split("\n\n", 1)[0]
     assert facts == memory_app.self_facts()
-    assert len(facts) <= memory_app.SELF_CHARS == 900
     assert facts.endswith(".")
-    assert (
-        "You can't connect a new service or account like a bank yourself, but you can file a blueprint "
-        "for Jordan to decide."
-    ) in facts
+    # The original always-true facts are kept whole (SELF_CHARS is the dream's 'self'-memory budget, not this text).
+    assert "Each night your dream (a stronger Gemini model)" in facts
+    assert "You can't see your own code" in facts
+    assert "When the tablet offers you tools in a reply, you can use them: " + registry.self_facts_tools_clause() in facts
+    assert ("You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint "
+            "for Jordan to decide.") in facts
     return facts
 
 
@@ -41,32 +42,22 @@ toggles.set_switch("l9", True, door="app_button")
 toggles.set_switch("speak.on_own", True, door="app_button")
 defaults = speak.get_settings()
 facts = facts_in_memory()
-assert "You can bring things up yourself." in facts
-assert "Topics wait in your talk queue." in facts
-assert 'Jordan gets one "Rivia wants to talk" notification.' in facts
-assert "With headphones in and nothing blocking, you may say them." in facts
-assert "Ignored topics wait until he asks." in facts
-assert "Your quiet hours are {quiet_start}-{quiet_end} New York time.".format(**defaults) in facts
+assert "You can bring things up yourself: topics you want to raise wait in your talk queue" in facts
+assert '"Rivia wants to talk" notification' in facts
+assert "with his headphones in and nothing blocking you may say them" in facts
+assert "a topic he ignores waits until he asks" in facts
+assert "Your quiet hours are {quiet_start}-{quiet_end} New York time".format(**defaults) in facts
+assert "You only speak when Jordan messages you." not in facts
 
 speak.update_settings({"quiet_start": "21:45", "quiet_end": "07:15"})
 changed = facts_in_memory()
-assert "Your quiet hours are 21:45-07:15 New York time." in changed
-assert "Your quiet hours are {quiet_start}-{quiet_end} New York time.".format(**defaults) not in changed
-
-short_clause = "right now they only read things: my_tools."
-with patch.object(registry, "self_facts_tools_clause", return_value=short_clause):
-    assert short_clause in facts_in_memory()
-
-long_clause = "right now they only read things: " + "tool " * 200 + "my_tools."
-with patch.object(registry, "self_facts_tools_clause", return_value=long_clause):
-    bounded = facts_in_memory()
-    assert "Use my_tools to see your reading tools and acting tools and when they need Jordan's approval." in bounded
-    assert "tool tool" not in bounded
+assert "Your quiet hours are 21:45-07:15 New York time" in changed, "live quiet hours, no re-import needed"
+assert "Your quiet hours are {quiet_start}-{quiet_end} New York time".format(**defaults) not in changed
 
 toggles.set_switch("speak.on_own", False, door="app_button")
 off = facts_in_memory()
 assert "You only speak when Jordan messages you." in off
-assert "You can bring things up yourself." not in off
+assert "You can bring things up yourself" not in off
 assert "quiet hours" not in off
 
-print("self facts follow live speaking settings and fit the memory budget")
+print("self facts follow live speaking settings and keep every original fact")

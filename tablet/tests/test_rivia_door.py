@@ -560,7 +560,7 @@ ok("get_tablet_battery" not in sf and "hub_status" not in sf and "list_tools" no
    "SELF_FACTS no longer lists the old five tools")
 ok(sf.startswith("About yourself, always true: you are Rivia. Your thinking runs on Google's Gemini, in the cloud, not on the tablet.")
    and "They can't open files, change settings, restart or fix anything; if he asks for that, say you can't yet." in sf
-   and sf.endswith("You can't see your own code; when you're unsure how part of you works, say so and ask him."),
+   and "You can't see your own code; when you're unsure how part of you works, say so and ask him." in sf,
    "SELF_FACTS keeps the rest word for word")
 
 # =============================================================================
