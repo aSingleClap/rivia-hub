@@ -1454,17 +1454,17 @@ try:
         marks_during = list(hello_marks())
         m_tainted = asyncio.run(call_rivia("hello_mark", {"note": "from-email"}))
         ok(m_tainted.get("ok") is True and m_tainted.get("status") == "needs_confirm"
-           and m_tainted.get("summary") == "(after reading email) Add hello mark 'from-email'"
+           and m_tainted.get("summary") == "(after reading outside text) Add hello mark 'from-email'"
            and hello_marks() == marks_during,
-           "after tainted read, mode-2 acting tool of another connector goes to Confirm with '(after reading email) ' prefix: %s"
+           "after tainted read, mode-2 acting tool of another connector goes to Confirm with '(after reading outside text) ' prefix: %s"
            % m_tainted)
 
         # Pending screen shows the prefixed summary; tapping Confirm runs it cleanly
         st_tp, r_tp = http(BASE, "/phone/v1/screens/connectors/pending", APP_TOK)
         tp_match = [p for p in r_tp.get("pending") or [] if p["id"] == m_tainted["confirm_id"]]
         ok(st_tp == 200 and len(tp_match) == 1
-           and tp_match[0]["summary"] == "(after reading email) Add hello mark 'from-email'",
-           "pending screen shows '(after reading email) ' prefixed summary")
+           and tp_match[0]["summary"] == "(after reading outside text) Add hello mark 'from-email'",
+           "pending screen shows '(after reading outside text) ' prefixed summary")
         st_tcf, r_tcf = http(BASE, "/phone/v1/settings/connectors/confirm", APP_TOK,
                              {"id": m_tainted["confirm_id"], "decision": "confirm"})
         ok(st_tcf == 200 and r_tcf.get("state") == "confirmed"
@@ -1475,7 +1475,7 @@ try:
         FAKE_NOW[0] = t0_taint + 599.0
         m_still_t = asyncio.run(call_rivia("hello_mark", {"note": "still-tainted"}))
         ok(m_still_t.get("ok") is True and m_still_t.get("status") == "needs_confirm"
-           and (m_still_t.get("summary") or "").startswith("(after reading email) "),
+           and (m_still_t.get("summary") or "").startswith("(after reading outside text) "),
            "at 9m59s after tainted read, mode-2 acting tool still forced to Confirm: %s" % m_still_t)
         http(BASE, "/phone/v1/settings/connectors/confirm", APP_TOK,
              {"id": m_still_t["confirm_id"], "decision": "decline"})

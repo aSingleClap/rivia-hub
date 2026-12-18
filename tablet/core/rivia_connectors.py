@@ -47,6 +47,8 @@ TAINT_SUMMARY_PREFIXES = {
     "email": "(after reading email) ",
     "notification": "(after reading a notification) ",
     "agent_answer": "(after reading an agent's answer) ",
+    "routine_note": "(after reading a routine note) ",
+    "maps": "(after reading Maps) ",
     taint.DEFAULT_SOURCE: "(after reading outside text) ",
 }
 PENDING_KEEP_DAYS = 7

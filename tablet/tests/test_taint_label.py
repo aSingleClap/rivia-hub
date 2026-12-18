@@ -35,6 +35,8 @@ class TaintLabelTest(unittest.TestCase):
         "email": "(after reading email) ",
         "notification": "(after reading a notification) ",
         "agent_answer": "(after reading an agent's answer) ",
+        "routine_note": "(after reading a routine note) ",
+        "maps": "(after reading Maps) ",
         "outside_text": "(after reading outside text) ",
     }
     SUMMARY = "Send the reply"
@@ -84,7 +86,7 @@ class TaintLabelTest(unittest.TestCase):
         taint.mark()
         expected = self.LABELS["outside_text"] + self.SUMMARY
         self.assertEqual(self.confirm_summary(), expected)
-        for source in ("routine_note", "unknown_source"):
+        for source in ("unknown_source", "with_tests"):
             with self.subTest(source=source):
                 taint.mark(source)
                 self.assertEqual(self.confirm_summary(), expected)
