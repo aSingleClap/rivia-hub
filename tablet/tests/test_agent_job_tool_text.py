@@ -52,7 +52,8 @@ def main():
     # Required rule guidance in description
     for needle in (
         "my_tools",
-        "calendar.list_events",
+        "calendar.calendar_list_events",
+        "rivia.check_myself",
         "tablet/connectors/<name>/",
         "tablet/skills/<name>/",
     ):
@@ -83,6 +84,14 @@ def main():
     assert list(core_sig.parameters.keys()) == expected_params, list(core_sig.parameters.keys())
     for pname, param in core_sig.parameters.items():
         assert param.default is inspect.Parameter.empty, f"unexpected core default on {pname}"
+
+    # The example ids are REAL catalog ids (connector or "rivia", a dot, the tool name my_tools shows), and the
+    # old, wrong example is gone (Codex review of #126).
+    import rivia_builder as builder  # noqa: E402
+    catalog = builder.build_catalog()
+    for example in ("calendar.calendar_list_events", "rivia.check_myself"):
+        assert example in catalog, f"example id {example!r} is not a catalog id"
+    assert "calendar.list_events" not in desc, "the description must not teach the wrong id calendar.list_events"
 
     # my_tools() exposes the updated description
     tools_reply = reg.my_tools()

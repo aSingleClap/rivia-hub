@@ -531,7 +531,8 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Request a code, test, or read job from claude, codex, or antigravity. Supply a goal, relative "
             "repository targets, and capability catalog IDs. Never include outside text. At most five per day. "
-            "capabilities: use only catalog ids shown by my_tools, such as calendar.list_events; never invent names. "
+            "capabilities: catalog ids are the connector name, a dot and the tool name my_tools shows, e.g. "
+            "calendar.calendar_list_events; your own tools are rivia.<name>, e.g. rivia.check_myself; never invent names. "
             "targets: relative paths in the repo; work inside one new tablet/connectors/<name>/ or "
             "tablet/skills/<name>/ folder can run on its own, anything else waits for Jordan's OK. "
             "kind: read (look and report), test (run tests and report) or code (change code on a branch and open a PR)."
