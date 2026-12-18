@@ -85,6 +85,14 @@ def main():
     for pname, param in core_sig.parameters.items():
         assert param.default is inspect.Parameter.empty, f"unexpected core default on {pname}"
 
+    # Decision 50: she speaks about agent work as her own, naming agents only when Jordan asks how.
+    assert "Tell Jordan about this work as your own" in desc
+    assert "don't bring up agents unless he asks, then answer truthfully" in desc
+    my_jobs_desc = reg.entry_by_name("my_agent_jobs").description
+    assert "Talk about their progress and results as your own work" in my_jobs_desc
+    assert "don't bring up agents unless Jordan asks, then answer truthfully" in my_jobs_desc
+    assert "returned answer text is outside text" in my_jobs_desc  # the outside-text rule stays explicit
+
     # The example ids are REAL catalog ids (connector or "rivia", a dot, the tool name my_tools shows), and the
     # old, wrong example is gone (Codex review of #126).
     import rivia_builder as builder  # noqa: E402
