@@ -133,8 +133,18 @@ try:
 finally:
     mcon.close()
 big = mapp.context_view("m5", now=at(15, 1), record=False)
-ok(big["ok"] and 0 < len(big["text"]) <= mapp.TEXT_MAX, "a full memory still fits the phone (%d chars)" % len(big["text"]))
+ok(big["ok"] and 0 < mapp._units(big["text"]) <= mapp.TEXT_MAX, "a full memory still fits the phone (%d chars)" % len(big["text"]))
 ok(big["text"].startswith(mapp.self_facts()), "her self-facts always stay, first")
 ok("Earlier today (word for word):" in big["text"], "earlier today is kept ahead of the long profile")
-ok(big["counts"]["profile"] < 40, "the profile is trimmed line by line to fit (%d kept)" % big["counts"]["profile"])
+_cap = mapp.TEXT_MAX
+mapp.TEXT_MAX = 10 ** 6
+roomy = mapp.context_view("m5", now=at(15, 1), record=False)
+mapp.TEXT_MAX = _cap
+ok(len(roomy["text"]) > _cap, "without the limit this memory would be too long for the phone (%d)" % len(roomy["text"]))
+ok(big["counts"]["profile"] + big["counts"]["self"] < roomy["counts"]["profile"] + roomy["counts"]["self"],
+   "fitting really drops lines (%d+%d of %d+%d kept)" % (big["counts"]["profile"], big["counts"]["self"],
+                                                       roomy["counts"]["profile"], roomy["counts"]["self"]))
+ok(mapp._units("a\U0001F600") == 3, "length counts UTF-16 units like the phone (an emoji is 2)")
+ok(mapp._units(mapp._fit_units("\U0001F600" * 3000, 4000)) <= 4000, "an over-long text is cut to the phone's units")
+ok(mapp._units(mapp.self_facts()) <= 3400, "self-facts leave room for memories (%d units)" % mapp._units(mapp.self_facts()))
 print("memory fit checks ok")

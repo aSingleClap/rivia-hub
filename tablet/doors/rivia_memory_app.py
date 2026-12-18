@@ -193,6 +193,25 @@ def recall_on():
         return False
 
 
+def _units(t):
+    """Length as the phone counts it (Kotlin String.length: UTF-16 code units)."""
+    return len(t.encode("utf-16-le")) // 2
+
+
+def _fit_units(t, n):
+    """t cut to at most n UTF-16 units (never splits a character); unchanged when it already fits."""
+    if _units(t) <= n:
+        return t
+    out, used = [], 0
+    for ch in t:
+        w = _units(ch)
+        if used + w > n - 1:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "\u2026"
+
+
 def _cut(t, n=LINE_CHARS):
     t = " ".join((t or "").split())
     return t if len(t) <= n else t[:n - 1] + "\u2026"
@@ -287,7 +306,7 @@ def context_view(after=None, now=None, record=True):
                             if h["id"] not in seen and len(hits) < HITS_MAX:
                                 hits.append(h)
                                 seen.add(h["id"])
-                                out["counts"]["meaning"] = out["counts"].get("meaning", 0) + 1
+                                h["by_meaning"] = True   # counted after fitting (only the ones she sees)
                 except Exception:  # noqa: BLE001
                     pass
             q = None
@@ -317,31 +336,34 @@ def context_view(after=None, now=None, record=True):
         # Kept by importance: her self-facts always, then memories related to what he just said, earlier today, what
         # he told her about herself (line by line), the queued question, and last the profile (line by line).
         # Shown in the usual order.
-        room = [TEXT_MAX - len(self_facts_text := self_facts())]
+        # Lengths are UTF-16 units, as the phone's Kotlin String.length counts them (an emoji is 2).
+        self_facts_text = _fit_units(self_facts(), TEXT_MAX)
+        room = [TEXT_MAX - _units(self_facts_text)]
 
         def fits(text):
-            need = len(text) + 2  # the "\n\n" joiner
+            need = _units(text) + 2  # the "\n\n" joiner
             if need <= room[0]:
                 room[0] -= need
                 return True
             return False
 
-        def fit_lines(head, items):
+        def fit_lines(head, items, render=lambda x: x):
             kept = []
             for it in items:
-                if fits_dry(head, kept + [it]):
+                if _units(head + "\n".join(render(k) for k in kept + [it])) + 2 <= room[0]:
                     kept.append(it)
             return kept
-
-        def fits_dry(head, items):
-            return len(head + "\n".join(items)) + 2 <= room[0]
 
         sel_head = "What Jordan has told you about yourself (trust these over guesses):\n"
         hit_head = "Memories related to what he just said:\n"
         prof_head = ("What you remember about him (you keep memories across chats; each night your dream sorts "
                      "the day, so older things are summaries):\n")
         sel_part = hit_part = today_part = prof_part = q_part = ""
-        hit_lines = fit_lines(hit_head, ["- " + _cut(h["text"]) for h in hits])
+        hit_line = lambda h: "- " + _cut(h["text"])  # noqa: E731
+        kept_hits = fit_lines(hit_head, hits, hit_line)
+        hit_lines = [hit_line(h) for h in kept_hits]
+        if any(h.get("by_meaning") for h in kept_hits):
+            out["counts"]["meaning"] = sum(1 for h in kept_hits if h.get("by_meaning"))
         if hit_lines:
             fits(hit_part := hit_head + "\n".join(hit_lines))
         if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
