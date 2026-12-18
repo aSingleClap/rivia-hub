@@ -29,6 +29,9 @@ def facts_in_memory():
     facts = view["text"].split("\n\n", 1)[0]
     assert facts == memory_app.self_facts()
     assert facts.endswith(".")
+    # The complete original self-facts (head + live tool clause + tail) are the exact prefix, in both switch states.
+    original = memory_app._SELF_FACTS_HEAD + registry.self_facts_tools_clause() + memory_app._SELF_FACTS_TAIL
+    assert facts.startswith(original), "original self-facts must be kept whole and word for word"
     # The original always-true facts are kept whole (SELF_CHARS is the dream's 'self'-memory budget, not this text).
     assert "Each night your dream (a stronger Gemini model)" in facts
     assert "You can't see your own code" in facts
