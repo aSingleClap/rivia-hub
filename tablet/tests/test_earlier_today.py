@@ -141,9 +141,26 @@ mapp.TEXT_MAX = 10 ** 6
 roomy = mapp.context_view("m5", now=at(15, 1), record=False)
 mapp.TEXT_MAX = _cap
 ok(len(roomy["text"]) > _cap, "without the limit this memory would be too long for the phone (%d)" % len(roomy["text"]))
-ok(big["counts"]["profile"] + big["counts"]["self"] < roomy["counts"]["profile"] + roomy["counts"]["self"],
-   "fitting really drops lines (%d+%d of %d+%d kept)" % (big["counts"]["profile"], big["counts"]["self"],
-                                                       roomy["counts"]["profile"], roomy["counts"]["self"]))
+ok(big["counts"]["profile"] < roomy["counts"]["profile"],
+   "fitting really drops profile lines (%d of %d kept)" % (big["counts"]["profile"], roomy["counts"]["profile"]))
+ok(big["counts"]["self"] == roomy["counts"]["self"] or big["counts"]["profile"] == 0,
+   "her self notes go only after the whole profile is gone (%d of %d self kept)" % (big["counts"]["self"],
+                                                                                 roomy["counts"]["self"]))
+# record=True marks as used only the memories she really sees.
+mcon = memory.memory_open()
+try:
+    mcon.execute("update memories set last_used = null")
+    mcon.commit()
+finally:
+    mcon.close()
+rec = mapp.context_view("m5", now=at(15, 2), record=True)
+mcon = memory.memory_open()
+try:
+    marked = mcon.execute("select count(*) from memories where last_used is not null").fetchone()[0]
+finally:
+    mcon.close()
+shown = rec["counts"]["profile"] + rec["counts"]["self"] + rec["counts"]["hits"]
+ok(marked == shown, "only the memories she sees are marked used (%d marked, %d shown)" % (marked, shown))
 ok(mapp._units("a\U0001F600") == 3, "length counts UTF-16 units like the phone (an emoji is 2)")
 ok(mapp._units(mapp._fit_units("\U0001F600" * 3000, 4000)) <= 4000, "an over-long text is cut to the phone's units")
 ok(mapp._units(mapp.self_facts()) <= 3400, "self-facts leave room for memories (%d units)" % mapp._units(mapp.self_facts()))

@@ -318,14 +318,9 @@ def context_view(after=None, now=None, record=True):
             last_shown = float(store_meta(mcon, "question_shown_at") or 0)
             if row and now - last_shown >= QUESTION_GAP_S:
                 q = row
-            if record:
-                ids = used + [h["id"] for h in hits]
-                if ids:
-                    mcon.execute("update memories set last_used = ? where id in (%s)" % ",".join("?" * len(ids)),
-                                 [now] + ids)
-                if q:
-                    mcon.execute("update questions set shown = shown + 1 where id = ?", (q[0],))
-                    store_meta(mcon, "question_shown_at", now)
+            # last_used and the question's show are recorded after fitting, for what she really sees.
+            self_pairs = list(zip(used[:len(selves)], selves))
+            prof_pairs = list(zip(used[len(selves):], lines))
         finally:
             mcon.close()
         t = []
@@ -368,16 +363,30 @@ def context_view(after=None, now=None, record=True):
             fits(hit_part := hit_head + "\n".join(hit_lines))
         if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
             today_part, t = "", []
-        selves = fit_lines(sel_head, selves)
+        self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
+        selves = [p[1] for p in self_pairs]
         if selves:
             fits(sel_part := sel_head + "\n".join(selves))
-        # The question goes before the profile: it was already marked shown above when record is set.
         if q and not fits(q_part := ("Something you've been wanting to ask him. Only if he's just chatting and it "
                                      "fits; otherwise leave it for another time: " + _cut(q[1]))):
             q_part = ""
-        lines = fit_lines(prof_head, lines)
+        prof_pairs = fit_lines(prof_head, prof_pairs, lambda p: p[1])
+        lines = [p[1] for p in prof_pairs]
         if lines:
             fits(prof_part := prof_head + "\n".join(lines))
+        if record:
+            ids = [p[0] for p in self_pairs + prof_pairs] + [h["id"] for h in kept_hits]
+            if ids or q_part:
+                mcon = memory.memory_open()
+                try:
+                    if ids:
+                        mcon.execute("update memories set last_used = ? where id in (%s)" % ",".join("?" * len(ids)),
+                                     [now] + ids)
+                    if q_part:
+                        mcon.execute("update questions set shown = shown + 1 where id = ?", (q[0],))
+                        store_meta(mcon, "question_shown_at", now)
+                finally:
+                    mcon.close()
         parts = [p for p in (self_facts_text, sel_part, prof_part, hit_part, today_part, q_part) if p]
         out["text"] = "\n\n".join(parts)
         if t:
