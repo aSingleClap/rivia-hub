@@ -798,6 +798,88 @@ def asks_today(con, now):
                and _day(r["at"]) == day)
 
 
+_TRIGGER_WHY = {
+    "little_data": "little baseline data yet",
+    "mixed_signals": "mixed tone signals",
+    "other_reading": "possible second reading",
+    "only_a_bit_off": "only a bit off normal",
+    "not_confirmed": "not a confirmed pattern",
+}
+
+
+def _checkin_why(sit, measure, direction, triggers, off):
+    """One-line plain reason (<=200 chars) for why 7.8 decided to ask. Never empty or generic."""
+    spec = MEASURES.get(measure)
+    obs = spec.get(direction) if spec else None
+    when = WHEN.get(sit)
+    if not obs or not when:
+        return ""
+    reasons = []
+    off_info = (off or {}).get(measure)
+    if off_info and off_info.get("zone") == "well_off":
+        reasons.append("well off normal")
+    elif off_info and off_info.get("zone") == "bit_off":
+        reasons.append("a bit off normal")
+    for tr in triggers or ():
+        if tr == "only_a_bit_off" and "a bit off normal" in reasons:
+            continue
+        phrase = _TRIGGER_WHY.get(tr)
+        if phrase and phrase not in reasons:
+            reasons.append(phrase)
+    if not reasons:
+        return ""
+    head = obs[0].upper() + obs[1:]
+    text = "%s %s: %s." % (head, when, ", ".join(reasons))
+    return " ".join(text.split())[:200]
+
+
+def _enqueue_checkin(q, sit, measure, direction, triggers, off, now, topic_key):
+    """Enqueue at most one waiting check-in topic when 7.8 decides to ask. Never raises."""
+    try:
+        import rivia_toggles as toggles
+        if not toggles.runs("l7.8"):
+            return False
+        topic = " ".join((q or "").split())[:120]
+        why = _checkin_why(sit, measure, direction, triggers, off)
+        if not topic or not why:
+            return False
+        source_id = "%s:%d" % (topic_key, int(now))
+        import rivia_routines as routines
+        import rivia_speak as speak
+        db = routines._open_rw()
+        try:
+            db.execute(speak.SCHEMA)
+            db.execute("begin immediate")
+            try:
+                waiting = db.execute(
+                    # One open check-in at a time: a held (ignored) one still counts until Jordan asks.
+                    "select 1 from talk_queue where source = 'checkin' "
+                    "and status = 'waiting' limit 1"
+                ).fetchone()
+                if waiting is not None:
+                    db.execute("commit")
+                    return False
+                speak.enqueue(
+                    topic=topic,
+                    why=why,
+                    source="checkin",
+                    source_id=source_id,
+                    now=now,
+                    con=db,
+                )
+                db.execute("commit")
+                return True
+            except Exception:
+                if db.in_transaction:
+                    db.execute("rollback")
+                raise
+        finally:
+            db.close()
+    except Exception as e:  # noqa: BLE001  (enqueue failure must never break reading)
+        print("rivia: check-in topic enqueue failed (%s: %s)" % (type(e).__name__, e), file=sys.stderr)
+        return False
+
+
 def question(sit, measure, direction):
     """Observation, not diagnosis: what she saw, then whether she's reading it right. Never names a feeling."""
     return "You've been %s than usual %s. Am I reading that right?" % (MEASURES[measure][direction], WHEN[sit])
@@ -874,6 +956,7 @@ def judge(con, now=None, tune=None, message_id=None):
         return {"zone": "ambiguous", "asked": False, "why": "cap"}
     _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn, "sent": False,
                                  "note": "shadow: logged only, she didn't ask"}, sit, topic)
+    _enqueue_checkin(q, sit, k, d, triggers, off, now, topic)
     return {"zone": "ambiguous", "asked": True, "question": q, "triggers": triggers}
 
 
