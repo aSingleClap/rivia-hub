@@ -1419,5 +1419,14 @@ try:
 finally:
     kit.google_request = ORIG_GOOGLE_REQUEST
 
+# Decision 49 (Dec 18): the acting tools tell her to ask when the event is past or the day/time is unclear.
+import json as _json  # noqa: E402
+_manifest = _json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "manifest.json")))
+_desc = {t["name"]: t["description"] for t in _manifest["tools"]}
+ok("already passed" in _desc["calendar_change_event"] and "ask Jordan which one and when" in _desc["calendar_change_event"],
+   "calendar_change_event tells her to ask when the event is past, ambiguous, or the day/AM-PM is unclear")
+ok("If the day or AM/PM is unclear, ask Jordan" in _desc["calendar_add_event"],
+   "calendar_add_event tells her to ask when the day or AM/PM is unclear")
+
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
 sys.exit(1 if FAILED else 0)
