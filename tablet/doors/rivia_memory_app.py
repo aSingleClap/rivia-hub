@@ -383,8 +383,16 @@ def context_view(after=None, now=None, record=True):
                         mcon.execute("update memories set last_used = ? where id in (%s)" % ",".join("?" * len(ids)),
                                      [now] + ids)
                     if q_part:
-                        mcon.execute("update questions set shown = shown + 1 where id = ?", (q[0],))
-                        store_meta(mcon, "question_shown_at", now)
+                        # Checked again here, in one step: still open, and no other reply showed a question meanwhile.
+                        mcon.execute("begin immediate")
+                        last = float(store_meta(mcon, "question_shown_at") or 0)
+                        cur = mcon.execute("update questions set shown = shown + 1 where id = ? and status = 'open'",
+                                           (q[0],)) if now - last >= QUESTION_GAP_S else None
+                        if cur is not None and cur.rowcount == 1:
+                            store_meta(mcon, "question_shown_at", now)
+                        else:
+                            q_part = ""
+                        mcon.execute("commit")
                 finally:
                     mcon.close()
         parts = [p for p in (self_facts_text, sel_part, prof_part, hit_part, today_part, q_part) if p]

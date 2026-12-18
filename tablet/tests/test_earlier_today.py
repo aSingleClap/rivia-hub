@@ -161,6 +161,44 @@ finally:
     mcon.close()
 shown = rec["counts"]["profile"] + rec["counts"]["self"] + rec["counts"]["hits"]
 ok(marked == shown, "only the memories she sees are marked used (%d marked, %d shown)" % (marked, shown))
+mcon = memory.memory_open()
+try:
+    marked_texts = [r[0] for r in mcon.execute("select text from memories where last_used is not null")]
+finally:
+    mcon.close()
+ok(all(mapp._cut(x)[:60] in rec["text"] for x in marked_texts), "every memory marked used is in the block she got")
+
+# A question that doesn't fit is not marked shown and doesn't start the cooldown.
+mcon = memory.memory_open()
+try:
+    mcon.execute("insert into questions(text, priority, created_at, expires_at) values (?, 1, ?, ?)",
+                 ("Do you still want to repaint the hallway?", at(8, 0), at(23, 0)))
+    mcon.commit()
+    mapp.store_meta(mcon, "question_shown_at", 0)
+finally:
+    mcon.close()
+_cap = mapp.TEXT_MAX
+mapp.TEXT_MAX = mapp._units(mapp.self_facts()) + 10   # room for nothing but her self-facts
+tight = mapp.context_view("m5", now=at(15, 3), record=True)
+mapp.TEXT_MAX = _cap
+mcon = memory.memory_open()
+try:
+    qshown = mcon.execute("select shown from questions where text like 'Do you still want to repaint%'").fetchone()[0]
+    qlast = float(mapp.store_meta(mcon, "question_shown_at") or 0)
+finally:
+    mcon.close()
+ok(tight["counts"]["question"] == 0 and qshown == 0 and qlast == 0,
+   "a question cut to fit isn't marked shown and starts no cooldown")
+mapp.TEXT_MAX = 10 ** 6   # room for everything, so the question fits
+roomq = mapp.context_view("m5", now=at(15, 4), record=True)
+mapp.TEXT_MAX = _cap
+mcon = memory.memory_open()
+try:
+    qshown = mcon.execute("select shown from questions where text like 'Do you still want to repaint%'").fetchone()[0]
+finally:
+    mcon.close()
+ok(roomq["counts"]["question"] == 1 and "repaint the hallway" in roomq["text"] and qshown == 1,
+   "a question that fits is shown and marked once")
 ok(mapp._units("a\U0001F600") == 3, "length counts UTF-16 units like the phone (an emoji is 2)")
 ok(mapp._units(mapp._fit_units("\U0001F600" * 3000, 4000)) <= 4000, "an over-long text is cut to the phone's units")
 ok(mapp._units(mapp.self_facts()) <= 3400, "self-facts leave room for memories (%d units)" % mapp._units(mapp.self_facts()))
