@@ -1,4 +1,4 @@
-"""Turn-context mood lines and the read-only check_myself mood snapshot."""
+"""Turn-context mood lines; check_myself stays mood-free and carries the errors/temperature wording."""
 import asyncio
 import os
 from pathlib import Path
@@ -15,7 +15,8 @@ def main():
         rivia.mkdir()
         with patch.dict(os.environ, HOME=tmp, RIVIA_DIR=str(rivia), RIVIA_HOME=str(rivia),
                         RIVIA_DOTDIR=str(dot), RIVIA_DB=str(root / "auth.db"),
-                        RIVIA_ADMIN_TOKEN_PATH=str(dot / "admin.token")):
+                        RIVIA_ADMIN_TOKEN_PATH=str(dot / "admin.token"),
+                        RIVIA_SIGNIN_CHECK="0", RIVIA_GOOGLE_TOKEN_PATH=str(dot / "google_token.json")):
             check_mood()
 
 
