@@ -1,0 +1,736 @@
+# rivia_triggers.py (core): Jordan's triggers, with a 3-level ladder (context awareness, Phase A2).
+#
+# Spec: coord/specs/context-awareness.md ("Safety limits" S1-S7 and "A2"). Jordan, Dec 19 2026 (decision 60):
+# triggers come on an adjustable ladder, level 1, then 2, then 3.
+#
+# What a trigger is: "when X happens, bring up Y". When is a time of day ("time") or a change in a phone
+# state flag ("change", like headphones on for 5 minutes). Then is only ever a talk topic.
+#
+# Safety rules kept here (each has a test in tests/test_triggers.py):
+#   S1  Nothing here reads or stores a raw signal. A trigger sees only the labelled snapshot from rivia_context.
+#   S2  triggers.db lives in ~/rivia/context/ next to context.db and is never copied anywhere (not Drive, not
+#       install safety copies, not rivia-talk staging, not exports). Nothing in this file copies it.
+#   S3  evaluate() does nothing while the ctx or triggers switch is off. An unknown switch id counts as off.
+#   S4  A firing can only put a topic in her talk queue (rivia_speak.enqueue), which then goes through the
+#       existing speaking-up rules (quiet hours, presence, cooldown). Cooldown default 6 h, at least 10 min.
+#       At most 3 firings a day per trigger and 12 a day in all.
+#   S5  While Jordan is driving, a firing waits until he stops, unless it would be spoken (headphones or car audio).
+#   S6  The ladder (trigger_level) is moved only by Jordan, from the app (rivia_triggers_app, door app_button).
+#       Nothing Rivia can call changes it. Level 3 lets her add simple triggers herself: talk only, no place
+#       triggers, the default cooldown or longer, shown as "added by Rivia", and she must say so in the same reply.
+#   Nothing in here touches Rivia's mood, her switches, her skill levels or her memories.
+import json
+import os
+import re
+import sys
+import threading
+
+import rivia_store as store
+import rivia_time as rtime
+
+DB_NAME = os.path.join("context", "triggers")
+
+PRESENCE_FLAGS = (
+    "app_open", "live_open", "headphones", "in_call", "dnd", "ringer_silent", "quiet_place", "live", "audio_on",
+)
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+WHEN_KINDS = ("time", "change")
+STATUSES = ("active", "suggested", "off", "declined")
+AUTHORS = ("jordan", "rivia")
+
+DEFAULT_COOLDOWN_S = 6 * 3600
+MIN_COOLDOWN_S = 600
+MAX_COOLDOWN_S = 7 * 86400
+PER_TRIGGER_DAILY_CAP = 3
+GLOBAL_DAILY_CAP = 12
+TIME_GRACE_S = 600           # a time trigger still fires up to 10 minutes late (a missed minute), never hours late
+NAME_MAX = 60
+THEN_TEXT_MAX = 200
+FOR_MIN_MAX = 120
+LEVELS = (1, 2, 3)
+DEFAULT_LEVEL = 1
+
+# Spam guards for Rivia's own tools (not in the spec; she can fill the list but not bury Jordan).
+MAX_TRIGGERS = 50
+MAX_WAITING = 10
+MAX_RIVIA_ADDS_PER_DAY = 3
+MY_TRIGGERS_MAX = 30
+FIRING_KEEP_DAYS = 7
+
+DOOR = "app_button"
+
+SCHEMA = """
+create table if not exists triggers(
+    id integer primary key,
+    name text not null check(length(name) between 1 and 60),
+    when_kind text not null check(when_kind in ('time','change')),
+    "when" text not null,
+    then_kind text not null default 'talk' check(then_kind in ('talk')),
+    then_text text not null check(length(then_text) between 1 and 200),
+    author text not null check(author in ('jordan','rivia')),
+    status text not null check(status in ('active','suggested','off','declined')),
+    cooldown_s integer not null check(cooldown_s >= 600),
+    last_fired real,
+    fired_today integer not null default 0,
+    fired_day text,
+    created_at real not null,
+    armed_at real not null
+);
+create table if not exists firings(
+    id integer primary key,
+    trigger_id integer not null,
+    at real not null,
+    day text not null
+);
+create index if not exists firings_day on firings(day);
+"""
+
+_COLUMNS = ("id, name, when_kind, \"when\", then_kind, then_text, author, status, cooldown_s, last_fired, "
+            "fired_today, fired_day, created_at, armed_at")
+_LOCK = threading.RLock()
+_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+class TriggerError(ValueError):
+    """A request that cannot be filed. .code is a short machine word, str(e) is plain words for Jordan."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _log(msg):
+    print("rivia triggers: %s" % msg, file=sys.stderr)
+
+
+# ---------- time and storage ----------
+
+def _ts(now=None):
+    try:
+        import rivia_routines as routines
+        return float(routines._now(now))
+    except Exception:  # noqa: BLE001
+        import time
+        from datetime import datetime
+        if now is None:
+            return float(time.time())
+        if isinstance(now, datetime):
+            d = now if now.tzinfo is not None else now.replace(tzinfo=rtime.TZ)
+            return float(d.timestamp())
+        return float(now)
+
+
+def db_path():
+    return store.db_path(DB_NAME)
+
+
+def _open():
+    con = store.connect(DB_NAME, SCHEMA)
+    try:
+        os.chmod(db_path(), 0o600)
+    except OSError:
+        pass
+    return con
+
+
+def _row(r):
+    keys = ("id", "name", "when_kind", "when", "then_kind", "then_text", "author", "status", "cooldown_s",
+            "last_fired", "fired_today", "fired_day", "created_at", "armed_at")
+    d = dict(zip(keys, r))
+    try:
+        d["when"] = json.loads(d["when"])
+    except ValueError:
+        d["when"] = {}
+    return d
+
+
+def _rows(con, where="", args=()):
+    return [_row(r) for r in con.execute("select %s from triggers %s order by id" % (_COLUMNS, where), args)]
+
+
+def _get(con, tid):
+    r = con.execute("select %s from triggers where id=?" % _COLUMNS, (tid,)).fetchone()
+    return _row(r) if r else None
+
+
+# ---------- settings and switches ----------
+
+def _runs(switch_id):
+    """True only when the switch is known and on. An unknown id, or any error, counts as off (S3)."""
+    try:
+        import rivia_toggles as toggles
+        return bool(toggles.runs(switch_id))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def is_on():
+    return _runs("ctx") and _runs("triggers")
+
+
+def _context():
+    try:
+        import rivia_context
+        return rivia_context
+    except Exception:  # noqa: BLE001  group 1 may not be there yet
+        return None
+
+
+def get_level():
+    """The ladder level (1 to 3), read from context.db's settings. Level 1 when unknown."""
+    ctx = _context()
+    try:
+        value = ctx.get_settings().get("trigger_level") if ctx is not None else None
+    except Exception:  # noqa: BLE001
+        value = None
+    if type(value) is int and value in LEVELS:
+        return value
+    return DEFAULT_LEVEL
+
+
+def set_level(level, *, door=DOOR):
+    """Jordan moves the ladder, from the app only. Rivia has no tool that reaches this."""
+    if door != DOOR:
+        raise TriggerError("not_allowed", "app only")
+    if type(level) is not int or level not in LEVELS:
+        raise TriggerError("bad_request", "level must be 1, 2 or 3")
+    ctx = _context()
+    if ctx is None:
+        raise TriggerError("unavailable", "the context settings are not available yet")
+    try:
+        ctx.update_settings({"trigger_level": level}, door=door)
+    except TypeError:
+        ctx.update_settings({"trigger_level": level})
+    return get_level()
+
+
+# ---------- validating a trigger ----------
+
+def _clean_text(value, field, maximum):
+    if not isinstance(value, str) or not value.strip():
+        raise TriggerError("bad_request", "%s is required" % field)
+    text = " ".join(value.split())
+    if len(text) > maximum:
+        raise TriggerError("bad_request", "%s must be %d characters or fewer" % (field, maximum))
+    return text
+
+
+def normalize_when(when_kind, when):
+    """The checked, tidy form of a trigger's "when". Raises TriggerError."""
+    if when_kind not in WHEN_KINDS:
+        raise TriggerError("bad_request", "when_kind must be time or change")
+    if not isinstance(when, dict):
+        raise TriggerError("bad_request", "when must be an object")
+    if when_kind == "time":
+        if when.keys() - {"days", "at"} or "days" not in when or "at" not in when:
+            raise TriggerError("bad_request", "a time trigger needs days and at, nothing else")
+        days = when["days"]
+        if (not isinstance(days, list) or not days or any(not isinstance(d, str) for d in days)
+                or any(d.strip().lower() not in DAYS for d in days)):
+            raise TriggerError("bad_request", "days must be a list of mon, tue, wed, thu, fri, sat, sun")
+        chosen = {d.strip().lower() for d in days}
+        at = when["at"]
+        if not isinstance(at, str) or not _CLOCK.fullmatch(at):
+            raise TriggerError("bad_request", "at must be HH:MM (24-hour)")
+        return {"days": [d for d in DAYS if d in chosen], "at": at}
+    if when.keys() - {"signal", "to", "for_min"} or "signal" not in when or "to" not in when:
+        raise TriggerError("bad_request", "a change trigger needs signal and to, and may have for_min")
+    if when["signal"] not in PRESENCE_FLAGS:
+        raise TriggerError("bad_request", "signal must be one of: " + ", ".join(PRESENCE_FLAGS))
+    if type(when["to"]) is not bool:
+        raise TriggerError("bad_request", "to must be true or false")
+    for_min = when.get("for_min", 0)
+    if type(for_min) is not int or not 0 <= for_min <= FOR_MIN_MAX:
+        raise TriggerError("bad_request", "for_min must be a whole number from 0 to %d" % FOR_MIN_MAX)
+    return {"signal": when["signal"], "to": when["to"], "for_min": for_min}
+
+
+def _cooldown(cooldown_s):
+    if cooldown_s is None:
+        return DEFAULT_COOLDOWN_S
+    if type(cooldown_s) is not int:
+        raise TriggerError("bad_request", "the cooldown must be a whole number")
+    if cooldown_s < MIN_COOLDOWN_S:
+        raise TriggerError("bad_request", "the cooldown must be at least 10 minutes")
+    if cooldown_s > MAX_COOLDOWN_S:
+        raise TriggerError("bad_request", "the cooldown can be at most 7 days")
+    return cooldown_s
+
+
+def _minutes_to_s(cooldown_min):
+    if cooldown_min is None:
+        return None
+    if type(cooldown_min) is not int:
+        raise TriggerError("bad_request", "cooldown_min must be a whole number of minutes")
+    return cooldown_min * 60
+
+
+def describe(trigger):
+    """One plain sentence for the list and the Approvals card."""
+    when = trigger.get("when") or {}
+    if trigger.get("when_kind") == "time":
+        days = when.get("days") or []
+        if list(days) == list(DAYS):
+            day_text = "every day"
+        elif list(days) == list(DAYS[:5]):
+            day_text = "on weekdays"
+        elif list(days) == list(DAYS[5:]):
+            day_text = "on weekends"
+        else:
+            day_text = "on " + ", ".join(d.capitalize() for d in days)
+        return "%s at %s" % (day_text, when.get("at"))
+    state = "on" if when.get("to") else "off"
+    for_min = when.get("for_min") or 0
+    base = "when %s turns %s" % (str(when.get("signal", "")).replace("_", " "), state)
+    return base + (" and stays so for %d minutes" % for_min if for_min else "")
+
+
+def _public(row, today=None):
+    day = today if today is not None else rtime.day_key(_ts())
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "when_kind": row["when_kind"],
+        "when": row["when"],
+        "summary": describe(row),
+        "then_kind": row["then_kind"],
+        "then_text": row["then_text"],
+        "author": row["author"],
+        "added_by_rivia": row["author"] == "rivia",
+        "status": row["status"],
+        "cooldown_s": row["cooldown_s"],
+        "last_fired": row["last_fired"],
+        "fired_today": row["fired_today"] if row["fired_day"] == day else 0,
+        "created_at": row["created_at"],
+    }
+
+
+# ---------- storing ----------
+
+def _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts):
+    cur = con.execute(
+        "insert into triggers(name, when_kind, \"when\", then_kind, then_text, author, status, cooldown_s, "
+        "created_at, armed_at) values(?,?,?,?,?,?,?,?,?,?)",
+        (name, when_kind, json.dumps(when, sort_keys=True), "talk", then_text, author, status, cooldown_s, ts, ts))
+    return cur.lastrowid
+
+
+def _check_room(con, status):
+    if con.execute("select count(*) from triggers where status != 'declined'").fetchone()[0] >= MAX_TRIGGERS:
+        raise TriggerError("too_many", "there are already %d triggers; delete one first" % MAX_TRIGGERS)
+    if status == "suggested" and con.execute(
+            "select count(*) from triggers where status='suggested'").fetchone()[0] >= MAX_WAITING:
+        raise TriggerError("too_many_waiting", "%d triggers are already waiting for Jordan's answer" % MAX_WAITING)
+
+
+def add(name, when_kind, when, then_text, *, author="jordan", status="active", cooldown_s=None, now=None):
+    """Store one trigger and return its public form. The only caller that stores 'active' for author 'jordan' is
+    Jordan's own app route; Rivia's tools go through tool_add and tool_suggest, which apply the ladder."""
+    if author not in AUTHORS or status not in ("active", "suggested"):
+        raise TriggerError("bad_request", "bad author or status")
+    name = _clean_text(name, "name", NAME_MAX)
+    then_text = _clean_text(then_text, "then_text", THEN_TEXT_MAX)
+    when = normalize_when(when_kind, when)
+    cooldown_s = _cooldown(cooldown_s)
+    ts = _ts(now)
+    with _LOCK:
+        con = _open()
+        try:
+            _check_room(con, status)
+            tid = _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts)
+            return _public(_get(con, tid))
+        finally:
+            con.close()
+
+
+def list_triggers(*, include_declined=False, limit=None, now=None):
+    with _LOCK:
+        con = _open()
+        try:
+            where = "" if include_declined else "where status != 'declined'"
+            rows = _rows(con, where)
+        finally:
+            con.close()
+    day = rtime.day_key(_ts(now))
+    out = [_public(r, day) for r in rows]
+    return out if limit is None else out[:limit]
+
+
+def update(tid, changes, now=None):
+    """Jordan edits a trigger from the app: name, when_kind with when, then_text, cooldown_s."""
+    if type(tid) is not int or not isinstance(changes, dict):
+        raise TriggerError("bad_request", "send an id and the changes")
+    if changes.keys() - {"name", "when_kind", "when", "then_text", "cooldown_s"}:
+        raise TriggerError("bad_request", "you can change name, when, then_text and the cooldown only")
+    with _LOCK:
+        con = _open()
+        try:
+            row = _get(con, tid)
+            if row is None or row["status"] == "declined":
+                raise TriggerError("not_found", "no such trigger")
+            name = _clean_text(changes["name"], "name", NAME_MAX) if "name" in changes else row["name"]
+            text = (_clean_text(changes["then_text"], "then_text", THEN_TEXT_MAX)
+                    if "then_text" in changes else row["then_text"])
+            when_kind = changes.get("when_kind", row["when_kind"])
+            if "when" in changes or "when_kind" in changes:
+                when = normalize_when(when_kind, changes.get("when", row["when"]))
+            else:
+                when = row["when"]
+            cooldown_s = _cooldown(changes["cooldown_s"]) if "cooldown_s" in changes else row["cooldown_s"]
+            con.execute("update triggers set name=?, when_kind=?, \"when\"=?, then_text=?, cooldown_s=?, armed_at=? "
+                        "where id=?",
+                        (name, when_kind, json.dumps(when, sort_keys=True), text, cooldown_s, _ts(now), tid))
+            return _public(_get(con, tid))
+        finally:
+            con.close()
+
+
+def set_status(tid, action, now=None):
+    """Jordan's switches: on, off, approve, decline. Returns the public trigger."""
+    transitions = {
+        "on": ("off", "active"),
+        "off": ("active", "off"),
+        "approve": ("suggested", "active"),
+        "decline": ("suggested", "declined"),
+    }
+    if action not in transitions or type(tid) is not int:
+        raise TriggerError("bad_request", "bad action or id")
+    need, new = transitions[action]
+    with _LOCK:
+        con = _open()
+        try:
+            row = _get(con, tid)
+            if row is None:
+                raise TriggerError("not_found", "no such trigger")
+            if row["status"] != need:
+                raise TriggerError("wrong_state", "that trigger is %s, so it can't be %s" % (
+                    row["status"], {"on": "switched on", "off": "switched off", "approve": "approved",
+                                    "decline": "declined"}[action]))
+            if action == "approve" and con.execute(
+                    "select count(*) from triggers where status='active'").fetchone()[0] >= MAX_TRIGGERS:
+                raise TriggerError("too_many", "there are already %d triggers" % MAX_TRIGGERS)
+            # A trigger starts watching from the moment it is switched on, never from an older state.
+            con.execute("update triggers set status=?, armed_at=? where id=?", (new, _ts(now), tid))
+            return _public(_get(con, tid))
+        finally:
+            con.close()
+
+
+def delete(tid):
+    if type(tid) is not int:
+        raise TriggerError("bad_request", "send an id")
+    with _LOCK:
+        con = _open()
+        try:
+            if _get(con, tid) is None:
+                raise TriggerError("not_found", "no such trigger")
+            con.execute("delete from triggers where id=?", (tid,))
+            return True
+        finally:
+            con.close()
+
+
+# ---------- the screen, the caps and the Approvals feed ----------
+
+def _fired_total_today(con, day):
+    return con.execute("select count(*) from firings where day=?", (day,)).fetchone()[0]
+
+
+def caps(now=None):
+    day = rtime.day_key(_ts(now))
+    with _LOCK:
+        con = _open()
+        try:
+            used = _fired_total_today(con, day)
+        finally:
+            con.close()
+    return {
+        "cooldown_default_s": DEFAULT_COOLDOWN_S,
+        "cooldown_min_s": MIN_COOLDOWN_S,
+        "per_trigger_per_day": PER_TRIGGER_DAILY_CAP,
+        "per_day": GLOBAL_DAILY_CAP,
+        "fired_today": used,
+    }
+
+
+def screen(now=None):
+    """The GET /phone/v1/screens/triggers body."""
+    return {
+        "ok": True,
+        "level": get_level(),
+        "levels": {
+            "1": "Only triggers you write.",
+            "2": "She may also suggest triggers; they wait for your yes.",
+            "3": "She may also add simple talk triggers herself and tells you.",
+        },
+        "on": is_on(),
+        "caps": caps(now),
+        "triggers": list_triggers(include_declined=False, now=now),
+    }
+
+
+def pending_suggestions(count_only=False):
+    """Triggers waiting for Jordan's yes. Used by the approvals feed, the same way blueprints are."""
+    with _LOCK:
+        con = _open() if os.path.exists(db_path()) else None
+        if con is None:
+            return 0 if count_only else []
+        try:
+            rows = _rows(con, "where status='suggested'")
+        finally:
+            con.close()
+    return len(rows) if count_only else rows
+
+
+def approval_items():
+    """Items for rivia_approval_feed.screen(): {kind, id, title, why, created, approve_effect}."""
+    items = []
+    for row in pending_suggestions():
+        if row["author"] == "rivia":
+            why = "Rivia suggests this trigger: %s. She would bring up: %s" % (describe(row), row["then_text"])
+        else:
+            why = "You asked Rivia to add this trigger: %s. She would bring up: %s" % (describe(row), row["then_text"])
+        items.append({
+            "kind": "trigger_suggestion",
+            "id": row["id"],
+            "title": row["name"][:120],
+            "why": why[:200],
+            "created": row["created_at"],
+            "author": row["author"],
+            "approve_effect": "Switches the trigger on. It can only add a topic to her talk queue.",
+        })
+    return items
+
+
+# ---------- Rivia's tools (the ladder, S6) ----------
+
+def _tool_refuse(code, say):
+    return {"ok": False, "code": code, "say": say}
+
+
+def tool_my_triggers():
+    """Read-only list for Rivia: her view of the triggers, newest last, max 30. Declined ones are left out."""
+    if not is_on():
+        return []
+    return list_triggers(include_declined=False, limit=MY_TRIGGERS_MAX)
+
+
+def _rivia_adds_today(con, ts):
+    day_start = rtime.dt(ts).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return con.execute("select count(*) from triggers where author='rivia' and created_at>=?", (day_start,)).fetchone()[0]
+
+
+def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_min, now):
+    """Shared by suggest_trigger and add_trigger. Raises TriggerError."""
+    name = _clean_text(name, "name", NAME_MAX)
+    then_text = _clean_text(then_text, "then_text", THEN_TEXT_MAX)
+    when = normalize_when(when_kind, when)
+    cooldown_s = _cooldown(_minutes_to_s(cooldown_min))
+    if author == "rivia" and status == "active":
+        # Level 3 rules: talk only (the only kind there is), no place triggers (none exist yet; normalize_when
+        # accepts only time and change), the default cooldown or longer.
+        cooldown_s = max(cooldown_s, DEFAULT_COOLDOWN_S)
+    ts = _ts(now)
+    with _LOCK:
+        con = _open()
+        try:
+            if author == "rivia" and _rivia_adds_today(con, ts) >= MAX_RIVIA_ADDS_PER_DAY:
+                raise TriggerError("daily_limit", "she has already filed %d triggers today" % MAX_RIVIA_ADDS_PER_DAY)
+            _check_room(con, status)
+            tid = _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts)
+            return _public(_get(con, tid))
+        finally:
+            con.close()
+
+
+def tool_suggest(name, when_kind, when, then_text, cooldown_min=None, now=None):
+    """suggest_trigger: level 2 or 3 only. Files a 'suggested' trigger that waits in Approvals for Jordan's yes."""
+    if not is_on():
+        return {"ok": False, "code": "switched_off"}
+    level = get_level()
+    if level < 2:
+        return _tool_refuse("level_too_low", "Jordan hasn't let me suggest triggers yet; he can ask me to add one "
+                            "for him, and he confirms it.")
+    try:
+        trig = _file_for_rivia(name, when_kind, when, then_text, "rivia", "suggested", cooldown_min, now)
+    except TriggerError as e:
+        return {"ok": False, "code": e.code, "error": str(e)}
+    return {"ok": True, "id": trig["id"], "status": "suggested",
+            "say": "Suggested to Jordan; it waits in Approvals and does nothing until he says yes."}
+
+
+def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=None, now=None):
+    """add_trigger. author 'jordan': he asked for it in chat; it waits for his yes on the card or in the app.
+    author 'rivia': only at level 3, and it is switched on at once, with a note telling her to say so."""
+    if not is_on():
+        return {"ok": False, "code": "switched_off"}
+    if author not in AUTHORS:
+        return {"ok": False, "code": "bad_request", "error": "author must be jordan or rivia"}
+    level = get_level()
+    if author == "rivia":
+        if level < 3:
+            return _tool_refuse("level_too_low", "At this level I can't add triggers on my own"
+                                + ("; I can suggest one." if level == 2 else "."))
+        status = "active"
+    else:
+        status = "suggested"
+    try:
+        trig = _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_min, now)
+    except TriggerError as e:
+        return {"ok": False, "code": e.code, "error": str(e)}
+    if status == "active":
+        return {"ok": True, "id": trig["id"], "status": "active", "author": "rivia",
+                "note": "Tell Jordan in this same reply that you added this trigger. It shows in his list as "
+                        "'added by Rivia' and he can switch it off.",
+                "say": "Added. Jordan can switch it off in his trigger list."}
+    return {"ok": True, "id": trig["id"], "status": "suggested", "author": "jordan",
+            "say": "Filed for Jordan to confirm; nothing happens until he says yes."}
+
+
+# ---------- firing ----------
+
+def _snapshot(now=None):
+    ctx = _context()
+    if ctx is None:
+        return {}
+    try:
+        snap = ctx.current(now)
+    except Exception:  # noqa: BLE001
+        return {}
+    return snap if isinstance(snap, dict) else {}
+
+
+def _flag(snapshot, name):
+    """True, False, or None when the flag is unknown or the presence has expired. Accepts flat or nested."""
+    if not isinstance(snapshot, dict):
+        return None
+    nested = snapshot.get("presence")
+    for source in (nested, snapshot):
+        if isinstance(source, dict) and type(source.get(name)) is bool:
+            return source[name]
+    return None
+
+
+def _since(snapshot, name):
+    since = snapshot.get("since") if isinstance(snapshot, dict) else None
+    value = since.get(name) if isinstance(since, dict) else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _event_matches(event, signal, to):
+    return (isinstance(event, dict) and event.get("signal") == signal and event.get("value") is to)
+
+
+def _due(row, snapshot, event, ts):
+    when = row["when"]
+    if row["when_kind"] == "time":
+        local = rtime.dt(ts)
+        if DAYS[local.weekday()] not in when["days"]:
+            return False
+        hour, minute = (int(x) for x in when["at"].split(":"))
+        sched = local.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
+        if ts < sched or ts - sched > TIME_GRACE_S or sched < row["armed_at"]:
+            return False
+        return row["last_fired"] is None or row["last_fired"] < sched
+    signal, to, for_min = when["signal"], when["to"], when.get("for_min", 0)
+    if _flag(snapshot, signal) is not to:
+        return False
+    since = _since(snapshot, signal)
+    if since is None:
+        # Without a change time, only a fresh matching event with no waiting time can fire.
+        return for_min == 0 and _event_matches(event, signal, to)
+    if since < row["armed_at"] or ts - since < for_min * 60:
+        return False  # it began before the trigger was switched on, or hasn't lasted long enough yet
+    return row["last_fired"] is None or row["last_fired"] < since
+
+
+def _driving(snapshot):
+    """Phase B/C will send a motion label. Until then nothing says "driving", so this stays False."""
+    return isinstance(snapshot, dict) and (snapshot.get("driving") is True or snapshot.get("motion") == "driving")
+
+
+def _would_be_spoken(ts):
+    try:
+        import rivia_speak
+        return rivia_speak.may_speak(ts)["mode"] == "speak"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _enqueue(row, ts):
+    import rivia_speak
+    return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s" % row["name"], source="trigger",
+                               source_id=str(row["id"]), now=ts)
+
+
+def evaluate(snapshot, event=None, now=None):
+    """Go through the active triggers and fire each one that is due. Returns the list of firings
+    [{id, name, topic}]. Checks the cooldown and the daily caps (S4). Never raises. Does nothing while the
+    ctx or triggers switch is off (S3)."""
+    try:
+        if not is_on():
+            return []
+        ts = _ts(now)
+        day = rtime.day_key(ts)
+        fired = []
+        with _LOCK:
+            con = _open()
+            try:
+                total = _fired_total_today(con, day)
+                driving_hold = None
+                for row in _rows(con, "where status='active'"):
+                    if total >= GLOBAL_DAILY_CAP:
+                        break
+                    try:
+                        if not _due(row, snapshot, event, ts):
+                            continue
+                        if row["last_fired"] is not None and ts - row["last_fired"] < row["cooldown_s"]:
+                            continue
+                        today_count = row["fired_today"] if row["fired_day"] == day else 0
+                        if today_count >= PER_TRIGGER_DAILY_CAP:
+                            continue
+                        if _driving(snapshot):
+                            if driving_hold is None:
+                                driving_hold = not _would_be_spoken(ts)
+                            if driving_hold:
+                                continue  # S5: waits until he stops
+                        _enqueue(row, ts)
+                        con.execute("update triggers set last_fired=?, fired_today=?, fired_day=? where id=?",
+                                    (ts, today_count + 1, day, row["id"]))
+                        con.execute("insert into firings(trigger_id, at, day) values(?,?,?)", (row["id"], ts, day))
+                        total += 1
+                        fired.append({"id": row["id"], "name": row["name"], "topic": row["then_text"]})
+                    except Exception as exc:  # noqa: BLE001
+                        _log("trigger %s skipped (%s)" % (row.get("id"), type(exc).__name__))
+                if fired:
+                    cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
+                    con.execute("delete from firings where day < ?", (cutoff,))
+            finally:
+                con.close()
+        return fired
+    except Exception as exc:  # noqa: BLE001
+        _log("evaluate failed (%s)" % type(exc).__name__)
+        return []
+
+
+def tick(now=None):
+    """Called every minute from the server's routine tick. Never raises."""
+    try:
+        if not is_on():
+            return []
+        return evaluate(_snapshot(now), None, now)
+    except Exception as exc:  # noqa: BLE001
+        _log("tick failed (%s)" % type(exc).__name__)
+        return []
+
+
+def on_event(event, now=None):
+    """Called by rivia_context.record_presence (inside a try) after a flag changed:
+    event = {signal, value, at}. Never raises."""
+    try:
+        if not is_on():
+            return []
+        return evaluate(_snapshot(now), event, now)
+    except Exception as exc:  # noqa: BLE001
+        _log("on_event failed (%s)" % type(exc).__name__)
+        return []
