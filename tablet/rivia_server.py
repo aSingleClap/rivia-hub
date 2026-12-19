@@ -190,7 +190,7 @@ def phone_routes():
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes()
-            + speak_routes() + triggers_routes())
+            + speak_routes() + triggers_routes() + sense_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -330,6 +330,21 @@ def triggers_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["triggers"] = False
         print("rivia: triggers did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def sense_routes():
+    """Dec 19 (context Phase B): POST /phone/v1/turn/sense, GET /phone/v1/screens/places, POST
+    /phone/v1/settings/places, POST /phone/v1/settings/wifi (app only)."""
+    try:
+        import rivia_sense_app
+        out = [_logged_route(r, "app_sense", "route.sense") for r in rivia_sense_app.routes()]
+        _LOADED_PHONE_GROUPS["sense"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["sense"] = False
+        print("rivia: sensing did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 
