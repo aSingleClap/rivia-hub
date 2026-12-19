@@ -1,8 +1,8 @@
 {
   "name": "calendar",
   "label": "Calendar",
-  "version": "1.1.0",
-  "description": "Reads your Main, Rivia, and US Holidays Google Calendars and adds, changes or deletes events on Main or Rivia when you confirm.",
+  "version": "1.2.0",
+  "description": "Reads your Main, Rivia, and US Holidays Google Calendars and adds, changes or deletes events on Main or Rivia when you confirm. Also sets, lists and deletes reminders on a separate Rivia Reminders calendar.",
   "switch_title": "Calendar connector",
   "module": "calendar_connector.py",
   "remember_default": "details",
@@ -68,6 +68,41 @@
       ],
       "description": "Deletes an event from calendar ('main' default, or 'rivia') by event_id. Always asks Jordan first.",
       "summary": "delete a calendar event"
+    },
+    {
+      "name": "calendar_reminder_add",
+      "fn": "reminder_add",
+      "summary_fn": "reminder_add_summary",
+      "kind": "acts",
+      "time_budget_s": 20,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.owned"
+      ],
+      "description": "Sets a reminder for Jordan on his Rivia Reminders calendar; Google notifies him at that time. Use when he asks to be reminded. when is YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD when he gives no time (then it's at the end of his quiet hours). repeat: none, daily, weekly, monthly or yearly (birthdays: yearly). If the day or AM/PM is unclear, ask him before calling this.",
+      "summary": "set a reminder"
+    },
+    {
+      "name": "calendar_reminder_list",
+      "fn": "reminder_list",
+      "kind": "reads",
+      "time_budget_s": 20,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.readonly"
+      ],
+      "description": "Read-only. Lists Jordan's upcoming reminders from now for days (1 to 366, default 30; at most 100), each with id, title, when and repeat (none, daily, weekly, monthly, yearly).",
+      "summary": "read reminders"
+    },
+    {
+      "name": "calendar_reminder_delete",
+      "fn": "reminder_delete",
+      "summary_fn": "reminder_delete_summary",
+      "kind": "acts",
+      "time_budget_s": 20,
+      "needs_scopes": [
+        "https://www.googleapis.com/auth/calendar.events.owned"
+      ],
+      "description": "Deletes a reminder from his Rivia Reminders calendar by event_id (from the reminder list): one occurrence, or the whole repeating reminder when whole_series is true. Always asks Jordan first.",
+      "summary": "delete a reminder"
     }
   ]
 }
