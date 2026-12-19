@@ -117,6 +117,19 @@ def today() -> str:
     return _day_key(_now_s())
 
 
+def quiet_hours_end() -> str:
+    """Read-only: when Jordan's quiet hours end ("HH:MM", New York time), from his speaking-up settings; "09:00" when
+    they can't be read. Never raises. (Reminders without a time go off at this time, Dec 18.)"""
+    try:
+        import rivia_speak as _speak
+        end = _speak.get_settings().get("quiet_end")
+        if isinstance(end, str) and _re_compile(r"^([01]\d|2[0-3]):[0-5]\d$").match(end):
+            return end
+    except Exception:  # noqa: BLE001
+        pass
+    return "09:00"
+
+
 def ok(**data) -> dict:
     """Build a success tool reply dict ({'ok': True, ...})."""
     out = {"ok": True}
