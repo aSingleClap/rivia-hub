@@ -93,6 +93,8 @@ QUESTION_SHOWS = 3            # shown this many times without an answer: it expi
 KIND_ORDER = {"self": -1, "lesson": 0, "person": 1, "preference": 2, "fact": 3, "event": 4}
 SELF_MAX = 8
 SELF_CHARS = 900
+# The phone (MemoryLine.TEXT_MAX) drops the whole memory block above 4000 characters; context_view stays under it.
+TEXT_MAX = 4000
 # Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
 # to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
 # Refactor piece 9: the sentence listing her current tools is built from rivia_registry so it can't go stale.
@@ -191,6 +193,25 @@ def recall_on():
         return False
 
 
+def _units(t):
+    """Length as the phone counts it (Kotlin String.length: UTF-16 code units)."""
+    return len(t.encode("utf-16-le")) // 2
+
+
+def _fit_units(t, n):
+    """t cut to at most n UTF-16 units (never splits a character); unchanged when it already fits."""
+    if _units(t) <= n:
+        return t
+    out, used = [], 0
+    for ch in t:
+        w = _units(ch)
+        if used + w > n - 1:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "\u2026"
+
+
 def _cut(t, n=LINE_CHARS):
     t = " ".join((t or "").split())
     return t if len(t) <= n else t[:n - 1] + "\u2026"
@@ -285,7 +306,7 @@ def context_view(after=None, now=None, record=True):
                             if h["id"] not in seen and len(hits) < HITS_MAX:
                                 hits.append(h)
                                 seen.add(h["id"])
-                                out["counts"]["meaning"] = out["counts"].get("meaning", 0) + 1
+                                h["by_meaning"] = True   # counted after fitting (only the ones she sees)
                 except Exception:  # noqa: BLE001
                     pass
             q = None
@@ -297,35 +318,88 @@ def context_view(after=None, now=None, record=True):
             last_shown = float(store_meta(mcon, "question_shown_at") or 0)
             if row and now - last_shown >= QUESTION_GAP_S:
                 q = row
-            if record:
-                ids = used + [h["id"] for h in hits]
-                if ids:
-                    mcon.execute("update memories set last_used = ? where id in (%s)" % ",".join("?" * len(ids)),
-                                 [now] + ids)
-                if q:
-                    mcon.execute("update questions set shown = shown + 1 where id = ?", (q[0],))
-                    store_meta(mcon, "question_shown_at", now)
+            # last_used and the question's show are recorded after fitting, for what she really sees.
+            self_pairs = list(zip(used[:len(selves)], selves))
+            prof_pairs = list(zip(used[len(selves):], lines))
         finally:
             mcon.close()
-        parts = [self_facts()]
-        if selves:
-            parts.append("What Jordan has told you about yourself (trust these over guesses):\n" + "\n".join(selves))
-        if lines:
-            parts.append("What you remember about him (you keep memories across chats; each night your dream sorts "
-                         "the day, so older things are summaries):\n" + "\n".join(lines))
-        if hits:
-            parts.append("Memories related to what he just said:\n" + "\n".join("- " + _cut(h["text"]) for h in hits))
+        t = []
         if today:
             his_now = " ".join(his.split())
             t = [h for h in today if " ".join(h["text"].split()) != his_now][:TODAY_HITS_MAX]
-            if t:
-                parts.append(EARLIER_TODAY_HEAD + earlier_today_lines(t))
-                out["counts"]["today"] = len(t)
-        if q:
-            parts.append("Something you've been wanting to ask him. Only if he's just chatting and it fits; otherwise "
-                         "leave it for another time: " + _cut(q[1]))
+        # The phone drops the WHOLE block when it is longer than TEXT_MAX (MemoryLine.TEXT_MAX), so it must fit.
+        # Kept by importance: her self-facts always, then memories related to what he just said, earlier today, what
+        # he told her about herself (line by line), the queued question, and last the profile (line by line).
+        # Shown in the usual order.
+        # Lengths are UTF-16 units, as the phone's Kotlin String.length counts them (an emoji is 2).
+        self_facts_text = _fit_units(self_facts(), TEXT_MAX)
+        room = [TEXT_MAX - _units(self_facts_text)]
+
+        def fits(text):
+            need = _units(text) + 2  # the "\n\n" joiner
+            if need <= room[0]:
+                room[0] -= need
+                return True
+            return False
+
+        def fit_lines(head, items, render=lambda x: x):
+            kept = []
+            for it in items:
+                if _units(head + "\n".join(render(k) for k in kept + [it])) + 2 <= room[0]:
+                    kept.append(it)
+            return kept
+
+        sel_head = "What Jordan has told you about yourself (trust these over guesses):\n"
+        hit_head = "Memories related to what he just said:\n"
+        prof_head = ("What you remember about him (you keep memories across chats; each night your dream sorts "
+                     "the day, so older things are summaries):\n")
+        sel_part = hit_part = today_part = prof_part = q_part = ""
+        hit_line = lambda h: "- " + _cut(h["text"])  # noqa: E731
+        kept_hits = fit_lines(hit_head, hits, hit_line)
+        hit_lines = [hit_line(h) for h in kept_hits]
+        if any(h.get("by_meaning") for h in kept_hits):
+            out["counts"]["meaning"] = sum(1 for h in kept_hits if h.get("by_meaning"))
+        if hit_lines:
+            fits(hit_part := hit_head + "\n".join(hit_lines))
+        if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
+            today_part, t = "", []
+        self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
+        selves = [p[1] for p in self_pairs]
+        if selves:
+            fits(sel_part := sel_head + "\n".join(selves))
+        if q and not fits(q_part := ("Something you've been wanting to ask him. Only if he's just chatting and it "
+                                     "fits; otherwise leave it for another time: " + _cut(q[1]))):
+            q_part = ""
+        prof_pairs = fit_lines(prof_head, prof_pairs, lambda p: p[1])
+        lines = [p[1] for p in prof_pairs]
+        if lines:
+            fits(prof_part := prof_head + "\n".join(lines))
+        if record:
+            ids = [p[0] for p in self_pairs + prof_pairs] + [h["id"] for h in kept_hits]
+            if ids or q_part:
+                mcon = memory.memory_open()
+                try:
+                    if ids:
+                        mcon.execute("update memories set last_used = ? where id in (%s)" % ",".join("?" * len(ids)),
+                                     [now] + ids)
+                    if q_part:
+                        # Checked again here, in one step: still open, and no other reply showed a question meanwhile.
+                        mcon.execute("begin immediate")
+                        last = float(store_meta(mcon, "question_shown_at") or 0)
+                        cur = mcon.execute("update questions set shown = shown + 1 where id = ? and status = 'open'",
+                                           (q[0],)) if now - last >= QUESTION_GAP_S else None
+                        if cur is not None and cur.rowcount == 1:
+                            store_meta(mcon, "question_shown_at", now)
+                        else:
+                            q_part = ""
+                        mcon.execute("commit")
+                finally:
+                    mcon.close()
+        parts = [p for p in (self_facts_text, sel_part, prof_part, hit_part, today_part, q_part) if p]
         out["text"] = "\n\n".join(parts)
-        out["counts"].update(profile=len(lines), hits=len(hits), question=1 if q else 0, self=len(selves))
+        if t:
+            out["counts"]["today"] = len(t)
+        out["counts"].update(profile=len(lines), hits=len(hit_lines), question=1 if q_part else 0, self=len(selves))
         return out
     except Exception as e:  # noqa: BLE001
         import sys

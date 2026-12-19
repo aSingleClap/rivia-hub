@@ -116,3 +116,90 @@ facts = mapp.self_facts()
 ok("call check_myself first" in facts and "unless it shows no recent errors" in facts, "how-are-you -> check_myself")
 ok("Memory screen in the Rivia app" in facts, "forgetting points to the Memory screen")
 print("T124 checks ok")
+
+# Memory fit (from T125): the phone drops the whole block above MemoryLine.TEXT_MAX (4000), so context_view must fit,
+# keeping her self-facts and dropping the least important parts first.
+ok(mapp.TEXT_MAX == 4000, "the server's limit matches the phone's MemoryLine.TEXT_MAX")
+mcon = memory.memory_open()
+try:
+    for i in range(40):
+        mcon.execute("insert into memories(kind, text, about, happened, confidence, status, created_at, updated_at) "
+                     "values ('fact', ?, 'jordan', '', 0.9, 'active', ?, ?)",
+                     ("Jordan detail number %d: " % i + "x" * 200, at(8, 0), at(8, 0)))
+    for i in range(10):
+        mcon.execute("insert into memories(kind, text, about, happened, confidence, status, created_at, updated_at) "
+                     "values ('self', ?, 'rivia', '', 0.9, 'active', ?, ?)", ("Self note %d: " % i + "y" * 150, at(8, 0), at(8, 0)))
+    mcon.commit()
+finally:
+    mcon.close()
+big = mapp.context_view("m5", now=at(15, 1), record=False)
+ok(big["ok"] and 0 < mapp._units(big["text"]) <= mapp.TEXT_MAX, "a full memory still fits the phone (%d chars)" % len(big["text"]))
+ok(big["text"].startswith(mapp.self_facts()), "her self-facts always stay, first")
+ok("Earlier today (word for word):" in big["text"], "earlier today is kept ahead of the long profile")
+_cap = mapp.TEXT_MAX
+mapp.TEXT_MAX = 10 ** 6
+roomy = mapp.context_view("m5", now=at(15, 1), record=False)
+mapp.TEXT_MAX = _cap
+ok(len(roomy["text"]) > _cap, "without the limit this memory would be too long for the phone (%d)" % len(roomy["text"]))
+ok(big["counts"]["profile"] < roomy["counts"]["profile"],
+   "fitting really drops profile lines (%d of %d kept)" % (big["counts"]["profile"], roomy["counts"]["profile"]))
+ok(big["counts"]["self"] == roomy["counts"]["self"] or big["counts"]["profile"] == 0,
+   "her self notes go only after the whole profile is gone (%d of %d self kept)" % (big["counts"]["self"],
+                                                                                 roomy["counts"]["self"]))
+# record=True marks as used only the memories she really sees.
+mcon = memory.memory_open()
+try:
+    mcon.execute("update memories set last_used = null")
+    mcon.commit()
+finally:
+    mcon.close()
+rec = mapp.context_view("m5", now=at(15, 2), record=True)
+mcon = memory.memory_open()
+try:
+    marked = mcon.execute("select count(*) from memories where last_used is not null").fetchone()[0]
+finally:
+    mcon.close()
+shown = rec["counts"]["profile"] + rec["counts"]["self"] + rec["counts"]["hits"]
+ok(marked == shown, "only the memories she sees are marked used (%d marked, %d shown)" % (marked, shown))
+mcon = memory.memory_open()
+try:
+    marked_texts = [r[0] for r in mcon.execute("select text from memories where last_used is not null")]
+finally:
+    mcon.close()
+ok(all(mapp._cut(x)[:60] in rec["text"] for x in marked_texts), "every memory marked used is in the block she got")
+
+# A question that doesn't fit is not marked shown and doesn't start the cooldown.
+mcon = memory.memory_open()
+try:
+    mcon.execute("insert into questions(text, priority, created_at, expires_at) values (?, 1, ?, ?)",
+                 ("Do you still want to repaint the hallway?", at(8, 0), at(23, 0)))
+    mcon.commit()
+    mapp.store_meta(mcon, "question_shown_at", 0)
+finally:
+    mcon.close()
+_cap = mapp.TEXT_MAX
+mapp.TEXT_MAX = mapp._units(mapp.self_facts()) + 10   # room for nothing but her self-facts
+tight = mapp.context_view("m5", now=at(15, 3), record=True)
+mapp.TEXT_MAX = _cap
+mcon = memory.memory_open()
+try:
+    qshown = mcon.execute("select shown from questions where text like 'Do you still want to repaint%'").fetchone()[0]
+    qlast = float(mapp.store_meta(mcon, "question_shown_at") or 0)
+finally:
+    mcon.close()
+ok(tight["counts"]["question"] == 0 and qshown == 0 and qlast == 0,
+   "a question cut to fit isn't marked shown and starts no cooldown")
+mapp.TEXT_MAX = 10 ** 6   # room for everything, so the question fits
+roomq = mapp.context_view("m5", now=at(15, 4), record=True)
+mapp.TEXT_MAX = _cap
+mcon = memory.memory_open()
+try:
+    qshown = mcon.execute("select shown from questions where text like 'Do you still want to repaint%'").fetchone()[0]
+finally:
+    mcon.close()
+ok(roomq["counts"]["question"] == 1 and "repaint the hallway" in roomq["text"] and qshown == 1,
+   "a question that fits is shown and marked once")
+ok(mapp._units("a\U0001F600") == 3, "length counts UTF-16 units like the phone (an emoji is 2)")
+ok(mapp._units(mapp._fit_units("\U0001F600" * 3000, 4000)) <= 4000, "an over-long text is cut to the phone's units")
+ok(mapp._units(mapp.self_facts()) <= 3400, "self-facts leave room for memories (%d units)" % mapp._units(mapp.self_facts()))
+print("memory fit checks ok")
