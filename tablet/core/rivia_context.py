@@ -30,6 +30,8 @@ _LABELS = {
     "live": "a live session is active",
     "audio_on": "audio is on",
 }
+# The flags worth saying in her situation line (Claude Code, Dec 19); the rest are history only.
+_LINE_SIGNALS = ("dnd", "headphones", "in_call", "ringer_silent", "quiet_place")
 _PARTS = (
     (0, "late night"), (5, "early morning"), (8, "morning"),
     (12, "afternoon"), (17, "evening"), (21, "night"),
@@ -166,6 +168,8 @@ def situation_line(now=None) -> str:
                  "quiet hours start at " + _clock_label(time.fromisoformat(snapshot["quiet_start"])))
         presence = snapshot["presence"] or {}
         for signal, label in _LABELS.items():
+            if signal not in _LINE_SIGNALS:   # app/live/audio state is recorded, but adds nothing for her
+                continue
             if not presence.get(signal):
                 continue
             changed = datetime.fromtimestamp(snapshot["since"][signal], rtime.TZ)
