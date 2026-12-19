@@ -56,6 +56,7 @@ ts = routines._now(friday)
 switches = {"ctx": False, "ctx.presence": True}
 
 assert Path(store.db_path("context/context")) == db_path
+assert context._runs("ctx.test_unknown_switch") is False
 with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     send(ts, headphones=True)
     assert not data.exists()
@@ -85,10 +86,16 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
         "keep_days": 1, "trigger_level": 3,
     }
 
-    send(ts, headphones=True, dnd=True)
+    on_event = Mock(side_effect=RuntimeError)
+    trigger_module = {"rivia_triggers": SimpleNamespace(on_event=on_event)}
+    with patch.dict(sys.modules, trigger_module):
+        send(ts, headphones=True, dnd=True)
+        on_event.assert_not_called()
     first = events()
     assert set(first) == {(ts, "headphones", 1), (ts, "dnd", 1),
                           (ts, "live", 0), (ts, "audio_on", 0)}
+    assert context.current(ts)["since"] == dict.fromkeys(
+        ("headphones", "dnd", "live", "audio_on"), ts)
     send(ts + 30, headphones=True, dnd=True)
     assert events() == first
     picture = context.current(ts + 30)
@@ -104,8 +111,7 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     assert len(line) <= 240 and line.count(".") == 1
     assert "fear" not in line.lower() and "scared" not in line.lower()
 
-    on_event = Mock(side_effect=RuntimeError)
-    with patch.dict(sys.modules, {"rivia_triggers": SimpleNamespace(on_event=on_event)}):
+    with patch.dict(sys.modules, trigger_module):
         assert send(ts + 40, headphones=False, dnd=True)["ok"]
     snapshot, event, event_now = on_event.call_args.args
     assert on_event.call_count == 1
@@ -116,10 +122,30 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     assert context.current(ts + 40)["since"]["headphones"] == ts + 40
     assert "headphones" not in context.situation_line(ts + 40)
 
-    send(ts + 86400, headphones=False, dnd=True)
-    assert events() == first + [(ts + 40, "headphones", 0)]
-    send(ts + 86401, headphones=True, dnd=True)
-    assert events() == [(ts + 40, "headphones", 0), (ts + 86401, "headphones", 1)]
+    on_event.reset_mock()
+    stable_at = ts + 25 * 3600
+    lock_states = []
+    connect = store.connect
+
+    def observe_connect(*args):
+        lock_states.append(context._LOCK.locked())
+        return connect(*args)
+
+    with patch.dict(sys.modules, trigger_module), patch.object(store, "connect", observe_connect):
+        send(stable_at, headphones=False, dnd=True)
+        send(stable_at + 1, headphones=False, dnd=True)
+        on_event.assert_not_called()
+    assert lock_states == [False, False]
+    assert set(events()) == (set(first) - {(ts, "headphones", 1)}) | {
+        (ts + 40, "headphones", 0),
+    }
+    assert context.current(stable_at + 1)["since"]["dnd"] == ts
+    assert context.current(stable_at + 1)["since"]["headphones"] == ts + 40
+
+    saved = events()
+    send(stable_at - 1, dnd=False)
+    assert events() == saved
+    assert context.current(stable_at + 1)["presence"]["dnd"] is True
 
     for hour, part in ((0, "late night"), (5, "early morning"), (8, "morning"),
                        (12, "afternoon"), (17, "evening"), (21, "night")):
@@ -130,7 +156,7 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
         assert picture["quiet_now"] == (hour < 9)
     assert not context.current(friday)["weekend"]
 
-    dense_at = ts + 86402
+    dense_at = stable_at + 2
     routines.set_presence(True, True, now=dense_at,
                           **dict.fromkeys(routines.PRESENCE_FLAGS, True))
     line = context.situation_line(dense_at)
@@ -142,14 +168,39 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     with patch.object(store, "connect", side_effect=sqlite3.OperationalError):
         assert send(dense_at + 1, headphones=False)["ok"]
 
+    context.update_settings({"keep_days": 90}, door="app_button")
+    changed_at = dense_at + 2
+    send(changed_at, headphones=False)
+    assert (dense_at, "headphones", 1) in events()
+    with patch.object(routines, "NOW", return_value=changed_at + 86401):
+        context.update_settings({"keep_days": 1}, door="app_button")
+    assert (dense_at, "headphones", 1) not in events()
+    assert (changed_at, "headphones", 0) in events()
+
+    for switch in switches:
+        changed_at += 2 * 86400
+        send(changed_at, headphones=True)
+        send(changed_at + 1, headphones=False)
+        assert (changed_at, "headphones", 1) in events()
+        switches[switch] = False
+        dropped_at = changed_at + 86402
+        saved = events()
+        with patch.dict(sys.modules, trigger_module):
+            on_event.reset_mock()
+            send(dropped_at, headphones=True)
+            on_event.assert_not_called()
+        assert events() == [row for row in saved if row != (changed_at, "headphones", 1)]
+        assert context.current(dropped_at)["presence"] is None
+        switches[switch] = True
+
     switches["ctx"] = False
     assert context.situation_line(dense_at) == ""
 
 with patch.object(toggles, "runs", side_effect=toggles.ToggleError("unknown", "unknown switch")):
     saved = events()
-    send(ts + 86403, headphones=False)
+    send(dropped_at + 1, headphones=False)
     assert events() == saved
-    assert context.situation_line(ts + 86403) == ""
+    assert context.situation_line(dropped_at + 1) == ""
 
 assert set(home.iterdir()) == {data}
 assert set(data.iterdir()) == {db_path.parent}

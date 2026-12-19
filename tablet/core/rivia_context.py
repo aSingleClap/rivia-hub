@@ -1,6 +1,7 @@
 """Private, short-lived context from tablet time and phone presence."""
 from contextlib import closing
 from datetime import datetime, time
+from os.path import isfile
 from threading import Lock
 
 import rivia_routines as routines
@@ -18,6 +19,7 @@ create index if not exists events_at on events(at);
 _SETTINGS = {"keep_days": (30, 90), "trigger_level": (1, 3)}
 _DOOR = "app_button"
 _LOCK = Lock()
+_PRESENCE_WRITE_LOCK = Lock()
 _accepted = None
 _LABELS = {
     "dnd": "his phone is on Do Not Disturb",
@@ -50,6 +52,16 @@ def _settings(db):
             for key, (default, _) in _SETTINGS.items()}
 
 
+def _prune(db, now, keep_days):
+    db.execute("""
+        delete from events
+        where at < ? and rowid != (
+            select latest.rowid from events as latest where latest.signal = events.signal
+            order by latest.at desc, latest.rowid desc limit 1
+        )
+    """, (now - keep_days * 86400,))
+
+
 def get_settings(*, door):
     if door != _DOOR:
         raise PermissionError("only Jordan's app can read context settings")
@@ -70,21 +82,31 @@ def update_settings(changes, *, door):
         db.execute("begin immediate")
         for key, value in changes.items():
             store.set_meta(db, key, value)
-        return _settings(db)
+        settings = _settings(db)
+        if "keep_days" in changes:
+            _prune(db, routines._now(), settings["keep_days"])
+        return settings
 
 
 def record_presence(rec: dict, now):
     """Record changed booleans and hand committed events to the trigger evaluator."""
     global _accepted
     try:
-        with _LOCK:
+        ts = routines._now(now)
+        # Serialize presence writers through commit and publication. Readers use only _LOCK.
+        with _PRESENCE_WRITE_LOCK:
             if not (_runs("ctx") and _runs("ctx.presence")):
-                _accepted = None
+                with _LOCK:
+                    _accepted = None
+                if isfile(store.db_path(_DB)):
+                    with closing(store.connect(_DB, _SCHEMA)) as db, db:
+                        db.execute("begin immediate")
+                        _prune(db, ts, _settings(db)["keep_days"])
                 return
-            ts = routines._now(now)
             flags = {key: rec[key] for key in _LABELS if type(rec.get(key)) is bool}
-            if not flags or (_accepted is not None and ts < _accepted[0]):
-                return
+            with _LOCK:
+                if not flags or (_accepted is not None and ts < _accepted[0]):
+                    return
             events = []
             since = {}
             with closing(store.connect(_DB, _SCHEMA)) as db, db:
@@ -102,11 +124,14 @@ def record_presence(rec: dict, now):
                     db.execute("insert into events(at, signal, value) values (?, ?, ?)",
                                (ts, signal, value))
                     since[signal] = ts
-                    events.append({"at": ts, "signal": signal, "value": value})
-                keep_days = _settings(db)["keep_days"]
-                db.execute("delete from events where at < ?", (ts - keep_days * 86400,))
+                    if last is not None:
+                        events.append({"at": ts, "signal": signal, "value": value})
+                _prune(db, ts, _settings(db)["keep_days"])
             accepted = ts, {key: flags[key] for key in since}, since
-            _accepted = accepted
+            with _LOCK:
+                if _accepted is not None and ts < _accepted[0]:
+                    return
+                _accepted = accepted
         if events:
             snapshot = _snapshot(ts, accepted)
             for event in events:
