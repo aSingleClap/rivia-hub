@@ -749,7 +749,7 @@ os.environ["RIVIA_CONNECTORS"] = "0"
 res_off = connectors.load_all()
 ok(res_off == [] and connectors.loaded() == []
    and not [e for e in reg.REGISTRY if e.source.startswith("connector:")]
-   and [p["id"] for p in toggles.P if p["layer"] == 10] == ["speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers"],
+   and [p["id"] for p in toggles.P if p["layer"] == 10] == ["speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers", "ctx.location", "ctx.wifi", "ctx.motion"],
    "RIVIA_CONNECTORS=0 leaves only the independent speech, agent and context switches at layer 10")
 os.environ.pop("RIVIA_CONNECTORS", None)
 

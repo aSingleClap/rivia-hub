@@ -81,4 +81,25 @@ toggles.set_switch("ctx", True, door="app_button")
 
 ok((data / "context" / "context.db").is_file() and (data / "context" / "triggers.db").is_file(),
    "context.db and triggers.db live under the throwaway RIVIA_DIR's context/ folder")
+# Phase B end to end (Dec 19): a named place, an arrive trigger, and the S5 driving rule through the real modules.
+import rivia_speak as speak  # noqa: E402
+for sw in ("ctx.location", "ctx.motion"):
+    toggles.set_switch(sw, True, door="app_button")
+T1 = T0 + 3600
+context.update_places({"action": "add", "name": "Home", "lat": 40.27, "lon": -76.88, "radius_m": 100},
+                      door="app_button", now=T1)
+home = context.places_screen(door="app_button", now=T1)["places"][0]["id"]
+gid = trg.add("Home", "arrive", {"place_id": home}, "Ask how the drive was", author="jordan", status="active",
+              now=T1)["id"]
+before = len(queue())
+context.record_sense({"readings": [{"kind": "geofence", "at": T1 + 60, "place_id": home, "transition": "enter"}]},
+                     door="app_button", now=T1 + 60)
+q = queue()
+ok(len(q) == before + 1 and q[-1] == ("Ask how the drive was", "trigger: Home", "routine", "trigger:%d" % gid),
+   "arriving at a named place fires its arrive trigger: %s" % (q[-1:],))
+ok("at Home" in context.situation_line(T1 + 60), "the situation line names the place: %s" % context.situation_line(T1 + 60))
+context.record_sense({"readings": [{"kind": "activity", "at": T1 + 120, "type": "in_vehicle", "transition": "enter"}]},
+                     door="app_button", now=T1 + 120)
+routines.set_presence(live=False, audio_on=False, headphones=False, now=T1 + 120)
+ok(speak.may_speak(T1 + 120)["mode"] == "wait", "driving without headphones or car audio: she waits (S5)")
 print("\n%d checks passed" % COUNT["n"])

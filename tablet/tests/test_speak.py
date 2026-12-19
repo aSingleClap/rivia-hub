@@ -58,6 +58,32 @@ speak.toggles.set_switch("speak.on_own", False, door="app_button")
 assert mode() == "wait"
 speak.toggles.set_switch("speak.on_own", True, door="app_button")
 assert mode() == "speak"
+# S5 (Dec 19, context Phase B): while he's driving, never "notify"; speak only through headphones or car audio.
+import sys as _sys  # noqa: E402
+import types as _types  # noqa: E402
+_fake_ctx = _types.ModuleType("rivia_context")
+_fake_ctx.current = lambda ts=None: {"motion": {"type": "in_vehicle", "since": now - 600}}
+_sys.modules["rivia_context"] = _fake_ctx
+try:
+    present(headphones=False)
+    assert mode() == "wait", "driving without headphones or car audio: wait, never notify"
+    present(headphones=False, quiet_place=True)
+    assert mode() == "wait", "driving beats the quiet-place notify"
+    present(headphones=False, audio_on=True)
+    assert mode() == "speak", "driving with car audio: speak"
+    present()
+    assert mode() == "speak", "driving with headphones: speak"
+    _fake_ctx.current = lambda ts=None: {"motion": {"type": "walking", "since": now - 600}}
+    present(headphones=False)
+    assert mode() == "notify", "walking: the usual rules"
+
+    def _boom(ts=None):
+        raise RuntimeError("x")
+    _fake_ctx.current = _boom
+    assert mode() == "notify", "a broken context never blocks speaking up"
+finally:
+    _sys.modules.pop("rivia_context", None)
+present()
 assert set(speak.NEVER_WITHOUT_JORDAN) == {
     "send_as_jordan", "spend_money", "delete_data", "calendar_change",
     "edit_code", "edit_settings", "edit_rules", "edit_mood",

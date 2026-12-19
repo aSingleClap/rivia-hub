@@ -247,10 +247,10 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 52,
-       "ROUTE_MAP has 52 unique entries (speak and triggers, Dec 19)")
-    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 4,
-       "ROUTE_MAP includes the established phone paths and four newer routes (speak, triggers)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 56,
+       "ROUTE_MAP has 56 unique entries (speak, triggers, sense, places and Wi-Fi, Dec 19)")
+    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 8,
+       "ROUTE_MAP includes the established phone paths and eight newer routes (speak, triggers, sense, places, Wi-Fi)")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:

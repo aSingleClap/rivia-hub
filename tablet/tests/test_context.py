@@ -59,7 +59,7 @@ switches = {"ctx": False, "ctx.presence": True}
 
 assert Path(store.db_path("context/context")) == db_path
 assert context._runs("ctx.test_unknown_switch") is False
-with patch.object(toggles, "runs", side_effect=switches.__getitem__):
+with patch.object(toggles, "runs", side_effect=lambda switch: switches.get(switch, False)):
     send(ts, headphones=True)
     assert not data.exists()
     assert context.situation_line(ts) == ""
@@ -76,7 +76,17 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
         rejects(PermissionError, context.get_settings, door=door)
         rejects(PermissionError, context.update_settings, {"trigger_level": 3}, door=door)
     assert not data.exists()
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("create table events(at real not null, signal text not null, value integer not null)")
+        db.execute("insert into events(rowid, at, signal, value) values (7, ?, 'dnd', 0)", (ts - 100,))
     assert context.get_settings(door="app_button") == {"keep_days": 30, "trigger_level": 1}
+    assert context.get_settings(door="app_button") == {"keep_days": 30, "trigger_level": 1}
+    with closing(sqlite3.connect(db_path)) as db, db:
+        assert db.execute("select rowid, at, signal, value, typeof(value) from events").fetchall() == [
+            (7, ts - 100, "dnd", "0", "text"),
+        ]
+        db.execute("delete from events")
     for key, maximum in (("keep_days", 90), ("trigger_level", 3)):
         for bad in (0, maximum + 1, True, 1.0, "1"):
             rejects(ValueError, context.update_settings, {key: bad}, door="app_button")
@@ -94,8 +104,8 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
         send(ts, headphones=True, dnd=True)
         on_event.assert_not_called()
     first = events()
-    assert set(first) == {(ts, "headphones", 1), (ts, "dnd", 1),
-                          (ts, "live", 0), (ts, "audio_on", 0)}
+    assert set(first) == {(ts, "headphones", "1"), (ts, "dnd", "1"),
+                          (ts, "live", "0"), (ts, "audio_on", "0")}
     assert context.current(ts)["since"] == dict.fromkeys(
         ("headphones", "dnd", "live", "audio_on"), ts)
     send(ts + 30, headphones=True, dnd=True)
@@ -120,7 +130,7 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     assert context.current(ts + 40)["presence"]["headphones"] is False
     assert event == {"at": ts + 40, "signal": "headphones", "value": False}
     assert event_now == ts + 40
-    assert events() == first + [(ts + 40, "headphones", 0)]
+    assert events() == first + [(ts + 40, "headphones", "0")]
     assert context.current(ts + 40)["since"]["headphones"] == ts + 40
     assert "headphones" not in context.situation_line(ts + 40)
 
@@ -140,7 +150,7 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     assert lock_states == [False, False]
     assert set(events()) == {
         (stable_at, signal, value)
-        for signal, value in (("headphones", 0), ("dnd", 1), ("live", 0), ("audio_on", 0))
+        for signal, value in (("headphones", "0"), ("dnd", "1"), ("live", "0"), ("audio_on", "0"))
     }
     assert context.current(stable_at + 1)["since"]["dnd"] == stable_at
     assert context.current(stable_at + 1)["since"]["headphones"] == stable_at
@@ -174,17 +184,17 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     context.update_settings({"keep_days": 90}, door="app_button")
     changed_at = dense_at + 2
     send(changed_at, headphones=False)
-    assert (dense_at, "headphones", 1) in events()
+    assert (dense_at, "headphones", "1") in events()
     with patch.object(routines, "NOW", return_value=changed_at + 86401):
         context.update_settings({"keep_days": 1}, door="app_button")
-    assert (dense_at, "headphones", 1) not in events()
+    assert (dense_at, "headphones", "1") not in events()
     assert not any(signal == "headphones" for _, signal, _ in events())
 
     for switch in switches:
         changed_at += 2 * 86400
         send(changed_at, headphones=True)
         send(changed_at + 1, headphones=False)
-        assert (changed_at, "headphones", 1) in events()
+        assert (changed_at, "headphones", "1") in events()
         switches[switch] = False
         dropped_at = changed_at + 86402
         saved = events()
@@ -210,7 +220,7 @@ assert set(data.iterdir()) == {db_path.parent}
 assert set(db_path.parent.iterdir()) == {db_path}
 
 morning = routines._now(datetime(2027, 1, 4, 9, 0))
-with patch.object(toggles, "runs", side_effect={"ctx": True, "ctx.presence": True, "triggers": True}.__getitem__):
+with patch.object(toggles, "runs", side_effect={"ctx": True, "ctx.presence": True, "triggers": True}.get):
     triggers.add("Headphones", "change", {"signal": "headphones", "to": True, "for_min": 5},
                  "Offer a podcast", now=morning)
     triggers.add("DND", "change", {"signal": "dnd", "to": True}, "Quiet time", now=morning)
@@ -220,7 +230,7 @@ with patch.object(toggles, "runs", side_effect={"ctx": True, "ctx.presence": Tru
         assert context.current(morning + 19 * 60)["presence"] is None
         before_gap = events()
         send(morning + 20 * 60, headphones=True, dnd=True)
-        assert events() == before_gap + [(morning + 20 * 60, "dnd", 1)]
+        assert events() == before_gap + [(morning + 20 * 60, "dnd", "1")]
         assert context.current(morning + 20 * 60)["since"]["headphones"] == morning + 20 * 60
         assert triggers.tick(morning + 20 * 60) == []
         for minute in (21, 22, 23, 24):

@@ -143,6 +143,17 @@ def read_waiting(*, now=None):
         return rows
 
 
+def _driving(ts):
+    """True when the phone's motion reading says he's in a vehicle (rivia_context, ctx.motion). False on any problem
+    or when sensing is off; a missing reading never blocks speaking up."""
+    try:
+        import rivia_context
+        motion = (rivia_context.current(ts) or {}).get("motion") or {}
+        return motion.get("type") == "in_vehicle"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def may_speak(now=None, *, action="my_talk_queue", preview=False):
     """Check context without changing the queue."""
     if action in NEVER_WITHOUT_JORDAN:
@@ -171,6 +182,12 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
         return {"mode": "wait", "why": "rules unavailable"}
     if not result["allowed"] or result.get("needs_confirm"):
         return {"mode": "wait", "why": "hard rule"}
+    if _driving(ts):
+        # S5 (Dec 19): while he's driving nothing may need his eyes or a tap: no notification. She may speak only
+        # through headphones or car audio; otherwise the topic waits until he stops.
+        if p.get("headphones") or p.get("audio_on"):
+            return {"mode": "speak", "why": "driving, headphones or car audio"}
+        return {"mode": "wait", "why": "driving"}
     if p.get("quiet_place"):
         return {"mode": "notify", "why": "quiet place"}
     if not p.get("headphones") or (settings["ringer_silent_blocks"] and p.get("ringer_silent")):

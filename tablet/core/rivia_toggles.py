@@ -182,6 +182,10 @@ _p("ctx", 10, None, "Sense where I am and what I'm doing", "switch", default=Tru
 _p("ctx.presence", 10, None, "Phone state (headphones, calls, Do Not Disturb)", "switch", needs=[("ctx", H)],
    default=True)
 _p("triggers", 10, None, "Triggers", "switch", needs=[("ctx", H)], default=True)
+# Dec 19 (Phase B, decision 61): off until Jordan turns each on in the app's Sensing screen, after the permission.
+_p("ctx.location", 10, None, "Location and places", "switch", needs=[("ctx", H)], default=False)
+_p("ctx.wifi", 10, None, "Wi-Fi network", "switch", needs=[("ctx", H)], default=False)
+_p("ctx.motion", 10, None, "Driving and walking", "switch", needs=[("ctx", H)], default=False)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
