@@ -867,6 +867,7 @@ NOT_BACKED_UP = (
     "*.pid, *.db-wal and *.db-shm (live run files; each .db is copied whole with sqlite's backup API)",
     "~/rivia/today.db (the day log: Jordan's raw messages, kept one day until the nightly dream; Dec 3)",
     "~/rivia/dream_archive (the 3-night safety copies of cleared day logs; Dec 3)",
+    "~/rivia/context (sensing history: phone state, places, Wi-Fi, motion; Dec 19)",
     "notifications/lines.db under ~/rivia/connectors or ~/rivia/apps (private notification text)",
     "~/rivia/backup-state.db (the backup's own notes on which Drive file is which; a new device starts them fresh)",
 )
@@ -874,7 +875,7 @@ NOT_BACKED_UP = (
 # dream clears it, so it never goes to Drive, the History Ledger, the local snapshots or the .bak* copies. This
 # narrows Nov 23's "include everything" for these files only.
 PRIVATE_DBS = ("today",)
-PRIVATE_DIRS = ("dream_archive",)
+PRIVATE_DIRS = ("dream_archive", "context")
 
 
 def _private_file(name):

@@ -3,6 +3,7 @@ Throwaway RIVIA_DIR / tokens; never touches ~/rivia or ~/.rivia.
     python test_drive_backup.py
 """
 import base64, hashlib, json, os, secrets, sys, tempfile, threading, time
+import sqlite3 as _sq
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -15,6 +16,7 @@ os.environ.update(
     HOME=TMP,
     RIVIA_DIR=os.path.join(TMP, "rivia"),
     RIVIA_DOTDIR=DOT,
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin_token"),
     RIVIA_GOOGLE_TOKEN_PATH=os.path.join(DOT, "google_token.json"),
     RIVIA_GOOGLE_CLIENT_ID="test-client-id",
     RIVIA_GOOGLE_CLIENT_SECRET="test-client-secret",
@@ -30,6 +32,8 @@ os.environ.update(
     RIVIA_BIN_DIR=os.path.join(TMP, "bin"),
     RIVIA_EMBED_MODEL=os.path.join(TMP, "models", "embed.gguf"),
 )
+os.environ.pop("RIVIA_CONNECTORS_DIR", None)
+os.environ.pop("RIVIA_APPS_DIR", None)
 import _paths  # tests/_paths.py: the one place tests learn where the code is
 _paths.add_code_to_path()
 
@@ -57,6 +61,18 @@ _w(os.path.join(DOT, ".env"), "RIVIA_JWT_KEY=jwt-secret-value\nRIVIA_SCHED_TIMER
 _w(os.path.join(DOT, "admin_token"), "admin-token-value\n")
 _w(os.path.join(DOT, ".env.bak-old-1"), "RIVIA_JWT_KEY=older\n")
 RIVIA = os.environ["RIVIA_DIR"]
+SENSING_DBS = ("context.db", "triggers.db")
+CONTEXT_EXCLUSION = "~/rivia/context (sensing history: phone state, places, Wi-Fi, motion; Dec 19)"
+# Also exercise the private-directory guard in the legacy app data layout.
+for folder in (os.path.join(RIVIA, "context"), os.path.join(RIVIA, "apps", "context")):
+    os.makedirs(folder)
+    for name in SENSING_DBS:
+        db = _sq.connect(os.path.join(folder, name))
+        db.execute("create table sensing(value text)")
+        db.execute("insert into sensing values ('fake sensing data')")
+        db.commit()
+        db.close()
+        _w(os.path.join(folder, name + ".bak-test"), b"fake sensing copy")
 _w(os.path.join(RIVIA, "app-token.txt"), "eyJdata.token\n")
 _w(os.path.join(RIVIA, "places.json"), "{}\n")  # Zones' file, removed with it: never archived
 _w(os.path.join(RIVIA, "places.json.bak-old-1"), "{}\n")
@@ -91,7 +107,6 @@ _w(os.path.join(BIN, "rivia-recover"), "#!/bin/bash\necho recover\n")
 MODEL = os.environ["RIVIA_EMBED_MODEL"]
 _w(MODEL, b"GGUF" + b"\0" * 64)
 
-import sqlite3 as _sq
 import rivia_gcal as g
 import rivia_tools as _tools
 
@@ -470,6 +485,9 @@ ok(sorted(u["method"] for u in fake.uploads if u["name"] != "rivia-logs.tar.gz"
 ok([c["from"] for c in fake.copies] == ["old-logs"] and all(c["parents"] == [ledger_id] for c in fake.copies),
    "the old rivia-logs.tar.gz is copied into the History Ledger before it is updated; nothing retired is")
 in_ledger = sorted(u["name"] for u in fake.uploads if u.get("parents") == [ledger_id])
+ok(not any(db in u["name"] for u in fake.uploads for db in SENSING_DBS)
+   and not any(db in item["name"] for item in first["ledger"] for db in SENSING_DBS),
+   "sensing databases and their .bak copies stay off Drive and out of the History Ledger")
 ok(in_ledger == sorted(["code rivia_server.py.bak-old-1", "code-tests test_x.py.bak-old-1", "data core.db.bak-old-1",
                         "code-core rivia_store.py.bak-old-1",
                         "data trust_overrides.json.bak-old-1", "dotdir .env.bak-old-1", "shared rivia.bak-step1.tar.gz"]),
@@ -499,6 +517,16 @@ def tar_names(file_id):
 
 
 code_tar = tar_names(by_db["code"]["drive_file_id"])
+for kind in g.ARCHIVES:
+    archive = tar_names(by_db[kind]["drive_file_id"])
+    included, excluded = archive["MANIFEST.txt"].decode().split("Not backed up anywhere:\n", 1)
+    ok(CONTEXT_EXCLUSION in excluded
+       and not any(db in included or any(db in member for member in archive) for db in SENSING_DBS),
+       "%s archive excludes sensing databases and documents the exclusion" % kind)
+restore = fake.files[by_db["restore"]["drive_file_id"]]["content"].decode()
+included, excluded = restore.split("## Not included\n", 1)
+ok(CONTEXT_EXCLUSION in excluded and not any(db in included for db in SENSING_DBS),
+   "RESTORE.md lists context only under exclusions")
 ok({"home-bin/rivia-agy-backup", "home-bin/rivia-recover", "setup/packages.txt"} <= set(code_tar),
    "rivia-code.tar.gz has the ~/bin scripts and the package list")
 app_tar = tar_names(by_db["app"]["drive_file_id"])
