@@ -113,9 +113,9 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
 
     with patch.dict(sys.modules, trigger_module):
         assert send(ts + 40, headphones=False, dnd=True)["ok"]
-    snapshot, event, event_now = on_event.call_args.args
+    event, event_now = on_event.call_args.args   # on_event(event, now): rivia_triggers builds its own snapshot
     assert on_event.call_count == 1
-    assert snapshot["presence"]["headphones"] is False
+    assert context.current(ts + 40)["presence"]["headphones"] is False
     assert event == {"at": ts + 40, "signal": "headphones", "value": False}
     assert event_now == ts + 40
     assert events() == first + [(ts + 40, "headphones", 0)]

@@ -190,7 +190,7 @@ def phone_routes():
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes()
-            + speak_routes())
+            + speak_routes() + triggers_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -316,6 +316,20 @@ def speak_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["speak"] = False
         print("rivia: speaking-up settings did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def triggers_routes():
+    """Dec 19 (context awareness A2): GET /phone/v1/screens/triggers, POST /phone/v1/settings/triggers (app only)."""
+    try:
+        import rivia_triggers_app
+        out = [_logged_route(r, "app_triggers", "route.triggers") for r in rivia_triggers_app.routes()]
+        _LOADED_PHONE_GROUPS["triggers"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["triggers"] = False
+        print("rivia: triggers did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 

@@ -45,7 +45,7 @@ PER_TRIGGER_DAILY_CAP = 3
 GLOBAL_DAILY_CAP = 12
 TIME_GRACE_S = 600           # a time trigger still fires up to 10 minutes late (a missed minute), never hours late
 NAME_MAX = 60
-THEN_TEXT_MAX = 200
+THEN_TEXT_MAX = 120   # the talk queue keeps topics to 120 characters
 FOR_MIN_MAX = 120
 LEVELS = (1, 2, 3)
 DEFAULT_LEVEL = 1
@@ -180,7 +180,7 @@ def get_level():
     """The ladder level (1 to 3), read from context.db's settings. Level 1 when unknown."""
     ctx = _context()
     try:
-        value = ctx.get_settings().get("trigger_level") if ctx is not None else None
+        value = ctx.trigger_level() if ctx is not None else None   # tablet-internal read (no app door)
     except Exception:  # noqa: BLE001
         value = None
     if type(value) is int and value in LEVELS:
@@ -659,8 +659,10 @@ def _would_be_spoken(ts):
 
 def _enqueue(row, ts):
     import rivia_speak
-    return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s" % row["name"], source="trigger",
-                               source_id=str(row["id"]), now=ts)
+    # The talk queue's sources are fixed by a CHECK constraint; triggers use 'routine' with a "trigger:<id>" id so no
+    # table migration is needed (Claude Code, Dec 19).
+    return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s" % row["name"], source="routine",
+                               source_id="trigger:%d" % row["id"], now=ts)
 
 
 def evaluate(snapshot, event=None, now=None):

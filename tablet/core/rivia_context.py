@@ -62,6 +62,16 @@ def _prune(db, now, keep_days):
     """, (now - keep_days * 86400,))
 
 
+def trigger_level() -> int:
+    """The trigger ladder level for the tablet's own use (rivia_triggers); 1 on any problem. Read only."""
+    try:
+        with closing(store.connect(_DB, _SCHEMA)) as db:
+            value = _settings(db)["trigger_level"]
+        return value if value in (1, 2, 3) else 1
+    except Exception:  # noqa: BLE001
+        return 1
+
+
 def get_settings(*, door):
     if door != _DOOR:
         raise PermissionError("only Jordan's app can read context settings")
@@ -138,7 +148,7 @@ def record_presence(rec: dict, now):
                 try:
                     import rivia_triggers
 
-                    rivia_triggers.on_event(snapshot, event, ts)
+                    rivia_triggers.on_event(event, ts)
                 except (ImportError, Exception):
                     pass
     except Exception:

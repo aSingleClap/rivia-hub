@@ -86,6 +86,7 @@ def _update_settings(changes, door=None):
 
 fake_ctx = types.ModuleType("rivia_context")
 fake_ctx.get_settings = _get_settings
+fake_ctx.trigger_level = lambda: CTX["level"]   # the tablet-internal read rivia_triggers uses (Dec 19)
 fake_ctx.update_settings = _update_settings
 fake_ctx.current = lambda now=None: dict(SNAP)
 sys.modules["rivia_context"] = fake_ctx
@@ -101,6 +102,11 @@ def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted
     return len(QUEUE)
 
 
+_REAL_ENQUEUE = speak.enqueue
+# The talk queue's CHECK only allows routine/goal/checkin/reminder: prove a trigger's real firing is accepted
+# (Claude Code, Dec 19; the fake below would hide a rejected source).
+_qid = _REAL_ENQUEUE(topic="t" * 120, why="trigger: probe", source="routine", source_id="trigger:1")
+assert isinstance(_qid, int) and _qid > 0, "the real talk queue accepts a trigger firing"
 speak.enqueue = fake_enqueue
 MODE = ["notify"]
 speak.may_speak = lambda now=None, **kw: {"mode": MODE[0], "why": "test"}
@@ -179,8 +185,8 @@ for flag in trg.PRESENCE_FLAGS:
     ok(trg.normalize_when("change", {"signal": flag, "to": True})["signal"] == flag, "signal %s allowed" % flag)
 ok(raises(trg.add, "", "time", {"days": ["mon"], "at": "07:00"}, "x") == "bad_request", "blank name refused")
 ok(raises(trg.add, "n" * 61, "time", {"days": ["mon"], "at": "07:00"}, "x") == "bad_request", "name over 60 refused")
-ok(raises(trg.add, "n", "time", {"days": ["mon"], "at": "07:00"}, "t" * 201) == "bad_request", "text over 200 refused")
-ok(trg.add("n", "time", {"days": ["mon"], "at": "07:00"}, "t" * 200)["then_text"] == "t" * 200, "text of 200 is fine")
+ok(raises(trg.add, "n", "time", {"days": ["mon"], "at": "07:00"}, "t" * 121) == "bad_request", "text over 120 refused (the talk queue limit)")
+ok(trg.add("n", "time", {"days": ["mon"], "at": "07:00"}, "t" * 120)["then_text"] == "t" * 120, "text of 120 is fine")
 ok(raises(trg.add, "n", "time", {"days": ["mon"], "at": "07:00"}, "x", cooldown_s=599) == "bad_request",
    "cooldown under 10 minutes refused")
 ok(trg.add("n", "time", {"days": ["mon"], "at": "07:00"}, "x", cooldown_s=600)["cooldown_s"] == 600,
@@ -220,9 +226,9 @@ ok(trg.evaluate({}, None, at(21, 7, 29)) == [], "one minute early: nothing")
 ok(trg.evaluate({}, None, at(22, 7, 30)) == [], "a Tuesday: nothing (days = mon only)")
 fired = trg.evaluate({}, None, MON)
 ok(len(fired) == 1 and fired[0]["id"] == tid, "Monday 07:30: fires")
-ok(QUEUE == [{"topic": "Ask how the morning is going", "why": "trigger: Morning", "source": "trigger",
-              "source_id": str(tid), "now": MON}],
-   "firing = rivia_speak.enqueue(topic=then_text, why='trigger: <name>', source='trigger', source_id=<id>): %s" % QUEUE)
+ok(QUEUE == [{"topic": "Ask how the morning is going", "why": "trigger: Morning", "source": "routine",
+              "source_id": "trigger:%d" % tid, "now": MON}],
+   "firing = rivia_speak.enqueue(topic, why='trigger: <name>', source='routine', source_id='trigger:<id>'): %s" % QUEUE)
 ok(trg.evaluate({}, None, MON + 60) == [], "one minute later: already fired, no second firing")
 row = trg.list_triggers(now=MON)[0]
 ok(row["last_fired"] == MON and row["fired_today"] == 1, "last_fired and fired_today recorded")
