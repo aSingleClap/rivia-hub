@@ -375,7 +375,7 @@ def my_triggers() -> list[dict]:
     return triggers.tool_my_triggers()
 
 
-# Acting tool: files a trigger as 'suggested'. It waits in Approvals and runs only after Jordan's yes. Level 2 or 3 only.
+# Acting tool: files a trigger for approval in the app's triggers list. Level 2 or 3 only.
 def suggest_trigger(
     name: str,
     when_kind: str,
@@ -383,8 +383,8 @@ def suggest_trigger(
     then_text: str,
     cooldown_min: int | None = None,
 ) -> dict:
-    """Suggests a trigger for Jordan to approve (level 2 or 3 only). Nothing runs until he says yes. A trigger can
-    only bring up a topic in your talk queue."""
+    """Suggests a trigger for Jordan's approval in the app's triggers list (level 2 or 3 only).
+    A trigger can only bring up a topic in your talk queue."""
     import rivia_triggers as triggers
 
     return triggers.tool_suggest(name, when_kind, when, then_text, cooldown_min)
@@ -398,7 +398,7 @@ def add_trigger_summary(
     author: str = "jordan",
     cooldown_min: int | None = None,
 ) -> str:
-    """The Confirm-card sentence for add_trigger. Same parameters as add_trigger."""
+    """A one-sentence summary for add_trigger. Same parameters as add_trigger."""
     import rivia_triggers as triggers
 
     try:
@@ -419,8 +419,8 @@ def add_trigger(
     author: str = "jordan",
     cooldown_min: int | None = None,
 ) -> dict:
-    """Adds a trigger. Use author 'jordan' when Jordan asked for it (he confirms before it runs). Use author 'rivia'
-    only for a simple talk trigger of your own, and only when the ladder is at level 3; then it runs at once and you
+    """Adds a trigger. Use author 'jordan' when Jordan asked for it. It waits for his approval in the app's triggers list.
+    Use author 'rivia' only for a simple talk trigger of your own at ladder level 3. It runs at once and you
     must tell Jordan in the same reply that you added it. A trigger can only bring up a topic in your talk queue."""
     import rivia_triggers as triggers
 
@@ -675,7 +675,7 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="suggest_trigger",
         description=(
-            "Suggests a trigger for Jordan to approve; it waits in Approvals and runs only after his yes. Works only "
+            "Suggests a trigger that waits for Jordan's approval in the app's triggers list. Works only "
             "when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
             "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
             "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
@@ -693,8 +693,8 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="add_trigger",
         description=(
-            "Adds a trigger. Use author 'jordan' when Jordan asked you for it in chat: it waits for his yes in the app and "
-            "runs only after he approves it. Use author 'rivia' only for a simple talk trigger of your own and only when the "
+            "Adds a trigger. Use author 'jordan' when Jordan asked you for it in chat. It waits for his approval in the "
+            "app's triggers list. Use author 'rivia' only for a simple talk trigger of your own and only when the "
             "trigger ladder is at level 3: it then runs at once with the default cooldown or longer, shows in his "
             "list as added by Rivia, and you must tell him in the same reply that you added it. when_kind 'time': "
             "when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, "

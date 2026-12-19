@@ -53,13 +53,7 @@ def _settings(db):
 
 
 def _prune(db, now, keep_days):
-    db.execute("""
-        delete from events
-        where at < ? and rowid != (
-            select latest.rowid from events as latest where latest.signal = events.signal
-            order by latest.at desc, latest.rowid desc limit 1
-        )
-    """, (now - keep_days * 86400,))
+    db.execute("delete from events where at < ?", (now - keep_days * 86400,))
 
 
 def trigger_level() -> int:
@@ -115,12 +109,17 @@ def record_presence(rec: dict, now):
                 return
             flags = {key: rec[key] for key in _LABELS if type(rec.get(key)) is bool}
             with _LOCK:
-                if not flags or (_accepted is not None and ts < _accepted[0]):
+                previous = _accepted
+                if not flags or (previous is not None and ts < previous[0]):
                     return
+            continuous = previous is not None and ts - previous[0] <= routines.PRESENCE_TTL_S
             events = []
             since = {}
+            # First sightings carry a timestamp for display but do not start a change trigger.
+            seeded = set()
             with closing(store.connect(_DB, _SCHEMA)) as db, db:
                 db.execute("begin immediate")
+                _prune(db, ts, _settings(db)["keep_days"])
                 for signal, value in flags.items():
                     last = db.execute(
                         "select at, value from events where signal=? order by at desc, rowid desc limit 1",
@@ -129,15 +128,21 @@ def record_presence(rec: dict, now):
                     if last is not None and ts < last[0]:
                         continue
                     if last is not None and value == last[1]:
-                        since[signal] = last[0]
+                        if continuous and previous[1].get(signal) is value:
+                            since[signal] = previous[2][signal]
+                            if signal in previous[3]:
+                                seeded.add(signal)
+                        else:
+                            since[signal] = ts
                         continue
                     db.execute("insert into events(at, signal, value) values (?, ?, ?)",
                                (ts, signal, value))
                     since[signal] = ts
                     if last is not None:
                         events.append({"at": ts, "signal": signal, "value": value})
-                _prune(db, ts, _settings(db)["keep_days"])
-            accepted = ts, {key: flags[key] for key in since}, since
+                    else:
+                        seeded.add(signal)
+            accepted = ts, {key: flags[key] for key in since}, since, seeded
             with _LOCK:
                 if _accepted is not None and ts < _accepted[0]:
                     return
@@ -171,10 +176,11 @@ def _snapshot(ts, accepted):
     clock = local.time()
     quiet = start <= clock < end if start <= end else clock >= start or clock < end
     part = next(label for hour, label in reversed(_PARTS) if local.hour >= hour)
-    presence, since = None, {}
+    presence, since, seeded = None, {}, []
     if (_runs("ctx") and _runs("ctx.presence") and accepted is not None
             and accepted[0] <= ts < accepted[0] + routines.PRESENCE_TTL_S):
         presence, since = accepted[1].copy(), accepted[2].copy()
+        seeded = sorted(accepted[3])
     return {
         "at": ts,
         "part_of_day": part,
@@ -184,6 +190,7 @@ def _snapshot(ts, accepted):
         "quiet_start": settings["quiet_start"],
         "presence": presence,
         "since": since,
+        "seeded": seeded,
     }
 
 

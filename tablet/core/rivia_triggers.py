@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import threading
+from datetime import datetime, timedelta
 
 import rivia_store as store
 import rivia_time as rtime
@@ -111,7 +112,6 @@ def _ts(now=None):
         return float(routines._now(now))
     except Exception:  # noqa: BLE001
         import time
-        from datetime import datetime
         if now is None:
             return float(time.time())
         if isinstance(now, datetime):
@@ -266,7 +266,7 @@ def _minutes_to_s(cooldown_min):
 
 
 def describe(trigger):
-    """One plain sentence for the list and the Approvals card."""
+    """One plain sentence for the triggers list."""
     when = trigger.get("when") or {}
     if trigger.get("when_kind") == "time":
         days = when.get("days") or []
@@ -544,23 +544,23 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
 
 
 def tool_suggest(name, when_kind, when, then_text, cooldown_min=None, now=None):
-    """suggest_trigger: level 2 or 3 only. Files a 'suggested' trigger that waits in Approvals for Jordan's yes."""
+    """Files a suggestion for Jordan's approval in the app's triggers list at level 2 or 3."""
     if not is_on():
         return {"ok": False, "code": "switched_off"}
     level = get_level()
     if level < 2:
-        return _tool_refuse("level_too_low", "Jordan hasn't let me suggest triggers yet; he can ask me to add one "
-                            "for him, and he confirms it.")
+        return _tool_refuse("level_too_low", "Jordan hasn't let me suggest triggers yet. He can ask me to file one "
+                            "for his approval in the app's triggers list.")
     try:
         trig = _file_for_rivia(name, when_kind, when, then_text, "rivia", "suggested", cooldown_min, now)
     except TriggerError as e:
         return {"ok": False, "code": e.code, "error": str(e)}
     return {"ok": True, "id": trig["id"], "status": "suggested",
-            "say": "Suggested to Jordan; it waits in Approvals and does nothing until he says yes."}
+            "say": "Suggested. It waits for Jordan's approval in the app's triggers list, coming in the next app update."}
 
 
 def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=None, now=None):
-    """add_trigger. author 'jordan': he asked for it in chat; it waits for his yes on the card or in the app.
+    """add_trigger. author 'jordan': he asked for it in chat and it waits for approval in the app's triggers list.
     author 'rivia': only at level 3, and it is switched on at once, with a note telling her to say so."""
     if not is_on():
         return {"ok": False, "code": "switched_off"}
@@ -584,7 +584,7 @@ def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=Non
                         "'added by Rivia' and he can switch it off.",
                 "say": "Added. Jordan can switch it off in his trigger list."}
     return {"ok": True, "id": trig["id"], "status": "suggested", "author": "jordan",
-            "say": "Filed for Jordan to confirm; nothing happens until he says yes."}
+            "say": "Filed. It waits for Jordan's approval in the app's triggers list, coming in the next app update."}
 
 
 # ---------- firing ----------
@@ -627,13 +627,19 @@ def _due(row, snapshot, event, ts):
         local = rtime.dt(ts)
         if DAYS[local.weekday()] not in when["days"]:
             return False
-        hour, minute = (int(x) for x in when["at"].split(":"))
-        sched = local.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
-        if ts < sched or ts - sched > TIME_GRACE_S or sched < row["armed_at"]:
+        last_fired = row["last_fired"]
+        if last_fired is not None and rtime.day_key(last_fired) == rtime.day_key(ts):
             return False
-        return row["last_fired"] is None or row["last_fired"] < sched
+        hour, minute = (int(x) for x in when["at"].split(":"))
+        slot = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        sched = slot.timestamp()
+        # A nonexistent wall minute fails the round trip. Advance to the start of valid time.
+        while rtime.dt(sched).replace(tzinfo=None) != slot.replace(tzinfo=None):
+            slot += timedelta(minutes=1)
+            sched = slot.timestamp()
+        return 0 <= ts - sched <= TIME_GRACE_S and sched >= row["armed_at"]
     signal, to, for_min = when["signal"], when["to"], when.get("for_min", 0)
-    if _flag(snapshot, signal) is not to:
+    if _flag(snapshot, signal) is not to or signal in (snapshot.get("seeded") or ()):
         return False
     since = _since(snapshot, signal)
     if since is None:
@@ -674,17 +680,22 @@ def evaluate(snapshot, event=None, now=None):
             return []
         ts = _ts(now)
         day = rtime.day_key(ts)
-        fired = []
+        consumed = []
         with _LOCK:
             con = _open()
             try:
-                total = _fired_total_today(con, day)
-                driving_hold = None
-                for row in _rows(con, "where status='active'"):
-                    if total >= GLOBAL_DAILY_CAP:
-                        break
-                    try:
-                        if not _due(row, snapshot, event, ts):
+                with con:
+                    con.execute("begin immediate")
+                    total = _fired_total_today(con, day)
+                    driving_hold = None
+                    for row in _rows(con, "where status='active'"):
+                        if total >= GLOBAL_DAILY_CAP:
+                            break
+                        try:
+                            if not _due(row, snapshot, event, ts):
+                                continue
+                        except Exception as exc:  # noqa: BLE001
+                            _log("trigger %s skipped (%s)" % (row["id"], type(exc).__name__))
                             continue
                         if row["last_fired"] is not None and ts - row["last_fired"] < row["cooldown_s"]:
                             continue
@@ -696,19 +707,24 @@ def evaluate(snapshot, event=None, now=None):
                                 driving_hold = not _would_be_spoken(ts)
                             if driving_hold:
                                 continue  # S5: waits until he stops
-                        _enqueue(row, ts)
                         con.execute("update triggers set last_fired=?, fired_today=?, fired_day=? where id=?",
                                     (ts, today_count + 1, day, row["id"]))
                         con.execute("insert into firings(trigger_id, at, day) values(?,?,?)", (row["id"], ts, day))
                         total += 1
-                        fired.append({"id": row["id"], "name": row["name"], "topic": row["then_text"]})
-                    except Exception as exc:  # noqa: BLE001
-                        _log("trigger %s skipped (%s)" % (row.get("id"), type(exc).__name__))
-                if fired:
-                    cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
-                    con.execute("delete from firings where day < ?", (cutoff,))
+                        consumed.append(row)
+                    if consumed:
+                        cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
+                        con.execute("delete from firings where day < ?", (cutoff,))
             finally:
                 con.close()
+        fired = []
+        for row in consumed:
+            try:
+                _enqueue(row, ts)
+            except Exception as exc:  # noqa: BLE001
+                _log("trigger %s consumed, but enqueue failed (%s)" % (row["id"], type(exc).__name__))
+                continue
+            fired.append({"id": row["id"], "name": row["name"], "topic": row["then_text"]})
         return fired
     except Exception as exc:  # noqa: BLE001
         _log("evaluate failed (%s)" % type(exc).__name__)

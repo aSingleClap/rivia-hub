@@ -29,8 +29,10 @@ _paths.add_code_to_path()
 
 import rivia_context as context
 import rivia_routines as routines
+import rivia_speak as speak
 import rivia_store as store
 import rivia_toggles as toggles
+import rivia_triggers as triggers
 
 
 def rejects(error, call, *args, **kwargs):
@@ -136,11 +138,12 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
         send(stable_at + 1, headphones=False, dnd=True)
         on_event.assert_not_called()
     assert lock_states == [False, False]
-    assert set(events()) == (set(first) - {(ts, "headphones", 1)}) | {
-        (ts + 40, "headphones", 0),
+    assert set(events()) == {
+        (stable_at, signal, value)
+        for signal, value in (("headphones", 0), ("dnd", 1), ("live", 0), ("audio_on", 0))
     }
-    assert context.current(stable_at + 1)["since"]["dnd"] == ts
-    assert context.current(stable_at + 1)["since"]["headphones"] == ts + 40
+    assert context.current(stable_at + 1)["since"]["dnd"] == stable_at
+    assert context.current(stable_at + 1)["since"]["headphones"] == stable_at
 
     saved = events()
     send(stable_at - 1, dnd=False)
@@ -175,7 +178,7 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
     with patch.object(routines, "NOW", return_value=changed_at + 86401):
         context.update_settings({"keep_days": 1}, door="app_button")
     assert (dense_at, "headphones", 1) not in events()
-    assert (changed_at, "headphones", 0) in events()
+    assert not any(signal == "headphones" for _, signal, _ in events())
 
     for switch in switches:
         changed_at += 2 * 86400
@@ -189,7 +192,7 @@ with patch.object(toggles, "runs", side_effect=switches.__getitem__):
             on_event.reset_mock()
             send(dropped_at, headphones=True)
             on_event.assert_not_called()
-        assert events() == [row for row in saved if row != (changed_at, "headphones", 1)]
+        assert saved and events() == []
         assert context.current(dropped_at)["presence"] is None
         switches[switch] = True
 
@@ -205,4 +208,26 @@ with patch.object(toggles, "runs", side_effect=toggles.ToggleError("unknown", "u
 assert set(home.iterdir()) == {data}
 assert set(data.iterdir()) == {db_path.parent}
 assert set(db_path.parent.iterdir()) == {db_path}
+
+morning = routines._now(datetime(2027, 1, 4, 9, 0))
+with patch.object(toggles, "runs", side_effect={"ctx": True, "ctx.presence": True, "triggers": True}.__getitem__):
+    triggers.add("Headphones", "change", {"signal": "headphones", "to": True, "for_min": 5},
+                 "Offer a podcast", now=morning)
+    triggers.add("DND", "change", {"signal": "dnd", "to": True}, "Quiet time", now=morning)
+    with patch.object(speak, "enqueue") as enqueue:
+        send(morning, headphones=False)
+        send(morning + 60, headphones=True)
+        assert context.current(morning + 19 * 60)["presence"] is None
+        before_gap = events()
+        send(morning + 20 * 60, headphones=True, dnd=True)
+        assert events() == before_gap + [(morning + 20 * 60, "dnd", 1)]
+        assert context.current(morning + 20 * 60)["since"]["headphones"] == morning + 20 * 60
+        assert triggers.tick(morning + 20 * 60) == []
+        for minute in (21, 22, 23, 24):
+            send(morning + minute * 60, headphones=True, dnd=True)
+            assert triggers.tick(morning + minute * 60) == []
+        enqueue.assert_not_called()
+        assert [firing["name"] for firing in triggers.tick(morning + 25 * 60)] == ["Headphones"]
+        enqueue.assert_called_once()
+
 print("context: change-only history, retention, settings, and situation line")

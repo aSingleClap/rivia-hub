@@ -92,12 +92,9 @@ fake_ctx.current = lambda now=None: dict(SNAP)
 sys.modules["rivia_context"] = fake_ctx
 
 QUEUE = []
-FAIL_ENQUEUE = []
 
 
 def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False):
-    if FAIL_ENQUEUE:
-        raise ValueError("queue refused")
     QUEUE.append({"topic": topic, "why": why, "source": source, "source_id": source_id, "now": now})
     return len(QUEUE)
 
@@ -123,7 +120,6 @@ def reset(level=1):
     CTX["update_calls"].clear()
     SNAP.clear()
     QUEUE.clear()
-    FAIL_ENQUEUE.clear()
     MODE[0] = "notify"
     taint.clear()
 
@@ -257,6 +253,23 @@ SLOT2 = at(21, 7, 30)
 ok(len(trg.evaluate({}, None, SLOT2)) == 1 and trg.evaluate({}, None, SLOT2 + 120) == [],
    "inside the cooldown a repeat is held")
 
+reset()
+fall = datetime(2026, 11, 1, 1, 30, tzinfo=rtime.TZ)
+first_slot = fall.timestamp()
+second_slot = fall.replace(fold=1).timestamp()
+make_time("01:30", days=("sun",), cooldown_s=600, now=first_slot - 3600)
+ok(second_slot - first_slot == 3600, "fall-back test covers both occurrences of 01:30")
+ok(len(trg.tick(first_slot)) == 1, "fall-back Sunday fires at the first 01:30")
+ok(trg.tick(second_slot) == [] and len(QUEUE) == 1, "fall-back Sunday cannot fire again at the second 01:30")
+
+reset()
+spring = datetime(2026, 3, 8, 3, 0, tzinfo=rtime.TZ).timestamp()
+make_time("02:30", days=("sun",), cooldown_s=600, now=spring - 3600)
+ok(trg.tick(spring - 60) == [], "spring-forward Sunday does not fire at 01:59")
+ok(len(trg.tick(spring)) == 1, "the missing 02:30 fires at 03:00, the first valid minute")
+ok(trg.tick(spring + 60) == [] and trg.tick(spring + 1800) == [] and len(QUEUE) == 1,
+   "spring-forward Sunday fires just once, including at 03:30")
+
 # =============================================================================
 print("4. Change triggers: for_min, events, state that began before the trigger, once per stretch")
 # =============================================================================
@@ -374,11 +387,20 @@ print("7. The talk queue is the only effect; failures and bad input never raise"
 # =============================================================================
 reset()
 make_time()
-FAIL_ENQUEUE.append(1)
-ok(trg.evaluate({}, None, MON) == [], "enqueue refusing: no firing reported, no raise")
-ok(trg.list_triggers()[0]["last_fired"] is None, "and it is not marked fired, so it can try again in the window")
-FAIL_ENQUEUE.clear()
-ok(len(trg.evaluate({}, None, MON + 60)) == 1, "the next minute it fires")
+
+
+def refuse_enqueue(*args, **kwargs):
+    row = trg.list_triggers(now=MON)[0]
+    ok(row["last_fired"] == MON and row["fired_today"] == 1 and trg.caps(MON)["fired_today"] == 1,
+       "the trigger and global ledger are already committed when enqueue starts")
+    raise ValueError("queue refused")
+
+
+with patch.object(speak, "enqueue", side_effect=refuse_enqueue) as enqueue, patch.object(trg, "_log") as log:
+    ok(trg.evaluate({}, None, MON) == [], "enqueue refusing: no queued firing reported, no raise")
+    ok(log.call_count == 1 and "enqueue failed" in log.call_args.args[0], "enqueue failure is logged")
+    ok(trg.evaluate({}, None, MON + 60) == [] and enqueue.call_count == 1,
+       "the failed enqueue consumes the firing, with no retry on the next tick")
 with patch.object(trg.store, "connect", side_effect=RuntimeError("disk")):
     ok(trg.evaluate({}, None, MON) == [] and trg.tick(MON) == [] and trg.on_event({}, MON) == [],
        "a broken database: evaluate, tick and on_event return [] and do not raise")
@@ -413,12 +435,14 @@ r = trg.tool_add(**args, author="rivia")
 ok(r.get("ok") is False and r.get("code") == "level_too_low", "level 1: add_trigger as Rivia refused")
 r = trg.tool_add(**args, author="jordan")
 ok(r["ok"] and r["status"] == "suggested", "level 1: add_trigger for Jordan files it, waiting for his yes: %s" % r)
+ok("approval in the app's triggers list" in r["say"], "Jordan's requested trigger names the app list for approval")
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "jordan",
    "it is stored as suggested, author jordan")
 ok(trg.evaluate({}, None, at(21, 21, 0)) == [] and QUEUE == [], "a waiting trigger never fires")
 reset(level=2)
 r = trg.tool_suggest(**args)
 ok(r["ok"] and r["status"] == "suggested", "level 2: suggest_trigger files a suggestion: %s" % r)
+ok("approval in the app's triggers list" in r["say"], "the suggestion names the app list for approval")
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "rivia", "stored suggested by rivia")
 r = trg.tool_add(**args, author="rivia")
 ok(r.get("ok") is False and r.get("code") == "level_too_low" and "suggest" in r["say"],
@@ -557,6 +581,9 @@ for name, kind in (("my_triggers", "reads"), ("suggest_trigger", "acts"), ("add_
     ok(e is not None and e.kind == kind and e.label == "Self" and e.switch == "triggers" and 1 <= e.time_budget_s <= 25
        and e.gate is not None and "phone" not in name and not name.startswith("app_"),
        "%s: %s, Self, switch 'triggers', budget 1-25, gated by ctx" % (name, kind))
+    descriptions = e.description + "\n" + inspect.getdoc(e.fn)
+    ok(not any(word in descriptions.lower() for word in ("confirm", "decline", "in approvals")),
+       "%s describes the current approval flow" % name)
 ok(not any(registry._is_forbidden_name(n) for n in ("my_triggers", "suggest_trigger", "add_trigger")),
    "names pass the forbidden-name check")
 ok(by_name["add_trigger"].fn is registry.add_trigger and callable(registry.add_trigger_summary), "add_trigger has a summary function")
