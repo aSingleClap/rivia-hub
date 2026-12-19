@@ -284,13 +284,17 @@ def _change(db, at, signal, value, events):
     if value == old or (last and at < last[0]):
         return
     db.execute("insert into events(at, signal, value) values (?, ?, ?)", (at, signal, value))
+    # Every event carries its time and the value before it (contract change, Dec 19): triggers tell stays apart by
+    # "at" and fire departures only from "previous", never from a guess.
     if signal == "place":
+        prev = int(old) if old is not None else None
         if old is not None:
-            events.append({"signal": signal, "value": int(old), "transition": "leave"})
+            events.append({"signal": signal, "value": None if value is None else int(value), "transition": "leave",
+                           "previous": prev, "at": at})
         if value is not None:
-            events.append({"signal": signal, "value": int(value), "transition": "arrive"})
+            events.append({"signal": signal, "value": int(value), "transition": "arrive", "previous": prev, "at": at})
     else:
-        events.append({"signal": signal, "value": value})
+        events.append({"signal": signal, "value": value, "previous": old, "at": at})
 
 
 def _wifi_name(db, ssid):

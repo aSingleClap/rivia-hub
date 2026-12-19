@@ -29,6 +29,7 @@ ROUTE_MAP = (
     ("/phone/v1/turn/usage", ("POST",), "rivia_progress_app.usage_post"),
     ("/phone/v1/turn/notifications_note", ("POST",), "rivia_connectors_app.notifications_note"),
     ("/phone/v1/turn/presence", ("POST",), "rivia_connectors_app.presence"),
+    ("/phone/v1/turn/sense", ("POST",), "rivia_sense_app.sense"),
     ("/phone/v1/turn/talk", ("POST",), "rivia_connectors_app.talk"),
     # screens/: GET only (cards and lists)
     ("/phone/v1/screens/emotion", ("GET",), "rivia_emotion_app.screen"),
@@ -49,7 +50,7 @@ ROUTE_MAP = (
     ("/phone/v1/screens/blueprints", ("GET",), "rivia_connectors_app.blueprints_screen"),
     ("/phone/v1/screens/speak", ("GET",), "rivia_speak_app.screen"),
     ("/phone/v1/screens/triggers", ("GET",), "rivia_triggers_app.screen"),
-    ("/phone/v1/screens/places", ("GET",), "rivia_sense_app.places_screen"),
+    ("/phone/v1/screens/places", ("GET",), "rivia_sense_app.screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
     ("/phone/v1/settings/progress", ("POST",), "rivia_progress_app.settings"),
@@ -75,8 +76,8 @@ ROUTE_MAP = (
     ("/phone/v1/settings/blueprints", ("POST",), "rivia_connectors_app.blueprints_settings"),
     ("/phone/v1/settings/speak", ("POST",), "rivia_speak_app.settings"),
     ("/phone/v1/settings/triggers", ("POST",), "rivia_triggers_app.settings"),
-    ("/phone/v1/settings/places", ("POST",), "rivia_sense_app.places_settings"),
-    ("/phone/v1/settings/wifi", ("POST",), "rivia_sense_app.wifi_settings"),
+    ("/phone/v1/settings/places", ("POST",), "rivia_sense_app.places"),
+    ("/phone/v1/settings/wifi", ("POST",), "rivia_sense_app.wifi"),
 )
 
 PATHS = frozenset(path for path, _, _ in ROUTE_MAP)

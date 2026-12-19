@@ -120,6 +120,9 @@ with (
         assert response.status_code == 200, response.text
         return response.json()
 
+    def core(e):
+        return {k: v for k, v in e.items() if k != "at"}
+
     home_fields = {"name": "Home", "lat": lat, "lon": lon, "radius_m": 100}
     screen = post(phone.PLACES_PATH, {"action": "add", **home_fields})
     home_id = screen["places"][0]["id"]
@@ -127,10 +130,12 @@ with (
         "ok": True, "stored": 3, "dropped": 0,
     }
     events = [call.args[0] for call in on_event.call_args_list]
-    assert events == [
-        {"signal": "motion", "value": "in_vehicle"},
-        {"signal": "place", "value": home_id, "transition": "arrive"},
-        {"signal": "wifi", "value": ""},
+    # Every event carries its time and the value before it (contract change, Dec 19).
+    assert all(e.get("at") == now and "previous" in e for e in events), events
+    assert [core(e) for e in events] == [
+        {"signal": "motion", "value": "in_vehicle", "previous": None},
+        {"signal": "place", "value": home_id, "transition": "arrive", "previous": None},
+        {"signal": "wifi", "value": "", "previous": None},
     ]
     picture = context.current(now)
     assert picture["place"] == {"id": home_id, "name": "Home", "since": now}
@@ -161,10 +166,11 @@ with (
     assert context.current(now + 10)["motion"]["since"] == now
 
     send(now + 20, location(now + 20, .005))
-    assert on_event.call_args.args[0] == {"signal": "place", "value": home_id, "transition": "leave"}
+    assert core(on_event.call_args.args[0]) == {"signal": "place", "value": None, "transition": "leave",
+                                               "previous": home_id}
     assert context.current(now + 20)["distance"] == {"place": "home", "minutes": 1}
     send(now + 21, activity(now + 21, transition="exit"))
-    assert on_event.call_args.args[0] == {"signal": "motion", "value": "unknown"}
+    assert core(on_event.call_args.args[0]) == {"signal": "motion", "value": "unknown", "previous": "in_vehicle"}
     assert context.current(now + 21)["distance"] == {"place": "home", "minutes": 7}
     assert "about 7 minutes from home" in context.situation_line(now + 21)
     assert context.current(now + 1220)["distance"] is None
@@ -174,15 +180,18 @@ with (
     send(now + 30, fence(now + 30, home_id, "enter"), location(now + 30, .005))
     send(now + 31, fence(now + 31, home_id, "dwell"))
     assert on_event.call_count == 1
-    assert on_event.call_args.args[0] == {"signal": "place", "value": home_id, "transition": "arrive"}
+    assert core(on_event.call_args.args[0]) == {"signal": "place", "value": home_id, "transition": "arrive",
+                                               "previous": None}
     assert context.current(now + 3630)["place"]["id"] == home_id
     assert context.current(now + 3631)["place"] is None
     assert context.current(now + 3631)["wifi"] is None
     send(now + 32, fence(now + 32, home_id, "exit"), location(now + 32))
     assert context.current(now + 32)["place"] is None
-    assert on_event.call_args.args[0] == {"signal": "place", "value": home_id, "transition": "leave"}
+    assert core(on_event.call_args.args[0]) == {"signal": "place", "value": None, "transition": "leave",
+                                               "previous": home_id}
     send(now + 33, wifi(now + 33, None))
-    assert on_event.call_args.args[0] == {"signal": "wifi", "value": None}
+    assert {k: v for k, v in core(on_event.call_args.args[0]).items() if k != "previous"} == {"signal": "wifi",
+                                                                                             "value": None}
     assert context.current(now + 33)["wifi"] is None
 
     with patch.object(routines, "NOW", return_value=now + 632):
