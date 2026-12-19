@@ -1719,6 +1719,19 @@ try:
                 return 200, {"items": [_inst("ev-%s" % cur, "R %s" % cur, "2026-12-20T10:00:00-05:00")],
                              "nextPageToken": nxt}
             return 404, {}
+        def _second_fails(rec):
+            if rec["url"] == REM_EVENTS_URL:
+                if not (rec["params"] or {}).get("pageToken"):
+                    return 200, {"items": [_inst("first", "Call mom", "2026-12-20T10:00:00-05:00")],
+                                 "nextPageToken": "two"}
+                return 503, {}
+            return 404, {}
+        FAKE.handler = _second_fails
+        FAKE.calls.clear()
+        r_half = cal.reminder_list(days=30)
+        ok(r_half["ok"] is True and r_half["count"] == 1 and r_half.get("partial") is True,
+           "a later page failing keeps the first page's reminders and says partial: %s" % r_half.get("count"))
+
         FAKE.handler = _cycle
         FAKE.calls.clear()
         r_cyc = cal.reminder_list(days=30)

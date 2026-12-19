@@ -1324,7 +1324,10 @@ def reminder_list(days: int = 30) -> dict:
         )
         err = _check_google_response(status, data, for_event=False)
         if err is not None:
-            return err
+            if pages == 1:
+                return err
+            partial = True   # a later page failed: keep what the earlier pages gave
+            break
         page = data if isinstance(data, dict) else {}
         items = page.get("items")
         if isinstance(items, list):
