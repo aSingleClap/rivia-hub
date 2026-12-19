@@ -35,7 +35,12 @@ PRESENCE_FLAGS = (
     "app_open", "live_open", "headphones", "in_call", "dnd", "ringer_silent", "quiet_place", "live", "audio_on",
 )
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-WHEN_KINDS = ("time", "change")
+PLACE_KINDS = ("arrive", "leave")
+WHEN_KINDS = ("time", "change", "arrive", "leave", "wifi", "motion")
+# New in Phase C: each is valid only while its own switch is on (ctx.location, ctx.wifi, ctx.motion).
+KIND_SWITCH = {"arrive": "ctx.location", "leave": "ctx.location", "wifi": "ctx.wifi", "motion": "ctx.motion"}
+MOTION_TYPES = ("still", "walking", "running", "cycling", "in_vehicle")
+WIFI_NAME_MAX = 64
 STATUSES = ("active", "suggested", "off", "declined")
 AUTHORS = ("jordan", "rivia")
 
@@ -60,11 +65,11 @@ FIRING_KEEP_DAYS = 7
 
 DOOR = "app_button"
 
-SCHEMA = """
+_TRIGGERS_DDL = """
 create table if not exists triggers(
     id integer primary key,
     name text not null check(length(name) between 1 and 60),
-    when_kind text not null check(when_kind in ('time','change')),
+    when_kind text not null check(when_kind in ('time','change','arrive','leave','wifi','motion')),
     "when" text not null,
     then_kind text not null default 'talk' check(then_kind in ('talk')),
     then_text text not null check(length(then_text) between 1 and 200),
@@ -77,6 +82,8 @@ create table if not exists triggers(
     created_at real not null,
     armed_at real not null
 );
+"""
+SCHEMA = _TRIGGERS_DDL + """
 create table if not exists firings(
     id integer primary key,
     trigger_id integer not null,
@@ -124,8 +131,29 @@ def db_path():
     return store.db_path(DB_NAME)
 
 
+def _migrate(con):
+    """A triggers.db made before Phase C has a CHECK that only allows time and change. SQLite can't alter a CHECK,
+    so rebuild the table once, keeping every row."""
+    row = con.execute("select sql from sqlite_master where type='table' and name='triggers'").fetchone()
+    if not row or "'arrive'" in (row[0] or ""):
+        return
+    con.execute("begin immediate")
+    try:
+        con.execute("alter table triggers rename to triggers_pre_c")
+        for stmt in _TRIGGERS_DDL.split(";"):
+            if stmt.strip():
+                con.execute(stmt)
+        con.execute("insert into triggers(%s) select %s from triggers_pre_c" % (_COLUMNS, _COLUMNS))
+        con.execute("drop table triggers_pre_c")
+        con.execute("commit")
+    except Exception:
+        con.execute("rollback")
+        raise
+
+
 def _open():
     con = store.connect(DB_NAME, SCHEMA)
+    _migrate(con)
     try:
         os.chmod(db_path(), 0o600)
     except OSError:
@@ -218,9 +246,13 @@ def _clean_text(value, field, maximum):
 def normalize_when(when_kind, when):
     """The checked, tidy form of a trigger's "when". Raises TriggerError."""
     if when_kind not in WHEN_KINDS:
-        raise TriggerError("bad_request", "when_kind must be time or change")
+        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi or motion")
     if not isinstance(when, dict):
         raise TriggerError("bad_request", "when must be an object")
+    if when_kind in KIND_SWITCH:
+        if not _runs(KIND_SWITCH[when_kind]):
+            raise TriggerError("switch_off", "a %s trigger needs the %s switch on" % (when_kind, KIND_SWITCH[when_kind]))
+        return _normalize_sensed(when_kind, when)
     if when_kind == "time":
         if when.keys() - {"days", "at"} or "days" not in when or "at" not in when:
             raise TriggerError("bad_request", "a time trigger needs days and at, nothing else")
@@ -243,6 +275,28 @@ def normalize_when(when_kind, when):
     if type(for_min) is not int or not 0 <= for_min <= FOR_MIN_MAX:
         raise TriggerError("bad_request", "for_min must be a whole number from 0 to %d" % FOR_MIN_MAX)
     return {"signal": when["signal"], "to": when["to"], "for_min": for_min}
+
+
+def _normalize_sensed(when_kind, when):
+    if when_kind in PLACE_KINDS:
+        if when.keys() != {"place_id"} or type(when["place_id"]) is not int or when["place_id"] < 0:
+            raise TriggerError("bad_request", "a %s trigger needs place_id (a whole number), nothing else" % when_kind)
+        return {"place_id": when["place_id"]}
+    if when_kind == "wifi":
+        if when.keys() != {"name", "on"}:
+            raise TriggerError("bad_request", "a wifi trigger needs name and on, nothing else")
+        if type(when["on"]) is not bool:
+            raise TriggerError("bad_request", "on must be true or false")
+        name = _clean_text(when["name"], "name", WIFI_NAME_MAX)
+        return {"name": name, "on": when["on"]}
+    if when.keys() - {"to", "for_min"} or "to" not in when:
+        raise TriggerError("bad_request", "a motion trigger needs to, and may have for_min")
+    if when["to"] not in MOTION_TYPES:
+        raise TriggerError("bad_request", "to must be one of: " + ", ".join(MOTION_TYPES))
+    for_min = when.get("for_min", 0)
+    if type(for_min) is not int or not 0 <= for_min <= FOR_MIN_MAX:
+        raise TriggerError("bad_request", "for_min must be a whole number from 0 to %d" % FOR_MIN_MAX)
+    return {"to": when["to"], "for_min": for_min}
 
 
 def _cooldown(cooldown_s):
@@ -279,6 +333,15 @@ def describe(trigger):
         else:
             day_text = "on " + ", ".join(d.capitalize() for d in days)
         return "%s at %s" % (day_text, when.get("at"))
+    kind = trigger.get("when_kind")
+    if kind in PLACE_KINDS:
+        return "when you %s a saved place (#%s)" % (kind, when.get("place_id"))
+    if kind == "wifi":
+        return "when you %s %s Wi-Fi" % ("connect to" if when.get("on") else "leave", when.get("name"))
+    if kind == "motion":
+        for_min = when.get("for_min") or 0
+        base = "when you are %s" % str(when.get("to", "")).replace("_", " ").replace("in vehicle", "in a vehicle")
+        return base + (" for %d minutes" % for_min if for_min else "")
     state = "on" if when.get("to") else "off"
     for_min = when.get("for_min") or 0
     base = "when %s turns %s" % (str(when.get("signal", "")).replace("_", " "), state)
@@ -524,6 +587,9 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
     """Shared by suggest_trigger and add_trigger. Raises TriggerError."""
     name = _clean_text(name, "name", NAME_MAX)
     then_text = _clean_text(then_text, "then_text", THEN_TEXT_MAX)
+    if author == "rivia" and status == "active" and when_kind in KIND_SWITCH:
+        raise TriggerError("not_allowed", "at level 3 I may add only time and change triggers, not place, Wi-Fi or "
+                           "motion ones; I can suggest one for Jordan's approval")
     when = normalize_when(when_kind, when)
     cooldown_s = _cooldown(_minutes_to_s(cooldown_min))
     if author == "rivia" and status == "active":
@@ -621,8 +687,68 @@ def _event_matches(event, signal, to):
     return (isinstance(event, dict) and event.get("signal") == signal and event.get("value") is to)
 
 
+_LAST_WIFI = {"name": None}   # the Wi-Fi name before the newest wifi event (memory only; empty after a restart)
+
+
+def _sub(snapshot, key):
+    value = snapshot.get(key) if isinstance(snapshot, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _num(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _state_due(row, since, for_min, ts):
+    """A state that has held since `since` (None when unknown) fires once per stretch, never from before arming."""
+    if since is None:
+        return False
+    if since < row["armed_at"] or ts - since < for_min * 60:
+        return False
+    return row["last_fired"] is None or row["last_fired"] < since
+
+
+def _due_sensed(row, snapshot, event, ts):
+    """Phase C kinds. Events come from rivia_context.record_presence: {signal:'place', value:id, transition},
+    {signal:'motion', value:type}, {signal:'wifi', value:name|''|None}."""
+    kind, when = row["when_kind"], row["when"]
+    if not _runs(KIND_SWITCH[kind]):
+        return False   # the switch went off after the trigger was filed: it stays quiet
+    ev = event if isinstance(event, dict) else {}
+    if kind in PLACE_KINDS:
+        pid = when["place_id"]
+        if ev.get("signal") == "place" and ev.get("transition") == kind and ev.get("value") == pid:
+            return True
+        if kind == "arrive":
+            place = _sub(snapshot, "place")
+            return place.get("id") == pid and _state_due(row, _num(place.get("since")), 0, ts)
+        return False
+    if kind == "wifi":
+        name = when["name"]
+        if when["on"]:
+            if ev.get("signal") == "wifi" and ev.get("value") == name:
+                return True
+            wifi = _sub(snapshot, "wifi")
+            return (wifi.get("known") is True and wifi.get("name") == name
+                    and _state_due(row, _num(wifi.get("since")), 0, ts))
+        # Leaving a named network: this wifi event is a different network (or none) and the one before it was this.
+        return ev.get("signal") == "wifi" and ev.get("value") != name and _LAST_WIFI["name"] == name
+    to, for_min = when["to"], when["for_min"]
+    if for_min == 0 and ev.get("signal") == "motion" and ev.get("value") == to:
+        return True
+    motion = _sub(snapshot, "motion")
+    if motion.get("type") != to:
+        return False
+    since = _num(motion.get("since"))
+    if since is None:
+        return for_min == 0 and ev.get("signal") == "motion" and ev.get("value") == to
+    return _state_due(row, since, for_min, ts)
+
+
 def _due(row, snapshot, event, ts):
     when = row["when"]
+    if row["when_kind"] in KIND_SWITCH:
+        return _due_sensed(row, snapshot, event, ts)
     if row["when_kind"] == "time":
         local = rtime.dt(ts)
         if DAYS[local.weekday()] not in when["days"]:
@@ -651,23 +777,16 @@ def _due(row, snapshot, event, ts):
 
 
 def _driving(snapshot):
-    """Phase B/C will send a motion label. Until then nothing says "driving", so this stays False."""
-    return isinstance(snapshot, dict) and (snapshot.get("driving") is True or snapshot.get("motion") == "driving")
+    """True while rivia_context says the motion type is in_vehicle (S5)."""
+    return _sub(snapshot, "motion").get("type") == "in_vehicle"
 
 
-def _would_be_spoken(ts):
-    try:
-        import rivia_speak
-        return rivia_speak.may_speak(ts)["mode"] == "speak"
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _enqueue(row, ts):
+def _enqueue(row, ts, held=False):
     import rivia_speak
     # The talk queue's sources are fixed by a CHECK constraint; triggers use 'routine' with a "trigger:<id>" id so no
     # table migration is needed (Claude Code, Dec 19).
-    return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s" % row["name"], source="routine",
+    return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s%s" % (row["name"], " (held while driving)" if held else ""),
+                               source="routine",
                                source_id="trigger:%d" % row["id"], now=ts)
 
 
@@ -687,7 +806,7 @@ def evaluate(snapshot, event=None, now=None):
                 with con:
                     con.execute("begin immediate")
                     total = _fired_total_today(con, day)
-                    driving_hold = None
+                    driving = _driving(snapshot)
                     for row in _rows(con, "where status='active'"):
                         if total >= GLOBAL_DAILY_CAP:
                             break
@@ -702,25 +821,20 @@ def evaluate(snapshot, event=None, now=None):
                         today_count = row["fired_today"] if row["fired_day"] == day else 0
                         if today_count >= PER_TRIGGER_DAILY_CAP:
                             continue
-                        if _driving(snapshot):
-                            if driving_hold is None:
-                                driving_hold = not _would_be_spoken(ts)
-                            if driving_hold:
-                                continue  # S5: waits until he stops
                         con.execute("update triggers set last_fired=?, fired_today=?, fired_day=? where id=?",
                                     (ts, today_count + 1, day, row["id"]))
                         con.execute("insert into firings(trigger_id, at, day) values(?,?,?)", (row["id"], ts, day))
                         total += 1
-                        consumed.append(row)
+                        consumed.append((row, driving))
                     if consumed:
                         cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
                         con.execute("delete from firings where day < ?", (cutoff,))
             finally:
                 con.close()
         fired = []
-        for row in consumed:
+        for row, held in consumed:
             try:
-                _enqueue(row, ts)
+                _enqueue(row, ts, held)
             except Exception as exc:  # noqa: BLE001
                 _log("trigger %s consumed, but enqueue failed (%s)" % (row["id"], type(exc).__name__))
                 continue
@@ -748,7 +862,11 @@ def on_event(event, now=None):
     try:
         if not is_on():
             return []
-        return evaluate(_snapshot(now), event, now)
+        try:
+            return evaluate(_snapshot(now), event, now)
+        finally:
+            if isinstance(event, dict) and event.get("signal") == "wifi":
+                _LAST_WIFI["name"] = event.get("value")
     except Exception as exc:  # noqa: BLE001
         _log("on_event failed (%s)" % type(exc).__name__)
         return []
