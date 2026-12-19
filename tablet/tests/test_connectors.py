@@ -946,3 +946,9 @@ try:
 finally:
     _speak_for_kit.get_settings = _orig_gs
 print("quiet_hours_end checks ok")
+
+# Dec 18 (reminders): Google list paging through the kit, so connector code never names the page-token field.
+ok(appkit.google_next_page({"a": 1}, {"nextPageToken": "p2"}) == {"a": 1, "pageToken": "p2"}, "next page params")
+ok(appkit.google_next_page({"a": 1}, {"items": []}) is None and appkit.google_next_page({}, None) is None,
+   "no next page -> None")
+print("google_next_page checks ok")

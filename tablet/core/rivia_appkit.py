@@ -117,6 +117,15 @@ def today() -> str:
     return _day_key(_now_s())
 
 
+def google_next_page(params: dict, response) -> dict | None:
+    """Paging for a Google list call: params for the next page of response, or None when there is none. Connectors
+    use this so they never handle Google's page-token field themselves (connector code may not contain that word)."""
+    nxt = response.get("nextPageToken") if isinstance(response, dict) else None
+    if not isinstance(nxt, str) or not nxt or len(nxt) > 4096:
+        return None
+    return {**(params or {}), "pageToken": nxt}
+
+
 def quiet_hours_end() -> str:
     """Read-only: when Jordan's quiet hours end ("HH:MM", New York time), from his speaking-up settings; "09:00" when
     they can't be read. Never raises. (Reminders without a time go off at this time, Dec 18.)"""

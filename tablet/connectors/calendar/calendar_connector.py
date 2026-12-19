@@ -1325,10 +1325,9 @@ def reminder_list(days: int = 30) -> dict:
                 upcoming.append((item, ev))
                 if len(upcoming) >= MAX_EVENTS:
                     break
-        token = page.get("nextPageToken")
-        if not isinstance(token, str) or not token:
+        params = kit.google_next_page(params, page)
+        if params is None:
             break
-        params = {**params, "pageToken": token}
 
     reminders: list[dict] = []
     masters: dict[str, str] = {}
