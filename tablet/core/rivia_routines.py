@@ -802,6 +802,9 @@ def set_presence(live: bool, audio_on: bool, *, door: str = PRESENCE_DOOR, now=N
     rec = {**flags, "live": live, "audio_on": audio_on, "at": ts}
     with _PRESENCE_LOCK:
         _PRESENCE = rec
+    import rivia_context
+
+    rivia_context.record_presence(rec, ts)
     return {
         "ok": True,
         "live": live,

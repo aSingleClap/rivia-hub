@@ -1,0 +1,157 @@
+"""Context uses only isolated tablet data and app-only settings."""
+import os
+import sqlite3
+import sys
+import tempfile
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+tmp = tempfile.TemporaryDirectory()
+home = Path(tmp.name)
+data = home / "rivia"
+os.environ.update(
+    HOME=str(home),
+    RIVIA_HOME=str(home),
+    RIVIA_DIR=str(data),
+    RIVIA_DOTDIR=str(home / ".rivia"),
+    RIVIA_DB=str(home / "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=str(home / "admin.token"),
+)
+os.environ.pop("RIVIA_CONNECTORS_DIR", None)
+os.environ.pop("RIVIA_APPS_DIR", None)
+
+import _paths
+
+_paths.add_code_to_path()
+
+import rivia_context as context
+import rivia_routines as routines
+import rivia_store as store
+import rivia_toggles as toggles
+
+
+def rejects(error, call, *args, **kwargs):
+    try:
+        call(*args, **kwargs)
+    except error:
+        return
+    raise AssertionError(f"{call.__name__} accepted {kwargs}")
+
+
+def events():
+    with closing(sqlite3.connect(db_path)) as db:
+        return db.execute("select at, signal, value from events order by rowid").fetchall()
+
+
+def send(at, **flags):
+    return routines.set_presence(False, False, now=at, door="app_button", **flags)
+
+
+db_path = data / "context" / "context.db"
+friday = datetime(2026, 12, 18, 19, 40)
+ts = routines._now(friday)
+switches = {"ctx": False, "ctx.presence": True}
+
+assert Path(store.db_path("context/context")) == db_path
+with patch.object(toggles, "runs", side_effect=switches.__getitem__):
+    send(ts, headphones=True)
+    assert not data.exists()
+    assert context.situation_line(ts) == ""
+
+    switches.update({"ctx": True, "ctx.presence": False})
+    send(ts, headphones=True)
+    assert not data.exists()
+    assert context.current(ts)["presence"] is None
+    assert "headphones" not in context.situation_line(ts)
+
+    switches["ctx.presence"] = True
+    assert context.current(ts)["presence"] is None
+    for door in ("admin", "rivia", ""):
+        rejects(PermissionError, context.get_settings, door=door)
+        rejects(PermissionError, context.update_settings, {"trigger_level": 3}, door=door)
+    assert not data.exists()
+    assert context.get_settings(door="app_button") == {"keep_days": 30, "trigger_level": 1}
+    for key, maximum in (("keep_days", 90), ("trigger_level", 3)):
+        for bad in (0, maximum + 1, True, 1.0, "1"):
+            rejects(ValueError, context.update_settings, {key: bad}, door="app_button")
+    rejects(ValueError, context.update_settings, {"quiet_start": "22:00"}, door="app_button")
+    assert context.update_settings({"keep_days": 90, "trigger_level": 3}, door="app_button") == {
+        "keep_days": 90, "trigger_level": 3,
+    }
+    assert context.update_settings({"keep_days": 1}, door="app_button") == {
+        "keep_days": 1, "trigger_level": 3,
+    }
+
+    send(ts, headphones=True, dnd=True)
+    first = events()
+    assert set(first) == {(ts, "headphones", 1), (ts, "dnd", 1),
+                          (ts, "live", 0), (ts, "audio_on", 0)}
+    send(ts + 30, headphones=True, dnd=True)
+    assert events() == first
+    picture = context.current(ts + 30)
+    assert picture["presence"]["headphones"] is True
+    assert picture["since"]["headphones"] == ts
+    assert context.current(ts + 149)["presence"] is not None
+    assert context.current(ts + 150)["presence"] is None
+
+    line = context.situation_line(ts + 30)
+    for phrase in ("Friday evening", "7:40 PM", "Do Not Disturb", "headphones",
+                   "since 7:40 PM", "11:30 PM"):
+        assert phrase in line, line
+    assert len(line) <= 240 and line.count(".") == 1
+    assert "fear" not in line.lower() and "scared" not in line.lower()
+
+    on_event = Mock(side_effect=RuntimeError)
+    with patch.dict(sys.modules, {"rivia_triggers": SimpleNamespace(on_event=on_event)}):
+        assert send(ts + 40, headphones=False, dnd=True)["ok"]
+    snapshot, event, event_now = on_event.call_args.args
+    assert on_event.call_count == 1
+    assert snapshot["presence"]["headphones"] is False
+    assert event == {"at": ts + 40, "signal": "headphones", "value": False}
+    assert event_now == ts + 40
+    assert events() == first + [(ts + 40, "headphones", 0)]
+    assert context.current(ts + 40)["since"]["headphones"] == ts + 40
+    assert "headphones" not in context.situation_line(ts + 40)
+
+    send(ts + 86400, headphones=False, dnd=True)
+    assert events() == first + [(ts + 40, "headphones", 0)]
+    send(ts + 86401, headphones=True, dnd=True)
+    assert events() == [(ts + 40, "headphones", 0), (ts + 86401, "headphones", 1)]
+
+    for hour, part in ((0, "late night"), (5, "early morning"), (8, "morning"),
+                       (12, "afternoon"), (17, "evening"), (21, "night")):
+        local = datetime(2026, 12, 19, hour)
+        picture = context.current(local)
+        assert picture["part_of_day"] == part
+        assert picture["weekend"] and picture["weekday"] == "Saturday"
+        assert picture["quiet_now"] == (hour < 9)
+    assert not context.current(friday)["weekend"]
+
+    dense_at = ts + 86402
+    routines.set_presence(True, True, now=dense_at,
+                          **dict.fromkeys(routines.PRESENCE_FLAGS, True))
+    line = context.situation_line(dense_at)
+    assert "Do Not Disturb" in line and "headphones" in line and len(line) <= 240
+    assert "fear" not in line.lower() and "scared" not in line.lower()
+    assert context.situation_line(datetime(2026, 12, 20, 1)).endswith("quiet hours are active.")
+    with patch.object(context, "current", side_effect=RuntimeError):
+        assert context.situation_line(dense_at) == ""
+    with patch.object(store, "connect", side_effect=sqlite3.OperationalError):
+        assert send(dense_at + 1, headphones=False)["ok"]
+
+    switches["ctx"] = False
+    assert context.situation_line(dense_at) == ""
+
+with patch.object(toggles, "runs", side_effect=toggles.ToggleError("unknown", "unknown switch")):
+    saved = events()
+    send(ts + 86403, headphones=False)
+    assert events() == saved
+    assert context.situation_line(ts + 86403) == ""
+
+assert set(home.iterdir()) == {data}
+assert set(data.iterdir()) == {db_path.parent}
+assert set(db_path.parent.iterdir()) == {db_path}
+print("context: change-only history, retention, settings, and situation line")
