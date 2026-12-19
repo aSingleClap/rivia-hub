@@ -93,8 +93,20 @@ QUESTION_SHOWS = 3            # shown this many times without an answer: it expi
 KIND_ORDER = {"self": -1, "lesson": 0, "person": 1, "preference": 2, "fact": 3, "event": 4}
 SELF_MAX = 8
 SELF_CHARS = 900
-# The phone (MemoryLine.TEXT_MAX) drops the whole memory block above 4000 characters; context_view stays under it.
+# The phone (MemoryLine.TEXT_MAX) drops the whole memory block above its limit; context_view stays under it.
+# Apps up to v104 allow 4000 and don't say so. A newer app sends ?mem_max=8000 on /phone/v1/turn/context (Jordan,
+# Dec 18: raise the app's limit); the server accepts mem_max between TEXT_MAX and TEXT_MAX_HIGH.
 TEXT_MAX = 4000
+TEXT_MAX_HIGH = 8000
+
+
+def mem_limit(raw):
+    """The memory limit a phone asked for (?mem_max=), clamped to [TEXT_MAX, TEXT_MAX_HIGH]; None when absent/odd."""
+    try:
+        v = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return max(TEXT_MAX, min(v, TEXT_MAX_HIGH))
 # Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
 # to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
 # Refactor piece 9: the sentence listing her current tools is built from rivia_registry so it can't go stale.
@@ -248,7 +260,7 @@ def earlier_today_lines(hits):
     return "\n".join(out)
 
 
-def context_view(after=None, now=None, record=True):
+def context_view(after=None, now=None, record=True, limit=None):
     """M5: the memory block for one reply. Never raises; {"ok", "on", "text", "counts"}; text "" when there's nothing
     (or recall is off). record=False (a preview) changes nothing."""
     import rivia_memory as memory
@@ -332,8 +344,9 @@ def context_view(after=None, now=None, record=True):
         # he told her about herself (line by line), the queued question, and last the profile (line by line).
         # Shown in the usual order.
         # Lengths are UTF-16 units, as the phone's Kotlin String.length counts them (an emoji is 2).
-        self_facts_text = _fit_units(self_facts(), TEXT_MAX)
-        room = [TEXT_MAX - _units(self_facts_text)]
+        cap = limit or TEXT_MAX
+        self_facts_text = _fit_units(self_facts(), cap)
+        room = [cap - _units(self_facts_text)]
 
         def fits(text):
             need = _units(text) + 2  # the "\n\n" joiner
@@ -415,7 +428,7 @@ def store_meta(con, key, value=None):
     return value
 
 
-async def context_after(after=None, record=True):
+async def context_after(after=None, record=True, limit=None):
     """M5 recall for one reply: waits up to 1.5 s for after to reach today.db, then runs context_view in a thread."""
     import asyncio
     if after:
@@ -432,7 +445,7 @@ async def context_after(after=None, record=True):
             if there:
                 break
             await asyncio.sleep(0.1)
-    return await asyncio.to_thread(context_view, after, None, record)
+    return await asyncio.to_thread(context_view, after, None, record, limit)
 
 
 # ---------- M6 the memory screen ----------

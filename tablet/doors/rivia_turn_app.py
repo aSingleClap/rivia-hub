@@ -1,6 +1,6 @@
 # rivia_turn_app.py: the phone app's combined before-reply context (GET /phone/v1/turn/context, refactor piece 6).
 #
-#   GET /phone/v1/turn/context?after=<id>[&preview=1]
+#   GET /phone/v1/turn/context?after=<id>[&preview=1][&mem_max=8000]  (mem_max: the phone's memory limit, 4000-8000)
 #       Runs the mood/style/caution/permissions half (rivia_emotion_app.line_after) and the memory recall half
 #       (rivia_memory_app.context_after) at the same time in one HTTP round trip.
 #       - With ?after=<id>: one Flash wait and one day-log line, answering:
@@ -29,9 +29,9 @@ async def _run_line(after):
     return await eapp.line_after(after)
 
 
-async def _run_memory(after, record):
+async def _run_memory(after, record, mem_max=None):
     import rivia_memory_app as mapp
-    return await mapp.context_after(after, record=record)
+    return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max))
 
 
 async def _run_actions(record):
@@ -58,7 +58,7 @@ async def context(request: Request):
         record = request.query_params.get("preview") != "1"
         line_res, mem_res = await asyncio.gather(
             _run_line(after),
-            _run_memory(after, record),
+            _run_memory(after, record, request.query_params.get("mem_max")),
             return_exceptions=True,
         )
         for r in (line_res, mem_res):
