@@ -50,7 +50,7 @@ LAYOUT = {
              "rivia_body_cap", "rivia_normal", "rivia_stress", "rivia_confidence", "rivia_caution", "rivia_live",
              "rivia_heat"],
     "mind": ["rivia_emotion", "rivia_inject", "rivia_line_wait", "rivia_appraisal", "rivia_appraisal_settings",
-             "rivia_expression", "rivia_reading", "rivia_reading_flash", "rivia_reading_settings", "rivia_style",
+             "rivia_expression", "rivia_reading", "rivia_reading_flash", "rivia_reading_settings", "rivia_style", "rivia_delivery",
              "rivia_style_settings", "rivia_trust", "rivia_trust_settings", "rivia_trust_shadow",
              "rivia_satisfaction", "rivia_area_confidence", "rivia_progress", "rivia_progress_settings",
              "rivia_trend", "rivia_trend_mood", "rivia_goal_limits", "rivia_model_limits", "rivia_usage",

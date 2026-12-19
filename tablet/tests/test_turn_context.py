@@ -209,7 +209,7 @@ try:
     r_mem = asyncio.run(mapp.context_after("m-turn-1", record=True))
 
     ok(st_t == 200, "with ?after: turn/context returns 200")
-    ok(set(r_turn) == {"ok", "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"},
+    ok(set(r_turn) == {"ok", "line", "shadow", "style", "delivery", "caution", "permissions", "read", "waited_ms", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"},
        "with ?after: exact keys %r" % sorted(r_turn))
     ok(r_turn["talk"] == {"waiting": 0, "held": 0, "mode": "wait"}, "empty queue waits")
     ok(r_turn["actions"] == [] and r_turn["routine_notes_waiting"] == 0,
@@ -232,7 +232,7 @@ try:
 
     ok(st_tn == 200 and took_no < 0.5,
        "without ?after: 200 and fast (%.2fs, no waits)" % took_no)
-    ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"},
+    ok(set(r_turn_no) == {"ok", "line", "shadow", "style", "delivery", "caution", "permissions", "memory", "actions", "routine_notes_waiting", "talk", "approvals_waiting"},
        "without ?after: exact keys (no read/waited_ms): %r" % sorted(r_turn_no))
     ok(r_turn_no["actions"] == [] and r_turn_no["routine_notes_waiting"] == 0,
        "without ?after: actions is empty list and routine_notes_waiting is 0")

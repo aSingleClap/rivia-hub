@@ -74,6 +74,7 @@ async def context(request: Request):
                 "line": "",
                 "shadow": False,
                 "style": "",
+                "delivery": {"voice": "", "text": ""},
                 "caution": "",
                 "permissions": "",
                 "read": "error",
