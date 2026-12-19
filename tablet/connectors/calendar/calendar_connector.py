@@ -3,6 +3,7 @@ and set, list or delete reminders on a separate Rivia Reminders calendar."""
 import json
 import os
 import re
+import time
 import urllib.parse
 from datetime import date as Date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1301,17 +1302,25 @@ def reminder_list(days: int = 30) -> dict:
         "maxResults": str(MAX_EVENTS),
     }
     upcoming = []
-    deadline = kit.now() + timedelta(seconds=REMINDER_LIST_BUDGET_S)
-    pages = 0
-    while len(upcoming) < MAX_EVENTS and pages < REMINDER_MAX_PAGES and kit.now() < deadline:
+    deadline = time.monotonic() + REMINDER_LIST_BUDGET_S
+
+    def left() -> float:
+        return deadline - time.monotonic()
+
+    pages, partial, asked = 0, False, set()
+    while len(upcoming) < MAX_EVENTS:
+        if pages >= REMINDER_MAX_PAGES or left() < 1:
+            partial = True   # more pages may exist, unread
+            break
         pages += 1
+        asked.add(json.dumps(params, sort_keys=True))
         status, data = kit.google_request(
             CONNECTOR_NAME,
             "GET",
             _events_url(cal_cfg["id"]),
             params=params,
             scopes=[SCOPE_READ],
-            timeout_s=REMINDER_LIST_TIMEOUT_S,
+            timeout_s=max(1, min(REMINDER_LIST_TIMEOUT_S, int(left()))),
         )
         err = _check_google_response(status, data, for_event=False)
         if err is not None:
@@ -1332,7 +1341,10 @@ def reminder_list(days: int = 30) -> dict:
                 if len(upcoming) >= MAX_EVENTS:
                     break
         nxt = kit.google_next_page(params, page)
-        if nxt is None or nxt == params:   # no more pages, or the same page again
+        if nxt is None:
+            break
+        if json.dumps(nxt, sort_keys=True) in asked:   # Google pointed back at a page already read
+            partial = True
             break
         params = nxt
 
@@ -1346,13 +1358,15 @@ def reminder_list(days: int = 30) -> dict:
             if series_id not in masters:
                 label = "repeats"
                 clean_series = _clean_event_id(series_id)
-                if clean_series is not None and kit.now() < deadline:
+                if clean_series is not None and left() < 1:
+                    partial = True   # no time left to read this series' repeat
+                if clean_series is not None and left() >= 1:
                     m_status, m_data = kit.google_request(
                         CONNECTOR_NAME,
                         "GET",
                         _event_url(cal_cfg["id"], clean_series),
                         scopes=[SCOPE_READ],
-                        timeout_s=REMINDER_MASTER_TIMEOUT_S,
+                        timeout_s=max(1, min(REMINDER_MASTER_TIMEOUT_S, int(left()))),
                     )
                     if 200 <= m_status < 300 and isinstance(m_data, dict):
                         label = _repeat_from_recurrence(m_data.get("recurrence"))
@@ -1379,6 +1393,11 @@ def reminder_list(days: int = 30) -> dict:
     else:
         details = head
     extra = {"untrusted": True, "source": "calendar_invite"} if has_untrusted else {}
+    if partial:
+        # Say so, so she never reports "no reminders" after a search that didn't finish.
+        extra["partial"] = True
+        extra["note"] = "Google didn't return every page in time; there may be more reminders than these."
+        details += " (partial)"
     return kit.ok(
         days=days,
         count=n,

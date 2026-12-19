@@ -120,6 +120,8 @@ def today() -> str:
 def google_next_page(params: dict, response) -> dict | None:
     """Paging for a Google list call: params for the next page of response, or None when there is none. Connectors
     use this so they never handle Google's page-token field themselves (connector code may not contain that word)."""
+    if params is not None and not isinstance(params, dict):
+        return None
     nxt = response.get("nextPageToken") if isinstance(response, dict) else None
     if not isinstance(nxt, str) or not nxt or len(nxt) > 4096:
         return None
@@ -132,7 +134,7 @@ def quiet_hours_end() -> str:
     try:
         import rivia_speak as _speak
         end = _speak.get_settings().get("quiet_end")
-        if isinstance(end, str) and _re_compile(r"^([01]\d|2[0-3]):[0-5]\d$").match(end):
+        if isinstance(end, str) and _re_compile(r"([01]\d|2[0-3]):[0-5]\d").fullmatch(end):
             return end
     except Exception:  # noqa: BLE001
         pass

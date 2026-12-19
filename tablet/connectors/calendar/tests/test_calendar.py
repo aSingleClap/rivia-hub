@@ -1709,8 +1709,21 @@ try:
         FAKE.handler = _same_page
         FAKE.calls.clear()
         r_loop = cal.reminder_list(days=30)
-        ok(r_loop["ok"] is True and r_loop["count"] == 0 and len(FAKE.calls) == 2,
-           "a repeated next page stops after the repeat (%d calls)" % len(FAKE.calls))
+        ok(r_loop["ok"] is True and r_loop["count"] == 0 and len(FAKE.calls) == 2 and r_loop.get("partial") is True,
+           "a repeated next page stops after the repeat and says the list is partial (%d calls)" % len(FAKE.calls))
+
+        def _cycle(rec):   # A -> B -> A
+            if rec["url"] == REM_EVENTS_URL:
+                cur = (rec["params"] or {}).get("pageToken")
+                nxt = {None: "A", "A": "B", "B": "A"}[cur]
+                return 200, {"items": [_inst("ev-%s" % cur, "R %s" % cur, "2026-12-20T10:00:00-05:00")],
+                             "nextPageToken": nxt}
+            return 404, {}
+        FAKE.handler = _cycle
+        FAKE.calls.clear()
+        r_cyc = cal.reminder_list(days=30)
+        ok(r_cyc["ok"] is True and len(FAKE.calls) == 3 and r_cyc["count"] == 3 and r_cyc.get("partial") is True,
+           "a page cycle (A -> B -> A) is read once each and marked partial (%d calls)" % len(FAKE.calls))
         _n = {"i": 0}
 
         def _endless(rec):
@@ -1721,7 +1734,7 @@ try:
         FAKE.handler = _endless
         FAKE.calls.clear()
         r_end = cal.reminder_list(days=30)
-        ok(r_end["ok"] is True and len(FAKE.calls) == cal.REMINDER_MAX_PAGES,
+        ok(r_end["ok"] is True and len(FAKE.calls) == cal.REMINDER_MAX_PAGES and r_end.get("partial") is True,
            "an endless run of pages stops at %d pages (%d calls)" % (cal.REMINDER_MAX_PAGES, len(FAKE.calls)))
 
         series_repeats = {

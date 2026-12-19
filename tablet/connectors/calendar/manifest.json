@@ -89,7 +89,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.readonly"
       ],
-      "description": "Read-only. Lists Jordan's upcoming reminders from now for days (1 to 366, default 30; at most 100), each with id, title, when and repeat (none, daily, weekly, monthly, yearly).",
+      "description": "Read-only. Lists Jordan's upcoming reminders from now for days (1 to 366, default 30; at most 100), each with id, title, when and repeat (none, daily, weekly, monthly, yearly). If partial is true, the list may be missing some; say so instead of saying there are none.",
       "summary": "read reminders"
     },
     {

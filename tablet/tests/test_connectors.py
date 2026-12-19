@@ -933,6 +933,8 @@ _orig_gs = _speak_for_kit.get_settings
 try:
     _speak_for_kit.get_settings = lambda: {"quiet_start": "22:00", "quiet_end": "07:30"}
     ok(appkit.quiet_hours_end() == "07:30", "quiet_hours_end reads the speaking-up settings")
+    _speak_for_kit.get_settings = lambda: {"quiet_end": "07:30\n"}
+    ok(appkit.quiet_hours_end() == "09:00", "a quiet_end with a trailing newline falls back to 09:00")
     _speak_for_kit.get_settings = lambda: {"quiet_end": "7:30pm"}
     ok(appkit.quiet_hours_end() == "09:00", "a malformed quiet_end falls back to 09:00")
 
@@ -948,6 +950,7 @@ print("quiet_hours_end checks ok")
 ok(appkit.google_next_page({"a": 1}, {"nextPageToken": "p2"}) == {"a": 1, "pageToken": "p2"}, "next page params")
 ok(appkit.google_next_page({"a": 1}, {"items": []}) is None and appkit.google_next_page({}, None) is None,
    "no next page -> None")
+ok(appkit.google_next_page(["not", "a", "dict"], {"nextPageToken": "p2"}) is None, "odd params -> None, no raise")
 print("google_next_page checks ok")
 
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
