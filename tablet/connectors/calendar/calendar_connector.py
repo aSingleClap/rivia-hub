@@ -33,6 +33,8 @@ REMINDER_MAX_DAYS = 366
 REMINDER_MINUTES = 15            # a reminder is a 15-minute timed event; Google's popup fires at its start
 REMINDER_LIST_TIMEOUT_S = 6
 REMINDER_MASTER_TIMEOUT_S = 2    # GET of a recurring event's series to read its RRULE
+REMINDER_MAX_PAGES = 10          # list pages per call, so a looping next page can't run on
+REMINDER_LIST_BUDGET_S = 14      # stop paging / reading series after this, under the tool's 20 s budget
 _REPEAT_FREQ = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
 LIST_TIMEOUT_S = 6     # multi-calendar list/free-time reads: 6 s per call keeps the 15 s budget
 GET_TIMEOUT_S = 8      # change/delete make two Google calls (GET then write): 8 s + 11 s stays under 20 s
@@ -137,7 +139,8 @@ def _load_cal_entry(key: str, default_label: str) -> dict | None:
         return None
     if key == REMINDERS_KEY:
         rivia = raw.get("rivia")
-        if isinstance(rivia, dict) and cid == _valid_rivia_cal_id(rivia.get("id")):
+        rivia_id = _valid_rivia_cal_id(rivia.get("id")) if isinstance(rivia, dict) else None
+        if rivia_id is not None and cid.lower() == rivia_id.lower():
             return None
     raw_label = entry.get("label")
     label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else default_label
@@ -1298,7 +1301,10 @@ def reminder_list(days: int = 30) -> dict:
         "maxResults": str(MAX_EVENTS),
     }
     upcoming = []
-    while len(upcoming) < MAX_EVENTS:
+    deadline = kit.now() + timedelta(seconds=REMINDER_LIST_BUDGET_S)
+    pages = 0
+    while len(upcoming) < MAX_EVENTS and pages < REMINDER_MAX_PAGES and kit.now() < deadline:
+        pages += 1
         status, data = kit.google_request(
             CONNECTOR_NAME,
             "GET",
@@ -1325,9 +1331,10 @@ def reminder_list(days: int = 30) -> dict:
                 upcoming.append((item, ev))
                 if len(upcoming) >= MAX_EVENTS:
                     break
-        params = kit.google_next_page(params, page)
-        if params is None:
+        nxt = kit.google_next_page(params, page)
+        if nxt is None or nxt == params:   # no more pages, or the same page again
             break
+        params = nxt
 
     reminders: list[dict] = []
     masters: dict[str, str] = {}
@@ -1339,7 +1346,7 @@ def reminder_list(days: int = 30) -> dict:
             if series_id not in masters:
                 label = "repeats"
                 clean_series = _clean_event_id(series_id)
-                if clean_series is not None:
+                if clean_series is not None and kit.now() < deadline:
                     m_status, m_data = kit.google_request(
                         CONNECTOR_NAME,
                         "GET",

@@ -927,9 +927,6 @@ if FAIL_LABELS:
     print("\nFailed checks:")
     for _lbl in FAIL_LABELS:
         print("  FAIL ·", _lbl)
-print("\n%d checks, %d failed" % (CHECKS, FAILED))
-sys.exit(1 if FAILED else 0)
-
 # Dec 18 (reminders): a read-only accessor for when Jordan's quiet hours end; "09:00" when unreadable.
 import rivia_speak as _speak_for_kit  # noqa: E402
 _orig_gs = _speak_for_kit.get_settings
@@ -952,3 +949,7 @@ ok(appkit.google_next_page({"a": 1}, {"nextPageToken": "p2"}) == {"a": 1, "pageT
 ok(appkit.google_next_page({"a": 1}, {"items": []}) is None and appkit.google_next_page({}, None) is None,
    "no next page -> None")
 print("google_next_page checks ok")
+
+print("\n%d checks, %d failed" % (CHECKS, FAILED))
+sys.exit(1 if FAILED else 0)
+

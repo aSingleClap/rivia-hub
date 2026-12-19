@@ -1453,6 +1453,10 @@ try:
             ("invalid reminders id", {"reminders": {"id": "personal@gmail.com", "label": "Rivia Reminders"}}),
             ("shared reminders id", {"rivia": {"id": RIVIA_TEST_ID, "label": "Rivia"},
                                      "reminders": {"id": " " + RIVIA_TEST_ID, "label": "Rivia Reminders"}}),
+            ("shared id in other case", {"rivia": {"id": RIVIA_TEST_ID, "label": "Rivia"},
+                                         "reminders": {"id": RIVIA_TEST_ID.upper().replace(
+                                             "@GROUP.CALENDAR.GOOGLE.COM", "@group.calendar.google.com"),
+                                             "label": "Rivia Reminders"}}),
         ):
             write_cal_cfg(**cfg)
             FAKE.calls.clear()
@@ -1696,6 +1700,29 @@ try:
         ok("PRIVATE NOTES" not in json.dumps(r_list) and "untrusted" not in r_list
            and r_list["log"]["details"].startswith("4 reminders: Fri Dec 18, 12:00 PM Call mom;"),
            "reminder_list never exposes descriptions; his own reminders do not taint: %s" % r_list["log"])
+
+        # A Google page that keeps pointing at itself, or never ends, can't loop the tool forever.
+        def _same_page(rec):
+            if rec["url"] == REM_EVENTS_URL:
+                return 200, {"items": [], "nextPageToken": "again"}
+            return 404, {}
+        FAKE.handler = _same_page
+        FAKE.calls.clear()
+        r_loop = cal.reminder_list(days=30)
+        ok(r_loop["ok"] is True and r_loop["count"] == 0 and len(FAKE.calls) == 2,
+           "a repeated next page stops after the repeat (%d calls)" % len(FAKE.calls))
+        _n = {"i": 0}
+
+        def _endless(rec):
+            if rec["url"] == REM_EVENTS_URL:
+                _n["i"] += 1
+                return 200, {"items": [], "nextPageToken": "p%d" % _n["i"]}
+            return 404, {}
+        FAKE.handler = _endless
+        FAKE.calls.clear()
+        r_end = cal.reminder_list(days=30)
+        ok(r_end["ok"] is True and len(FAKE.calls) == cal.REMINDER_MAX_PAGES,
+           "an endless run of pages stops at %d pages (%d calls)" % (cal.REMINDER_MAX_PAGES, len(FAKE.calls)))
 
         series_repeats = {
             "daily-a": "daily", "weekly-a": "weekly", "monthly-a": "monthly",
