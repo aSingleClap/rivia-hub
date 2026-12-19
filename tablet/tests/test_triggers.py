@@ -442,8 +442,8 @@ ok(raises(trg.add, "S", "time", {"days": ["mon"], "at": "07:00"}, "Hi", now=CREA
 new_reset()
 add_sensed("arrive", {"place_id": 7}, "Arrive")
 add_sensed("leave", {"place_id": 7}, "Leave")
-ev_arr = {"signal": "place", "value": 7, "transition": "arrive"}
-ev_lv = {"signal": "place", "value": 7, "transition": "leave"}
+ev_arr = {"signal": "place", "value": 7, "transition": "arrive", "previous": None, "at": T0}
+ev_lv = {"signal": "place", "value": None, "transition": "leave", "previous": 7, "at": T0 + 60}
 ok(trg.evaluate({}, {"signal": "place", "value": 8, "transition": "arrive"}, T0) == [], "arrive: another place does not fire")
 ok(trg.evaluate({}, {"signal": "motion", "value": "still"}, T0) == [], "arrive: another signal does not fire")
 r = trg.evaluate({}, ev_arr, T0)
@@ -451,8 +451,16 @@ ok([f["name"] for f in r] == ["Arrive"], "arrive event fires only the arrive tri
 r = trg.evaluate({}, ev_lv, T0 + 60)
 ok([f["name"] for f in r] == ["Leave"], "leave event fires only the leave trigger")
 ok(trg.evaluate({}, ev_arr, T0 + 120) == [], "arrive again inside the cooldown does not fire")
-r = trg.evaluate({}, ev_arr, T0 + 7200)
-ok(len(r) == 1, "arrive fires again after the cooldown")
+ok(trg.evaluate({}, ev_arr, T0 + 7200) == [], "the same stay (same event time) does not fire again after the cooldown")
+r = trg.evaluate({}, dict(ev_arr, at=T0 + 7100), T0 + 7200)
+ok(len(r) == 1, "a new stay (new arrival time) fires again after the cooldown")
+ok(trg.evaluate({}, dict(ev_lv, previous=None), T0 + 9000) == [], "leave with previous None does not fire")
+ev_nop = {k: v for k, v in ev_lv.items() if k != "previous"}
+ok(trg.evaluate({}, dict(ev_nop, value=7), T0 + 9000) == [], "leave with no previous key never guesses: no fire")
+ok(trg.evaluate({}, dict(ev_lv, previous=8), T0 + 9000) == [], "leave from another place does not fire")
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+ok(trg.evaluate({}, dict(ev_arr, at=CREATED - 600), T0) == [], "an arrival event from before arming does not fire")
 new_reset()
 add_sensed("arrive", {"place_id": 7}, "Arrive")
 ok(len(trg.evaluate({"place": {"id": 7, "name": "home", "since": CREATED + 60}}, None, T0)) == 1, "arrive fires from a fresh place state")
@@ -471,20 +479,27 @@ SWITCHES["ctx.location"] = True
 new_reset()
 add_sensed("wifi", {"name": "Home", "on": True}, "Join")
 add_sensed("wifi", {"name": "Home", "on": False}, "Leave Wi-Fi")
-ok(trg.on_event({"signal": "wifi", "value": "Cafe"}, T0) == [], "wifi: another network, nothing")
-r = trg.on_event({"signal": "wifi", "value": "Home"}, T0 + 60)
+ok(trg.on_event({"signal": "wifi", "value": "Cafe", "previous": None, "at": T0}, T0) == [], "wifi: another network, nothing")
+r = trg.on_event({"signal": "wifi", "value": "Home", "previous": "Cafe", "at": T0 + 60}, T0 + 60)
 ok([f["name"] for f in r] == ["Join"], "wifi on fires when joining the named network: %s" % r)
-r = trg.on_event({"signal": "wifi", "value": None}, T0 + 120)
-ok([f["name"] for f in r] == ["Leave Wi-Fi"], "wifi off fires when he leaves it: %s" % r)
-r = trg.on_event({"signal": "wifi", "value": ""}, T0 + 180)
-ok(r == [], "wifi off does not fire again from an unknown network")
+ok(trg.on_event({"signal": "wifi", "value": "Home", "previous": "Cafe", "at": T0 + 60}, T0 + 7200) == [],
+   "joining again with the same stay time does not fire")
+r = trg.on_event({"signal": "wifi", "value": None, "previous": "Home", "at": T0 + 120}, T0 + 120)
+ok([f["name"] for f in r] == ["Leave Wi-Fi"], "wifi off fires when he leaves it (previous says so): %s" % r)
+r = trg.on_event({"signal": "wifi", "value": "", "previous": None, "at": T0 + 180}, T0 + 180)
+ok(r == [], "wifi off does not fire from None to an unknown network")
 new_reset()
 add_sensed("wifi", {"name": "Home", "on": False}, "Leave Wi-Fi")
-ok(trg.evaluate({}, {"signal": "wifi", "value": "Cafe"}, T0) == [], "wifi off: moving between other networks does nothing")
-trg.on_event({"signal": "wifi", "value": "Home", "at": T0}, T0)
-ok(len(QUEUE) == 0, "wifi off: joining does not fire it")
-trg.on_event({"signal": "wifi", "value": "Cafe", "at": T0 + 60}, T0 + 60)
-ok(len(QUEUE) == 1, "on_event tracks the earlier network, so leaving Home fires")
+ok(trg.on_event({"signal": "wifi", "value": "Cafe", "previous": "Library", "at": T0}, T0) == [],
+   "wifi off: moving between other networks does nothing")
+ok(trg.on_event({"signal": "wifi", "value": "Home", "previous": "Cafe", "at": T0 + 30}, T0 + 30) == [],
+   "wifi off: joining does not fire it")
+ok(trg.on_event({"signal": "wifi", "value": "Cafe", "at": T0 + 60}, T0 + 60) == [] and QUEUE == [],
+   "wifi off: no previous key, never guessed")
+ok(trg.on_event({"signal": "wifi", "value": "Home", "previous": "Home", "at": T0 + 70}, T0 + 70) == [],
+   "wifi off: Home to Home is not a departure")
+ok(len(trg.on_event({"signal": "wifi", "value": "Cafe", "previous": "Home", "at": T0 + 90}, T0 + 90)) == 1,
+   "wifi off: previous Home to another network fires")
 new_reset()
 add_sensed("wifi", {"name": "Home", "on": True}, "Join")
 snap = {"wifi": {"name": "Home", "known": True, "since": CREATED + 60}}
@@ -494,7 +509,7 @@ add_sensed("wifi", {"name": "an unknown network", "on": True}, "Unknown")
 ok(trg.evaluate({"wifi": {"name": "an unknown network", "known": False, "since": CREATED + 60}}, None, T0) == [],
    "an unknown network never matches by state")
 SWITCHES["ctx.wifi"] = False
-ok(trg.evaluate({}, {"signal": "wifi", "value": "Home"}, T0) == [], "wifi trigger quiet when ctx.wifi is off")
+ok(trg.evaluate({}, {"signal": "wifi", "value": "Home", "at": T0}, T0) == [], "wifi trigger quiet when ctx.wifi is off")
 SWITCHES["ctx.wifi"] = True
 
 # motion
@@ -509,7 +524,10 @@ ok([f["name"] for f in r] == ["Walk10"], "walking for 11 minutes fires: %s" % r)
 ok(trg.evaluate({"motion": {"type": "walking", "since": T0 - 660}}, None, T0 + 7200) == [], "same stretch: once")
 new_reset()
 add_sensed("motion", {"to": "cycling", "for_min": 0}, "Bike")
-ok(len(trg.evaluate({}, {"signal": "motion", "value": "cycling"}, T0)) == 1, "motion for_min 0 fires on the event")
+ok(len(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": T0}, T0)) == 1, "motion for_min 0 fires on the event")
+ok(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": T0}, T0 + 7200) == [], "same motion stretch: no second firing")
+ok(len(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": T0 + 7100}, T0 + 7200)) == 1, "a new stretch fires again")
+ok(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": CREATED - 60}, T0 + 20000) == [], "a stretch from before arming does not fire")
 new_reset()
 add_sensed("motion", {"to": "cycling", "for_min": 0}, "Bike")
 ok(trg.evaluate({"motion": {"type": "still", "since": CREATED + 60}}, {"signal": "motion", "value": "still"}, T0) == [], "a different type does not fire")
@@ -558,6 +576,53 @@ con.close()
 ok([t["name"] for t in trg.list_triggers()] == ["Old"], "an older triggers.db is rebuilt without losing its rows")
 ok(raises(trg.add, "N", "motion", {"to": "still"}, "Hi", now=CREATED) is None, "and the rebuilt table accepts the new kinds")
 ok([t["name"] for t in trg.list_triggers()] == ["Old", "N"], "both rows are there")
+os.remove(trg.db_path())
+con = sqlite3.connect(trg.db_path())
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion'", "'time','change'"))
+con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
+            "values('Old','time','{}','Hi','jordan','active',600,1,1)")
+con.commit()
+con.close()
+c1, c2 = (sqlite3.connect(trg.db_path(), isolation_level=None) for _ in range(2))
+trg._migrate(c1)
+trg._migrate(c2)   # c2 saw the old table before c1 finished: the re-check inside the lock makes it a no-op
+ok(c2.execute("select count(*) from triggers").fetchone()[0] == 1
+   and not c2.execute("select name from sqlite_master where name='triggers_pre_c'").fetchall(),
+   "a second connection migrating after the first leaves one copy of every row")
+c1.close()
+c2.close()
+
+# migration twice is a no-op
+mcon = trg._open()
+mcon.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
+             "values('Keep','time','{}','Hi','jordan','off',600,1,1)")
+def _shape(c):
+    return (c.execute("select sql from sqlite_master where name='triggers'").fetchone(),
+            c.execute("select count(*) from triggers").fetchone(),
+            c.execute("select name from sqlite_master where name='triggers_pre_c'").fetchall())
+
+
+before = _shape(mcon)
+trg._migrate(mcon)
+trg._migrate(mcon)
+ok(before == _shape(mcon) and before[2] == [], "calling the migration on an upgraded table is a no-op")
+mcon.close()
+
+# malformed input gives a clean error
+new_reset(level=3)
+for bad_kind, bad_when in (([], {}), ({}, {}), (None, {}), (5, {}), ("time", "x"), ("arrive", []), ("motion", None),
+                           ("wifi", 7)):
+    ok(raises(trg.normalize_when, bad_kind, bad_when) == "bad_request", "normalize_when(%r, %r) is bad_request" % (bad_kind, bad_when))
+    ok(raises(trg.add, "N", bad_kind, bad_when, "Hi", now=CREATED) == "bad_request", "add(%r, %r) is bad_request" % (bad_kind, bad_when))
+    for fn in (trg.tool_add, trg.tool_suggest):
+        r = fn("N", bad_kind, bad_when, "Hi")
+        ok(r.get("ok") is False and r.get("code") == "bad_request", "%s(%r, %r) refuses cleanly" % (fn.__name__, bad_kind, bad_when))
+    r = trg.tool_add("N", bad_kind, bad_when, "Hi", author="rivia")
+    ok(r.get("ok") is False and r.get("code") == "bad_request", "level 3 rivia add(%r, %r) refuses cleanly" % (bad_kind, bad_when))
+made = add_sensed("motion", {"to": "still"}, "U")
+ok(raises(trg.update, made["id"], {"when_kind": [], "when": {}}) == "bad_request", "update with a list when_kind is bad_request")
+ok(raises(trg.update, made["id"], {"when": "x"}) == "bad_request", "update with a string when is bad_request")
+ok(trg.tool_add([], "time", {"days": ["mon"], "at": "07:00"}, "Hi").get("code") == "bad_request", "a list name is refused cleanly")
 
 # =============================================================================
 print("6c. Approvals feed carries trigger suggestions")

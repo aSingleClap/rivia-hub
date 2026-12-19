@@ -139,6 +139,10 @@ def _migrate(con):
         return
     con.execute("begin immediate")
     try:
+        row = con.execute("select sql from sqlite_master where type='table' and name='triggers'").fetchone()
+        if not row or "'arrive'" in (row[0] or ""):
+            con.execute("commit")   # another connection already rebuilt it
+            return
         con.execute("alter table triggers rename to triggers_pre_c")
         for stmt in _TRIGGERS_DDL.split(";"):
             if stmt.strip():
@@ -245,7 +249,7 @@ def _clean_text(value, field, maximum):
 
 def normalize_when(when_kind, when):
     """The checked, tidy form of a trigger's "when". Raises TriggerError."""
-    if when_kind not in WHEN_KINDS:
+    if not isinstance(when_kind, str) or when_kind not in WHEN_KINDS:
         raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi or motion")
     if not isinstance(when, dict):
         raise TriggerError("bad_request", "when must be an object")
@@ -587,6 +591,10 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
     """Shared by suggest_trigger and add_trigger. Raises TriggerError."""
     name = _clean_text(name, "name", NAME_MAX)
     then_text = _clean_text(then_text, "then_text", THEN_TEXT_MAX)
+    if not isinstance(when_kind, str) or when_kind not in WHEN_KINDS:
+        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi or motion")
+    if not isinstance(when, dict):
+        raise TriggerError("bad_request", "when must be an object")
     if author == "rivia" and status == "active" and when_kind in KIND_SWITCH:
         raise TriggerError("not_allowed", "at level 3 I may add only time and change triggers, not place, Wi-Fi or "
                            "motion ones; I can suggest one for Jordan's approval")
@@ -687,9 +695,6 @@ def _event_matches(event, signal, to):
     return (isinstance(event, dict) and event.get("signal") == signal and event.get("value") is to)
 
 
-_LAST_WIFI = {"name": None}   # the Wi-Fi name before the newest wifi event (memory only; empty after a restart)
-
-
 def _sub(snapshot, key):
     value = snapshot.get(key) if isinstance(snapshot, dict) else None
     return value if isinstance(value, dict) else {}
@@ -708,6 +713,21 @@ def _state_due(row, since, for_min, ts):
     return row["last_fired"] is None or row["last_fired"] < since
 
 
+def _event_due(row, since, ts):
+    """A matching event counts like the state it announces: that stay must have begun at or after arming and
+    after the last firing (one firing per stay). `since` is the stay's start, or None when nothing says."""
+    return _state_due(row, ts if since is None else since, 0, ts)
+
+
+def _stay_since(ev, part, matches):
+    """When this stay began: the snapshot's since when it describes the same state, else the event's own time."""
+    if matches:
+        since = _num(part.get("since"))
+        if since is not None:
+            return since
+    return _num(ev.get("at"))
+
+
 def _due_sensed(row, snapshot, event, ts):
     """Phase C kinds. Events come from rivia_context.record_presence: {signal:'place', value:id, transition},
     {signal:'motion', value:type}, {signal:'wifi', value:name|''|None}."""
@@ -717,8 +737,13 @@ def _due_sensed(row, snapshot, event, ts):
     ev = event if isinstance(event, dict) else {}
     if kind in PLACE_KINDS:
         pid = when["place_id"]
-        if ev.get("signal") == "place" and ev.get("transition") == kind and ev.get("value") == pid:
-            return True
+        if kind == "leave":
+            # Departures use event["previous"]; without it nothing is guessed.
+            return (ev.get("signal") == "place" and ev.get("transition") == "leave" and "previous" in ev
+                    and ev.get("previous") == pid and type(pid) is int)
+        place = _sub(snapshot, "place")
+        if ev.get("signal") == "place" and ev.get("transition") == "arrive" and ev.get("value") == pid:
+            return _event_due(row, _stay_since(ev, place, place.get("id") == pid), ts)
         if kind == "arrive":
             place = _sub(snapshot, "place")
             return place.get("id") == pid and _state_due(row, _num(place.get("since")), 0, ts)
@@ -726,17 +751,18 @@ def _due_sensed(row, snapshot, event, ts):
     if kind == "wifi":
         name = when["name"]
         if when["on"]:
-            if ev.get("signal") == "wifi" and ev.get("value") == name:
-                return True
             wifi = _sub(snapshot, "wifi")
+            if ev.get("signal") == "wifi" and ev.get("value") == name:
+                return _event_due(row, _stay_since(ev, wifi, wifi.get("name") == name), ts)
             return (wifi.get("known") is True and wifi.get("name") == name
                     and _state_due(row, _num(wifi.get("since")), 0, ts))
-        # Leaving a named network: this wifi event is a different network (or none) and the one before it was this.
-        return ev.get("signal") == "wifi" and ev.get("value") != name and _LAST_WIFI["name"] == name
+        # Leaving a named network: the event says what it was before. No "previous", no firing.
+        return (ev.get("signal") == "wifi" and "previous" in ev and ev.get("previous") == name
+                and ev.get("value") != name)
     to, for_min = when["to"], when["for_min"]
-    if for_min == 0 and ev.get("signal") == "motion" and ev.get("value") == to:
-        return True
     motion = _sub(snapshot, "motion")
+    if for_min == 0 and ev.get("signal") == "motion" and ev.get("value") == to:
+        return _event_due(row, _stay_since(ev, motion, motion.get("type") == to), ts)
     if motion.get("type") != to:
         return False
     since = _num(motion.get("since"))
@@ -862,11 +888,7 @@ def on_event(event, now=None):
     try:
         if not is_on():
             return []
-        try:
-            return evaluate(_snapshot(now), event, now)
-        finally:
-            if isinstance(event, dict) and event.get("signal") == "wifi":
-                _LAST_WIFI["name"] = event.get("value")
+        return evaluate(_snapshot(now), event, now)
     except Exception as exc:  # noqa: BLE001
         _log("on_event failed (%s)" % type(exc).__name__)
         return []
