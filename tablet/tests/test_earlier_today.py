@@ -216,3 +216,31 @@ ok(4000 < mapp._units(wide["text"]) <= 8000 and wide["counts"]["profile"] > big[
 ok(mapp._units(mapp.context_view("m5", now=at(15, 5), record=False)["text"]) <= 4000,
    "without mem_max it still fits an older app")
 print("mem_max checks ok")
+
+
+# Dec 19 (context awareness A3): the "Right now" line sits right after her self-facts; absent module or a bad line
+# leaves the block as before.
+import sys as _sys  # noqa: E402
+import types as _types  # noqa: E402
+_fake = _types.ModuleType("rivia_context")
+_fake.situation_line = lambda now=None: "Right now: Friday evening, 7:40 PM. He has headphones on (since 7:10)."
+_sys.modules["rivia_context"] = _fake
+try:
+    with_sit = mapp.context_view("m5", now=at(15, 6), record=False)["text"]
+    ok(with_sit.startswith(mapp.self_facts() + "\n\nRight now: Friday evening"), "situation line right after self-facts")
+    _fake.situation_line = lambda now=None: "Right now: he sounds scared."
+    ok("Right now" not in mapp.context_view("m5", now=at(15, 6), record=False)["text"],
+       "a situation line the phone would drop is left out")
+
+    def _boom(now=None):
+        raise RuntimeError("x")
+    _fake.situation_line = _boom
+    ok("Right now" not in mapp.context_view("m5", now=at(15, 6), record=False)["text"], "an error leaves it out")
+finally:
+    _sys.modules.pop("rivia_context", None)
+_sys.modules["rivia_context"] = None   # the module can't be imported (the real one exists since Dec 19)
+try:
+    ok("Right now" not in mapp.context_view("m5", now=at(15, 6), record=False)["text"], "no module, no line")
+finally:
+    _sys.modules.pop("rivia_context", None)
+print("situation line checks ok")

@@ -56,7 +56,7 @@ async def main():
             "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
             "request_agent_job", "my_agent_jobs",
-            "my_routine_notes", "my_talk_queue",
+            "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
         }, f"tools/list through the gate lists exactly Rivia's fifteen built-in tools: {sorted(names)}")
         ok(not ({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"} & names),
            "old five tool names are gone from Rivia's door")

@@ -313,7 +313,7 @@ async def main():
     ok(set(at) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     }, "Rivia's door lists exactly the 15 built-in tools")
     for name in admin.ADMIN_TOOLS:
         ok(name not in at, "hub tool %s is off Rivia's door" % name)
@@ -391,7 +391,7 @@ async def main():
            and set(st["parts"]["rivia_tools"]) == {
                "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-               "my_routine_notes", "my_talk_queue",
+               "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
            },
            "status reports loaded phone route groups and Rivia's fifteen registry built-ins")
         ok(st["skills"] == [], "status reports empty skills list when no skills are shipped")
@@ -554,7 +554,7 @@ async def main():
         ok(set(rivia_map.keys()) == {
             "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-            "my_routine_notes", "my_talk_queue",
+            "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
         }, "doors rivia lists Rivia's fifteen built-in tools from the registry: %s" % sorted(rivia_map.keys()))
         ok(rivia_map.get("check_myself") == {"name": "check_myself", "uses": 3, "failures": 1, "median_ms": 20.0},
            "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("check_myself"))

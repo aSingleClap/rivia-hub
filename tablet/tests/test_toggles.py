@@ -161,8 +161,8 @@ KEYS = {"id", "layer", "step", "title", "where", "switchable", "value", "state",
         "would_also_turn_off"}
 ok(all(set(p) == KEYS for p in r["pieces"]), "every piece has exactly the contract's fields, step included")
 ok(all(p["step"] is None or isinstance(p["step"], str) for p in r["pieces"]), "step is a string or null")
-ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on") or p["id"].startswith(("app.", "skill.")))))
-       for p in r["pieces"]), "layer is 1 to 9, or 10 for apps, skills and speak.on_own and agent.jobs.on")
+ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers") or p["id"].startswith(("app.", "skill.")))))
+       for p in r["pieces"]), "layer is 1 to 9, or 10 for apps, skills, speak.on_own, agent.jobs.on and the context switches (Dec 19)")
 layers = [p["layer"] for p in r["pieces"]]
 ok(layers == sorted(layers) and set(range(1, 10)) <= set(layers) <= set(range(1, 11)),
    "screen order, Layers 1 to 9 (and optional Layer 10 Apps)")
@@ -671,7 +671,7 @@ try:
     ok(s_ == 200 and piece(r, "connector.demo")["layer"] == 10 and piece(r, "connector.demo")["state"] == "off"
        and not any(p["id"] == "app.demo" for p in r["pieces"]),
        "GET /phone/v1/screens/toggles exposes layer-10 connector as connector.demo (off), no app.demo alias")
-    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on") or p["id"].startswith(("app.", "connector.", "skill.")))))
+    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers") or p["id"].startswith(("app.", "connector.", "skill.")))))
            for p in r["pieces"]), "with connector.demo loaded, layer 10 is still for connectors, skills and speak.on_own and agent.jobs.on")
     layers_with_conn = [p["layer"] for p in r["pieces"]]
     ok(layers_with_conn == sorted(layers_with_conn) and set(layers_with_conn) == set(range(1, 11)),

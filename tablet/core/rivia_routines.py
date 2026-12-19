@@ -802,6 +802,12 @@ def set_presence(live: bool, audio_on: bool, *, door: str = PRESENCE_DOOR, now=N
     rec = {**flags, "live": live, "audio_on": audio_on, "at": ts}
     with _PRESENCE_LOCK:
         _PRESENCE = rec
+    try:  # context history must never break the presence update (S3)
+        import rivia_context
+
+        rivia_context.record_presence(rec, ts)
+    except Exception:  # noqa: BLE001
+        pass
     return {
         "ok": True,
         "live": live,
@@ -1641,6 +1647,11 @@ def tick(now=None) -> list[dict]:
     except Exception as exc:
         _log("goal tick failed (%s)" % type(exc).__name__)
         events = []
+    try:  # Dec 19 (context awareness A2): time triggers, once a minute; never blocks the routines below
+        import rivia_triggers
+        rivia_triggers.tick(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("trigger tick failed (%s)" % type(exc).__name__)
     win_start = float((int(now_ts) // 60) * 60)
     continuous = db_path() in _LAST_TICK_BY_DB
     prev_tick, prev_enabled = _get_last_tick_state()

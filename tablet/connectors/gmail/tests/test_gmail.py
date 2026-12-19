@@ -222,7 +222,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     }, "with connector.gmail OFF (default), Rivia's door still lists only the 15 built-ins")
 
     scr_gmail = [a for a in connectors.screen_view()["connectors"] if a["name"] == "gmail"][0]
@@ -715,7 +715,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "gmail_check_important", "gmail_read_email", "gmail_search_email",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "gmail_check_important", "gmail_read_email", "gmail_search_email",
     }, "turning connector.gmail ON lists all 3 read-only Gmail tools alongside the 15 built-ins")
 
     # Missing gmail.readonly scope -> needs_google_permission, zero Google calls, NO taint

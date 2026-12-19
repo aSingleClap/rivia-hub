@@ -263,7 +263,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     }, "tools/list is unchanged (15 built-ins only) while maps is OFF")
 
     # Turn connector.maps and l9 ON for wrapped tool tests
@@ -273,7 +273,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     } | set(expected_tools),
        "turning connector.maps ON exposes all 5 Maps tools")
 
