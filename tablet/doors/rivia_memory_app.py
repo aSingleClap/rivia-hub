@@ -224,6 +224,18 @@ def _fit_units(t, n):
     return "".join(out) + "\u2026"
 
 
+def _situation_line(now=None):
+    """rivia_context.situation_line(), or "" (module absent, switch off, error, or a line the phone would drop)."""
+    try:
+        import rivia_context as ctx
+        line = ctx.situation_line(now)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(line, str) or "fear" in line.lower() or "scared" in line.lower():
+        return ""
+    return " ".join(line.split())[:240]
+
+
 def _cut(t, n=LINE_CHARS):
     t = " ".join((t or "").split())
     return t if len(t) <= n else t[:n - 1] + "\u2026"
@@ -367,6 +379,11 @@ def context_view(after=None, now=None, record=True, limit=None):
         prof_head = ("What you remember about him (you keep memories across chats; each night your dream sorts "
                      "the day, so older things are summaries):\n")
         sel_part = hit_part = today_part = prof_part = q_part = ""
+        # Dec 19 (context awareness A3): one "Right now: ..." sentence from rivia_context, kept right after her
+        # self-facts. "" when sensing is off, not built yet, or on any error (it never blocks her memory).
+        situation = _situation_line(now)
+        if situation and not fits(situation):
+            situation = ""
         hit_line = lambda h: "- " + _cut(h["text"])  # noqa: E731
         kept_hits = fit_lines(hit_head, hits, hit_line)
         hit_lines = [hit_line(h) for h in kept_hits]
@@ -408,7 +425,7 @@ def context_view(after=None, now=None, record=True, limit=None):
                         mcon.execute("commit")
                 finally:
                     mcon.close()
-        parts = [p for p in (self_facts_text, sel_part, prof_part, hit_part, today_part, q_part) if p]
+        parts = [p for p in (self_facts_text, situation, sel_part, prof_part, hit_part, today_part, q_part) if p]
         out["text"] = "\n\n".join(parts)
         if t:
             out["counts"]["today"] = len(t)
