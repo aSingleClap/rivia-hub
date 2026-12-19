@@ -4,7 +4,7 @@ import json
 import os
 import re
 import urllib.parse
-from datetime import date as Date, datetime, timedelta
+from datetime import date as Date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import rivia_appkit as kit
@@ -31,10 +31,8 @@ REMINDERS_DEFAULT_LABEL = "Rivia Reminders"
 REMINDER_MAX_TITLE = 200
 REMINDER_MAX_DAYS = 366
 REMINDER_MINUTES = 15            # a reminder is a 15-minute timed event; Google's popup fires at its start
-REMINDER_QUIET_END = (9, 0)      # end of his quiet hours (rivia_speak default 09:00); a connector can't import rivia_speak
 REMINDER_LIST_TIMEOUT_S = 6
-REMINDER_MASTER_TIMEOUT_S = 2    # GET of a repeating reminder's first event, to read how it repeats
-REMINDER_MAX_MASTER_LOOKUPS = 4  # 6 s list + 4 x 2 s lookups stays under the 20 s time budget
+REMINDER_MASTER_TIMEOUT_S = 2    # GET of a recurring event's series to read its RRULE
 _REPEAT_FREQ = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
 LIST_TIMEOUT_S = 6     # multi-calendar list/free-time reads: 6 s per call keeps the 15 s budget
 GET_TIMEOUT_S = 8      # change/delete make two Google calls (GET then write): 8 s + 11 s stays under 20 s
@@ -137,6 +135,10 @@ def _load_cal_entry(key: str, default_label: str) -> dict | None:
     cid = _valid_rivia_cal_id(entry.get("id"))
     if cid is None:
         return None
+    if key == REMINDERS_KEY:
+        rivia = raw.get("rivia")
+        if isinstance(rivia, dict) and cid == _valid_rivia_cal_id(rivia.get("id")):
+            return None
     raw_label = entry.get("label")
     label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else default_label
     return {"id": cid, "label": label}
@@ -1164,17 +1166,29 @@ def _validate_reminder_inputs(title, when, repeat, notes):
         return None, _fail("bad_input", "when must be YYYY-MM-DDTHH:MM or YYYY-MM-DD.")
     kind, val = parsed
     if kind == "date":
-        hour, minute = REMINDER_QUIET_END
-        start = datetime(val.year, val.month, val.day, hour, minute, 0, tzinfo=TZ)
+        hour, minute = map(int, kit.quiet_hours_end().split(":"))
+        local = datetime(val.year, val.month, val.day, hour, minute)
     else:
-        start = val.replace(second=0, microsecond=0)
-    if start <= kit.now():
+        local = val.replace(tzinfo=None, second=0, microsecond=0)
+    try:
+        while True:
+            # fold=0 selects the first occurrence. A gap changes the wall time
+            # on a UTC round trip, so step forward to the first valid minute.
+            start = local.replace(tzinfo=TZ, fold=0)
+            start_utc = start.astimezone(timezone.utc)
+            if start_utc.astimezone(TZ).replace(tzinfo=None) == local:
+                break
+            local += timedelta(minutes=1)
+        end = (start_utc + timedelta(minutes=REMINDER_MINUTES)).astimezone(TZ)
+    except OverflowError:
+        return None, _fail("bad_input", "Reminder time is outside the supported date range.")
+    if start_utc <= kit.now().astimezone(timezone.utc):
         return None, _fail("bad_input", "That time has already passed. A reminder needs a time in the future.")
     clean_notes = notes.strip() if isinstance(notes, str) else ""
     return {
         "title": clean_title,
         "start": start,
-        "end": start + timedelta(minutes=REMINDER_MINUTES),
+        "end": end,
         "repeat": clean_repeat,
         "notes": clean_notes,
     }, None
@@ -1275,46 +1289,58 @@ def reminder_list(days: int = 30) -> dict:
         return _reminders_not_set_up()
 
     start = kit.now()
-    end = start + timedelta(days=days)
-    # One request is enough: maxResults equals the 100-reminder cap, and singleEvents/startTime order returns
-    # the soonest first, so there is no later page to fetch.
-    status, data = kit.google_request(
-        CONNECTOR_NAME,
-        "GET",
-        _events_url(cal_cfg["id"]),
-        params={
-            "timeMin": start.isoformat(),
-            "timeMax": end.isoformat(),
-            "singleEvents": "true",
-            "orderBy": "startTime",
-            "maxResults": str(MAX_EVENTS),
-        },
-        scopes=[SCOPE_READ],
-        timeout_s=REMINDER_LIST_TIMEOUT_S,
-    )
-    err = _check_google_response(status, data, for_event=False)
-    if err is not None:
-        return err
-    items = data.get("items") if isinstance(data, dict) else []
-    if not isinstance(items, list):
-        items = []
+    start_utc = start.astimezone(timezone.utc)
+    params = {
+        "timeMin": start.isoformat(),
+        "timeMax": (start + timedelta(days=days)).isoformat(),
+        "singleEvents": "true",
+        "orderBy": "startTime",
+        "maxResults": str(MAX_EVENTS),
+    }
+    upcoming = []
+    while len(upcoming) < MAX_EVENTS:
+        status, data = kit.google_request(
+            CONNECTOR_NAME,
+            "GET",
+            _events_url(cal_cfg["id"]),
+            params=params,
+            scopes=[SCOPE_READ],
+            timeout_s=REMINDER_LIST_TIMEOUT_S,
+        )
+        err = _check_google_response(status, data, for_event=False)
+        if err is not None:
+            return err
+        page = data if isinstance(data, dict) else {}
+        items = page.get("items")
+        if isinstance(items, list):
+            for item in items:
+                ev = _norm_event(item)
+                if ev is None:
+                    continue
+                event_start = _parse_rfc3339(ev["start"])
+                # Google's timeMin filters by end time, so an ongoing event
+                # can still arrive in a page.
+                if event_start is None or event_start.astimezone(timezone.utc) < start_utc:
+                    continue
+                upcoming.append((item, ev))
+                if len(upcoming) >= MAX_EVENTS:
+                    break
+        token = page.get("nextPageToken")
+        if not isinstance(token, str) or not token:
+            break
+        params = {**params, "pageToken": token}
 
     reminders: list[dict] = []
     masters: dict[str, str] = {}
-    lookups = 0
     has_untrusted = False
-    for item in items:
-        ev = _norm_event(item)
-        if ev is None:
-            continue
-        series_id = item.get("recurringEventId") if isinstance(item, dict) else None
+    for item, ev in upcoming:
+        series_id = item.get("recurringEventId")
         repeat = "none"
         if isinstance(series_id, str) and series_id:
             if series_id not in masters:
                 label = "repeats"
                 clean_series = _clean_event_id(series_id)
-                if clean_series is not None and lookups < REMINDER_MAX_MASTER_LOOKUPS:
-                    lookups += 1
+                if clean_series is not None:
                     m_status, m_data = kit.google_request(
                         CONNECTOR_NAME,
                         "GET",
@@ -1336,8 +1362,6 @@ def reminder_list(days: int = 30) -> dict:
             "repeat": repeat,
             "from_others": from_others,
         })
-        if len(reminders) >= MAX_EVENTS:
-            break
 
     n = len(reminders)
     head = "1 reminder" if n == 1 else "%d reminders" % n

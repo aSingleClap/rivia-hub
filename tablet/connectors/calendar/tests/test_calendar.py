@@ -1428,12 +1428,13 @@ try:
     # =========================================================================
     print("12. Reminders: separate Rivia Reminders calendar (add, list, delete, not_set_up, isolation)")
     # =========================================================================
-    from datetime import datetime as _dt12, timedelta as _td12
+    from datetime import datetime as _dt12, timedelta as _td12, timezone as _tz12
 
     REM_ID = "rem-test-cal-456@group.calendar.google.com"
     REM_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/%s/events" % urllib.parse.quote(REM_ID, safe="")
     FIXED_NOW = _dt12(2026, 12, 18, 12, 0, 0, tzinfo=cal.TZ)
     ORIG_KIT_NOW = kit.now
+    ORIG_KIT_QUIET_HOURS_END = kit.quiet_hours_end
     kit.now = lambda: FIXED_NOW
 
     def write_cal_cfg(**entries):
@@ -1446,10 +1447,12 @@ try:
     try:
         write_fake_scopes([SCOPE_READ, SCOPE_DRIVE, SCOPE_WRITE])
 
-        # 12a. Not set up: no reminders key (or an invalid id) -> not_set_up and zero Google calls
+        # 12a. Missing, invalid or shared calendar IDs -> not_set_up and zero Google calls
         for cfg_label, cfg in (
             ("no calendars.json entry", {"rivia": {"id": RIVIA_TEST_ID, "label": "Rivia"}}),
             ("invalid reminders id", {"reminders": {"id": "personal@gmail.com", "label": "Rivia Reminders"}}),
+            ("shared reminders id", {"rivia": {"id": RIVIA_TEST_ID, "label": "Rivia"},
+                                     "reminders": {"id": " " + RIVIA_TEST_ID, "label": "Rivia Reminders"}}),
         ):
             write_cal_cfg(**cfg)
             FAKE.calls.clear()
@@ -1462,6 +1465,12 @@ try:
                    for r in (r_a, r_l, r_d))
                and len(FAKE.calls) == 0,
                "%s: all three reminder tools fail with not_set_up and make no Google call" % cfg_label)
+
+        FAKE.handler = lambda rec: (200, {"items": []})
+        r_shared = cal.list_events("2026-12-18", calendar="all")
+        ok(r_shared["ok"] is True
+           and [c["url"] for c in FAKE.calls] == [EVENTS_URL, RIVIA_EVENTS_URL, HOLIDAYS_EVENTS_URL],
+           "a shared ID is listed once, as the existing Rivia calendar")
 
         # 12b. Config: reminders is read like rivia but is never offered to the event tools
         write_cal_cfg(rivia={"id": RIVIA_TEST_ID, "label": "Rivia"}, reminders={"id": REM_ID, "label": "Rivia Reminders"})
@@ -1516,7 +1525,7 @@ try:
            and "Landlord" not in r_notes["log"]["details"],
            "notes go in the description above the 'Added by Rivia' line, never into the day-log details")
 
-        # 12d. Date only -> 9:00 AM New York that day (the end of his quiet hours)
+        # 12d. Date only uses the kit default or the configured quiet-hours end
         FAKE.calls.clear()
         r_date = cal.reminder_add("Dentist form", "2026-12-19")
         ok(r_date["ok"] is True
@@ -1528,6 +1537,41 @@ try:
         r_summer = cal.reminder_add("Beach", "2027-07-04")
         ok(r_summer["ok"] is True and FAKE.calls[0]["body"]["start"]["dateTime"] == "2027-07-04T09:00:00-04:00",
            "date-only in summer uses the daylight-saving offset (-04:00)")
+
+        kit.quiet_hours_end = lambda: "07:45"
+        FAKE.calls.clear()
+        quiet_summary = cal.reminder_add_summary("Dentist form", "2026-12-19")
+        r_quiet = cal.reminder_add("Dentist form", "2026-12-19")
+        ok(quiet_summary == "Add reminder 'Dentist form' for Sat Dec 19, 7:45 AM"
+           and r_quiet["ok"] is True and len(FAKE.calls) == 1
+           and FAKE.calls[0]["body"]["start"]["dateTime"] == "2026-12-19T07:45:00-05:00",
+           "date-only confirmation and Google event both use the configured quiet-hours end")
+        kit.quiet_hours_end = ORIG_KIT_QUIET_HOURS_END
+
+        for when, now, expected_start, expected_end in (
+            ("2026-03-08T02:30", "2026-03-08T01:59:00-05:00",
+             "2026-03-08T03:00:00-04:00", "2026-03-08T03:15:00-04:00"),
+            ("2026-11-01T01:55", "2026-11-01T00:59:00-04:00",
+             "2026-11-01T01:55:00-04:00", "2026-11-01T01:10:00-05:00"),
+        ):
+            kit.now = lambda: _dt12.fromisoformat(now).astimezone(cal.TZ)
+            FAKE.calls.clear()
+            r_dst = cal.reminder_add("DST reminder", when)
+            ok(r_dst["ok"] is True and len(FAKE.calls) == 1, "DST reminder accepted for %s" % when)
+            if FAKE.calls:
+                start = FAKE.calls[0]["body"]["start"]["dateTime"]
+                end = FAKE.calls[0]["body"]["end"]["dateTime"]
+                duration = (_dt12.fromisoformat(end).astimezone(_tz12.utc)
+                            - _dt12.fromisoformat(start).astimezone(_tz12.utc))
+                ok((start, end) == (expected_start, expected_end) and duration == _td12(minutes=15),
+                   "DST reminder for %s uses the expected local offsets and lasts 15 minutes" % when)
+
+        kit.now = lambda: _dt12(2026, 11, 1, 1, 5, tzinfo=cal.TZ, fold=1)
+        FAKE.calls.clear()
+        r_dst_past = cal.reminder_add("Past DST reminder", "2026-11-01T01:55")
+        ok(r_dst_past["ok"] is False and r_dst_past["code"] == "bad_input" and not FAKE.calls,
+           "the first 1:55 AM is in the past during the second 1:05 AM")
+        kit.now = lambda: FIXED_NOW
 
         # 12e. Each repeat -> RRULE
         for rep, rule in (("daily", "RRULE:FREQ=DAILY"), ("weekly", "RRULE:FREQ=WEEKLY"),
@@ -1602,8 +1646,16 @@ try:
 
         def _rem_list_handler(rec):
             if rec["url"] == REM_EVENTS_URL:
+                if not rec["params"].get("pageToken"):
+                    ongoing = _inst("ongoing", "Already started", "2026-12-18T11:55:00-05:00")
+                    ongoing["end"]["dateTime"] = "2026-12-18T12:10:00-05:00"
+                    return 200, {"items": [
+                        ongoing,
+                        _inst("one-off", "Call mom", "2026-12-18T12:00:00-05:00"),
+                    ], "nextPageToken": "second-page"}
+                if rec["params"]["pageToken"] != "second-page":
+                    return 400, {}
                 return 200, {"items": [
-                    _inst("one-off", "Call mom", "2026-12-20T15:30:00-05:00"),
                     _inst("wk_20261221", "Trash out", "2026-12-21T19:00:00-05:00", series="wk"),
                     _inst("wk_20261228", "Trash out", "2026-12-28T19:00:00-05:00", series="wk"),
                     {"id": "allday", "summary": "Birthday", "start": {"date": "2027-01-05"}, "end": {"date": "2027-01-06"},
@@ -1629,18 +1681,46 @@ try:
            % list_call["params"])
         ok(r_list["ok"] is True and r_list["count"] == 4 and r_list["days"] == 60
            and [(r["id"], r["title"], r["when"], r["repeat"]) for r in r_list["reminders"]] == [
-               ("one-off", "Call mom", "Sun Dec 20, 3:30 PM", "none"),
+               ("one-off", "Call mom", "Fri Dec 18, 12:00 PM", "none"),
                ("wk_20261221", "Trash out", "Mon Dec 21, 7:00 PM", "weekly"),
                ("wk_20261228", "Trash out", "Mon Dec 28, 7:00 PM", "weekly"),
                ("allday", "Birthday", "Tue Jan 5 (all day)", "none"),
            ],
-           "reminder_list returns id, title, when, repeat (cancelled skipped): %s" % r_list.get("reminders"))
+           "reminder_list includes a start at now and skips ongoing and cancelled events: %s" % r_list.get("reminders"))
+        ok(FAKE.calls[1]["url"] == REM_EVENTS_URL
+           and FAKE.calls[1]["params"] == {**list_call["params"], "pageToken": "second-page"},
+           "reminder_list follows the token even when the first page is short")
         master_gets = [c for c in FAKE.calls if c["url"] == REM_EVENTS_URL + "/wk"]
-        ok(len(FAKE.calls) == 2 and len(master_gets) == 1 and master_gets[0]["timeout_s"] == 2,
+        ok(len(FAKE.calls) == 3 and len(master_gets) == 1 and master_gets[0]["timeout_s"] == 2,
            "the repeat of a series is read once from its first event, not once per occurrence")
         ok("PRIVATE NOTES" not in json.dumps(r_list) and "untrusted" not in r_list
-           and r_list["log"]["details"].startswith("4 reminders: Sun Dec 20, 3:30 PM Call mom;"),
+           and r_list["log"]["details"].startswith("4 reminders: Fri Dec 18, 12:00 PM Call mom;"),
            "reminder_list never exposes descriptions; his own reminders do not taint: %s" % r_list["log"])
+
+        series_repeats = {
+            "daily-a": "daily", "weekly-a": "weekly", "monthly-a": "monthly",
+            "yearly-a": "yearly", "daily-b": "daily", "weekly-b": "weekly",
+        }
+
+        def _six_series_handler(rec):
+            if rec["url"] == REM_EVENTS_URL:
+                return 200, {"items": [
+                    _inst(series + "-occurrence", series, "2026-12-20T15:30:00-05:00", series=series)
+                    for series in series_repeats
+                ]}
+            series = rec["url"].rsplit("/", 1)[-1]
+            if series in series_repeats:
+                return 200, {"recurrence": ["RRULE:FREQ=" + series_repeats[series].upper()]}
+            return 404, {}
+
+        FAKE.calls.clear()
+        FAKE.handler = _six_series_handler
+        r_series = cal.reminder_list()
+        ok(r_series["ok"] is True and r_series["count"] == 6
+           and {r["title"]: r["repeat"] for r in r_series["reminders"]} == series_repeats
+           and sorted(c["url"] for c in FAKE.calls[1:]) == sorted(
+               REM_EVENTS_URL + "/" + series for series in series_repeats),
+           "reminder_list identifies the repeat of all six series with one GET per series")
 
         FAKE.calls.clear()
         FAKE.handler = lambda rec: (200, {"items": [
@@ -1831,6 +1911,7 @@ try:
            "confirming it POSTs once to the reminders calendar: %s" % rep_cf)
     finally:
         kit.now = ORIG_KIT_NOW
+        kit.quiet_hours_end = ORIG_KIT_QUIET_HOURS_END
 
 
 finally:
