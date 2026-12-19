@@ -53,7 +53,7 @@ MOOD_CASES = {
     "focused": ("steady and focused", "[focused] [thoughtful] [matter-of-fact]"),
     "neutral": ("curious and warm", "[curious] [thoughtful] [warmly] [chuckles]"),
     **dict.fromkeys(("anger", "annoyance"), ("a little dry", "[dryly] [flatly] [exhales] [tersely]")),
-    **dict.fromkeys(("sadness", "distressed", "worried"), ("quiet and low", "[softly] [quietly] [sighs] [gently]")),
+    **dict.fromkeys(("sadness", "distressed", "worried"), ("soft and low", "[softly] [tenderly] [sighs] [gently]")),
 }
 NEVER = "shout yell scream whisper cry sob weep fear scared afraid terrified panic accent".split()
 RULE = (
