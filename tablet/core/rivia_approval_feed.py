@@ -4,10 +4,26 @@ import rivia_jobs as jobs
 import rivia_agent_jobs as agent_jobs
 
 
+def _trigger_count():
+    try:
+        import rivia_triggers
+        return int(rivia_triggers.pending_suggestions(count_only=True))
+    except Exception:  # noqa: BLE001  a trigger problem must never break the feed
+        return 0
+
+
+def _trigger_items():
+    try:
+        import rivia_triggers
+        return list(rivia_triggers.approval_items())
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def waiting_count():
     counts = builder.hub_status()
     return (sum(counts[status] for status in builder.WAITING_STATUSES)
-            + jobs.pending_suggestions(count_only=True) + agent_jobs.waiting(count_only=True))
+            + jobs.pending_suggestions(count_only=True) + agent_jobs.waiting(count_only=True) + _trigger_count())
 
 
 def screen():
@@ -41,6 +57,7 @@ def screen():
             "created": created,
             "approve_effect": "Makes the goal eligible to run under its configured limits.",
         })
+    items.extend(_trigger_items())
     items.sort(key=lambda item: (item["created"], item["id"]), reverse=True)
     waiting = agent_jobs.waiting()
     return {"ok": True, "items": items, "agent_jobs": waiting, "approvals_waiting": len(items) + len(waiting)}

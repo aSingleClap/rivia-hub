@@ -62,7 +62,7 @@ _real_runs = toggles.runs
 
 
 def fake_runs(piece_id):
-    if piece_id in ("ctx", "triggers"):
+    if piece_id in ("ctx", "triggers") or piece_id.startswith("ctx."):
         return SWITCHES.get(piece_id, False)
     return _real_runs(piece_id)
 
@@ -365,22 +365,289 @@ ok(trg.caps()["cooldown_default_s"] == 21600 and trg.caps()["cooldown_min_s"] ==
    and trg.caps()["per_trigger_per_day"] == 3 and trg.caps()["per_day"] == 12, "caps constants as in the spec")
 
 # =============================================================================
-print("6. Driving waits until he stops unless it would be spoken (S5)")
+print("6. Driving: the firing counts once and is queued as held (S5)")
 # =============================================================================
 reset()
 make_change("headphones", True, for_min=0)
-SNAP.update(headphones=True, since={"headphones": CREATED + 60}, motion="driving")
+SNAP.update(headphones=True, since={"headphones": CREATED + 60}, motion={"type": "in_vehicle", "since": CREATED})
 MODE[0] = "notify"
-ok(trg.evaluate(dict(SNAP), None, T0) == [] and QUEUE == [], "driving and it would only be a notification: held")
-ok(trg.list_triggers()[0]["last_fired"] is None, "a held trigger is not marked fired")
-SNAP.update(motion="still")
-ok(len(trg.evaluate(dict(SNAP), None, T0 + 300)) == 1, "after he stops it fires")
+fired = trg.evaluate(dict(SNAP), None, T0)
+ok(len(fired) == 1 and len(QUEUE) == 1, "driving: the firing is committed and queued once")
+ok(QUEUE[0]["why"] == "trigger: Headphones (held while driving)", "the why says it was held: %s" % QUEUE[0]["why"])
+ok(trg.list_triggers()[0]["last_fired"] == T0 and trg.caps(T0)["fired_today"] == 1, "a held firing is recorded as fired")
+ok(trg.evaluate(dict(SNAP), None, T0 + 300) == [] and len(QUEUE) == 1, "it does not fire again (cooldown)")
 reset()
 make_change("headphones", True, for_min=0)
-SNAP.update(headphones=True, since={"headphones": CREATED + 60}, driving=True)
-MODE[0] = "speak"
-ok(len(trg.evaluate(dict(SNAP), None, T0)) == 1, "driving with headphones or car audio (spoken): allowed")
+SNAP.update(headphones=True, since={"headphones": CREATED + 60}, motion={"type": "still", "since": CREATED})
+trg.evaluate(dict(SNAP), None, T0)
+ok(QUEUE[0]["why"] == "trigger: Headphones", "not driving: the plain why")
+reset()
+make_time()
+SNAP.update(motion={"type": "in_vehicle", "since": MON - 60})
+trg.evaluate(dict(SNAP), None, MON)
+ok(len(QUEUE) == 1 and QUEUE[0]["why"].endswith("(held while driving)"), "a time trigger is held the same way")
+reset()
+make_change("headphones", True, for_min=0)
+SNAP.update(headphones=True, since={"headphones": CREATED + 60}, motion="driving", driving=True)
+trg.evaluate(dict(SNAP), None, T0)
+ok(len(QUEUE) == 1 and "held" not in QUEUE[0]["why"], "only motion.type in_vehicle counts as driving")
 MODE[0] = "notify"
+
+# =============================================================================
+print("6b. Phase C kinds: place, Wi-Fi and motion")
+# =============================================================================
+def new_reset(level=1):
+    reset(level)
+    SWITCHES.update(**{"ctx.location": True, "ctx.wifi": True, "ctx.motion": True})
+
+
+def add_sensed(kind, when, name="S", **kw):
+    kw.setdefault("now", CREATED)
+    kw.setdefault("cooldown_s", 600)
+    return trg.add(name, kind, when, "Say hello", **kw)
+
+
+new_reset()
+ok(trg.normalize_when("arrive", {"place_id": 3}) == {"place_id": 3}, "arrive validates")
+ok(trg.normalize_when("leave", {"place_id": 0}) == {"place_id": 0}, "leave validates")
+ok(trg.normalize_when("wifi", {"name": " Home  Wi-Fi ", "on": True}) == {"name": "Home Wi-Fi", "on": True}, "wifi validates")
+ok(trg.normalize_when("motion", {"to": "in_vehicle"}) == {"to": "in_vehicle", "for_min": 0}, "motion for_min defaults to 0")
+ok(trg.normalize_when("motion", {"to": "walking", "for_min": 120})["for_min"] == 120, "motion for_min 120 ok")
+for kind, bad in (("arrive", {}), ("arrive", {"place_id": "3"}), ("arrive", {"place_id": True}), ("arrive", {"place_id": -1}),
+                  ("leave", {"place_id": 1, "x": 1}), ("wifi", {"name": "A"}), ("wifi", {"name": "A", "on": 1}),
+                  ("wifi", {"name": "", "on": True}), ("wifi", {"name": "x" * 65, "on": True}),
+                  ("motion", {"to": "flying"}), ("motion", {"to": "still", "for_min": 121}), ("motion", {"for_min": 5}),
+                  ("motion", {"to": "still", "for_min": True})):
+    ok(raises(trg.normalize_when, kind, bad) == "bad_request", "%s %r refused" % (kind, bad))
+ok(raises(trg.normalize_when, "gps", {}) == "bad_request", "an unknown kind is refused")
+
+# switch gating: each kind needs its own switch, an unknown id is off
+for kind, when, sw in (("arrive", {"place_id": 1}, "ctx.location"), ("leave", {"place_id": 1}, "ctx.location"),
+                       ("wifi", {"name": "Home", "on": True}, "ctx.wifi"), ("motion", {"to": "walking"}, "ctx.motion")):
+    new_reset()
+    SWITCHES[sw] = False
+    ok(raises(trg.add, "S", kind, when, "Say hello", now=CREATED) == "switch_off", "%s refused while %s is off" % (kind, sw))
+    SWITCHES.pop(sw)
+    ok(raises(trg.add, "S", kind, when, "Say hello", now=CREATED) == "switch_off", "%s: an unknown switch id counts as off" % kind)
+new_reset()
+SWITCHES.pop("ctx.wifi")
+ok(raises(trg.add, "S", "wifi", {"name": "Home", "on": True}, "Hi", now=CREATED) == "switch_off", "unknown switch id counts as off")
+SWITCHES["ctx.wifi"] = True
+SWITCHES["ctx.location"] = SWITCHES["ctx.motion"] = False
+ok(raises(trg.add, "S", "time", {"days": ["mon"], "at": "07:00"}, "Hi", now=CREATED) is None
+   and raises(trg.add, "S2", "change", {"signal": "dnd", "to": True}, "Hi", now=CREATED) is None,
+   "time and change kinds need no sensing switch")
+
+# arrive / leave
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+add_sensed("leave", {"place_id": 7}, "Leave")
+ev_arr = {"signal": "place", "value": 7, "transition": "arrive", "previous": None, "at": T0}
+ev_lv = {"signal": "place", "value": None, "transition": "leave", "previous": 7, "at": T0 + 60}
+ok(trg.evaluate({}, {"signal": "place", "value": 8, "transition": "arrive"}, T0) == [], "arrive: another place does not fire")
+ok(trg.evaluate({}, {"signal": "motion", "value": "still"}, T0) == [], "arrive: another signal does not fire")
+r = trg.evaluate({}, ev_arr, T0)
+ok([f["name"] for f in r] == ["Arrive"], "arrive event fires only the arrive trigger: %s" % r)
+r = trg.evaluate({}, ev_lv, T0 + 60)
+ok([f["name"] for f in r] == ["Leave"], "leave event fires only the leave trigger")
+ok(trg.evaluate({}, ev_arr, T0 + 120) == [], "arrive again inside the cooldown does not fire")
+ok(trg.evaluate({}, ev_arr, T0 + 7200) == [], "the same stay (same event time) does not fire again after the cooldown")
+r = trg.evaluate({}, dict(ev_arr, at=T0 + 7100), T0 + 7200)
+ok(len(r) == 1, "a new stay (new arrival time) fires again after the cooldown")
+ok(trg.evaluate({}, dict(ev_lv, previous=None), T0 + 9000) == [], "leave with previous None does not fire")
+ev_nop = {k: v for k, v in ev_lv.items() if k != "previous"}
+ok(trg.evaluate({}, dict(ev_nop, value=7), T0 + 9000) == [], "leave with no previous key never guesses: no fire")
+ok(trg.evaluate({}, dict(ev_lv, previous=8), T0 + 9000) == [], "leave from another place does not fire")
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+ok(trg.evaluate({}, dict(ev_arr, at=CREATED - 600), T0) == [], "an arrival event from before arming does not fire")
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+ok(len(trg.evaluate({"place": {"id": 7, "name": "home", "since": CREATED + 60}}, None, T0)) == 1, "arrive fires from a fresh place state")
+ok(trg.evaluate({"place": {"id": 7, "name": "home", "since": CREATED + 60}}, None, T0 + 7200) == [], "same stay: no second firing")
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+ok(trg.evaluate({"place": {"id": 7, "name": "home", "since": CREATED - 600}}, None, T0) == [], "a stay from before arming does not fire")
+ok(trg.evaluate({"place": {"id": 9, "since": CREATED + 60}}, None, T0) == [], "arrive: standing at a different place does not fire")
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+SWITCHES["ctx.location"] = False
+ok(trg.evaluate({}, ev_arr, T0 + 90000) == [], "a stored place trigger stays quiet once its switch goes off")
+SWITCHES["ctx.location"] = True
+
+# wifi
+new_reset()
+add_sensed("wifi", {"name": "Home", "on": True}, "Join")
+add_sensed("wifi", {"name": "Home", "on": False}, "Leave Wi-Fi")
+ok(trg.on_event({"signal": "wifi", "value": "Cafe", "previous": None, "at": T0}, T0) == [], "wifi: another network, nothing")
+r = trg.on_event({"signal": "wifi", "value": "Home", "previous": "Cafe", "at": T0 + 60}, T0 + 60)
+ok([f["name"] for f in r] == ["Join"], "wifi on fires when joining the named network: %s" % r)
+ok(trg.on_event({"signal": "wifi", "value": "Home", "previous": "Cafe", "at": T0 + 60}, T0 + 7200) == [],
+   "joining again with the same stay time does not fire")
+r = trg.on_event({"signal": "wifi", "value": None, "previous": "Home", "at": T0 + 120}, T0 + 120)
+ok([f["name"] for f in r] == ["Leave Wi-Fi"], "wifi off fires when he leaves it (previous says so): %s" % r)
+r = trg.on_event({"signal": "wifi", "value": "", "previous": None, "at": T0 + 180}, T0 + 180)
+ok(r == [], "wifi off does not fire from None to an unknown network")
+new_reset()
+add_sensed("wifi", {"name": "Home", "on": False}, "Leave Wi-Fi")
+ok(trg.on_event({"signal": "wifi", "value": "Cafe", "previous": "Library", "at": T0}, T0) == [],
+   "wifi off: moving between other networks does nothing")
+ok(trg.on_event({"signal": "wifi", "value": "Home", "previous": "Cafe", "at": T0 + 30}, T0 + 30) == [],
+   "wifi off: joining does not fire it")
+ok(trg.on_event({"signal": "wifi", "value": "Cafe", "at": T0 + 60}, T0 + 60) == [] and QUEUE == [],
+   "wifi off: no previous key, never guessed")
+ok(trg.on_event({"signal": "wifi", "value": "Home", "previous": "Home", "at": T0 + 70}, T0 + 70) == [],
+   "wifi off: Home to Home is not a departure")
+ok(len(trg.on_event({"signal": "wifi", "value": "Cafe", "previous": "Home", "at": T0 + 90}, T0 + 90)) == 1,
+   "wifi off: previous Home to another network fires")
+new_reset()
+add_sensed("wifi", {"name": "Home", "on": True}, "Join")
+snap = {"wifi": {"name": "Home", "known": True, "since": CREATED + 60}}
+ok(len(trg.evaluate(snap, None, T0)) == 1, "wifi on fires from a fresh known state")
+new_reset()
+add_sensed("wifi", {"name": "an unknown network", "on": True}, "Unknown")
+ok(trg.evaluate({"wifi": {"name": "an unknown network", "known": False, "since": CREATED + 60}}, None, T0) == [],
+   "an unknown network never matches by state")
+SWITCHES["ctx.wifi"] = False
+ok(trg.evaluate({}, {"signal": "wifi", "value": "Home", "at": T0}, T0) == [], "wifi trigger quiet when ctx.wifi is off")
+SWITCHES["ctx.wifi"] = True
+
+# motion
+new_reset()
+add_sensed("motion", {"to": "in_vehicle", "for_min": 0}, "Drive")
+add_sensed("motion", {"to": "walking", "for_min": 10}, "Walk10")
+ok(trg.evaluate({}, {"signal": "motion", "value": "walking"}, T0) == [], "motion for_min 10 never fires from the event alone with no state")
+r = trg.evaluate({"motion": {"type": "walking", "since": T0 - 300}}, {"signal": "motion", "value": "walking"}, T0)
+ok(r == [], "walking for 5 of 10 minutes: not yet")
+r = trg.evaluate({"motion": {"type": "walking", "since": T0 - 660}}, None, T0)
+ok([f["name"] for f in r] == ["Walk10"], "walking for 11 minutes fires: %s" % r)
+ok(trg.evaluate({"motion": {"type": "walking", "since": T0 - 660}}, None, T0 + 7200) == [], "same stretch: once")
+new_reset()
+add_sensed("motion", {"to": "cycling", "for_min": 0}, "Bike")
+ok(len(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": T0}, T0)) == 1, "motion for_min 0 fires on the event")
+ok(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": T0}, T0 + 7200) == [], "same motion stretch: no second firing")
+ok(len(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": T0 + 7100}, T0 + 7200)) == 1, "a new stretch fires again")
+ok(trg.evaluate({}, {"signal": "motion", "value": "cycling", "at": CREATED - 60}, T0 + 20000) == [], "a stretch from before arming does not fire")
+new_reset()
+add_sensed("motion", {"to": "cycling", "for_min": 0}, "Bike")
+ok(trg.evaluate({"motion": {"type": "still", "since": CREATED + 60}}, {"signal": "motion", "value": "still"}, T0) == [], "a different type does not fire")
+ok(trg.evaluate({"motion": {"type": "cycling", "since": CREATED - 3600}}, None, T0) == [], "motion from before arming does not fire")
+SWITCHES["ctx.motion"] = False
+ok(trg.evaluate({"motion": {"type": "cycling", "since": CREATED + 60}}, None, T0) == [], "motion trigger quiet when ctx.motion is off")
+SWITCHES["ctx.motion"] = True
+ok(len(trg.evaluate({"motion": {"type": "cycling", "since": CREATED + 60}}, None, T0 + 100000)) == 1,
+   "and it fires again once the switch is back on")
+
+# driving hold on a sensed trigger
+new_reset()
+add_sensed("arrive", {"place_id": 7}, "Arrive")
+trg.evaluate({"motion": {"type": "in_vehicle", "since": T0 - 60}}, ev_arr, T0)
+ok(len(QUEUE) == 1 and QUEUE[0]["why"] == "trigger: Arrive (held while driving)", "a place firing while driving is held")
+
+# level 3: Rivia may not add place, wifi or motion triggers; she may suggest them
+new_reset(level=3)
+for kind, when in (("arrive", {"place_id": 1}), ("leave", {"place_id": 1}), ("wifi", {"name": "Home", "on": True}),
+                   ("motion", {"to": "walking"})):
+    r = trg.tool_add("X", kind, when, "Hi", author="rivia")
+    ok(r.get("ok") is False and r.get("code") == "not_allowed", "level 3: no %s trigger on her own: %s" % (kind, r))
+ok(trg.list_triggers() == [], "none of them were stored")
+r = trg.tool_suggest("X", "motion", {"to": "walking"}, "Hi")
+ok(r.get("ok") and r["status"] == "suggested", "level 3: she may still suggest a motion trigger for Jordan's yes: %s" % r)
+r = trg.tool_add("X", "arrive", {"place_id": 1}, "Hi", author="jordan")
+ok(r.get("ok") and r["status"] == "suggested", "a place trigger Jordan asked for in chat waits for his yes")
+new_reset(level=2)
+r = trg.tool_suggest("Y", "wifi", {"name": "Home", "on": True}, "Hi")
+ok(r.get("ok") and r["status"] == "suggested", "level 2: suggest wifi works")
+SWITCHES["ctx.wifi"] = False
+r = trg.tool_suggest("Z", "wifi", {"name": "Home", "on": True}, "Hi")
+ok(r.get("ok") is False and r.get("code") == "switch_off", "suggesting a wifi trigger while ctx.wifi is off is refused")
+SWITCHES["ctx.wifi"] = True
+
+# storage migration from a Phase A database
+new_reset()
+import sqlite3
+os.remove(trg.db_path()) if os.path.exists(trg.db_path()) else None
+con = sqlite3.connect(trg.db_path())
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion'", "'time','change'"))
+con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
+            "values('Old','time','{\"at\": \"07:00\", \"days\": [\"mon\"]}','Hi','jordan','active',600,1,1)")
+con.commit()
+con.close()
+ok([t["name"] for t in trg.list_triggers()] == ["Old"], "an older triggers.db is rebuilt without losing its rows")
+ok(raises(trg.add, "N", "motion", {"to": "still"}, "Hi", now=CREATED) is None, "and the rebuilt table accepts the new kinds")
+ok([t["name"] for t in trg.list_triggers()] == ["Old", "N"], "both rows are there")
+os.remove(trg.db_path())
+con = sqlite3.connect(trg.db_path())
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion'", "'time','change'"))
+con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
+            "values('Old','time','{}','Hi','jordan','active',600,1,1)")
+con.commit()
+con.close()
+c1, c2 = (sqlite3.connect(trg.db_path(), isolation_level=None) for _ in range(2))
+trg._migrate(c1)
+trg._migrate(c2)   # c2 saw the old table before c1 finished: the re-check inside the lock makes it a no-op
+ok(c2.execute("select count(*) from triggers").fetchone()[0] == 1
+   and not c2.execute("select name from sqlite_master where name='triggers_pre_c'").fetchall(),
+   "a second connection migrating after the first leaves one copy of every row")
+c1.close()
+c2.close()
+
+# migration twice is a no-op
+mcon = trg._open()
+mcon.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
+             "values('Keep','time','{}','Hi','jordan','off',600,1,1)")
+def _shape(c):
+    return (c.execute("select sql from sqlite_master where name='triggers'").fetchone(),
+            c.execute("select count(*) from triggers").fetchone(),
+            c.execute("select name from sqlite_master where name='triggers_pre_c'").fetchall())
+
+
+before = _shape(mcon)
+trg._migrate(mcon)
+trg._migrate(mcon)
+ok(before == _shape(mcon) and before[2] == [], "calling the migration on an upgraded table is a no-op")
+mcon.close()
+
+# malformed input gives a clean error
+new_reset(level=3)
+for bad_kind, bad_when in (([], {}), ({}, {}), (None, {}), (5, {}), ("time", "x"), ("arrive", []), ("motion", None),
+                           ("wifi", 7)):
+    ok(raises(trg.normalize_when, bad_kind, bad_when) == "bad_request", "normalize_when(%r, %r) is bad_request" % (bad_kind, bad_when))
+    ok(raises(trg.add, "N", bad_kind, bad_when, "Hi", now=CREATED) == "bad_request", "add(%r, %r) is bad_request" % (bad_kind, bad_when))
+    for fn in (trg.tool_add, trg.tool_suggest):
+        r = fn("N", bad_kind, bad_when, "Hi")
+        ok(r.get("ok") is False and r.get("code") == "bad_request", "%s(%r, %r) refuses cleanly" % (fn.__name__, bad_kind, bad_when))
+    r = trg.tool_add("N", bad_kind, bad_when, "Hi", author="rivia")
+    ok(r.get("ok") is False and r.get("code") == "bad_request", "level 3 rivia add(%r, %r) refuses cleanly" % (bad_kind, bad_when))
+made = add_sensed("motion", {"to": "still"}, "U")
+ok(raises(trg.update, made["id"], {"when_kind": [], "when": {}}) == "bad_request", "update with a list when_kind is bad_request")
+ok(raises(trg.update, made["id"], {"when": "x"}) == "bad_request", "update with a string when is bad_request")
+ok(trg.tool_add([], "time", {"days": ["mon"], "at": "07:00"}, "Hi").get("code") == "bad_request", "a list name is refused cleanly")
+
+# =============================================================================
+print("6c. Approvals feed carries trigger suggestions")
+# =============================================================================
+import rivia_approval_feed as feed  # noqa: E402
+
+new_reset(level=2)
+base_count = feed.waiting_count()
+ok(trg.pending_suggestions(count_only=True) == 0, "no suggestions yet")
+trg.tool_suggest("Fed", "time", {"days": ["mon"], "at": "08:00"}, "Hi")
+trg.tool_add("Asked", "time", {"days": ["tue"], "at": "08:00"}, "Hi", author="jordan")
+ok(feed.waiting_count() == base_count + 2, "waiting_count adds the waiting trigger suggestions")
+scr = feed.screen()
+tr_items = [i for i in scr["items"] if i["kind"] == "trigger_suggestion"]
+ok(len(tr_items) == 2 and {i["title"] for i in tr_items} == {"Fed", "Asked"}, "screen lists them as trigger_suggestion")
+ok(all(k in tr_items[0] for k in ("id", "title", "why", "created", "approve_effect")), "item has the usual fields")
+ok(scr["approvals_waiting"] == len(scr["items"]) + len(scr["agent_jobs"]), "approvals_waiting counts them")
+ok(scr["items"] == sorted(scr["items"], key=lambda i: (i["created"], i["id"]), reverse=True), "items stay sorted newest first")
+trg.set_status(tr_items[0]["id"], "approve")
+ok(feed.waiting_count() == base_count + 1, "an approved suggestion leaves the count")
+with patch.object(trg, "pending_suggestions", side_effect=RuntimeError("boom")), \
+        patch.object(trg, "approval_items", side_effect=RuntimeError("boom")):
+    ok(feed.waiting_count() == base_count and feed.screen()["ok"] is True
+       and not [i for i in feed.screen()["items"] if i["kind"] == "trigger_suggestion"],
+       "a failing trigger store never breaks the feed")
 
 # =============================================================================
 print("7. The talk queue is the only effect; failures and bad input never raise")
