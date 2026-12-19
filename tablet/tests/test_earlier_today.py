@@ -203,3 +203,16 @@ ok(mapp._units("a\U0001F600") == 3, "length counts UTF-16 units like the phone (
 ok(mapp._units(mapp._fit_units("\U0001F600" * 3000, 4000)) <= 4000, "an over-long text is cut to the phone's units")
 ok(mapp._units(mapp.self_facts()) <= 3400, "self-facts leave room for memories (%d units)" % mapp._units(mapp.self_facts()))
 print("memory fit checks ok")
+
+
+# mem_max (Jordan, Dec 18): a newer app allows 8000, so the whole memory fits there.
+ok(mapp.mem_limit(None) is None and mapp.mem_limit("8000") == 8000 and mapp.mem_limit("20000") == 8000
+   and mapp.mem_limit("1") == 4000 and mapp.mem_limit("x") is None, "mem_limit clamps to 4000..8000")
+wide = mapp.context_view("m5", now=at(15, 5), record=False, limit=8000)
+ok(4000 < mapp._units(wide["text"]) <= 8000 and wide["counts"]["profile"] > big["counts"]["profile"],
+   "with 8000 she gets more of the profile (%d vs %d lines, %d units)" % (wide["counts"]["profile"],
+                                                                         big["counts"]["profile"],
+                                                                         mapp._units(wide["text"])))
+ok(mapp._units(mapp.context_view("m5", now=at(15, 5), record=False)["text"]) <= 4000,
+   "without mem_max it still fits an older app")
+print("mem_max checks ok")

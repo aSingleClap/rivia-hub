@@ -373,6 +373,22 @@ try:
     ok(all(v is None for v in last_used_pv) and shown_pv == 0 and q_at_pv is None,
        "preview=1 did not update last_used, questions.shown, or question_shown_at")
 
+    # mem_max (Jordan, Dec 18: raise the app's memory limit): a newer app asks for up to 8000; older apps send nothing.
+    import rivia_memory_app as _mapp
+    _orig_after, _seen = _mapp.context_after, []
+
+    async def _spy(after=None, record=True, limit=None):
+        _seen.append(limit)
+        return await _orig_after(after, record=record, limit=limit)
+    _mapp.context_after = _spy
+    try:
+        for q_s in ("", "&mem_max=8000", "&mem_max=99999", "&mem_max=100", "&mem_max=abc"):
+            http(BASE, "/phone/v1/turn/context?after=m-turn-1&preview=1" + q_s, APP)
+    finally:
+        _mapp.context_after = _orig_after
+    ok(_seen == [None, 8000, 8000, 4000, None],
+       "mem_max: none -> 4000 default, 8000 kept, clamped to 4000..8000, junk ignored (%s)" % (_seen,))
+
     # Now without preview=1: DOES record
     st_rec, r_rec = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
     mcon = memory.memory_open()
