@@ -1,9 +1,11 @@
-"""Calendar connector: read Main, Rivia, and US Holidays calendars, find free time, and add, change or delete events."""
+"""Calendar connector: read Main, Rivia, and US Holidays calendars, find free time, add, change or delete events,
+and set, list or delete reminders on a separate Rivia Reminders calendar."""
 import json
 import os
 import re
+import time
 import urllib.parse
-from datetime import date as Date, datetime, timedelta
+from datetime import date as Date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import rivia_appkit as kit
@@ -25,6 +27,16 @@ _BUILTIN_HOLIDAYS = {
 }
 MAX_DAYS = 14
 MAX_EVENTS = 100
+REMINDERS_KEY = "reminders"
+REMINDERS_DEFAULT_LABEL = "Rivia Reminders"
+REMINDER_MAX_TITLE = 200
+REMINDER_MAX_DAYS = 366
+REMINDER_MINUTES = 15            # a reminder is a 15-minute timed event; Google's popup fires at its start
+REMINDER_LIST_TIMEOUT_S = 6
+REMINDER_MASTER_TIMEOUT_S = 2    # GET of a recurring event's series to read its RRULE
+REMINDER_MAX_PAGES = 10          # list pages per call, so a looping next page can't run on
+REMINDER_LIST_BUDGET_S = 14      # stop paging / reading series after this, under the tool's 20 s budget
+_REPEAT_FREQ = {"daily": "DAILY", "weekly": "WEEKLY", "monthly": "MONTHLY", "yearly": "YEARLY"}
 LIST_TIMEOUT_S = 6     # multi-calendar list/free-time reads: 6 s per call keeps the 15 s budget
 GET_TIMEOUT_S = 8      # change/delete make two Google calls (GET then write): 8 s + 11 s stays under 20 s
 WRITE_TIMEOUT_S = 11
@@ -108,7 +120,8 @@ def _valid_rivia_cal_id(raw) -> str | None:
     return cid
 
 
-def _load_rivia_calendar() -> dict | None:
+def _load_cal_entry(key: str, default_label: str) -> dict | None:
+    """Read one calendar entry ({id, label}) from calendars.json; None when missing, broken or the id is invalid."""
     try:
         cfg_path = os.path.join(kit.connector_dir(CONNECTOR_NAME), CALENDARS_CONFIG_FILE)
         if not os.path.isfile(cfg_path):
@@ -119,15 +132,32 @@ def _load_rivia_calendar() -> dict | None:
         return None
     if not isinstance(raw, dict):
         return None
-    entry = raw.get("rivia")
+    entry = raw.get(key)
     if not isinstance(entry, dict):
         return None
     cid = _valid_rivia_cal_id(entry.get("id"))
     if cid is None:
         return None
+    if key == REMINDERS_KEY:
+        rivia = raw.get("rivia")
+        rivia_id = _valid_rivia_cal_id(rivia.get("id")) if isinstance(rivia, dict) else None
+        if rivia_id is not None and cid.lower() == rivia_id.lower():
+            return None
     raw_label = entry.get("label")
-    label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else "Rivia"
-    return {"id": cid, "label": label, "write": True, "free_time": True}
+    label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else default_label
+    return {"id": cid, "label": label}
+
+
+def _load_rivia_calendar() -> dict | None:
+    entry = _load_cal_entry("rivia", "Rivia")
+    if entry is None:
+        return None
+    return {"id": entry["id"], "label": entry["label"], "write": True, "free_time": True}
+
+
+def _load_reminders_calendar() -> dict | None:
+    """The separate Rivia Reminders calendar. Only the reminder tools use it; _calendars() never offers it."""
+    return _load_cal_entry(REMINDERS_KEY, REMINDERS_DEFAULT_LABEL)
 
 
 def _calendars() -> dict[str, dict]:
@@ -1099,5 +1129,380 @@ def delete_event(event_id: str, calendar: str = "main") -> dict:
         log={
             "note": "Deleted an event from %s on %s." % (cal_label, _event_day_label(old_ev)),
             "details": "'%s' %s%s [%s]" % (title, time_lbl, occ_suffix, cal_label),
+        },
+    )
+
+
+# ---------- Reminders (separate Rivia Reminders calendar; only these tools touch it) ----------
+
+def _reminders_not_set_up() -> dict:
+    return _fail("not_set_up", "The Rivia Reminders calendar isn't set up yet.")
+
+
+def _reminder_when_label(ev: dict) -> str:
+    """'Thu Dec 17, 9:00 AM' for a timed reminder, 'Thu Dec 17 (all day)' for an all-day one."""
+    if ev.get("all_day"):
+        d = _parse_date(ev.get("start"))
+        return "%s (all day)" % _fmt_day(d) if d is not None else "all day"
+    dt = _parse_rfc3339(ev.get("start") or "")
+    if dt is None:
+        return ""
+    return "%s, %s" % (_fmt_day(dt.date()), _fmt_time(dt))
+
+
+def _validate_reminder_inputs(title, when, repeat, notes):
+    """Return (parsed, error). parsed has title, start (aware NY datetime), end, repeat, notes."""
+    clean_title = title.strip() if isinstance(title, str) else ""
+    if not clean_title:
+        return None, _fail("bad_input", "Reminder title cannot be empty.")
+    if len(clean_title) > REMINDER_MAX_TITLE:
+        return None, _fail("bad_input", "Reminder title is too long (%d characters at most)." % REMINDER_MAX_TITLE)
+    if repeat is None:
+        clean_repeat = "none"
+    elif isinstance(repeat, str):
+        clean_repeat = repeat.strip().lower() or "none"
+    else:
+        clean_repeat = "?"
+    if clean_repeat != "none" and clean_repeat not in _REPEAT_FREQ:
+        return None, _fail("bad_input", "repeat must be none, daily, weekly, monthly or yearly.")
+    parsed = _parse_when(when)
+    if parsed is None:
+        return None, _fail("bad_input", "when must be YYYY-MM-DDTHH:MM or YYYY-MM-DD.")
+    kind, val = parsed
+    if kind == "date":
+        hour, minute = map(int, kit.quiet_hours_end().split(":"))
+        local = datetime(val.year, val.month, val.day, hour, minute)
+    else:
+        local = val.replace(tzinfo=None, second=0, microsecond=0)
+    try:
+        while True:
+            # fold=0 selects the first occurrence. A gap changes the wall time
+            # on a UTC round trip, so step forward to the first valid minute.
+            start = local.replace(tzinfo=TZ, fold=0)
+            start_utc = start.astimezone(timezone.utc)
+            if start_utc.astimezone(TZ).replace(tzinfo=None) == local:
+                break
+            local += timedelta(minutes=1)
+        end = (start_utc + timedelta(minutes=REMINDER_MINUTES)).astimezone(TZ)
+    except OverflowError:
+        return None, _fail("bad_input", "Reminder time is outside the supported date range.")
+    if start_utc <= kit.now().astimezone(timezone.utc):
+        return None, _fail("bad_input", "That time has already passed. A reminder needs a time in the future.")
+    clean_notes = notes.strip() if isinstance(notes, str) else ""
+    return {
+        "title": clean_title,
+        "start": start,
+        "end": end,
+        "repeat": clean_repeat,
+        "notes": clean_notes,
+    }, None
+
+
+def _repeat_label(repeat: str) -> str:
+    return "" if repeat == "none" else ", repeats %s" % repeat
+
+
+def reminder_add_summary(title: str, when: str, repeat: str = "none", notes: str = "") -> str:
+    """Plain Confirm summary for calendar_reminder_add; never raises."""
+    try:
+        parsed, err = _validate_reminder_inputs(title, when, repeat, notes)
+        if err is not None or parsed is None:
+            clean_title = title.strip() if isinstance(title, str) else ""
+            if clean_title:
+                return "Add reminder '%s'" % clean_title
+            return "Add a reminder"
+        return "Add reminder '%s' for %s, %s%s" % (
+            parsed["title"],
+            _fmt_day(parsed["start"].date()),
+            _fmt_time(parsed["start"]),
+            _repeat_label(parsed["repeat"]),
+        )
+    except Exception:  # noqa: BLE001
+        return "Add a reminder"
+
+
+def reminder_add(title: str, when: str, repeat: str = "none", notes: str = "") -> dict:
+    """Create a 15-minute reminder event on the Rivia Reminders calendar (Google's popup fires at its start)."""
+    cal_cfg = _load_reminders_calendar()
+    if cal_cfg is None:
+        return _reminders_not_set_up()
+    parsed, err = _validate_reminder_inputs(title, when, repeat, notes)
+    if err is not None or parsed is None:
+        return err
+
+    tz_name = "America/New_York"
+    desc = "%s\nAdded by Rivia" % parsed["notes"] if parsed["notes"] else "Added by Rivia"
+    body = {
+        "summary": parsed["title"],
+        "description": desc,
+        "start": {"dateTime": parsed["start"].isoformat(), "timeZone": tz_name},
+        "end": {"dateTime": parsed["end"].isoformat(), "timeZone": tz_name},
+        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
+    }
+    if parsed["repeat"] != "none":
+        body["recurrence"] = ["RRULE:FREQ=%s" % _REPEAT_FREQ[parsed["repeat"]]]
+
+    status, data = kit.google_request(
+        CONNECTOR_NAME,
+        "POST",
+        _events_url(cal_cfg["id"]),
+        params={"sendUpdates": "none"},
+        body=body,
+        scopes=[SCOPE_WRITE],
+    )
+    req_err = _check_google_response(status, data, for_event=False)
+    if req_err is not None:
+        return req_err
+
+    when_lbl = "%s, %s" % (_fmt_day(parsed["start"].date()), _fmt_time(parsed["start"]))
+    eid = str(data.get("id") or "") if isinstance(data, dict) else ""
+    return kit.ok(
+        reminder={
+            "id": eid,
+            "title": parsed["title"],
+            "when": when_lbl,
+            "start": parsed["start"].isoformat(),
+            "repeat": parsed["repeat"],
+        },
+        log={
+            "note": "Set a reminder for %s." % _fmt_day(parsed["start"].date()),
+            "details": "'%s' %s%s" % (parsed["title"], when_lbl, _repeat_label(parsed["repeat"])),
+        },
+    )
+
+
+def _repeat_from_recurrence(recurrence) -> str:
+    """Read the repeat name out of a repeating event's RRULE; 'repeats' when it isn't one of ours."""
+    if isinstance(recurrence, list):
+        for rule in recurrence:
+            if isinstance(rule, str) and rule.upper().startswith("RRULE:"):
+                m = re.search(r"FREQ=([A-Z]+)", rule.upper())
+                if m:
+                    for name, freq in _REPEAT_FREQ.items():
+                        if freq == m.group(1):
+                            return name
+    return "repeats"
+
+
+def reminder_list(days: int = 30) -> dict:
+    """List upcoming reminders from now for days (1-366), at most 100, each with id, title, when, repeat."""
+    if not isinstance(days, int) or isinstance(days, bool) or not (1 <= days <= REMINDER_MAX_DAYS):
+        return _fail("bad_input", "days must be a whole number from 1 to %d." % REMINDER_MAX_DAYS)
+    cal_cfg = _load_reminders_calendar()
+    if cal_cfg is None:
+        return _reminders_not_set_up()
+
+    start = kit.now()
+    start_utc = start.astimezone(timezone.utc)
+    params = {
+        "timeMin": start.isoformat(),
+        "timeMax": (start + timedelta(days=days)).isoformat(),
+        "singleEvents": "true",
+        "orderBy": "startTime",
+        "maxResults": str(MAX_EVENTS),
+    }
+    upcoming = []
+    deadline = time.monotonic() + REMINDER_LIST_BUDGET_S
+
+    def left() -> float:
+        return deadline - time.monotonic()
+
+    pages, partial, asked = 0, False, set()
+    while len(upcoming) < MAX_EVENTS:
+        if pages >= REMINDER_MAX_PAGES or left() < 1:
+            partial = True   # more pages may exist, unread
+            break
+        pages += 1
+        asked.add(json.dumps(params, sort_keys=True))
+        status, data = kit.google_request(
+            CONNECTOR_NAME,
+            "GET",
+            _events_url(cal_cfg["id"]),
+            params=params,
+            scopes=[SCOPE_READ],
+            timeout_s=max(1, min(REMINDER_LIST_TIMEOUT_S, int(left()))),
+        )
+        err = _check_google_response(status, data, for_event=False)
+        if err is not None:
+            if pages == 1:
+                return err
+            partial = True   # a later page failed: keep what the earlier pages gave
+            break
+        page = data if isinstance(data, dict) else {}
+        items = page.get("items")
+        if isinstance(items, list):
+            for item in items:
+                ev = _norm_event(item)
+                if ev is None:
+                    continue
+                event_start = _parse_rfc3339(ev["start"])
+                # Google's timeMin filters by end time, so an ongoing event
+                # can still arrive in a page.
+                if event_start is None or event_start.astimezone(timezone.utc) < start_utc:
+                    continue
+                upcoming.append((item, ev))
+                if len(upcoming) >= MAX_EVENTS:
+                    break
+        nxt = kit.google_next_page(params, page)
+        if nxt is None:
+            break
+        if json.dumps(nxt, sort_keys=True) in asked:   # Google pointed back at a page already read
+            partial = True
+            break
+        params = nxt
+
+    reminders: list[dict] = []
+    masters: dict[str, str] = {}
+    has_untrusted = False
+    for item, ev in upcoming:
+        series_id = item.get("recurringEventId")
+        repeat = "none"
+        if isinstance(series_id, str) and series_id:
+            if series_id not in masters:
+                label = "repeats"
+                clean_series = _clean_event_id(series_id)
+                if clean_series is not None and left() < 1:
+                    partial = True   # no time left to read this series' repeat
+                if clean_series is not None and left() >= 1:
+                    m_status, m_data = kit.google_request(
+                        CONNECTOR_NAME,
+                        "GET",
+                        _event_url(cal_cfg["id"], clean_series),
+                        scopes=[SCOPE_READ],
+                        timeout_s=max(1, min(REMINDER_MASTER_TIMEOUT_S, int(left()))),
+                    )
+                    if 200 <= m_status < 300 and isinstance(m_data, dict):
+                        label = _repeat_from_recurrence(m_data.get("recurrence"))
+                masters[series_id] = label
+            repeat = masters[series_id]
+        from_others = _is_from_others(item, REMINDERS_KEY)
+        has_untrusted = has_untrusted or from_others
+        reminders.append({
+            "id": ev["id"],
+            "title": ev["title"],
+            "when": _reminder_when_label(ev),
+            "start": ev["start"],
+            "repeat": repeat,
+            "from_others": from_others,
+        })
+
+    n = len(reminders)
+    head = "1 reminder" if n == 1 else "%d reminders" % n
+    if reminders:
+        details = "%s: %s" % (head, "; ".join(
+            "%s %s%s" % (r["when"], r["title"] or "Untitled", "" if r["repeat"] == "none" else " (%s)" % r["repeat"])
+            for r in reminders
+        ))
+    else:
+        details = head
+    extra = {"untrusted": True, "source": "calendar_invite"} if has_untrusted else {}
+    if partial:
+        # Say so, so she never reports "no reminders" after a search that didn't finish.
+        extra["partial"] = True
+        extra["note"] = "Google didn't return every page in time; there may be more reminders than these."
+        details += " (partial)"
+    return kit.ok(
+        days=days,
+        count=n,
+        reminders=reminders,
+        log={
+            "note": "Checked the reminders for the next %d days." % days,
+            "details": details,
+        },
+        **extra,
+    )
+
+
+def _as_bool(raw) -> bool | None:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str) and raw.strip().lower() in ("true", "false"):
+        return raw.strip().lower() == "true"
+    return None
+
+
+def reminder_delete_summary(event_id: str, whole_series: bool = False) -> str:
+    """Plain Confirm summary for calendar_reminder_delete (reads the reminder first); never raises."""
+    try:
+        cal_cfg = _load_reminders_calendar()
+        eid = _clean_event_id(event_id)
+        if cal_cfg is None or eid is None:
+            return "Delete a reminder"
+        raw, ev, err = _fetch_event(cal_cfg["id"], eid)
+        if err is not None or ev is None:
+            return "Delete a reminder"
+        title = ev["title"] or "Untitled reminder"
+        when_lbl = _reminder_when_label(ev)
+        recurring = bool(raw and (raw.get("recurringEventId") or raw.get("recurrence")))
+        series = _as_bool(whole_series) is True
+        if recurring and series:
+            return "Delete the whole repeating reminder '%s'" % title
+        suffix = " (this one only)" if recurring else ""
+        return "Delete reminder '%s' on %s%s" % (title, when_lbl, suffix)
+    except Exception:  # noqa: BLE001
+        return "Delete a reminder"
+
+
+def reminder_delete(event_id: str, whole_series: bool = False) -> dict:
+    """Delete one reminder occurrence, or the whole repeating reminder when whole_series is true."""
+    cal_cfg = _load_reminders_calendar()
+    if cal_cfg is None:
+        return _reminders_not_set_up()
+    eid = _clean_event_id(event_id)
+    if eid is None:
+        return _fail("bad_input", "Invalid event_id.")
+    series = _as_bool(whole_series)
+    if series is None:
+        return _fail("bad_input", "whole_series must be true or false.")
+
+    cal_id = cal_cfg["id"]
+    raw_old, old_ev, fetch_err = _fetch_event(cal_id, eid)
+    if fetch_err is not None:
+        return fetch_err
+    series_id = raw_old.get("recurringEventId") if isinstance(raw_old, dict) else None
+    is_master = isinstance(raw_old, dict) and bool(raw_old.get("recurrence"))
+    target = eid
+    if series:
+        if isinstance(series_id, str) and series_id:
+            target = _clean_event_id(series_id)
+            if target is None:
+                return _fail("bad_input", "Invalid event_id.")
+    elif is_master:
+        # Deleting a repeating reminder's own id would remove every occurrence, so it needs the explicit flag.
+        return _fail(
+            "bad_input",
+            "That reminder repeats. Delete one occurrence by its id from the reminder list, "
+            "or set whole_series to true to delete the whole repeating reminder.",
+        )
+    recurring = is_master or bool(series_id)
+
+    status, data = kit.google_request(
+        CONNECTOR_NAME,
+        "DELETE",
+        _event_url(cal_id, target),
+        params={"sendUpdates": "none"},
+        scopes=[SCOPE_WRITE],
+        timeout_s=WRITE_TIMEOUT_S,
+    )
+    req_err = _check_google_response(status, data, for_event=True)
+    if req_err is not None:
+        return req_err
+
+    title = old_ev["title"] or "Untitled reminder"
+    whole = bool(series and recurring)
+    when_lbl = _reminder_when_label(old_ev)
+    if whole:
+        details = "'%s' (whole repeating reminder)" % title
+    else:
+        details = "'%s' %s%s" % (title, when_lbl, " (this one only)" if recurring else "")
+    return kit.ok(
+        deleted=True,
+        event_id=target,
+        whole_series=whole,
+        title=old_ev["title"],
+        start=old_ev["start"],
+        log={
+            "note": "Deleted a reminder.",
+            "details": details,
         },
     )

@@ -763,7 +763,7 @@ try:
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
                 "my_routine_notes", "my_talk_queue",
-                "calendar_list_events", "calendar_find_free_time",
+                "calendar_list_events", "calendar_find_free_time", "calendar_reminder_list",
                 "gmail_check_important", "gmail_read_email", "gmail_search_email",
             }
             ok(set(tool_objs) == expected_tools,

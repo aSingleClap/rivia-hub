@@ -813,8 +813,11 @@ try:
            "calendar_add_event",
            "calendar_change_event",
            "calendar_delete_event",
+           "calendar_reminder_add",
+           "calendar_reminder_list",
+           "calendar_reminder_delete",
        ],
-       "real calendar connector loads with switch off and all 5 tools: %s" % real_loaded.get("calendar"))
+       "real calendar connector loads with switch off and all 8 tools (3 reminder tools, Dec 18): %s" % real_loaded.get("calendar"))
     ok(set(reg.listed_names()) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
@@ -924,5 +927,32 @@ if FAIL_LABELS:
     print("\nFailed checks:")
     for _lbl in FAIL_LABELS:
         print("  FAIL ·", _lbl)
+# Dec 18 (reminders): a read-only accessor for when Jordan's quiet hours end; "09:00" when unreadable.
+import rivia_speak as _speak_for_kit  # noqa: E402
+_orig_gs = _speak_for_kit.get_settings
+try:
+    _speak_for_kit.get_settings = lambda: {"quiet_start": "22:00", "quiet_end": "07:30"}
+    ok(appkit.quiet_hours_end() == "07:30", "quiet_hours_end reads the speaking-up settings")
+    _speak_for_kit.get_settings = lambda: {"quiet_end": "07:30\n"}
+    ok(appkit.quiet_hours_end() == "09:00", "a quiet_end with a trailing newline falls back to 09:00")
+    _speak_for_kit.get_settings = lambda: {"quiet_end": "7:30pm"}
+    ok(appkit.quiet_hours_end() == "09:00", "a malformed quiet_end falls back to 09:00")
+
+    def _boom():
+        raise RuntimeError("db gone")
+    _speak_for_kit.get_settings = _boom
+    ok(appkit.quiet_hours_end() == "09:00", "an error falls back to 09:00")
+finally:
+    _speak_for_kit.get_settings = _orig_gs
+print("quiet_hours_end checks ok")
+
+# Dec 18 (reminders): Google list paging through the kit, so connector code never names the page-token field.
+ok(appkit.google_next_page({"a": 1}, {"nextPageToken": "p2"}) == {"a": 1, "pageToken": "p2"}, "next page params")
+ok(appkit.google_next_page({"a": 1}, {"items": []}) is None and appkit.google_next_page({}, None) is None,
+   "no next page -> None")
+ok(appkit.google_next_page(["not", "a", "dict"], {"nextPageToken": "p2"}) is None, "odd params -> None, no raise")
+print("google_next_page checks ok")
+
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
 sys.exit(1 if FAILED else 0)
+
