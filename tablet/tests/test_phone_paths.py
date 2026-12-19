@@ -247,10 +247,10 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 50,
-       "ROUTE_MAP has 50 unique entries")
-    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 2,
-       "ROUTE_MAP includes the established phone paths and two new routes")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 52,
+       "ROUTE_MAP has 52 unique entries (speak and triggers, Dec 19)")
+    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 4,
+       "ROUTE_MAP includes the established phone paths and four newer routes (speak, triggers)")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -783,7 +783,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -803,6 +803,7 @@ try:
             and not (seg == "blueprints" and n == "my_blueprints")
             and not (seg in ("agent_jobs", "jobs") and n == "my_agent_jobs")
             and not (seg == "talk" and n == "my_talk_queue")
+            and not (seg == "triggers" and n == "my_triggers")
             for seg in phone_segments
         )
         or "phone" in n.lower()

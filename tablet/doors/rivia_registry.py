@@ -612,59 +612,6 @@ REGISTRY: list[ToolEntry] = [
         summary="check your blueprint requests",
     ),
     ToolEntry(
-        name="my_triggers",
-        description=(
-            "Read-only. Lists the triggers (max 30): name, when (a time of day or a phone state like headphones on), "
-            "what you would bring up, who added it (Jordan or you), and whether it is active, off or waiting for "
-            "Jordan's yes. A trigger can only bring up a topic in your talk queue; it never needs a tap."
-        ),
-        label="Self",
-        switch="triggers",
-        kind="reads",
-        time_budget_s=5,
-        fn=my_triggers,
-        summary="check the triggers",
-        gate=_triggers_gate,
-    ),
-    ToolEntry(
-        name="suggest_trigger",
-        description=(
-            "Suggests a trigger for Jordan to approve; it waits in Approvals and runs only after his yes. Works only "
-            "when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
-            "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
-            "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
-            "then_text (max 200 characters) is the topic you would bring up. cooldown_min is at least 10 (default "
-            "360). A trigger can only bring up a topic in your talk queue; it can't send, change or buy anything."
-        ),
-        label="Self",
-        switch="triggers",
-        kind="acts",
-        time_budget_s=5,
-        fn=suggest_trigger,
-        summary="suggest a trigger for Jordan to approve",
-        gate=_triggers_gate,
-    ),
-    ToolEntry(
-        name="add_trigger",
-        description=(
-            "Adds a trigger. Use author 'jordan' when Jordan asked you for it in chat: it waits for his yes and runs "
-            "only after he confirms. Use author 'rivia' only for a simple talk trigger of your own and only when the "
-            "trigger ladder is at level 3: it then runs at once with the default cooldown or longer, shows in his "
-            "list as added by Rivia, and you must tell him in the same reply that you added it. when_kind 'time': "
-            "when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, "
-            "headphones, in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to "
-            "120}. then_text (max 200 characters) is the topic you would bring up. cooldown_min is at least 10 "
-            "(default 360). A trigger can only bring up a topic in your talk queue. You can't change the ladder level."
-        ),
-        label="Self",
-        switch="triggers",
-        kind="acts",
-        time_budget_s=5,
-        fn=add_trigger,
-        summary="add a trigger Jordan asked for (or a simple one of your own at level 3)",
-        gate=_triggers_gate,
-    ),
-    ToolEntry(
         name="request_agent_job",
         description=(
             "Request a code, test, or read job from claude, codex, or antigravity. Supply a goal, relative "
@@ -709,6 +656,59 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=my_talk_queue,
         summary="read waiting talk topics when Jordan asks",
+    ),
+    ToolEntry(
+        name="my_triggers",
+        description=(
+            "Read-only. Lists the triggers (max 30): name, when (a time of day or a phone state like headphones on), "
+            "what you would bring up, who added it (Jordan or you), and whether it is active, off or waiting for "
+            "Jordan's yes. A trigger can only bring up a topic in your talk queue; it never needs a tap."
+        ),
+        label="Self",
+        switch="triggers",
+        kind="reads",
+        time_budget_s=5,
+        fn=my_triggers,
+        summary="check the triggers",
+        gate=_triggers_gate,
+    ),
+    ToolEntry(
+        name="suggest_trigger",
+        description=(
+            "Suggests a trigger for Jordan to approve; it waits in Approvals and runs only after his yes. Works only "
+            "when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
+            "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
+            "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
+            "then_text (max 120 characters) is the topic you would bring up. cooldown_min is at least 10 (default "
+            "360). A trigger can only bring up a topic in your talk queue; it can't send, change or buy anything."
+        ),
+        label="Self",
+        switch="triggers",
+        kind="acts",
+        time_budget_s=5,
+        fn=suggest_trigger,
+        summary="suggest a trigger for Jordan to approve",
+        gate=_triggers_gate,
+    ),
+    ToolEntry(
+        name="add_trigger",
+        description=(
+            "Adds a trigger. Use author 'jordan' when Jordan asked you for it in chat: it waits for his yes in the app and "
+            "runs only after he approves it. Use author 'rivia' only for a simple talk trigger of your own and only when the "
+            "trigger ladder is at level 3: it then runs at once with the default cooldown or longer, shows in his "
+            "list as added by Rivia, and you must tell him in the same reply that you added it. when_kind 'time': "
+            "when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, "
+            "headphones, in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to "
+            "120}. then_text (max 120 characters) is the topic you would bring up. cooldown_min is at least 10 "
+            "(default 360). A trigger can only bring up a topic in your talk queue. You can't change the ladder level."
+        ),
+        label="Self",
+        switch="triggers",
+        kind="acts",
+        time_budget_s=5,
+        fn=add_trigger,
+        summary="add a trigger Jordan asked for (or a simple one of your own at level 3)",
+        gate=_triggers_gate,
     ),
 ]
 

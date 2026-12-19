@@ -581,7 +581,7 @@ async def run_e2e():
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     }, "with connector.hello OFF (default), tools/list shows only the fifteen built-ins: %s" % sorted(listed_off))
     ok(greet_off == {"ok": False, "code": "switched_off"},
        "calling hello_greet while connector.hello is OFF returns switched_off: %s" % greet_off)
@@ -591,6 +591,7 @@ async def run_e2e():
        and not any(sid.startswith("app.") for sid in p0["switches"])
        and p0["tool_budgets"] == {
            "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_talk_queue": 5,
+           "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5,
            "my_agent_jobs": 5, "request_agent_job": 10,
            "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10,
            "suggest_rule": 5, "suggest_goal": 5,
@@ -615,7 +616,7 @@ async def run_e2e():
     ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
                             "request_agent_job", "my_agent_jobs",
-                            "my_routine_notes", "my_talk_queue", "hello_greet", "hello_peek", "hello_cloud"},
+                            "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "hello_greet", "hello_peek", "hello_cloud"},
        "turning connector.hello ON lists only hello reads tools while hello_mark is locked: %s" % sorted(listed_on_locked))
     ok(mark_locked == {"ok": False, "code": "locked"},
        "direct call to locked acting tool hello_mark returns locked: %s" % mark_locked)
@@ -643,7 +644,7 @@ async def run_e2e():
     ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                      "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
                      "request_agent_job", "my_agent_jobs",
-                     "my_routine_notes", "my_talk_queue", "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
+                     "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
        "unlocking hello_mark makes all hello tools appear in tools/list: %s" % sorted(listed_on))
     mt_map = {t["name"]: t for t in mt_on["tools"]}
     ok(mt_map["hello_greet"]["label"] == "Hello" and mt_map["hello_greet"]["kind"] == "reads"
@@ -748,8 +749,8 @@ os.environ["RIVIA_CONNECTORS"] = "0"
 res_off = connectors.load_all()
 ok(res_off == [] and connectors.loaded() == []
    and not [e for e in reg.REGISTRY if e.source.startswith("connector:")]
-   and [p["id"] for p in toggles.P if p["layer"] == 10] == ["speak.on_own", "agent.jobs.on"],
-   "RIVIA_CONNECTORS=0 leaves only the independent speech/agent switches at layer 10")
+   and [p["id"] for p in toggles.P if p["layer"] == 10] == ["speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers"],
+   "RIVIA_CONNECTORS=0 leaves only the independent speech, agent and context switches at layer 10")
 os.environ.pop("RIVIA_CONNECTORS", None)
 
 # Item 1b: build_doors catches any BaseException (except KeyboardInterrupt) from load_all and reports name="*".
@@ -768,7 +769,7 @@ try:
            "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
            "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
            "request_agent_job", "my_agent_jobs",
-           "my_routine_notes", "my_talk_queue",
+           "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
        },
        "after a loader crash, built-in tools still install and loaded_parts reports the '*' error")
 
@@ -822,7 +823,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
     }, "with real connectors installed and switched off (default), Rivia's door still lists only the 15 built-ins")
 finally:
     os.environ["RIVIA_CONNECTORS_DIR"] = FIXTURE_CONNECTORS

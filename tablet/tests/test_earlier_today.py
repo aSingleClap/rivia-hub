@@ -238,5 +238,9 @@ try:
     ok("Right now" not in mapp.context_view("m5", now=at(15, 6), record=False)["text"], "an error leaves it out")
 finally:
     _sys.modules.pop("rivia_context", None)
-ok("Right now" not in mapp.context_view("m5", now=at(15, 6), record=False)["text"], "no module, no line")
+_sys.modules["rivia_context"] = None   # the module can't be imported (the real one exists since Dec 19)
+try:
+    ok("Right now" not in mapp.context_view("m5", now=at(15, 6), record=False)["text"], "no module, no line")
+finally:
+    _sys.modules.pop("rivia_context", None)
 print("situation line checks ok")
