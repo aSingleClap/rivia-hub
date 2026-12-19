@@ -320,7 +320,11 @@ def _location_place(db, at, reading):
     if fence:
         excluded, transition = fence
         if transition != "exit":
-            return str(excluded)
+            # A fence enter wins, unless this location is clearly outside that place (a lost exit): then the
+            # location decides (review of PR #148, Dec 19).
+            row = db.execute("select lat, lon, radius_m from places where id=?", (excluded,)).fetchone()
+            if row is None or _meters(lat, lon, row[0], row[1]) <= row[2] + 50 + min(accuracy, 100):
+                return str(excluded)
     last = _last_event(db, "place")
     current_id = last[1] if last else None
     nearby = []
@@ -593,7 +597,8 @@ def situation_line(now=None) -> str:
             clauses.append(f"on {wifi['name']} Wi-Fi" if wifi["known"] else "on an unknown Wi-Fi")
         distance = snapshot["distance"]
         if distance:
-            clauses.append(f"about {distance['minutes']} minutes from home")
+            minutes = max(1, int(distance["minutes"]))
+            clauses.append(f"about {minutes} minute{'' if minutes == 1 else 's'} from home")
         presence = snapshot["presence"] or {}
         for signal in _LINE_SIGNALS:
             if presence.get(signal):

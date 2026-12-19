@@ -177,7 +177,7 @@ with (
     assert context.current(now + 1821)["motion"] is None
 
     on_event.reset_mock()
-    send(now + 30, fence(now + 30, home_id, "enter"), location(now + 30, .005))
+    send(now + 30, fence(now + 30, home_id, "enter"), location(now + 30, .0005))
     send(now + 31, fence(now + 31, home_id, "dwell"))
     assert on_event.call_count == 1
     assert core(on_event.call_args.args[0]) == {"signal": "place", "value": home_id, "transition": "arrive",
@@ -185,6 +185,11 @@ with (
     assert context.current(now + 3630)["place"]["id"] == home_id
     assert context.current(now + 3631)["place"] is None
     assert context.current(now + 3631)["wifi"] is None
+    # A lost exit: the last fence still says "enter", but a fresh location is far outside (Dec 19 review fix).
+    send(now + 31.5, location(now + 31.5, .05))
+    assert context.current(now + 31.5)["place"] is None
+    send(now + 31.7, location(now + 31.7, .0005))
+    assert context.current(now + 31.7)["place"]["id"] == home_id
     send(now + 32, fence(now + 32, home_id, "exit"), location(now + 32))
     assert context.current(now + 32)["place"] is None
     assert core(on_event.call_args.args[0]) == {"signal": "place", "value": None, "transition": "leave",
