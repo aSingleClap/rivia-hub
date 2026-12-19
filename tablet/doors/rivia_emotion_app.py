@@ -31,6 +31,8 @@
 # test_emotion_app.py checks all three, and on the tablet checks the live /rivia/v1/mcp tools/list too.
 import json
 import time
+from contextlib import closing
+from datetime import datetime, time as wall_time
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -268,7 +270,7 @@ async def settings(request: Request):
 
 
 def _turn_mood_line():
-    """Use the injection snapshot and log the exact line returned to the phone."""
+    """Return the line and its snapshot, and log the exact line returned to the phone."""
     import rivia_inject as inject
 
     try:
@@ -277,21 +279,57 @@ def _turn_mood_line():
         if not inject.SHADOW and inject.layer_on():
             line = "Your mood right now: calm, nothing pulling at you." if built["name"] == "neutral" else built["line"]
         inject._log(built, state, inject.SHADOW, line)
-        return line
+        return line, built
     except Exception:  # noqa: BLE001
-        return ""
+        return "", None
+
+
+def _delivery_style_row(now):
+    import rivia_normal as normal
+    import rivia_style as style
+
+    with closing(normal.db_open()) as con:
+        # The table can be absent before Layer 8 has logged its first line.
+        if not con.execute("select 1 from sqlite_master where type = 'table' and name = 'style_log'").fetchone():
+            return None
+        row = con.execute("select at, row from style_log where kind = 'line' order by id desc limit 1").fetchone()
+    if not row or now - row[0] > style.LINE_FRESH_S:
+        return None
+    return json.loads(row[1])
+
+
+def _delivery_quiet_now(now):
+    import rivia_speak as speak
+    import rivia_time as rtime
+
+    local = datetime.fromtimestamp(now, rtime.TZ).time()
+    settings = speak.get_settings()
+    start = wall_time.fromisoformat(settings["quiet_start"])
+    end = wall_time.fromisoformat(settings["quiet_end"])
+    return start <= local < end if start <= end else local >= start or local < end
 
 
 def line_reply():
-    """The mood/style/caution/permissions half of GET /phone/v1/turn/context."""
+    """The mood/style/delivery/caution/permissions half of GET /phone/v1/turn/context."""
     import rivia_inject as inject
-    out = {"ok": True, "line": _turn_mood_line(), "shadow": bool(inject.SHADOW)}
+    line, snapshot = _turn_mood_line()
+    out = {"ok": True, "line": line, "shadow": bool(inject.SHADOW)}
     # Layer 8 live (8.10, Dec 4): how she should sound for this reply, beside the mood. "" when off or nothing to add.
     try:
         import rivia_style as style
         out["style"] = style.for_line()
     except Exception:  # noqa: BLE001
         out["style"] = ""
+    out["delivery"] = {"voice": "", "text": ""}
+    try:
+        import rivia_style as style
+        if snapshot is not None and style.line_on():
+            from rivia_delivery import delivery
+            now = time.time()
+            mood = {"name": snapshot["name"], "intensity": snapshot["intensity"]} if line else None
+            out["delivery"] = delivery(_delivery_style_row(now), mood, _delivery_quiet_now(now))
+    except Exception:  # noqa: BLE001
+        pass
     # Dec 4 (Jordan: "Yes go ahead with all of it"): 3.5 caution flags and Layer 6's earned permissions ride here
     # too. "" when there's nothing to say. Older apps ignore both fields.
     try:
