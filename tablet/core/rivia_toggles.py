@@ -177,6 +177,11 @@ _p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch
 
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
 _p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)
+# Dec 19 (Jordan: context awareness, decisions 58-60): sensing and triggers, each with its own switch (S3).
+_p("ctx", 10, None, "Sense where I am and what I'm doing", "switch", default=True)
+_p("ctx.presence", 10, None, "Phone state (headphones, calls, Do Not Disturb)", "switch", needs=[("ctx", H)],
+   default=True)
+_p("triggers", 10, None, "Triggers", "switch", needs=[("ctx", H)], default=True)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
