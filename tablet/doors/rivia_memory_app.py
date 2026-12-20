@@ -163,6 +163,23 @@ _MOOD_TOOLS_SENTENCE = (
 )
 
 
+_LADDER = {
+    1: "you file triggers he asks for and they wait for his yes",
+    2: "you may also suggest triggers",
+    3: "you may also add simple talk triggers and must say so",
+}
+
+
+def _howto_sentence():
+    """Dec 20 (T143 talk test): the live trigger ladder level, and never invent app screens or switches."""
+    try:
+        import rivia_context
+        level = rivia_context.trigger_level()
+    except Exception:  # noqa: BLE001
+        level = 1
+    return "Trigger ladder: level %d (%s). " % (level, _LADDER.get(level, _LADDER[1]))
+
+
 def _dream_on():
     try:
         import rivia_toggles as toggles
@@ -187,7 +204,7 @@ def self_facts():
     import rivia_registry as registry
     head = _SELF_FACTS_HEAD if _dream_on() else _SELF_FACTS_HEAD_A + _DREAM_OFF_SENTENCE + _SELF_FACTS_HEAD_B
     return (head + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL + " "
-            + _speaking_up_sentence() + _BLUEPRINT_SENTENCE + _MOOD_TOOLS_SENTENCE).rstrip()
+            + _speaking_up_sentence() + _BLUEPRINT_SENTENCE + _MOOD_TOOLS_SENTENCE + _howto_sentence()).rstrip()
 
 
 def __getattr__(name):
