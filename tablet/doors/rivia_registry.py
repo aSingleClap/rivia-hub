@@ -588,7 +588,12 @@ REGISTRY: list[ToolEntry] = [
             "is only a new service (just its own new tools, like a music service) gets tool pieces and no plugin piece. "
             "reads and changes are catalog ids (like calendar.calendar_list_events or rivia.check_myself) or "
             "'other:<short text>' for anything not in the catalog. depends lists lowercase names of what it needs, like "
-            "calendar or maps (letters, digits, _, . or -; no colons)."
+            "calendar or maps (letters, digits, _, . or -; no colons). "
+            "How it goes for Jordan, when he asks how to make one: he asks you in chat and you file it; he approves it "
+            "in the app under Approvals, Blueprints; the builder writes it (even a routine is written by the builder); "
+            "anything new installs switched off and he turns it on in the app. A job that only runs on a schedule is a "
+            "routine on its own; it needs no trigger. No plugin bundles exist yet, so there is nothing to switch on for one. Give only "
+            "these steps and screens; never invent a screen or switch."
         ),
         label="Self",
         switch=None,
@@ -662,7 +667,7 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Lists the triggers (max 30): name, when (a time of day or a phone state like headphones on), "
             "what you would bring up, who added it (Jordan or you), and whether it is active, off or waiting for "
-            "Jordan's yes. A trigger can only bring up a topic in your talk queue; it never needs a tap."
+            "Jordan's yes. A trigger can only bring up a topic in your talk queue; it never needs a tap. Jordan can also make one himself in the app: Settings, Triggers, Add trigger. A trigger waiting for him is under Waiting for you on that screen and under Approvals, Triggers Rivia suggested; he taps Approve. "
         ),
         label="Self",
         switch="triggers",

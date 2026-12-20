@@ -83,3 +83,16 @@ facts_in_memory()
 toggles.set_switch("l9.dream", True, door="app_button")
 
 print("self facts follow live speaking settings and keep every original fact")
+
+
+# Dec 20 (T143 talk test): the live ladder level and the no-invented-screens rule are in her self-facts; the how-to
+# steps and real app screens are in the blueprint and trigger tool descriptions.
+import rivia_registry as _reg  # noqa: E402
+_facts = memory_app.self_facts()
+assert "Trigger ladder: level 1 (you file triggers he asks for and they wait for his yes)." in _facts
+_desc = {e.name: e.description for e in _reg.REGISTRY}
+assert "Approvals, Blueprints" in _desc["request_blueprint"] and "installs switched off" in _desc["request_blueprint"]
+assert "routine on its own; it needs no trigger" in _desc["request_blueprint"]
+assert "never invent a screen or switch" in _desc["request_blueprint"]
+assert "Settings, Triggers, Add trigger" in _desc["my_triggers"]
+print("how-to facts ok")

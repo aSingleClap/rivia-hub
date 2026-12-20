@@ -201,7 +201,7 @@ ok(roomq["counts"]["question"] == 1 and "repaint the hallway" in roomq["text"] a
    "a question that fits is shown and marked once")
 ok(mapp._units("a\U0001F600") == 3, "length counts UTF-16 units like the phone (an emoji is 2)")
 ok(mapp._units(mapp._fit_units("\U0001F600" * 3000, 4000)) <= 4000, "an over-long text is cut to the phone's units")
-ok(mapp._units(mapp.self_facts()) <= 3400, "self-facts leave room for memories (%d units)" % mapp._units(mapp.self_facts()))
+ok(mapp._units(mapp.self_facts()) <= 3500, "self-facts leave room for memories (%d units; phones send mem_max=8000 since v105, Dec 20)" % mapp._units(mapp.self_facts()))
 print("memory fit checks ok")
 
 
