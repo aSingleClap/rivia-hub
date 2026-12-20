@@ -358,7 +358,7 @@ try:
     finally:
         mcon.close()
 
-    st_pv, r_pv = http(BASE, "/phone/v1/turn/context?after=m-turn-1&preview=1", APP)
+    st_pv, r_pv = http(BASE, "/phone/v1/turn/context?after=m-turn-1&preview=1&mem_max=8000", APP)
     ok(st_pv == 200 and r_pv["memory"]["counts"]["question"] == 1
        and "Did the greenhouse timer work?" in r_pv["memory"]["text"],
        "preview=1 returns memory and queued question")
@@ -390,7 +390,7 @@ try:
        "mem_max: none -> 4000 default, 8000 kept, clamped to 4000..8000, junk ignored (%s)" % (_seen,))
 
     # Now without preview=1: DOES record
-    st_rec, r_rec = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
+    st_rec, r_rec = http(BASE, "/phone/v1/turn/context?after=m-turn-1&mem_max=8000", APP)
     mcon = memory.memory_open()
     try:
         last_used_rec = [r[0] for r in mcon.execute("select last_used from memories").fetchall()]
