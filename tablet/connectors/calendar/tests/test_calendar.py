@@ -1923,9 +1923,22 @@ try:
            "reminder_add and reminder_delete have summary_fns for Confirm")
         ok(all(1 <= tmap[n]["time_budget_s"] <= 25 for n in tmap), "every tool's time_budget_s is within 1-25 s")
         add_desc = tmap["calendar_reminder_add"]["description"]
+        del_desc = tmap["calendar_reminder_delete"]["description"]
         ok("Sets a reminder for Jordan on his Rivia Reminders calendar; Google notifies him at that time." in add_desc
            and "birthdays: yearly" in add_desc and "ask him before calling this" in add_desc,
            "calendar_reminder_add description tells her when/repeat formats and to ask when unclear")
+        ok("A bare hour like 'at 3' with no AM/PM, morning, afternoon or tonight is unclear: ask him which before calling this." in add_desc,
+           "calendar_reminder_add description explicitly tells her to ask on a bare hour with no AM/PM")
+        ok("If he doesn't say what to remind him about, ask; never reuse an earlier topic." in add_desc
+           and "Work out relative times ('in 20 minutes') from the Now line." in add_desc,
+           "calendar_reminder_add description tells her to ask when topic is missing, never reuse an earlier topic, and compute relative times from Now")
+        ok("This shows him a card to confirm; until he does, say it's ready to confirm, not that it's set." in add_desc,
+           "calendar_reminder_add description tells her to say it's ready to confirm, not that it's set")
+        ok("Reminders are by time only. For 'when I get home/to work' use a place trigger (needs location sensing on), not this tool." in add_desc,
+           "calendar_reminder_add description says reminders are time-only and points place reminders to a place trigger")
+        ok("Always asks Jordan first." in del_desc
+           and "This shows him a card to confirm; until he confirms, say it's ready to delete, not that it's deleted." in del_desc,
+           "calendar_reminder_delete description tells her to say it's ready to delete, not that it's deleted")
         body_db12 = os.path.join(RIVIA_DIR, "body.db")
         bcon12 = sqlite3.connect(body_db12)
         try:
