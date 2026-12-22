@@ -186,6 +186,10 @@ _p("triggers", 10, None, "Triggers", "switch", needs=[("ctx", H)], default=True)
 _p("ctx.location", 10, None, "Location and places", "switch", needs=[("ctx", H)], default=False)
 _p("ctx.wifi", 10, None, "Wi-Fi network", "switch", needs=[("ctx", H)], default=False)
 _p("ctx.motion", 10, None, "Driving and walking", "switch", needs=[("ctx", H)], default=False)
+# Wave 2 (Dec 22): notebooks on (they only read his own notebooks), health data and research off until he turns them on.
+_p("notebooks", 10, None, "Notebooks", "switch", default=True)
+_p("health.data.on", 10, None, "Health data", "switch", default=False)
+_p("research.on", 10, None, "Deep research", "switch", default=False)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
