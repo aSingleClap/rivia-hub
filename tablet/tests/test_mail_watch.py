@@ -95,7 +95,9 @@ sys.modules["rivia_context"] = fake_ctx
 QUEUE = []
 
 
-def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False):
+def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False):
+    if once and any(q["source"] == source and q["source_id"] == source_id for q in QUEUE):
+        return None
     QUEUE.append({"topic": topic, "why": why, "source": source, "source_id": source_id, "now": now,
                   "untrusted": untrusted})
     return len(QUEUE)
@@ -398,7 +400,7 @@ only_get = all(c[0] == "GET" and c[3] == ("https://www.googleapis.com/auth/gmail
                and c[1].startswith("https://www.googleapis.com/gmail/v1/users/me/") for c in SERVER.calls)
 ok(only_get, "every Google call is a GET with only the gmail.readonly scope (no send, no label change)")
 
-# the first poll after a crash between 'remember' and 'queue' never double-sends: remembered before queued
+# a queue that is down: the message stays found and is delivered at the next poll, once (round 6)
 reset()
 seed(NOW)
 SERVER.add(make_msg("c1", subject="crash test", at=100))
@@ -412,7 +414,8 @@ speak.enqueue = boom
 poll(NOW + 301)
 speak.enqueue = fake_enqueue
 poll(NOW + 650)
-ok(QUEUE == [], "a message whose queueing failed is not retried (at most once, never twice)")
+poll(NOW + 1000)
+ok(len(QUEUE) == 1 and QUEUE[0]["why"].startswith("Email id c1"), "a message whose queueing failed is delivered later, once (rows: %d)" % len(QUEUE))
 
 # label removed / label not his / system labels
 reset()

@@ -141,10 +141,12 @@ create table if not exists trigger_pending(
     trigger_id integer not null,
     trigger_name text not null,
     from_email integer not null default 0,
+    key text,
     created real not null,
     state text not null default 'pending' check (state in ('pending', 'taken', 'dropped'))
 );
 create index if not exists trigger_pending_state on trigger_pending(state, id);
+create unique index if not exists trigger_pending_key on trigger_pending(routine, key) where key is not null;
 """
 
 # Gate 5 practice mode context variable.
@@ -2116,12 +2118,15 @@ def _paused(now_ts: float) -> bool:
         return False
 
 
-def _queue_trigger_run(name: str, trigger_id: int, tname: str, from_email: bool, ts: float) -> bool:
+def _queue_trigger_run(name: str, trigger_id: int, tname: str, from_email: bool, ts: float, key=None) -> bool:
     day = datetime.fromtimestamp(ts, tz=rtime.TZ)
     midnight = datetime(day.year, day.month, day.day, tzinfo=rtime.TZ).timestamp()
     with contextlib.closing(_open_rw()) as db:
         db.execute("begin immediate")
         try:
+            if key and db.execute("select 1 from trigger_pending where routine=? and key=?", (name, key)).fetchone():
+                db.execute("commit")
+                return False   # this message already started it
             if db.execute("select 1 from trigger_pending where routine=? and created>? limit 1",
                           (name, ts - TRIGGER_DEDUPE_S)).fetchone():
                 db.execute("commit")
@@ -2130,8 +2135,8 @@ def _queue_trigger_run(name: str, trigger_id: int, tname: str, from_email: bool,
                           (name, midnight)).fetchone()[0] >= TRIGGER_RUNS_PER_DAY:
                 db.execute("commit")
                 return False
-            db.execute("insert into trigger_pending(routine, trigger_id, trigger_name, from_email, created) "
-                       "values(?,?,?,?,?)", (name, int(trigger_id), tname, 1 if from_email else 0, ts))
+            db.execute("insert into trigger_pending(routine, trigger_id, trigger_name, from_email, key, created) "
+                       "values(?,?,?,?,?,?)", (name, int(trigger_id), tname, 1 if from_email else 0, key, ts))
             db.execute("commit")
             return True
         except Exception:
@@ -2139,7 +2144,7 @@ def _queue_trigger_run(name: str, trigger_id: int, tname: str, from_email: bool,
             raise
 
 
-def on_trigger_fired(trigger_id: int, trigger_name: str, *, from_email: bool = False, now=None) -> list[str]:
+def on_trigger_fired(trigger_id: int, trigger_name: str, *, from_email: bool = False, now=None, key=None) -> list[str]:
     """Called by rivia_triggers after a firing was recorded. Leaves one pending run for each ready routine that
     waits for this trigger. Quick, never raises, never waits for the routine. Only ids and names, no email text."""
     try:
@@ -2158,7 +2163,7 @@ def on_trigger_fired(trigger_id: int, trigger_name: str, *, from_email: bool = F
                     continue   # it is running right now: it can't set itself off again
             if not _is_enabled(rec):
                 continue
-            if _queue_trigger_run(name, trigger_id, trigger_name, from_email, ts):
+            if _queue_trigger_run(name, trigger_id, trigger_name, from_email, ts, key):
                 queued.append(name)
         return queued
     except Exception as exc:  # noqa: BLE001

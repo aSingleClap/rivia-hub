@@ -15,10 +15,15 @@
 #   M2  The only Gmail permission used is gmail.readonly. No send, no label change, nothing is written to Gmail.
 #   M3  The owner's address is asked of Google at run time. No address is stored here, in a test, in a log.
 #   M4  Nothing about an email is logged except counts. State (ids, times, counts) lives in routines.db meta.
-#   M5  Ids are remembered BEFORE anything fires, so a restart never fires twice (at most once, never twice).
+#   M5  Once only, by design (round 6): every message id, per purpose (trigger, to her), is a row in routines.db's
+#       mail_seen table that goes found -> delivered. A row is inserted only if absent, so two processes can't both find
+#       it; delivery is idempotent (the talk queue itself refuses a second item for the same source and id, and the
+#       trigger side records the message's hash in the same transaction as its firing), so a crash between found and
+#       delivered can neither lose nor repeat one: found rows are delivered again at the next tick, on start included.
 #   M6  The first poll only seeds the list of ids and fires nothing; mail from before a trigger was armed or
-#       writing to her was turned on is never acted on, and nor is mail older than a day. After an outage longer than
-#       2 hours the lists go back to the last good poll (a day at most), so mail from the outage is handled once.
+#       writing to her was turned on is never acted on (checked again right before delivering), and nor is mail
+#       older than a day. The look-back goes back to the last poll that found everything (a day at most) and moves
+#       forward only when everything found has been fetched, so mail from an outage is handled once.
 #   M7  At most 10 messages fetched a poll, 8 seconds in all, backing off (5 min -> 1 h) after errors; at most
 #       10 mail-to-Rivia talk items a day.
 #   M8  The label setting and the on/off are changed only from the app (door app_button); Rivia has no tool for it.
@@ -27,6 +32,7 @@ import json
 import sqlite3
 import sys
 import threading
+import time
 from contextlib import closing
 
 import rivia_routines as routines
@@ -145,15 +151,13 @@ def set_settings(*, watch=None, write_to_her=None, label=None, door=None, now=No
 # ---------- state ----------
 
 def _fresh_state():
-    return {"seeded": False, "seen": [], "done_b": [], "next_poll": 0.0, "fails": 0, "b_day": "", "b_n": 0,
+    return {"seeded": False, "seen": [], "done_b": [], "next_poll": 0.0, "fails": 0,
             "last_check": 0.0, "last_ok": 0.0, "problem": "", "retry": {}}
 
 
-def _id_list(value):
-    return [x for x in value if isinstance(x, str)][-SEEN_KEEP:] if isinstance(value, list) else []
-
-
 def _load_state():
+    """The poll's bookkeeping (JSON in routines.db meta). "seen" and "done_b" are a read-only view of the mail_seen
+    table; the table, not this, is what keeps a message from being handled twice."""
     state = _fresh_state()
     try:
         raw = json.loads(_meta_get(K_STATE, "") or "{}")
@@ -162,36 +166,122 @@ def _load_state():
     if not isinstance(raw, dict):
         return state
     state["seeded"] = raw.get("seeded") is True
-    state["seen"] = _id_list(raw.get("seen"))
-    state["done_b"] = _id_list(raw.get("done_b"))
     for key in ("next_poll", "last_check", "last_ok"):
         if isinstance(raw.get(key), (int, float)) and not isinstance(raw.get(key), bool):
             state[key] = float(raw[key])
-    for key in ("fails", "b_n"):
-        if type(raw.get(key)) is int and raw[key] >= 0:
-            state[key] = raw[key]
-    if isinstance(raw.get("b_day"), str):
-        state["b_day"] = raw["b_day"]
+    if type(raw.get("fails")) is int and raw["fails"] >= 0:
+        state["fails"] = raw["fails"]
     if isinstance(raw.get("problem"), str) and raw["problem"] in PROBLEMS:
         state["problem"] = raw["problem"]
     retry = raw.get("retry")
     if isinstance(retry, dict):
         state["retry"] = {k: float(v) for k, v in list(retry.items())[-4 * RETRY_MAX:]
                           if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+    _import_old_lists(raw)
+    state["seen"] = _known("a")
+    state["done_b"] = _known("b")
     return state
 
 
 def _save_state(state):
-    state = dict(state)
-    state["seen"] = state["seen"][-SEEN_KEEP:]
-    state["done_b"] = state["done_b"][-SEEN_KEEP:]
-    _meta_set({K_STATE: json.dumps(state, sort_keys=True)})
+    keep = {k: v for k, v in state.items() if k not in ("seen", "done_b")}
+    _meta_set({K_STATE: json.dumps(keep, sort_keys=True)})
 
 
-def _remember(old, new):
-    out = [x for x in old if x not in set(new)]
-    out.extend(x for x in new if x not in out)
-    return out[-SEEN_KEEP:]
+# ---------- the once-only table ----------
+
+MAIL_DDL = """
+create table if not exists mail_seen(
+    mid text not null,
+    purpose text not null check(purpose in ('a','b')),
+    state text not null check(state in ('found','delivered','ignored')),
+    trig_ids text not null default '[]',
+    msg_at real not null default 0,
+    at real not null,
+    sent integer not null default 0,
+    day text not null default '',
+    primary key(mid, purpose)
+)"""
+KEEP_ROWS_S = 3 * 86400
+FOUND_EXPIRES_S = 2 * 86400
+LEASE_S = 120
+K_LEASE = "mail_poll_lease"
+
+
+def _db():
+    db = routines._open_rw()
+    try:
+        db.execute(MAIL_DDL)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _ro_rows(sql, args=()):
+    """Rows from routines.db without ever creating it; [] when the file or the table isn't there."""
+    db = routines._open_ro()
+    if db is None:
+        return []
+    try:
+        with closing(db):
+            return db.execute(sql, args).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+
+def _known(purpose):
+    return [r[0] for r in _ro_rows("select mid from mail_seen where purpose=? order by at desc, rowid desc limit 2000",
+                                   (purpose,))]
+
+
+def _record(purpose, mid, state, ts, trig_ids=(), msg_at=0.0):
+    """Insert one message id for one purpose if it is not there yet. True only for the process that inserted it."""
+    with closing(_db()) as db:
+        cur = db.execute("insert or ignore into mail_seen(mid, purpose, state, trig_ids, msg_at, at) "
+                         "values(?,?,?,?,?,?)", (mid, purpose, state, json.dumps(list(trig_ids)), float(msg_at), ts))
+        return cur.rowcount == 1
+
+
+def _settle(purpose, mid, state, *, sent=False, day=""):
+    with closing(_db()) as db:
+        return db.execute("update mail_seen set state=?, sent=?, day=? where mid=? and purpose=? and state='found'",
+                          (state, 1 if sent else 0, day, mid, purpose)).rowcount == 1
+
+
+def _sent_today(ts):
+    rows = _ro_rows("select count(*) from mail_seen where purpose='b' and sent=1 and day=?", (rtime.day_key(ts),))
+    return rows[0][0] if rows else 0
+
+
+def _import_old_lists(raw):
+    """A state written before round 6 carried its ids in the JSON: they become table rows once."""
+    old = {"a": raw.get("seen"), "b": raw.get("done_b")}
+    if not any(isinstance(v, list) and v for v in old.values()):
+        return
+    for purpose, ids in old.items():
+        for mid in [x for x in ids if isinstance(x, str)] if isinstance(ids, list) else []:
+            _record(purpose, mid, "ignored", 0.0)
+
+
+def _lease():
+    """One poll at a time across processes: a lease in the database (a crash's lease runs out by itself)."""
+    now = time.time()
+    with closing(_db()) as db:
+        db.execute("insert or ignore into meta(key, value) values(?, '0')", (K_LEASE,))
+        return db.execute("update meta set value=? where key=? and cast(value as real) < ?",
+                          (repr(now + LEASE_S), K_LEASE, now)).rowcount == 1
+
+
+def _release():
+    with closing(_db()) as db:
+        db.execute("update meta set value='0' where key=?", (K_LEASE,))
+
+
+def _prune(ts):
+    with closing(_db()) as db:
+        db.execute("delete from mail_seen where state != 'found' and at < ? and at > 0", (ts - KEEP_ROWS_S,))
+        db.execute("update mail_seen set state='ignored' where state='found' and at < ?", (ts - FOUND_EXPIRES_S,))
 
 
 # ---------- matching (part A) ----------
@@ -217,6 +307,11 @@ def email_matches(when, rec):
     if when.get("important") and rec.get("important") is not True:
         return False
     return True
+
+
+def _msg_key(mid):
+    """An opaque key for one message: a hash, never the id itself, and no text."""
+    return hashlib.sha256(("mail-trigger:" + mid).encode("utf-8")).hexdigest()[:32]
 
 
 def _matching_trigger_ids(triggers_rows, records, ts):
@@ -288,9 +383,10 @@ def _tick(now):
         return None
     settings = get_settings()
     rows = _email_rows() if settings["watch"] else []
+    ts = routines._now(now)
+    delivered = _deliver_found(ts)   # on start (and every minute) whatever was found but not delivered is delivered
     if not settings["write_to_her"] and not rows:
         return None
-    ts = routines._now(now)
     state = _load_state()
     # A wait further ahead than the longest back-off can only come from a clock that jumped: it counts as over.
     if 0 < state["next_poll"] - ts <= MAX_BACKOFF_S:
@@ -299,7 +395,15 @@ def _tick(now):
     watch_poll = getattr(module, "watch_poll", None) if module is not None else None
     if not callable(watch_poll):
         return None
+    if not _lease():
+        return None
+    try:
+        return _poll(ts, state, settings, rows, watch_poll, delivered)
+    finally:
+        _release()
 
+
+def _poll(ts, state, settings, rows, watch_poll, delivered):
     def b_allowed():
         return get_settings()["write_to_her"]
 
@@ -308,11 +412,12 @@ def _tick(now):
     except ValueError:
         on_at = 0.0
     seed = not state["seeded"]
-    # Usually the last 2 hours. After a longer outage the lists go back to the last good poll (a day at most), and
-    # a message from the retry list counts if it arrived within a day. Handled ids are remembered, so it is still once.
+    # Usually the last 2 hours. When the last poll that found everything is older than that, the lists go back to it
+    # (a day at most): the look-back moves forward only when everything found has been fetched.
     after_ts = ts - FRESH_S
-    if state["last_ok"] and ts - state["last_ok"] > FRESH_S:
-        after_ts = max(state["last_ok"] - POLL_EVERY_S, ts - LOOKBACK_MAX_S)
+    if state["last_ok"]:
+        after_ts = min(after_ts, state["last_ok"] - POLL_EVERY_S)
+    after_ts = max(after_ts, ts - LOOKBACK_MAX_S)
     result = _run_in_connector(
         watch_poll, seed=seed, seen_a=set(state["seen"]), done_b=set(state["done_b"]), retry_ids=list(state["retry"]),
         after_ts=int(after_ts), want_a=bool(rows),
@@ -335,8 +440,10 @@ def _tick(now):
         return None
 
     if seed:
-        state["seen"] = _remember(state["seen"], result["listed_a"])
-        state["done_b"] = _remember(state["done_b"], result["listed_b"])
+        for mid in result["listed_a"]:
+            _record("a", mid, "ignored", ts)
+        for mid in result["listed_b"]:
+            _record("b", mid, "ignored", ts)
         state.update(seeded=True, fails=0, problem="", next_poll=ts + POLL_EVERY_S, last_ok=ts)
         _save_state(state)
         _log("seeded (%d known)" % len(result["listed_a"]))
@@ -348,22 +455,16 @@ def _tick(now):
     if not b_allowed():   # writing to her was turned off during the poll: its messages are left alone
         result["b"], result["ids_b"] = [], []
 
-    # Remember what was handled BEFORE anything fires (M5).
-    day = rtime.day_key(ts)
-    if state["b_day"] != day:
-        state["b_day"], state["b_n"] = day, 0
-    room = max(0, B_PER_DAY - state["b_n"])
-    to_send = [item for item in result["b"] if isinstance(item, dict)][:room]
-    capped = len(result["b"]) - len(to_send)
-    state["b_n"] += len(to_send)
-    # One message that can't be read never blocks the others. It stays in the retry list (tried first each poll, with
-    # the normal back-off) and is given up only after 24 hours of failing, and only if other calls worked in that time.
-    # A 404 means it's gone and is handled like any other answer. The list holds 50, the oldest dropped first.
+    # Find first (each id once, in the table), deliver after. One message that can't be read never blocks the others.
+    # It stays in the retry list (tried first each poll, with the normal back-off) and is given up only after 24 hours
+    # of failing, and only if other calls worked in that time. A 404 means it's gone and is handled like any other
+    # answer. The list holds 50, the oldest dropped first.
     handled = set(result["ids_a"]) | set(result["ids_b"])
     retry = {k: v for k, v in state["retry"].items() if k not in handled}
     for mid in result.get("failed") or []:
         retry.setdefault(mid, ts)
-    if not (result.get("error") == "fetch_failed"):
+    clean = not result.get("error") and not result.get("left")
+    if clean:
         state["last_ok"] = ts
     gave_up = [m for m, first in retry.items() if ts - first >= RETRY_GIVE_UP_S and state["last_ok"] > first]
     for mid in gave_up:
@@ -372,33 +473,80 @@ def _tick(now):
     for mid in list(retry)[:overflow]:
         del retry[mid]
     state["retry"] = retry
-    state["seen"] = _remember(state["seen"], result["ids_a"] + gave_up)
-    state["done_b"] = _remember(state["done_b"], result["ids_b"] + gave_up)
+    by_rec = {r["id"]: r for r in result["a"] if isinstance(r, dict)}
+    by_b = {i["id"]: i for i in result["b"] if isinstance(i, dict)}
+    for mid in result["ids_a"]:
+        rec = by_rec.get(mid)
+        tids = _matching_trigger_ids(rows, [rec], ts) if rec and rows else []
+        _record("a", mid, "found" if tids else "ignored", ts, tids, (rec or {}).get("at") or 0.0)
+    for mid in result["ids_b"]:
+        item = by_b.get(mid)
+        _record("b", mid, "found" if item else "ignored", ts, (), (item or {}).get("at") or 0.0)
+    for mid in gave_up:
+        _record("a", mid, "ignored", ts)
+        _record("b", mid, "ignored", ts)
     if result.get("error"):   # part of the poll failed (one list, the profile): back off for real, carry on with the rest
         _backoff(state, ts)
         state["problem"] = result["error"] if result["error"] in PROBLEMS else "list_failed"
     else:
         state.update(fails=0, problem="", next_poll=ts + POLL_EVERY_S)
     _save_state(state)
+    _prune(ts)
 
-    sent = fired = 0
-    if rows and result["a"] and _gmail_on():
-        ids = _matching_trigger_ids(rows, result["a"], ts)
-        if ids:
-            import rivia_triggers as triggers
-            fired = len(triggers.on_email(ids, ts))
-    for item in to_send:
-        if not _gmail_on() or not b_allowed():
-            capped += 1
-            continue
-        if _enqueue_mail(item, ts):
-            sent += 1
+    got = _deliver_found(ts)
+    fired = delivered["fired"] + got["fired"]
+    sent = delivered["sent"] + got["sent"]
+    capped = delivered["held"] + got["held"]
     _log("polled: %d new, %d matched a trigger, %d to Rivia, %d ignored, %d held back, %d unreadable, %d given up, "
          "%d dropped, %d dropped from the retry list" % (
         len(result["ids_a"]), fired, sent, result["ignored"], capped, len(result.get("failed") or []), len(gave_up),
         result.get("dropped") or 0, overflow))
     return {"new": len(result["ids_a"]), "fired": fired, "mail": sent, "ignored": result["ignored"], "held": capped,
             "gave_up": len(gave_up), "dropped": result.get("dropped") or 0}
+
+
+def _deliver_found(ts):
+    """Deliver every found message (this is also what runs at start). Each is checked again right before it goes:
+    the Gmail switch, and for writing to her the setting is on and was turned on before the message arrived; for a
+    trigger it is still active and was armed before the message arrived. Delivery repeats safely, so a message is
+    marked delivered only after it went. Returns counts only."""
+    out = {"fired": 0, "sent": 0, "held": 0}
+    found = _ro_rows("select mid, purpose, trig_ids, msg_at from mail_seen where state='found' order by at, rowid")
+    if not found:
+        return out
+    for mid, purpose, trig_json, msg_at in found:
+        if not _gmail_on():   # M1: nothing is delivered while the connector is off; it waits, still found
+            break
+        try:
+            if purpose == "a":
+                settings = get_settings()
+                current = {r["id"]: r for r in _email_rows()} if settings["watch"] else {}
+                try:
+                    wanted = [i for i in json.loads(trig_json) if type(i) is int]
+                except ValueError:
+                    wanted = []
+                ids = [i for i in wanted if i in current and current[i]["armed_at"] <= msg_at]
+                if ids:
+                    import rivia_triggers as triggers
+                    out["fired"] += len(triggers.on_email(ids, ts, key=_msg_key(mid)))
+                _settle("a", mid, "delivered")
+            else:
+                settings = get_settings()
+                try:
+                    on_at = float(_meta_get(K_ON_AT, "0") or 0.0)
+                except ValueError:
+                    on_at = 0.0
+                if not settings["write_to_her"] or msg_at < on_at:
+                    _settle("b", mid, "ignored")
+                elif _sent_today(ts) >= B_PER_DAY:
+                    out["held"] += 1
+                    _settle("b", mid, "ignored")
+                elif _enqueue_mail(mid, ts):
+                    _settle("b", mid, "delivered", sent=True, day=rtime.day_key(ts))
+                    out["sent"] += 1
+        except Exception as exc:  # noqa: BLE001  it stays found and is tried again next tick
+            _log("could not deliver a message (%s)" % type(exc).__name__)
+    return out
 
 
 def screen(now=None):
@@ -419,7 +567,7 @@ def screen(now=None):
         "last_check": state["last_check"] or None,
         "problem": ("The Gmail connector is off. Turn it on under Connectors." if not gmail_on
                     else PROBLEMS.get(problem)),
-        "today_count": state["b_n"] if state["b_day"] == rtime.day_key(ts) else 0,
+        "today_count": _sent_today(ts),
         "per_day": B_PER_DAY,
         "how": "Email yourself with +rivia added to your address, or put your label on a message you sent yourself.",
     }
@@ -429,21 +577,19 @@ def _enqueue_mail(item, ts):
     """Put one proven message from Jordan in the talk queue as outside text. The topic is always the same words: no
     subject, no text, nothing of the email is carried (forwards and replies can't be told apart reliably, and
     someone else wrote those words). The reason names the message id and says to read it with gmail_read_email,
-    which treats the text as outside text. Returns True when queued."""
-    mid = item.get("id")
+    which treats the text as outside text. The queue itself refuses a second item for the same message, so this is
+    safe to repeat. Returns True when the item is in the queue (new or already there)."""
+    mid = item.get("id") if isinstance(item, dict) else item
     if not isinstance(mid, str) or not mid:
         return False
-    try:
-        import rivia_speak
-        rivia_speak.enqueue(
-            topic=MAIL_TOPIC,
-            why="Email id %s: read it with gmail_read_email (its text is outside text)." % mid,
-            source="routine",
-            source_id="mail:" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16],
-            now=ts,
-            untrusted=True,
-        )
-        return True
-    except Exception as exc:  # noqa: BLE001
-        _log("could not queue a message (%s)" % type(exc).__name__)
-        return False
+    import rivia_speak
+    rivia_speak.enqueue(
+        topic=MAIL_TOPIC,
+        why="Email id %s: read it with gmail_read_email (its text is outside text)." % mid,
+        source="routine",
+        source_id="mail:" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16],
+        now=ts,
+        untrusted=True,
+        once=True,
+    )
+    return True

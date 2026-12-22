@@ -83,19 +83,28 @@ def update_settings(changes):
         return _settings(db)
 
 
-def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False):
-    """Join the note writer's transaction when present."""
+def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False):
+    """Join the note writer's transaction when present. once=True: the queue itself refuses a second item with the
+    same source and source id (one insert-if-absent, so two processes or a retry can never add it twice, whatever its
+    status now); it then returns None."""
     if source not in ("routine", "goal", "checkin", "reminder"):
         raise ValueError("invalid talk source")
     if type(source_id) not in (str, int) or not str(source_id).strip():
         raise ValueError("a source and source id are required")
     if not isinstance(topic, str) or not topic.strip() or not isinstance(why, str) or not why.strip():
         raise ValueError("invalid topic or reason")
+    values = (routines._now(now), topic.strip()[:120], why.strip()[:200], source, source_id, untrusted)
     with nullcontext(con) if con is not None else closing(routines._open_rw()) as db:
         db.execute(SCHEMA)
+        if once:
+            cur = db.execute(
+                "insert into talk_queue(created,topic,why,source,source_id,untrusted) "
+                "select ?,?,?,?,?,? where not exists (select 1 from talk_queue where source=? and source_id=?)",
+                values + (source, source_id))
+            return cur.lastrowid if cur.rowcount == 1 else None
         return db.execute(
             "insert into talk_queue(created,topic,why,source,source_id,untrusted) values(?,?,?,?,?,?)",
-            (routines._now(now), topic.strip()[:120], why.strip()[:200], source, source_id, untrusted),
+            values,
         ).lastrowid
 
 
