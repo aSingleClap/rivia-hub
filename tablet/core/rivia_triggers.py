@@ -92,6 +92,12 @@ create table if not exists firings(
     day text not null
 );
 create index if not exists firings_day on firings(day);
+create table if not exists email_fired(
+    key text not null,
+    trigger_id integer not null,
+    at real not null,
+    primary key(key, trigger_id)
+);
 """
 
 _COLUMNS = ("id, name, when_kind, \"when\", then_kind, then_text, author, status, cooldown_s, last_fired, "
@@ -861,13 +867,15 @@ def _driving(snapshot):
     return _sub(snapshot, "motion").get("type") == "in_vehicle"
 
 
-def _enqueue(row, ts, held=False):
+def _enqueue(row, ts, held=False, key=None):
     import rivia_speak
     # The talk queue's sources are fixed by a CHECK constraint; triggers use 'routine' with a "trigger:<id>" id so no
     # table migration is needed (Claude Code, Dec 19).
     return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s%s" % (row["name"], " (held while driving)" if held else ""),
                                source="routine",
-                               source_id="trigger:%d" % row["id"], now=ts)
+                               source_id="trigger:%d" % row["id"] if not key else "trigger:%d:%s" % (row["id"], key),
+                               now=ts, untrusted=row.get("when_kind") == "email",   # a stranger chose the moment (round 6 d)
+                               **({"once": True} if key else {}))   # one message, one item, however often it is delivered
 
 
 def evaluate(snapshot, event=None, now=None):
@@ -880,6 +888,9 @@ def evaluate(snapshot, event=None, now=None):
         ts = _ts(now)
         day = rtime.day_key(ts)
         consumed = []
+        key = event.get("key") if isinstance(event, dict) and event.get("signal") == "email" else None
+        if not (isinstance(key, str) and re.fullmatch(r"[0-9a-f]{8,64}", key)):
+            key = None
         with _LOCK:
             con = _open()
             try:
@@ -896,6 +907,10 @@ def evaluate(snapshot, event=None, now=None):
                         except Exception as exc:  # noqa: BLE001
                             _log("trigger %s skipped (%s)" % (row["id"], type(exc).__name__))
                             continue
+                        if key and con.execute("select 1 from email_fired where key=? and trigger_id=?",
+                                               (key, row["id"])).fetchone():
+                            consumed.append((row, driving, key))   # fired for this message already: only make sure
+                            continue                               # its topic and routine run exist (they dedupe)
                         if row["last_fired"] is not None and ts - row["last_fired"] < row["cooldown_s"]:
                             continue
                         today_count = row["fired_today"] if row["fired_day"] == day else 0
@@ -904,17 +919,27 @@ def evaluate(snapshot, event=None, now=None):
                         con.execute("update triggers set last_fired=?, fired_today=?, fired_day=? where id=?",
                                     (ts, today_count + 1, day, row["id"]))
                         con.execute("insert into firings(trigger_id, at, day) values(?,?,?)", (row["id"], ts, day))
+                        if key:
+                            con.execute("insert or ignore into email_fired(key, trigger_id, at) values(?,?,?)",
+                                        (key, row["id"], ts))
                         total += 1
-                        consumed.append((row, driving))
+                        consumed.append((row, driving, key))
                     if consumed:
                         cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
                         con.execute("delete from firings where day < ?", (cutoff,))
+                        con.execute("delete from email_fired where at < ?", (ts - FIRING_KEEP_DAYS * 86400,))
             finally:
                 con.close()
         fired = []
-        for row, held in consumed:
+        for row, held, fkey in consumed:
+            try:   # T179: a routine that waits for this trigger gets one pending run; quick, never fails the trigger
+                import rivia_routines
+                rivia_routines.on_trigger_fired(row["id"], row["name"], from_email=row["when_kind"] == "email", now=ts,
+                                              key=fkey)
+            except Exception as exc:  # noqa: BLE001
+                _log("trigger %s: starting its routine failed (%s)" % (row["id"], type(exc).__name__))
             try:
-                _enqueue(row, ts, held)
+                _enqueue(row, ts, held, fkey)
             except Exception as exc:  # noqa: BLE001
                 _log("trigger %s consumed, but enqueue failed (%s)" % (row["id"], type(exc).__name__))
                 continue
@@ -959,14 +984,15 @@ def email_triggers():
         return []
 
 
-def on_email(ids, now=None):
+def on_email(ids, now=None, key=None):
     """core/rivia_mail_watch.py reports which email triggers matched a new email (ids only, never any email text).
-    They fire through the same path as every trigger: cooldown, daily caps, talk only. Never raises."""
+    They fire through the same path as every trigger: cooldown, daily caps, talk only. key (T161 round 6): an opaque
+    hash of the message, so delivering the same message again can add nothing twice. Never raises."""
     try:
         if not is_on() or not isinstance(ids, (list, tuple)) or not ids:
             return []
         clean = [i for i in ids if type(i) is int]
-        return evaluate(_snapshot(now), {"signal": "email", "ids": clean}, now)
+        return evaluate(_snapshot(now), {"signal": "email", "ids": clean, "key": key}, now)
     except Exception as exc:  # noqa: BLE001
         _log("on_email failed (%s)" % type(exc).__name__)
         return []

@@ -94,7 +94,7 @@ sys.modules["rivia_context"] = fake_ctx
 QUEUE = []
 
 
-def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False):
+def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False):
     QUEUE.append({"topic": topic, "why": why, "source": source, "source_id": source_id, "now": now})
     return len(QUEUE)
 

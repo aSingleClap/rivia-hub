@@ -95,7 +95,9 @@ sys.modules["rivia_context"] = fake_ctx
 QUEUE = []
 
 
-def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False):
+def fake_enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False):
+    if once and any(q["source"] == source and q["source_id"] == source_id for q in QUEUE):
+        return None
     QUEUE.append({"topic": topic, "why": why, "source": source, "source_id": source_id, "now": now,
                   "untrusted": untrusted})
     return len(QUEUE)
@@ -398,7 +400,7 @@ only_get = all(c[0] == "GET" and c[3] == ("https://www.googleapis.com/auth/gmail
                and c[1].startswith("https://www.googleapis.com/gmail/v1/users/me/") for c in SERVER.calls)
 ok(only_get, "every Google call is a GET with only the gmail.readonly scope (no send, no label change)")
 
-# the first poll after a crash between 'remember' and 'queue' never double-sends: remembered before queued
+# a queue that is down: the message stays found and is delivered at the next poll, once (round 6)
 reset()
 seed(NOW)
 SERVER.add(make_msg("c1", subject="crash test", at=100))
@@ -412,7 +414,8 @@ speak.enqueue = boom
 poll(NOW + 301)
 speak.enqueue = fake_enqueue
 poll(NOW + 650)
-ok(QUEUE == [], "a message whose queueing failed is not retried (at most once, never twice)")
+poll(NOW + 1000)
+ok(len(QUEUE) == 1 and QUEUE[0]["why"].startswith("Email id c1"), "a message whose queueing failed is delivered later, once (rows: %d)" % len(QUEUE))
 
 # label removed / label not his / system labels
 reset()
@@ -1046,6 +1049,234 @@ ok(len(rows) == 1 and rows[0]["untrusted"] and rows[0]["topic"] == "You sent me 
    and "gmail_read_email" in rows[0]["why"], "the real queue hands her the item with untrusted=1")
 snap = taint.since(now=NOW + 311)
 ok(snap is not None and snap["source"] == "routine_note", "reading it starts the outside-text taint: %r" % (snap,))
+
+# =============================================================================
+print("5b. Round 6: handled exactly once (queue rows are counted, never a list compared with itself)")
+# =============================================================================
+import subprocess  # noqa: E402
+
+
+class Killed(BaseException):
+    """Stands in for a process that dies: nothing catches it on the way out."""
+
+
+def talk_rows(prefix):
+    with sqlite3.connect(os.path.join(TMP, "routines.db")) as con:
+        try:
+            return con.execute("select source_id, untrusted from talk_queue where source_id like ?",
+                               (prefix + "%",)).fetchall()
+        except sqlite3.OperationalError:
+            return []
+
+
+def seen_rows(purpose, state=None):
+    with sqlite3.connect(os.path.join(TMP, "routines.db")) as con:
+        q = "select mid from mail_seen where purpose=?" + (" and state=?" if state else "")
+        return [r[0] for r in con.execute(q, (purpose,) + ((state,) if state else ()))]
+
+
+def run_child(code, *args):
+    env = dict(os.environ)
+    preamble = ("import sys, os\nsys.path.insert(0, %r)\nimport _paths\n_paths.add_code_to_path()\n"
+                "import rivia_toggles as toggles\ntoggles.runs = lambda pid: pid == 'connector.gmail'\n"
+                "import rivia_mail_watch as mw\n" % HERE)
+    return subprocess.Popen([sys.executable, "-c", preamble + code] + [str(a) for a in args], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+# a. the queue itself refuses a second item for one message (the real queue, counted)
+reset()
+speak.enqueue = _REAL_ENQUEUE
+ok(mw._enqueue_mail("dup1", NOW) is True and mw._enqueue_mail("dup1", NOW + 1) is True and len(talk_rows("mail:")) == 1,
+   "the same message queued twice leaves one row in the real queue (rows: %d)" % len(talk_rows("mail:")))
+ok(_REAL_ENQUEUE("t", "w", "routine", "same-id", now=NOW, once=True) is not None
+   and _REAL_ENQUEUE("t", "w", "routine", "same-id", now=NOW, once=True) is None
+   and len(talk_rows("same-id")) == 1, "enqueue(once=True) is insert-if-absent on source and source id")
+with sqlite3.connect(os.path.join(TMP, "routines.db")) as con:
+    con.execute("update talk_queue set status='told' where source_id='same-id'")
+ok(_REAL_ENQUEUE("t", "w", "routine", "same-id", now=NOW, once=True) is None, "...even once the first was told")
+
+# a. two real processes, one table
+reset()
+mw.set_settings(write_to_her=True, label="Rivia", door="app_button", now=NOW - 1000)
+code = ("ts = float(sys.argv[1])\nn = 0\n"
+        "for i in range(40):\n    n += int(mw._record('b', 'race%d' % i, 'found', ts, (), ts + 5))\nprint(n)\n")
+procs = [run_child(code, NOW + 50) for _ in range(2)]
+outs = [int(pr.communicate(timeout=120)[0].strip() or 0) for pr in procs]
+ok(sum(outs) == 40 and len(seen_rows("b")) == 40, "two processes finding the same 40 messages: each is found by one only (%r, rows %d)"
+   % (outs, len(seen_rows("b"))))
+with sqlite3.connect(os.path.join(TMP, "routines.db")) as con:
+    con.execute("update mail_seen set state='ignored' where mid like 'race%' and mid not in ('race0','race1','race2')")
+code = ("ts = float(sys.argv[1])\nprint(mw._deliver_found(ts)['sent'])\n")
+procs = [run_child(code, NOW + 100) for _ in range(2)]
+outs = [pr.communicate(timeout=120) for pr in procs]
+ok(len(talk_rows("mail:")) == 3 and len(seen_rows("b", "delivered")) == 3 and not seen_rows("b", "found"),
+   "two processes delivering the same found rows: 3 queue rows for 3 messages, all marked delivered (rows: %d, %r)"
+   % (len(talk_rows("mail:")), [o[1][-200:] for o in outs]))
+
+# a. a process killed between found and delivered: it is delivered at the next start, once
+reset()
+mw.set_settings(write_to_her=True, label="Rivia", door="app_button", now=NOW - 1000)
+code = "mw._record('b', 'killed1', 'found', float(sys.argv[1]), (), float(sys.argv[1]) + 5)\nos._exit(9)\n"
+pr = run_child(code, NOW + 50)
+pr.communicate(timeout=120)
+ok(pr.returncode == 9 and seen_rows("b", "found") == ["killed1"] and talk_rows("mail:") == [],
+   "a real process killed after finding: the row is found, nothing queued")
+seed(NOW + 60)   # the next process: its first tick delivers what was found
+ok(len(talk_rows("mail:")) == 1 and seen_rows("b", "delivered") == ["killed1"], "on start the found row is delivered (rows: %d)"
+   % len(talk_rows("mail:")))
+poll(NOW + 400)
+poll(NOW + 800)
+ok(len(talk_rows("mail:")) == 1, "and never again, whatever the later polls do (rows: %d)" % len(talk_rows("mail:")))
+
+# a. killed between the trigger's firing and its talk item; and between the talk item and "delivered"
+reset(label_on=False)
+speak.enqueue = _REAL_ENQUEUE
+KDOM = rand_domain()
+KSENDER = rand_addr(KDOM)
+tk = trg.add("Killed one", "email", {"from": KDOM}, "A topic", now=NOW - 100, cooldown_s=600)
+seed(NOW)
+SERVER.add(make_msg("kk1", frm=KSENDER, subject="x", headers=google_headers(KSENDER), at=60, labels=["INBOX"]))
+real_enq = speak.enqueue
+
+
+def die(*a, **k):
+    raise Killed()
+
+
+speak.enqueue = die
+try:
+    poll(NOW + 301)
+    ok(False, "the kill reaches the top")
+except Killed:
+    ok(True, "killed after the trigger fired and before its talk item was made")
+speak.enqueue = real_enq
+with sqlite3.connect(trg.db_path()) as con:
+    ok(con.execute("select count(*) from email_fired").fetchone()[0] == 1, "the firing is recorded with the message's hash, once")
+ok(talk_rows("trigger:") == [] and seen_rows("a", "found") == ["kk1"], "no topic yet; the message is still found")
+poll(NOW + 700)
+ok(len(talk_rows("trigger:")) == 1 and seen_rows("a", "delivered") == ["kk1"],
+   "the next start makes its topic, once (rows: %d)" % len(talk_rows("trigger:")))
+ok(talk_rows("trigger:")[0][1] == 1, "and it is marked outside text, because a stranger chose the moment")
+poll(NOW + 1100)
+poll(NOW + 1500)
+ok(len(talk_rows("trigger:")) == 1, "and never repeated (rows: %d)" % len(talk_rows("trigger:")))
+with sqlite3.connect(trg.db_path()) as con:
+    ok(con.execute("select count(*) from firings").fetchone()[0] == 1, "one firing counted against the caps, not two")
+
+# a. the retry duplicate: a message already taken for her is not fed back to her when the trigger side retries it
+reset()
+speak.enqueue = _REAL_ENQUEUE
+seed(NOW)
+SERVER.add(make_msg("dupe1", subject="x", at=100))
+poll(NOW + 301)
+ok(len(talk_rows("mail:")) == 1, "writing to her: delivered once")
+RDOM = rand_domain()
+trg.add("Retried", "email", {"subject_has": "x"}, "A topic", now=NOW + 310, cooldown_s=600)
+SERVER.bad_ids = {"dupe1"}
+poll(NOW + 650)
+SERVER.bad_ids = set()
+poll(NOW + 1000)
+poll(NOW + 1300)
+ok(len(talk_rows("mail:")) == 1, "after the trigger side's read failed once and was retried: still one item for her (rows: %d)"
+   % len(talk_rows("mail:")))
+
+# b. 11 waiting after an outage: the look-back does not close early
+reset(label_on=False)
+speak.enqueue = _REAL_ENQUEUE
+OD = rand_domain()
+trg.add("Outage", "email", {"from": OD}, "After the outage", now=NOW - 100, cooldown_s=600)
+seed(NOW)
+for i in range(10):
+    SERVER.add(make_msg("o%02d" % i, frm=rand_addr(rand_domain()), subject="n", headers=google_headers(OTHER),
+                        at=100 + i, labels=["INBOX"]))
+SERVER.add(make_msg("o_last", frm=rand_addr(OD), subject="n", headers=google_headers(OTHER), at=200, labels=["INBOX"]))
+t = NOW + 4 * 3600
+poll(t)
+ok(len(talk_rows("trigger:")) == 0, "the first poll after a 4 hour outage reads 10 of the 11")
+ok(mw._load_state()["last_ok"] < t, "and the look-back does not move forward while one is unread")
+poll(t + 301)
+ok(len(talk_rows("trigger:")) == 1, "the next poll reads the 11th and the trigger fires once (rows: %d)" % len(talk_rows("trigger:")))
+ok(mw._load_state()["last_ok"] == t + 301, "now it moves forward")
+poll(t + 700)
+ok(len(talk_rows("trigger:")) == 1, "and nothing repeats")
+
+# privacy (after the outage rows): the table holds ids, states and times only
+with sqlite3.connect(os.path.join(TMP, "routines.db")) as con:
+    blob = json.dumps(con.execute("select * from mail_seen").fetchall())
+ok(MARK not in blob and "@" not in blob, "the once-only table holds no address, subject or text")
+
+# b. a failure on a later page is a failure, and nothing moves forward on it
+reset(label_on=False)
+speak.enqueue = fake_enqueue
+trg.add("Pages", "email", {"from": OD}, "Paged", now=NOW - 100, cooldown_s=600)
+seed(NOW)
+SERVER.page = 2
+for i in range(5):
+    SERVER.add(make_msg("pg%d" % i, frm=rand_addr(OD), subject="n", headers=google_headers(OTHER), at=100 + i, labels=["INBOX"]))
+_orig_request = SERVER.request
+
+
+def page2_fails(connector, method, url, *, params=None, **kw):
+    if params and params.get("pageToken") and "/messages" in url and "/messages/" not in url:
+        return 500, None
+    return _orig_request(connector, method, url, params=params, **kw)
+
+
+kit.google_request = page2_fails
+before = mw._load_state()["last_ok"]
+poll(NOW + 301)
+st = mw._load_state()
+ok(st["last_ok"] == before and st["fails"] == 1 and st["problem"] == "list_failed",
+   "a later page failing: counted as a failed poll, backed off, look-back not moved")
+kit.google_request = SERVER.request
+
+# b. more than 100 waiting: the oldest are dropped and the count is logged
+reset(label_on=False)
+speak.enqueue = fake_enqueue
+trg.add("Many", "email", {"from": OD}, "Many", now=NOW - 100, cooldown_s=600)
+seed(NOW)
+SERVER.page = 100
+for i in range(130):
+    SERVER.add(make_msg("big%03d" % i, frm=rand_addr(rand_domain()), subject="n", headers=google_headers(OTHER),
+                        at=100 + i, labels=["INBOX"]))
+n0 = len(ERR.getvalue())
+poll(NOW + 301)
+ok(re.search(r"(\d+) dropped,", ERR.getvalue()[n0:]) and int(re.search(r"(\d+) dropped,", ERR.getvalue()[n0:]).group(1)) >= 1,
+   "130 waiting: the oldest are dropped and how many is logged")
+SERVER.page = 25
+
+# c. checked again right before delivery
+reset()
+speak.enqueue = _REAL_ENQUEUE
+mw._record("b", "late1", "found", NOW + 10, (), NOW + 50)
+mw.set_settings(write_to_her=False, door="app_button")
+mw.set_settings(write_to_her=True, door="app_button", now=NOW + 100)   # off and on again: the clock starts over
+mw._deliver_found(NOW + 120)
+ok(talk_rows("mail:") == [] and seen_rows("b", "ignored") == ["late1"],
+   "off then on during a poll: a message from before it came back on is left alone")
+mw._record("b", "late2", "found", NOW + 10, (), NOW + 150)
+mw.set_settings(write_to_her=False, door="app_button")
+mw._deliver_found(NOW + 160)
+ok(talk_rows("mail:") == [], "writing to her switched off right before delivery: nothing is delivered")
+reset(label_on=False)
+trg_t = trg.add("Rearmed", "email", {"from": OD}, "Rearmed", now=NOW - 100, cooldown_s=600)
+mw._record("a", "rearm1", "found", NOW + 10, [trg_t["id"]], NOW + 50)
+trg.update(trg_t["id"], {"name": "Rearmed too"}, now=NOW + 100)   # editing re-arms it: later than the message
+mw._deliver_found(NOW + 120)
+ok(talk_rows("trigger:") == [] and seen_rows("a", "delivered") == ["rearm1"],
+   "a trigger re-armed after the message arrived does not fire for it")
+
+# d. an email trigger's talk item is outside text (real queue)
+reset(label_on=False)
+speak.enqueue = _REAL_ENQUEUE
+dt_ = trg.add("Outside", "email", {"from": OD}, "Topic d", now=NOW - 100, cooldown_s=600)
+trg.on_email([dt_["id"]], NOW + 10, key="ab" * 8)
+ok([r[1] for r in talk_rows("trigger:")] == [1], "the item an email trigger makes is untrusted=1 in the real queue")
+tm = trg.add("Time one", "time", {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "at": "12:00"}, "Topic t", now=NOW - 100)
+trg.evaluate({}, None, NOW + 5)
+ok(sorted(r[1] for r in talk_rows("trigger:")) == [0, 1], "a time trigger's item is not marked")
+speak.enqueue = fake_enqueue
 
 # =============================================================================
 print("6. No email text, subject or address in logs, state or topics")

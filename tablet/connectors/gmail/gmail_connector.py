@@ -632,8 +632,9 @@ def _find_label_id(name, timeout_s):
 
 
 def _list_ids(params, timeout_fn):
-    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err only when the first page
-    failed; dropped = how many more there were beyond the cap (an estimate, at least 1 when there are more)."""
+    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err when ANY page failed (the
+    ids from the earlier pages are still returned, but the list is not complete); dropped = how many more there were
+    beyond the cap, oldest first (an estimate, at least 1 when there are more)."""
     ids = []
     page = dict(params)
     page["maxResults"] = str(WATCH_LIST_MAX)
@@ -641,7 +642,7 @@ def _list_ids(params, timeout_fn):
     for _ in range(WATCH_PAGE_MAX // WATCH_LIST_MAX + 1):
         status, data, err = _watch_get(MESSAGES_URL, page, timeout_fn())
         if err is not None:
-            return {"ids": ids, "err": err if not ids else None, "dropped": dropped}
+            return {"ids": ids, "err": err, "dropped": dropped}
         raw = data.get("messages") if isinstance(data, dict) else []
         for entry in raw if isinstance(raw, list) else []:
             mid = _clean_message_id(entry.get("id")) if isinstance(entry, dict) else None
@@ -701,7 +702,7 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         return max(1.0, min(cap, left()))
 
     out = {"ok": True, "listed_a": [], "listed_b": [], "ids_a": [], "ids_b": [], "a": [], "b": [], "ignored": 0,
-           "failed": [], "dropped": 0, "stopped": False, "error": None, "permission": False}
+           "failed": [], "dropped": 0, "left": 0, "stopped": False, "error": None, "permission": False}
 
     def stop_permission():
         return {**out, "ok": False, "error": "permission", "permission": True}
@@ -725,7 +726,7 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         if _no_permission(res["err"]):
             return stop_permission()
         if res["err"] is not None:
-            failed_lists += 1
+            failed_lists += 1   # a later page failing counts as a failure, though the earlier pages' ids are used
         out["listed_a"] = res["ids"]
         out["dropped"] += res["dropped"]
     if owner:
@@ -740,7 +741,6 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
                 return stop_permission()
             if res["err"] is not None:
                 failed_lists += 1
-                continue
             for mid in res["ids"]:
                 if mid not in out["listed_b"]:
                     out["listed_b"].append(mid)
@@ -755,9 +755,12 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         return out
 
     # Messages that couldn't be read before come first, even if they have left the list window.
+    # Each purpose retries only what it has not handled itself (a retry never feeds a message back to a purpose that
+    # already took it).
     retry = [m for m in retry_ids if isinstance(m, str)]
-    todo_b = ([m for m in retry] if owner else []) + [m for m in reversed(out["listed_b"]) if m not in done_b and m not in retry]
-    todo_a = (list(retry) if want_a else []) + (
+    todo_b = ([m for m in retry if m not in done_b] if owner else []) + [
+        m for m in reversed(out["listed_b"]) if m not in done_b and m not in retry]
+    todo_a = ([m for m in retry if m not in seen_a] if want_a else []) + (
         [m for m in reversed(out["listed_a"]) if m not in seen_a and m not in retry] if want_a else [])
     fetches = 0
     bad = set()
@@ -787,7 +790,7 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         if not verified or not is_for_rivia(msg, owner, label_id) or rec["at"] < b_since_s:
             out["ignored"] += 1
             continue
-        out["b"].append({"id": mid})   # only the id: no subject and no text is carried anywhere
+        out["b"].append({"id": mid, "at": rec["at"]})   # the id and its arrival time: no subject, no text
     if not out["stopped"]:
         for mid in todo_a:
             if mid in out["ids_a"] or mid in bad:
@@ -810,6 +813,12 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
                 continue
             out["ids_a"].append(mid)
             out["a"].append(_a_record(msg))
+    # Whatever was listed but not reached (the fetch cap, the time budget, a switch turned off) is still waiting: the
+    # caller keeps its look-back from moving forward until none is.
+    handled_a, handled_b = set(out["ids_a"]), set(out["ids_b"])
+    out["left"] = len([m for m in out["listed_a"] if want_a and m not in seen_a and m not in handled_a and m not in bad]
+                      ) + len([m for m in out["listed_b"] if owner and m not in done_b and m not in handled_b
+                               and m not in bad])
     if bad:
         out["failed"] = [m for m in (todo_b + todo_a) if m in bad and m not in out["ids_a"] and m not in out["ids_b"]]
         out["failed"] = list(dict.fromkeys(out["failed"]))
