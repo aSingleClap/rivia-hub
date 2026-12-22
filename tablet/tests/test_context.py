@@ -258,4 +258,49 @@ with patch.object(toggles, "runs", side_effect={"ctx": True, "ctx.presence": Tru
         assert [firing["name"] for firing in triggers.tick(morning + 25 * 60)] == ["Headphones"]
         enqueue.assert_called_once()
 
+# T182: app_open handling and follow-up hook through real record_presence (first sighting, restart, repeated open)
+t_fu = routines._now(datetime(2027, 2, 1, 9, 5))
+fu_calls = []
+trig_calls = []
+fu_mod = SimpleNamespace(on_event=lambda ev, now: fu_calls.append((ev, now)))
+trig_mod = SimpleNamespace(on_event=lambda ev, now: trig_calls.append((ev, now)))
+with patch.object(toggles, "runs", side_effect={"ctx": True, "ctx.presence": True, "triggers": True}.get), \
+        patch.dict(sys.modules, {"rivia_followups": fu_mod, "rivia_triggers": trig_mod}):
+    # 1. First sighting of app_open=True (no earlier app_open row): seeds context, skips triggers, notifies followups
+    send(t_fu, app_open=True)
+    assert trig_calls == [], f"first app_open sighting must not fire triggers: {trig_calls}"
+    assert fu_calls == [({"at": t_fu, "signal": "app_open", "value": True}, t_fu)], fu_calls
+
+    # 2. Repeated app_open=True (e.g. app stayed open as quiet hours ended): still notifies followups, not triggers
+    fu_calls.clear()
+    send(t_fu + 60, app_open=True)
+    assert trig_calls == []
+    assert fu_calls == [({"at": t_fu + 60, "signal": "app_open", "value": True}, t_fu + 60)], fu_calls
+
+    # 3. After simulated restart where last stored DB row was app_open='1': still notifies followups, not triggers
+    fu_calls.clear()
+    context._accepted = None
+    send(t_fu + 120, app_open=True)
+    assert trig_calls == []
+    assert fu_calls == [({"at": t_fu + 120, "signal": "app_open", "value": True}, t_fu + 120)], fu_calls
+
+    # 4. Out-of-order stale app_open=True is ignored
+    fu_calls.clear()
+    send(t_fu + 110, app_open=True)
+    assert fu_calls == []
+
+    # 5. app_open=False does not notify followups
+    fu_calls.clear()
+    send(t_fu + 130, app_open=False, headphones=False)
+    assert fu_calls == []
+
+    # 6. Transition app_open False->True in a batch with another trigger runs ALL triggers before followups, once
+    order = []
+    fu_mod.on_event = lambda ev, now: order.append(("followup", ev["signal"]))
+    trig_mod.on_event = lambda ev, now: order.append(("trigger", ev["signal"]))
+    send(t_fu + 140, app_open=True, headphones=True)
+    assert order[-1] == ("followup", "app_open"), order
+    assert order.count(("followup", "app_open")) == 1, order
+    assert ("trigger", "headphones") in order and ("trigger", "app_open") in order, order
+
 print("context: change-only history, retention, settings, and situation line")

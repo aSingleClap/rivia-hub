@@ -99,14 +99,62 @@ def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=Fals
         ).lastrowid
 
 
-def _summary():
+def speaking_enabled():
+    """True when proactive speech is switched on and the kill switch is off."""
+    return bool(toggles.runs("speak.on_own") and not trust.kill_state()["killed"])
+
+
+def _presence_sensing_on():
+    try:
+        return bool(toggles.runs("ctx") and toggles.runs("ctx.presence"))
+    except toggles.ToggleError:
+        return False
+
+
+def _raw_summary():
     db = routines._open_ro()
     if db is None:
         return 0, 0
     with closing(db):
         if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
             return 0, 0
-        return db.execute("select count(*) - count(ignored_at), count(ignored_at) from talk_queue where status='waiting'").fetchone()
+        return db.execute(
+            "select count(*) - count(ignored_at), count(ignored_at) from talk_queue where status='waiting'"
+        ).fetchone()
+
+
+def _summary(now=None):
+    """Return (fresh, held) waiting counts, excluding follow-up items that are no longer deliverable at now."""
+    db = routines._open_ro()
+    if db is None:
+        return 0, 0
+    with closing(db):
+        if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
+            return 0, 0
+        rows = db.execute(
+            "select source, source_id, ignored_at from talk_queue where status='waiting' order by id"
+        ).fetchall()
+        if not rows:
+            return 0, 0
+        has_fu = any(
+            src == "reminder" and isinstance(sid, str) and sid.startswith("followup:")
+            for src, sid, _ in rows
+        )
+        if not has_fu:
+            fresh = sum(1 for _, _, ign in rows if ign is None)
+            return fresh, len(rows) - fresh
+        ts = routines._now(now)
+        import rivia_followups as followups
+        fresh = held = 0
+        for src, sid, ign in rows:
+            if src == "reminder" and isinstance(sid, str) and sid.startswith("followup:"):
+                if not followups.waiting_deliverable(db, sid, ts):
+                    continue
+            if ign is None:
+                fresh += 1
+            else:
+                held += 1
+        return fresh, held
 
 
 def has_waiting(*, source=None, source_id=None, con=None):
@@ -188,32 +236,88 @@ def acknowledge(action, ids, *, now=None):
         type(i) is not int or not 0 < i < 2**63 for i in ids
     ):
         raise ValueError("invalid action or ids")
-    if not any(_summary()):
+    if not any(_raw_summary()):
         return 0
-    change = "status='told', told_at=?" if action == "told" else "ignored_at=?"
-    timestamp = None if action == "asked" else routines._now(now)
     placeholders = ",".join("?" for _ in ids)
-    with closing(routines._open_rw()) as db:
+    with closing(routines._open_rw()) as db, db:
+        has_fu_table = (
+            action == "told"
+            and db.execute("select 1 from sqlite_master where type='table' and name='followups'").fetchone()
+            is not None
+        )
+        if has_fu_table:
+            import rivia_followups as followups
+            followups._ensure_tables(db)
+        db.execute("begin immediate")
+        ts = routines._now(now)
+        if action == "told":
+            db.row_factory = sqlite3.Row
+            matched = [dict(r) for r in db.execute(
+                f"select id,created,topic,why,source,source_id,untrusted from talk_queue "
+                f"where status='waiting' and id in ({placeholders}) order by id",
+                ids,
+            )]
+            if not matched:
+                return 0
+            if has_fu_table and any(
+                r["source"] == "reminder" and isinstance(r["source_id"], str)
+                and r["source_id"].startswith("followup:")
+                for r in matched
+            ):
+                import rivia_followups as followups
+                followups.deliver_waiting(db, matched, ts)
+            else:
+                db.execute(
+                    f"update talk_queue set status='told', told_at=? where status='waiting' and id in ({placeholders})",
+                    (ts, *ids),
+                )
+            return len(matched)
+        timestamp = None if action == "asked" else ts
         return db.execute(
-            f"update talk_queue set {change} where status='waiting' and id in ({placeholders})",
+            f"update talk_queue set ignored_at=? where status='waiting' and id in ({placeholders})",
             (timestamp, *ids),
         ).rowcount
 
 
 def read_waiting(*, now=None):
-    if routines.in_practice_mode() or rules.current_origin() != "chat" or not _summary()[0]:
+    if routines.in_practice_mode() or rules.current_origin() != "chat" or not speaking_enabled():
+        return []
+    if not _raw_summary()[0]:
         return []
     with closing(routines._open_rw()) as db, db:
+        has_fu_table = (
+            db.execute("select 1 from sqlite_master where type='table' and name='followups'").fetchone() is not None
+        )
+        if has_fu_table:
+            import rivia_followups as followups
+            followups._ensure_tables(db)
         db.execute("begin immediate")
+        if not speaking_enabled():
+            return []
+        ts = routines._now(now)
         db.row_factory = sqlite3.Row
-        rows = [dict(row) for row in db.execute(
-            "select id,created,topic,why,source,source_id,untrusted from talk_queue where status='waiting' and ignored_at is null order by id"
+        raw_rows = [dict(row) for row in db.execute(
+            "select id,created,topic,why,source,source_id,untrusted from talk_queue "
+            "where status='waiting' and ignored_at is null order by id"
         )]
+        if not raw_rows:
+            return []
+        if has_fu_table and any(
+            r["source"] == "reminder" and isinstance(r["source_id"], str)
+            and r["source_id"].startswith("followup:")
+            for r in raw_rows
+        ):
+            import rivia_followups as followups
+            rows = followups.deliver_waiting(db, raw_rows, ts)
+        else:
+            db.execute(
+                "update talk_queue set status='told', told_at=? where status='waiting' and ignored_at is null",
+                (ts,),
+            )
+            rows = raw_rows
         if any(row["untrusted"] for row in rows):
             import rivia_taint
             rivia_taint.mark("routine_note", now=routines._taint_now(now))
-        db.execute("update talk_queue set status='told', told_at=? where status='waiting' and ignored_at is null",
-                   (routines._now(now),))
         return rows
 
 
@@ -234,7 +338,7 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
         return {"mode": "wait", "why": NEVER_WITHOUT_JORDAN[action] + " requires Jordan"}
     if action != "my_talk_queue":
         return {"mode": "wait", "why": "unknown action"}
-    if not toggles.runs("speak.on_own") or trust.kill_state()["killed"]:
+    if not speaking_enabled():
         return {"mode": "wait", "why": "switched off"}
     ts = routines._now(now)
     local = datetime.fromtimestamp(ts, rtime.TZ).time()
@@ -244,7 +348,7 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
     quiet = start <= local < end if start <= end else local >= start or local < end
     if quiet:
         return {"mode": "wait", "why": "quiet hours"}
-    fresh, held = _summary()
+    fresh, held = _summary(ts)
     if held and not fresh:
         return {"mode": "wait", "why": "ignored"}
     p = routines.get_presence(now=ts)
@@ -270,6 +374,15 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
 
 
 def context(*, preview=False, now=None):
-    waiting, held = _summary()
-    mode = may_speak(now, preview=preview)["mode"] if waiting or held else "wait"
+    ts = routines._now(now)
+    if not preview and not _presence_sensing_on():
+        try:
+            import rivia_followups as followups
+            followups.on_turn_open(now=now)
+        except Exception:  # noqa: BLE001
+            pass
+    if not speaking_enabled():
+        return {"waiting": 0, "held": 0, "mode": "wait"}
+    waiting, held = _summary(ts)
+    mode = may_speak(ts, preview=preview)["mode"] if waiting or held else "wait"
     return {"waiting": waiting, "held": held, "mode": mode}

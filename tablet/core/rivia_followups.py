@@ -1,8 +1,9 @@
 """Topics Jordan wants Rivia to bring up, tracked promises, morning check-in, and mutes (wishlist 5+29).
 
-Stored in routines.db (`followups` table, `followup_firings` table, and `meta` keys for settings and kind mutes).
+Stored in routines.db (`followups`, `followup_firings`, `followup_daily_counts`, `followup_checkins`, and `meta`).
 No schema change to talk_queue: every firing uses source='reminder' and source_id='followup:<id>'.
-Every firing goes through rivia_speak.may_speak (quiet hours, driving, presence, switches, kill switch, hard rules).
+Morning check-ins are built at delivery time (not at queueing time), and raises are counted at delivery so dropping
+a waiting item loses nothing. Every firing and delivery respects rivia_speak's switches and mutes.
 Nothing here touches Rivia's mood, switches, skill levels, or memories.
 """
 import math
@@ -10,6 +11,7 @@ import re
 import sqlite3
 import sys
 import threading
+import time as _time
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 
@@ -38,6 +40,7 @@ MAX_RIVIA_ADDS_PER_DAY = 10
 MAX_FOLLOWUPS = 200
 MY_FOLLOWUPS_MAX = 50
 FIRING_KEEP_DAYS = 30
+TICK_DB_TIMEOUT_S = 1.0
 
 MUTE_ALWAYS = -1.0
 _MUTE_DURATIONS = {
@@ -63,43 +66,71 @@ _META_RIVIA_ADDS_DAY = "followups_rivia_adds_day"
 _META_RIVIA_ADDS_COUNT = "followups_rivia_adds_count"
 _META_MUTE_PREFIX = "followups_mute_kind_"
 
+_CHECKIN_PLACEHOLDER_TOPIC = "Morning check-in"
+_CHECKIN_PLACEHOLDER_WHY = "morning check-in"
+
 AFTER_UNTRUSTED_SAY = (
     "I just read outside text (an email or notification), so I won't do that for a few minutes. "
     "You can do it yourself, or ask again in 10 minutes."
 )
 
-SCHEMA = """
-create table if not exists followups(
-    id integer primary key,
-    kind text not null check(kind in ('topic','promise','checkin')),
-    text text not null check(length(text) between 1 and 120),
-    due_at real,
-    every_days integer check(every_days is null or (every_days between 1 and 30)),
-    author text not null check(author in ('jordan','rivia')),
-    status text not null default 'active' check(status in ('active','done','dropped')),
-    muted_until real,
-    last_raised real,
-    raised_count integer not null default 0 check(raised_count >= 0),
-    created_at real not null,
-    done_at real
-);
-create index if not exists followups_status_kind on followups(status, kind);
+_SCHEMA_STATEMENTS = (
+    """
+    create table if not exists followups(
+        id integer primary key,
+        kind text not null check(kind in ('topic','promise','checkin')),
+        text text not null check(length(text) between 1 and 120),
+        due_at real,
+        every_days integer check(every_days is null or (every_days between 1 and 30)),
+        author text not null check(author in ('jordan','rivia')),
+        status text not null default 'active' check(status in ('active','done','dropped')),
+        muted_until real,
+        last_raised real,
+        raised_count integer not null default 0 check(raised_count >= 0),
+        created_at real not null,
+        done_at real
+    )
+    """,
+    "create index if not exists followups_status_kind on followups(status, kind)",
+    """
+    create table if not exists followup_firings(
+        id integer primary key,
+        followup_id integer not null,
+        kind text not null check(kind in ('topic','promise','checkin')),
+        at real not null,
+        day text not null
+    )
+    """,
+    "create index if not exists followup_firings_day on followup_firings(day)",
+    """
+    create table if not exists followup_daily_counts(
+        day text not null,
+        kind text not null,
+        count integer not null default 0 check(count >= 0),
+        primary key (day, kind)
+    )
+    """,
+    """
+    create table if not exists followup_checkins(
+        day text primary key,
+        followup_id integer not null unique,
+        cal_label text,
+        cal_untrusted integer not null default 0,
+        created_at real not null
+    )
+    """,
+)
 
-create table if not exists followup_firings(
-    id integer primary key,
-    followup_id integer not null,
-    kind text not null check(kind in ('topic','promise','checkin')),
-    at real not null,
-    day text not null
-);
-create index if not exists followup_firings_day on followup_firings(day);
-"""
+SCHEMA = ";\n".join(stmt.strip() for stmt in _SCHEMA_STATEMENTS) + ";\n"
 
 _COLUMNS = (
     "id, kind, text, due_at, every_days, author, status, muted_until, "
     "last_raised, raised_count, created_at, done_at"
 )
 _LOCK = threading.RLock()
+_BG_LOCK = threading.Lock()
+_CHECKIN_IN_FLIGHT = set()
+_BG_THREADS = set()
 
 
 class FollowupError(ValueError):
@@ -123,10 +154,24 @@ def _has_table(db, name):
     ).fetchone() is not None
 
 
-def _open_rw():
-    db = routines._open_rw()
-    db.executescript(SCHEMA)
-    return db
+def _ensure_tables(db):
+    """Ensure follow-up tables exist on an already-open RW connection without implicit COMMIT."""
+    for stmt in _SCHEMA_STATEMENTS:
+        db.execute(stmt)
+
+
+def _open_ro(timeout: float | None = None):
+    return routines._open_ro() if timeout is None else routines._open_ro(timeout=timeout)
+
+
+def _open_rw(timeout: float | None = None):
+    db = routines._open_rw() if timeout is None else routines._open_rw(timeout=timeout)
+    try:
+        db.executescript(SCHEMA)
+        return db
+    except BaseException:
+        db.close()
+        raise
 
 
 def _row(r):
@@ -148,6 +193,36 @@ def _rows(db, where="", args=()):
 
 def _source_id(fid):
     return "followup:%d" % fid
+
+
+def _parse_followup_source_id(source_id):
+    if not isinstance(source_id, str) or not source_id.startswith("followup:"):
+        return None
+    tail = source_id[len("followup:"):]
+    if not tail.isdigit():
+        return None
+    fid = int(tail)
+    return fid if 0 < fid < 2**63 else None
+
+
+def wait_background(timeout: float = 5.0) -> bool:
+    """Wait for any in-flight background morning check-in threads. Returns True when all finish."""
+    deadline = _time.monotonic() + timeout
+    while True:
+        with _BG_LOCK:
+            threads = [t for t in _BG_THREADS if t.is_alive()]
+        if not threads:
+            return True
+        remaining = deadline - _time.monotonic()
+        if remaining <= 0:
+            return False
+        threads[0].join(timeout=remaining)
+
+
+def _is_checkin_in_flight(day):
+    key = (routines.db_path(), day)
+    with _BG_LOCK:
+        return key in _CHECKIN_IN_FLIGHT
 
 
 # ---------- validation ----------
@@ -218,20 +293,24 @@ def _parse_due(value):
     raise FollowupError("bad_request", "due_at must be a date string or timestamp")
 
 
-def _parse_mute_duration(duration, ts):
+def _parse_mute_delta(duration):
     if duration is True or duration is False:
         raise FollowupError("bad_request", "duration must be 1d, 1w or always")
     if duration == -1:
-        return MUTE_ALWAYS
+        return -1
     if isinstance(duration, str):
         key = " ".join(duration.strip().lower().split())
         if key in _MUTE_DURATIONS:
-            delta = _MUTE_DURATIONS[key]
-            return MUTE_ALWAYS if delta == -1 else float(ts + delta)
+            return _MUTE_DURATIONS[key]
     raise FollowupError("bad_request", "duration must be 1d, 1w or always")
 
 
-# ---------- settings, mutes and counters in meta ----------
+def _parse_mute_duration(duration, ts):
+    delta = _parse_mute_delta(duration)
+    return MUTE_ALWAYS if delta == -1 else float(ts + delta)
+
+
+# ---------- settings, mutes and per-date counters ----------
 
 def _is_muted_value(muted_until, ts):
     if muted_until is None:
@@ -253,10 +332,33 @@ def _parse_meta_mute(raw):
     return val if math.isfinite(val) else None
 
 
+def _latest_checkin_day(db, legacy_day=None):
+    best = legacy_day if isinstance(legacy_day, str) and legacy_day else None
+    if db is not None and _has_table(db, "followup_checkins"):
+        row = db.execute("select max(day) from followup_checkins").fetchone()
+        if row and row[0]:
+            if best is None or row[0] > best:
+                best = row[0]
+    return best
+
+
+def _has_checkin_for_day(db, day):
+    if db is None:
+        return False
+    if _has_table(db, "followup_checkins"):
+        if db.execute("select 1 from followup_checkins where day=?", (day,)).fetchone() is not None:
+            return True
+    if _has_table(db, "meta"):
+        row = db.execute("select value from meta where key=?", (_META_CHECKIN_LAST_DAY,)).fetchone()
+        if row and row[0] == day:
+            return True
+    return False
+
+
 def _read_settings_and_mutes(db, ts):
-    """Read checkin_on, kind mutes (raw), and last_checkin_day from meta. Works on RO or RW connections."""
+    """Read checkin_on, kind mutes, and latest checkin day. Works on RO or RW connections."""
     if db is None or not _has_table(db, "meta"):
-        return True, {k: None for k in KINDS}, None
+        return True, {k: None for k in KINDS}, _latest_checkin_day(db)
     keys = (
         _META_CHECKIN_ON,
         _META_CHECKIN_LAST_DAY,
@@ -267,7 +369,7 @@ def _read_settings_and_mutes(db, ts):
     placeholders = ",".join("?" for _ in keys)
     vals = dict(db.execute(f"select key, value from meta where key in ({placeholders})", keys))
     checkin_on = vals.get(_META_CHECKIN_ON, "True") == "True"
-    last_checkin_day = vals.get(_META_CHECKIN_LAST_DAY) or None
+    last_checkin_day = _latest_checkin_day(db, vals.get(_META_CHECKIN_LAST_DAY) or None)
     raw_mutes = {k: _parse_meta_mute(vals.get(_META_MUTE_PREFIX + k)) for k in KINDS}
     active_mutes = {
         k: (v if _is_muted_value(v, ts) else None)
@@ -277,13 +379,34 @@ def _read_settings_and_mutes(db, ts):
 
 
 def _fired_total_today(db, day):
-    if db is None or not _has_table(db, "followup_firings"):
+    """Delivered firings for day plus still-waiting follow-up talk items queued on day."""
+    if db is None:
         return 0
-    return db.execute("select count(*) from followup_firings where day=?", (day,)).fetchone()[0]
+    total = 0
+    if _has_table(db, "followup_firings"):
+        total += db.execute("select count(*) from followup_firings where day=?", (day,)).fetchone()[0]
+    if _has_table(db, "talk_queue"):
+        for (created,) in db.execute(
+            "select created from talk_queue "
+            "where status='waiting' and source='reminder' and source_id like 'followup:%'"
+        ):
+            if isinstance(created, (int, float)) and rtime.day_key(created) == day:
+                total += 1
+    return total
 
 
 def _rivia_adds_today(db, day):
-    if db is None or not _has_table(db, "meta"):
+    """Per-date count of promises Rivia added on day (one row per date; legacy meta fallback)."""
+    if db is None:
+        return 0
+    if _has_table(db, "followup_daily_counts"):
+        row = db.execute(
+            "select count from followup_daily_counts where day=? and kind='rivia_adds'",
+            (day,),
+        ).fetchone()
+        if row is not None:
+            return max(0, int(row[0]))
+    if not _has_table(db, "meta"):
         return 0
     vals = dict(db.execute(
         "select key, value from meta where key in (?, ?)",
@@ -298,10 +421,25 @@ def _rivia_adds_today(db, day):
 
 
 def _bump_rivia_adds_today(db, day):
-    cur = _rivia_adds_today(db, day)
-    store.set_meta(db, _META_RIVIA_ADDS_DAY, day)
-    store.set_meta(db, _META_RIVIA_ADDS_COUNT, cur + 1)
-    return cur + 1
+    """Increment the per-date row for day inside an active write transaction."""
+    row = db.execute(
+        "select count from followup_daily_counts where day=? and kind='rivia_adds'",
+        (day,),
+    ).fetchone()
+    if row is None:
+        base = _rivia_adds_today(db, day)
+        new_val = base + 1
+        db.execute(
+            "insert into followup_daily_counts(day, kind, count) values(?, 'rivia_adds', ?)",
+            (day, new_val),
+        )
+        return new_val
+    new_val = max(0, int(row[0])) + 1
+    db.execute(
+        "update followup_daily_counts set count=? where day=? and kind='rivia_adds'",
+        (new_val, day),
+    )
+    return new_val
 
 
 def _public(row, ts, kind_mutes):
@@ -329,7 +467,7 @@ def _public(row, ts, kind_mutes):
 
 def get_settings(*, now=None):
     ts = routines._now(now)
-    db = routines._open_ro()
+    db = _open_ro()
     if db is None:
         return {"checkin_on": True, "muted_kinds": {k: None for k in KINDS}}
     with closing(db):
@@ -343,21 +481,248 @@ def update_settings(changes, *, now=None):
     val = changes["checkin_on"]
     if type(val) is not bool:
         raise FollowupError("bad_request", "checkin_on must be true or false")
-    ts = routines._now(now)
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
         store.set_meta(db, _META_CHECKIN_ON, val)
         if not val:
-            _drop_kind_waiting(db, "checkin")
+            _drop_kind_waiting(db, "checkin", ts)
         checkin_on, kind_mutes, _ = _read_settings_and_mutes(db, ts)
         return {"checkin_on": checkin_on, "muted_kinds": kind_mutes}
 
 
-def _drop_kind_waiting(db, kind):
+def _drop_kind_waiting(db, kind, ts=None):
     ids = [_source_id(r[0]) for r in db.execute("select id from followups where kind=?", (kind,))]
-    if not ids:
+    dropped = speak.drop_waiting(source="reminder", source_ids=ids, con=db) if ids else 0
+    if kind == "checkin":
+        db.execute(
+            "update followups set status='dropped', done_at=? where kind='checkin' and status='active'",
+            (ts if ts is not None else routines._now(),),
+        )
+    return dropped
+
+
+# ---------- live check-in refresh & delivery ----------
+
+def _waiting_own_ids(db):
+    if db is None or not _has_table(db, "talk_queue"):
+        return set()
+    out = set()
+    for (sid,) in db.execute(
+        "select source_id from talk_queue where status='waiting' and source='reminder' and source_id like 'followup:%'"
+    ):
+        fid = _parse_followup_source_id(sid)
+        if fid is not None:
+            out.add(fid)
+    return out
+
+
+def _checkin_meta_row(db, cid):
+    if db is None or not _has_table(db, "followup_checkins"):
+        return None
+    r = db.execute(
+        "select day, cal_label, cal_untrusted, created_at from followup_checkins where followup_id=?",
+        (cid,),
+    ).fetchone()
+    if r is None:
+        return None
+    return {"day": r[0], "cal_label": r[1], "cal_untrusted": bool(r[2]), "created_at": r[3]}
+
+
+def _build_checkin_live(db, cid, ts, *, exclude_ids=None):
+    """Build a waiting morning check-in from live DB state at ts.
+    Returns (text, why, untrusted_bool, used_rows) or (None, None, False, []) if nothing is left."""
+    checkin_on, kind_mutes, _ = _read_settings_and_mutes(db, ts)
+    if not checkin_on or _is_muted_value(kind_mutes.get("checkin"), ts):
+        return None, None, False, []
+    frow = _get(db, cid)
+    if frow is None or frow["kind"] != "checkin" or frow["status"] != "active":
+        return None, None, False, []
+    day = rtime.day_key(ts)
+    meta = _checkin_meta_row(db, cid)
+    if meta is not None:
+        if meta["day"] != day:
+            return None, None, False, []
+        cal_label = meta["cal_label"] or None
+        cal_untrusted = bool(meta["cal_untrusted"]) if cal_label else False
+    else:
+        if rtime.day_key(frow["created_at"]) != day:
+            return None, None, False, []
+        cal_label, cal_untrusted = None, False
+    skip = _waiting_own_ids(db)
+    if exclude_ids:
+        skip = skip | set(exclude_ids)
+    rows = _rows(db, "where status='active' and kind in ('topic','promise')")
+    due_promise = next(
+        (
+            r for r in rows
+            if r["kind"] == "promise"
+            and r["id"] not in skip
+            and not _row_muted(r, kind_mutes, ts)
+            and _promise_due(r, ts)
+        ),
+        None,
+    )
+    due_topic = next(
+        (
+            r for r in rows
+            if r["kind"] == "topic"
+            and r["id"] not in skip
+            and not _row_muted(r, kind_mutes, ts)
+            and _topic_due(r, ts)
+        ),
+        None,
+    )
+    text, why, used_rows = _build_checkin_text(cal_label, due_promise, due_topic)
+    if not text:
+        return None, None, False, []
+    return text, why, bool(cal_label and cal_untrusted), used_rows
+
+
+def _refresh_waiting_checkins(db, ts):
+    """Drop any waiting morning check-in that now has nothing active, unmuted and due left."""
+    if db is None or not _has_table(db, "talk_queue") or not _has_table(db, "followups"):
         return 0
-    return speak.drop_waiting(source="reminder", source_ids=ids, con=db)
+    dropped = 0
+    qrows = db.execute(
+        "select id, source_id from talk_queue "
+        "where status='waiting' and source='reminder' and source_id like 'followup:%'"
+    ).fetchall()
+    for qid, sid in qrows:
+        cid = _parse_followup_source_id(sid)
+        if cid is None:
+            continue
+        frow = _get(db, cid)
+        if frow is None or frow["kind"] != "checkin":
+            continue
+        text, _, _, _ = _build_checkin_live(db, cid, ts)
+        if not text:
+            db.execute("update talk_queue set status='dropped' where id=?", (qid,))
+            if frow["status"] == "active":
+                db.execute("update followups set status='dropped', done_at=? where id=?", (ts, cid))
+            dropped += 1
+    return dropped
+
+
+def waiting_deliverable(db, source_id, ts):
+    """Read-only delivery gate for a waiting talk_queue follow-up item at ts (used by rivia_speak)."""
+    if db is None or not _has_table(db, "followups"):
+        return True
+    fid = _parse_followup_source_id(source_id)
+    if fid is None:
+        return True
+    frow = _get(db, fid)
+    if frow is None or frow["status"] != "active":
+        return False
+    if frow["kind"] == "checkin":
+        text, _, _, _ = _build_checkin_live(db, fid, ts)
+        return bool(text)
+    _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
+    if _row_muted(frow, kind_mutes, ts):
+        return False
+    return _topic_due(frow, ts) if frow["kind"] == "topic" else _promise_due(frow, ts)
+
+
+def deliver_waiting(db, raw_rows, ts):
+    """Validate, build live check-ins, drop stale/muted items, and count raises inside rivia_speak's transaction."""
+    if not raw_rows:
+        return []
+    day = rtime.day_key(ts)
+    _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
+    other_rows = []
+    regular_rows = []
+    checkin_rows = []
+    for qrow in raw_rows:
+        if qrow["source"] == "reminder":
+            fid = _parse_followup_source_id(qrow["source_id"])
+            if fid is not None:
+                frow = _get(db, fid)
+                if frow is not None and frow["kind"] == "checkin":
+                    checkin_rows.append((qrow, fid))
+                else:
+                    regular_rows.append((qrow, fid))
+                continue
+        other_rows.append(qrow)
+
+    delivered_by_id = {}
+    any_fired = False
+
+    # 1. Ordinary non-followup rows
+    for qrow in other_rows:
+        db.execute("update talk_queue set status='told', told_at=? where id=?", (ts, qrow["id"]))
+        delivered_by_id[qrow["id"]] = qrow
+
+    # 2. Regular follow-up topics & promises (deliver before check-ins so check-ins don't duplicate them)
+    for qrow, fid in regular_rows:
+        frow = _get(db, fid)
+        deliverable = (
+            frow is not None
+            and frow["status"] == "active"
+            and frow["kind"] in USER_KINDS
+            and not _row_muted(frow, kind_mutes, ts)
+            and (_topic_due(frow, ts) if frow["kind"] == "topic" else _promise_due(frow, ts))
+        )
+        if not deliverable:
+            db.execute("update talk_queue set status='dropped' where id=?", (qrow["id"],))
+            continue
+        topic = frow["text"]
+        if frow["kind"] == "topic":
+            why = (
+                "follow-up topic (every %d days)" % frow["every_days"]
+                if frow["every_days"] is not None else "follow-up topic"
+            )
+        else:
+            why = "tracked promise (%d of %d)" % (frow["raised_count"] + 1, PROMISE_MAX_RAISES)
+        db.execute(
+            "update talk_queue set topic=?, why=?, status='told', told_at=? where id=?",
+            (topic, why, ts, qrow["id"]),
+        )
+        db.execute(
+            "update followups set last_raised=?, raised_count=raised_count+1 where id=?",
+            (ts, fid),
+        )
+        db.execute(
+            "insert into followup_firings(followup_id, kind, at, day) values(?,?,?,?)",
+            (fid, frow["kind"], ts, day),
+        )
+        delivered_by_id[qrow["id"]] = {**qrow, "topic": topic, "why": why}
+        any_fired = True
+
+    # 3. Morning check-ins: built live from what is still active, unmuted, and not already raised
+    for qrow, cid in checkin_rows:
+        frow = _get(db, cid)
+        if frow is None or frow["status"] != "active":
+            db.execute("update talk_queue set status='dropped' where id=?", (qrow["id"],))
+            continue
+        text, why, untrusted, used_rows = _build_checkin_live(db, cid, ts)
+        if not text:
+            db.execute("update talk_queue set status='dropped' where id=?", (qrow["id"],))
+            db.execute("update followups set status='dropped', done_at=? where id=?", (ts, cid))
+            continue
+        untrusted_int = 1 if untrusted else 0
+        db.execute(
+            "update talk_queue set topic=?, why=?, untrusted=?, status='told', told_at=? where id=?",
+            (text, why, untrusted_int, ts, qrow["id"]),
+        )
+        db.execute(
+            "update followups set text=?, status='done', last_raised=?, raised_count=1, done_at=? where id=?",
+            (text, ts, ts, cid),
+        )
+        for u in used_rows:
+            db.execute(
+                "update followups set last_raised=?, raised_count=raised_count+1 where id=?",
+                (ts, u["id"]),
+            )
+        db.execute(
+            "insert into followup_firings(followup_id, kind, at, day) values(?,'checkin',?,?)",
+            (cid, ts, day),
+        )
+        delivered_by_id[qrow["id"]] = {**qrow, "topic": text, "why": why, "untrusted": untrusted_int}
+        any_fired = True
+
+    if any_fired:
+        _prune_firings(db, ts)
+    return [delivered_by_id[r["id"]] for r in raw_rows if r["id"] in delivered_by_id]
 
 
 # ---------- CRUD and mutes ----------
@@ -371,10 +736,10 @@ def add(kind, text, *, due_at=None, every_days=None, author="jordan", now=None):
     cleaned = _clean_text(text)
     due = _parse_due(due_at)
     every = _clean_every_days(every_days, kind)
-    ts = routines._now(now)
-    day = rtime.day_key(ts)
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
+        day = rtime.day_key(ts)
         if db.execute(
             "select count(*) from followups where kind in ('topic','promise') and status='active'"
         ).fetchone()[0] >= MAX_FOLLOWUPS:
@@ -388,12 +753,13 @@ def add(kind, text, *, due_at=None, every_days=None, author="jordan", now=None):
         ).lastrowid
         if author == "rivia":
             _bump_rivia_adds_today(db, day)
+            _prune_daily_counts(db, ts)
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
         return _public(_get(db, fid), ts, kind_mutes)
 
 
 def _has_db_table():
-    ro = routines._open_ro()
+    ro = _open_ro()
     if ro is None:
         return False
     with closing(ro):
@@ -407,11 +773,11 @@ def update(fid, changes, *, now=None):
         raise FollowupError("bad_request", "send at least one field to update")
     if changes.keys() - {"text", "due_at", "every_days"}:
         raise FollowupError("bad_request", "you can change text, due_at and every_days only")
-    ts = routines._now(now)
     if not _has_db_table():
         raise FollowupError("not_found", "no such follow-up")
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
         row = _get(db, fid)
         if row is None or row["kind"] not in USER_KINDS:
             raise FollowupError("not_found", "no such follow-up")
@@ -439,21 +805,26 @@ def update(fid, changes, *, now=None):
                 "update followups set text=?, due_at=?, every_days=? where id=?",
                 (new_text, new_due, new_every, fid),
             )
+        updated = _get(db, fid)
+        still_due = _topic_due(updated, ts) if updated["kind"] == "topic" else _promise_due(updated, ts)
+        if not still_due:
+            speak.drop_waiting(source="reminder", source_id=_source_id(fid), con=db)
+        _refresh_waiting_checkins(db, ts)
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
-        return _public(_get(db, fid), ts, kind_mutes)
+        return _public(updated, ts, kind_mutes)
 
 
 def close(fid, how="done", *, now=None):
-    """Close an active topic or promise as 'done' or 'drop' (status='dropped'). Drops any waiting talk item."""
+    """Close an active topic or promise as 'done' or 'drop' (status='dropped'). Drops/refreshes waiting talk items."""
     fid = _clean_id(fid)
     if not isinstance(how, str) or how not in CLOSE_HOW:
         raise FollowupError("bad_request", "how must be done or drop")
     new_status = CLOSE_HOW[how]
-    ts = routines._now(now)
     if not _has_db_table():
         raise FollowupError("not_found", "no such follow-up")
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
         row = _get(db, fid)
         if row is None or row["kind"] not in USER_KINDS:
             raise FollowupError("not_found", "no such follow-up")
@@ -464,39 +835,44 @@ def close(fid, how="done", *, now=None):
             (new_status, ts, fid),
         )
         speak.drop_waiting(source="reminder", source_id=_source_id(fid), con=db)
+        _refresh_waiting_checkins(db, ts)
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
         return _public(_get(db, fid), ts, kind_mutes)
 
 
 def delete(fid, *, now=None):
-    """Delete a topic or promise and drop any waiting talk item for it."""
+    """Delete a topic or promise and drop/refresh any waiting talk item for it."""
     fid = _clean_id(fid)
     if not _has_db_table():
         raise FollowupError("not_found", "no such follow-up")
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
         row = _get(db, fid)
         if row is None or row["kind"] not in USER_KINDS:
             raise FollowupError("not_found", "no such follow-up")
         db.execute("delete from followups where id=?", (fid,))
         speak.drop_waiting(source="reminder", source_id=_source_id(fid), con=db)
+        _refresh_waiting_checkins(db, ts)
         return True
 
 
 def mute_item(fid, duration, *, now=None):
-    """Mute one item for 1d, 1w, or always (-1), dropping any waiting talk item for it."""
+    """Mute one item for 1d, 1w, or always (-1), dropping/refreshing waiting talk items."""
     fid = _clean_id(fid)
-    ts = routines._now(now)
-    until = _parse_mute_duration(duration, ts)
+    delta = _parse_mute_delta(duration)
     if not _has_db_table():
         raise FollowupError("not_found", "no such follow-up")
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
+        until = MUTE_ALWAYS if delta == -1 else float(ts + delta)
         row = _get(db, fid)
         if row is None or row["kind"] not in USER_KINDS:
             raise FollowupError("not_found", "no such follow-up")
         db.execute("update followups set muted_until=? where id=?", (until, fid))
         speak.drop_waiting(source="reminder", source_id=_source_id(fid), con=db)
+        _refresh_waiting_checkins(db, ts)
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
         return _public(_get(db, fid), ts, kind_mutes)
 
@@ -504,11 +880,11 @@ def mute_item(fid, duration, *, now=None):
 def unmute_item(fid, *, now=None):
     """Unmute one item."""
     fid = _clean_id(fid)
-    ts = routines._now(now)
     if not _has_db_table():
         raise FollowupError("not_found", "no such follow-up")
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
         row = _get(db, fid)
         if row is None or row["kind"] not in USER_KINDS:
             raise FollowupError("not_found", "no such follow-up")
@@ -518,15 +894,18 @@ def unmute_item(fid, *, now=None):
 
 
 def mute_kind(kind, duration, *, now=None):
-    """Mute an entire kind ('topic', 'promise', or 'checkin') and drop any waiting talk items of that kind."""
+    """Mute an entire kind ('topic', 'promise', or 'checkin') and drop/refresh waiting talk items."""
     if not isinstance(kind, str) or kind not in KINDS:
         raise FollowupError("bad_request", "kind must be topic, promise or checkin")
-    ts = routines._now(now)
-    until = _parse_mute_duration(duration, ts)
+    delta = _parse_mute_delta(duration)
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
+        until = MUTE_ALWAYS if delta == -1 else float(ts + delta)
         store.set_meta(db, _META_MUTE_PREFIX + kind, "-1" if until == MUTE_ALWAYS else repr(until))
-        _drop_kind_waiting(db, kind)
+        _drop_kind_waiting(db, kind, ts)
+        if kind != "checkin":
+            _refresh_waiting_checkins(db, ts)
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
         return kind_mutes
 
@@ -535,9 +914,9 @@ def unmute_kind(kind, *, now=None):
     """Clear a kind-level mute."""
     if not isinstance(kind, str) or kind not in KINDS:
         raise FollowupError("bad_request", "kind must be topic, promise or checkin")
-    ts = routines._now(now)
     with _LOCK, closing(_open_rw()) as db, db:
         db.execute("begin immediate")
+        ts = routines._now(now)
         store.set_meta(db, _META_MUTE_PREFIX + kind, "")
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
         return kind_mutes
@@ -546,7 +925,7 @@ def unmute_kind(kind, *, now=None):
 def list_followups(*, include_closed=True, kind=None, limit=None, now=None):
     """Read-only list of topics and promises (never creates routines.db)."""
     ts = routines._now(now)
-    db = routines._open_ro()
+    db = _open_ro()
     if db is None:
         return []
     with closing(db):
@@ -569,7 +948,7 @@ def screen(*, now=None):
     """GET /phone/v1/screens/followups payload. Read-only (never creates routines.db)."""
     ts = routines._now(now)
     day = rtime.day_key(ts)
-    db = routines._open_ro()
+    db = _open_ro()
     if db is None:
         checkin_on = True
         kind_mutes = {k: None for k in KINDS}
@@ -655,6 +1034,13 @@ def tool_close_followup(fid, how="done", *, now=None):
 
 # ---------- due-time rules and speaking gate ----------
 
+def _presence_sensing_on():
+    try:
+        return bool(toggles.runs("ctx") and toggles.runs("ctx.presence"))
+    except toggles.ToggleError:
+        return False
+
+
 def _may_speak_now(ts):
     try:
         decision = speak.may_speak(ts)
@@ -663,13 +1049,25 @@ def _may_speak_now(ts):
         return False
 
 
-def _in_morning_window(ts):
+def _can_start_checkin_gate(ts, *, from_turn=False):
+    if not speak.speaking_enabled():
+        return False
+    if from_turn:
+        try:
+            result = rules.evaluate([{"tool": "my_talk_queue"}], now=ts, origin="proactive")
+            return bool(result["allowed"] and not result.get("needs_confirm"))
+        except Exception:  # noqa: BLE001
+            return False
+    return _may_speak_now(ts)
+
+
+def _in_morning_window(ts, *, db=None):
     """True after quiet hours end and before 12:00 PM America/New_York."""
     local = rtime.dt(ts).time()
     if local >= time(12, 0):
         return False
     try:
-        settings = speak.get_settings()
+        settings = speak._settings(db) if (db is not None and _has_table(db, "meta")) else speak.get_settings()
     except Exception:  # noqa: BLE001
         settings = speak.DEFAULT_SETTINGS
     start = time.fromisoformat(settings["quiet_start"])
@@ -842,19 +1240,276 @@ def _build_checkin_text(cal_label, promise_row, topic_row):
     return text[:TEXT_MAX], why, used_rows
 
 
-# ---------- per-minute tick and app-open event hook ----------
+# ---------- pruning ----------
+
+def _prune_daily_counts(db, ts):
+    if _has_table(db, "followup_daily_counts"):
+        cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
+        db.execute("delete from followup_daily_counts where day < ?", (cutoff,))
+
 
 def _prune_firings(db, ts):
     cutoff = rtime.day_key(ts - FIRING_KEEP_DAYS * 86400)
-    db.execute("delete from followup_firings where day < ?", (cutoff,))
+    if _has_table(db, "followup_firings"):
+        db.execute("delete from followup_firings where day < ?", (cutoff,))
+    _prune_daily_counts(db, ts)
+    if _has_table(db, "followup_checkins"):
+        db.execute(
+            "delete from followup_checkins where day < ? "
+            "and followup_id not in (select id from followups where kind='checkin' and status='active')",
+            (cutoff,),
+        )
+
+
+# ---------- morning check-in queueing & background calendar read ----------
+
+def _has_due_items_in_db(db, kind_mutes, ts):
+    if db is None or not _has_table(db, "followups"):
+        return False
+    skip = _waiting_own_ids(db)
+    rows = _rows(db, "where status='active' and kind in ('topic','promise')")
+    return any(
+        r["id"] not in skip
+        and not _row_muted(r, kind_mutes, ts)
+        and (_topic_due(r, ts) if r["kind"] == "topic" else _promise_due(r, ts))
+        for r in rows
+    )
+
+
+def _has_due_items_ro(ts, *, timeout=TICK_DB_TIMEOUT_S):
+    ro = _open_ro(timeout=timeout)
+    if ro is None:
+        return False
+    with closing(ro):
+        _, kind_mutes, _ = _read_settings_and_mutes(ro, ts)
+        return _has_due_items_in_db(ro, kind_mutes, ts)
+
+
+def _attach_calendar_to_checkin(cid, cal_day, cal_label, cal_untrusted, *, timeout=TICK_DB_TIMEOUT_S):
+    if not cal_label:
+        return
+    if not _LOCK.acquire(timeout=timeout):
+        return
+    try:
+        with closing(_open_rw(timeout=timeout)) as db, db:
+            db.execute("begin immediate")
+            frow = _get(db, cid)
+            if frow is None or frow["kind"] != "checkin" or frow["status"] != "active":
+                return
+            db.execute(
+                "update followup_checkins set cal_label=?, cal_untrusted=? where followup_id=? and day=?",
+                (cal_label, 1 if cal_untrusted else 0, cid, cal_day),
+            )
+    except sqlite3.OperationalError:
+        _log("calendar attach deferred (database busy)")
+    finally:
+        _LOCK.release()
+
+
+def _queue_checkin_in_db(*, now, cal_label, cal_untrusted, cal_day, from_turn, timeout=TICK_DB_TIMEOUT_S, report_busy=False):
+    if not _LOCK.acquire(timeout=timeout):
+        return "busy" if report_busy else []
+    try:
+        with closing(_open_rw(timeout=timeout)) as db, db:
+            db.execute("begin immediate")
+            ts = routines._now(now)
+            day = rtime.day_key(ts)
+            if not speak.speaking_enabled() or not _in_morning_window(ts, db=db):
+                return []
+            checkin_on, kind_mutes, _ = _read_settings_and_mutes(db, ts)
+            if not checkin_on or _is_muted_value(kind_mutes.get("checkin"), ts):
+                return []
+            if _has_checkin_for_day(db, day):
+                return []
+            if _fired_total_today(db, day) >= DAILY_FIRING_CAP:
+                return []
+            effective_cal = cal_label if (cal_label and (cal_day is None or cal_day == day)) else None
+            effective_untrusted = bool(cal_untrusted) if effective_cal else False
+            has_db_due = _has_due_items_in_db(db, kind_mutes, ts)
+            if not effective_cal and not has_db_due:
+                return []
+            cid = db.execute(
+                "insert into followups(kind, text, due_at, every_days, author, status, last_raised, "
+                "raised_count, created_at, done_at) values('checkin',?,null,null,'rivia','active',null,0,?,null)",
+                (_CHECKIN_PLACEHOLDER_TOPIC, ts),
+            ).lastrowid
+            db.execute(
+                "insert into followup_checkins(day, followup_id, cal_label, cal_untrusted, created_at) "
+                "values(?,?,?,?,?)",
+                (day, cid, effective_cal, 1 if effective_untrusted else 0, ts),
+            )
+            sid = _source_id(cid)
+            speak.enqueue(
+                topic=_CHECKIN_PLACEHOLDER_TOPIC,
+                why=_CHECKIN_PLACEHOLDER_WHY,
+                source="reminder",
+                source_id=sid,
+                now=ts,
+                con=db,
+                untrusted=False,
+            )
+            _prune_firings(db, ts)
+            return [{"id": cid, "kind": "checkin", "topic": _CHECKIN_PLACEHOLDER_TOPIC, "source_id": sid}]
+    except sqlite3.OperationalError:
+        _log("morning check-in deferred (database busy)")
+        return "busy" if report_busy else []
+    finally:
+        _LOCK.release()
+
+
+def _spawn_checkin_calendar(db_file, day_pre, now, *, from_turn, timeout=TICK_DB_TIMEOUT_S, attach_cid=None):
+    key = (db_file, day_pre)
+    with _BG_LOCK:
+        if key in _CHECKIN_IN_FLIGHT:
+            return False
+        _CHECKIN_IN_FLIGHT.add(key)
+
+    t_start = _time.monotonic()
+
+    def _worker():
+        try:
+            cal_label, cal_untrusted = _first_calendar_item(day_pre)
+            if routines.db_path() != db_file:
+                return
+            if attach_cid is not None:
+                if cal_label:
+                    _attach_calendar_to_checkin(attach_cid, day_pre, cal_label, cal_untrusted, timeout=timeout)
+                return
+            elapsed = max(0.0, _time.monotonic() - t_start)
+            now_after = None if now is None else (routines._now(now) + elapsed)
+            ts_after = routines._now(now_after)
+            if not _in_morning_window(ts_after) or not _can_start_checkin_gate(ts_after, from_turn=from_turn):
+                return
+            if not cal_label and not _has_due_items_ro(ts_after, timeout=timeout):
+                return
+            _queue_checkin_in_db(
+                now=now_after,
+                cal_label=cal_label,
+                cal_untrusted=cal_untrusted,
+                cal_day=day_pre,
+                from_turn=from_turn,
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log("background morning check-in failed (%s)" % type(exc).__name__)
+        finally:
+            with _BG_LOCK:
+                _CHECKIN_IN_FLIGHT.discard(key)
+                _BG_THREADS.discard(threading.current_thread())
+
+    t = threading.Thread(target=_worker, name="rivia-checkin-cal", daemon=True)
+    with _BG_LOCK:
+        _BG_THREADS.add(t)
+    t.start()
+    return True
+
+
+def _start_morning_checkin(*, now=None, from_turn=False, timeout=TICK_DB_TIMEOUT_S, report_busy=False):
+    ts_pre = routines._now(now)
+    day_pre = rtime.day_key(ts_pre)
+    if not _in_morning_window(ts_pre):
+        return []
+    if not _can_start_checkin_gate(ts_pre, from_turn=from_turn):
+        return []
+
+    ro = _open_ro(timeout=timeout)
+    has_db_due = False
+    if ro is not None:
+        with closing(ro):
+            checkin_on, kind_mutes, _ = _read_settings_and_mutes(ro, ts_pre)
+            if not checkin_on or _is_muted_value(kind_mutes.get("checkin"), ts_pre):
+                return []
+            if _has_checkin_for_day(ro, day_pre):
+                return []
+            if _fired_total_today(ro, day_pre) >= DAILY_FIRING_CAP:
+                return []
+            has_db_due = _has_due_items_in_db(ro, kind_mutes, ts_pre)
+
+    cal_on = _calendar_connector_on()
+    if not cal_on and not has_db_due:
+        return []
+
+    if not cal_on:
+        return _queue_checkin_in_db(
+            now=now,
+            cal_label=None,
+            cal_untrusted=False,
+            cal_day=day_pre,
+            from_turn=from_turn,
+            timeout=timeout,
+            report_busy=report_busy,
+        )
+
+    db_file = routines.db_path()
+    if from_turn and has_db_due:
+        queued = _queue_checkin_in_db(
+            now=now,
+            cal_label=None,
+            cal_untrusted=False,
+            cal_day=day_pre,
+            from_turn=True,
+            timeout=timeout,
+            report_busy=report_busy,
+        )
+        if isinstance(queued, list) and queued:
+            _spawn_checkin_calendar(db_file, day_pre, now, from_turn=True, timeout=timeout, attach_cid=queued[0]["id"])
+        return queued
+
+    # Calendar read runs in a background thread after the presence/turn reply is sent.
+    _spawn_checkin_calendar(db_file, day_pre, now, from_turn=from_turn, timeout=timeout, attach_cid=None)
+    return []
+
+
+# ---------- per-minute tick and app-open hooks ----------
+
+def _waiting_checkin_reserved_ids(db, ts, day):
+    """IDs of topics/promises currently covered by a waiting or in-flight morning check-in."""
+    reserved = set()
+    if _has_table(db, "talk_queue"):
+        qrows = db.execute(
+            "select source_id from talk_queue "
+            "where status='waiting' and source='reminder' and source_id like 'followup:%'"
+        ).fetchall()
+        for (sid,) in qrows:
+            cid = _parse_followup_source_id(sid)
+            if cid is None:
+                continue
+            frow = _get(db, cid)
+            if frow is None or frow["kind"] != "checkin" or frow["status"] != "active":
+                continue
+            _, _, _, used_rows = _build_checkin_live(db, cid, ts)
+            for u in used_rows:
+                reserved.add(u["id"])
+    if _is_checkin_in_flight(day):
+        _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
+        skip = _waiting_own_ids(db)
+        rows = _rows(db, "where status='active' and kind in ('topic','promise')")
+        for kind, fn in (("promise", _promise_due), ("topic", _topic_due)):
+            first = next(
+                (r for r in rows if r["kind"] == kind and r["id"] not in skip
+                 and not _row_muted(r, kind_mutes, ts) and fn(r, ts)),
+                None,
+            )
+            if first is not None:
+                reserved.add(first["id"])
+    return reserved
 
 
 def tick(now=None):
-    """Per-minute check for due topics and promises. Never creates routines.db when empty. Never raises."""
+    """Per-minute check for due topics and promises. Never creates routines.db when empty.
+    Uses a short 1-second database wait so lock contention defers to the next minute. Never raises."""
     try:
         ts = routines._now(now)
+        # If the app was already open as quiet hours ended (and presence is fresh), start the morning check-in first.
+        if _presence_sensing_on():
+            p = routines.get_presence(now=ts)
+            if p and p.get("app_open") is True and _in_morning_window(ts):
+                res = _start_morning_checkin(now=now, from_turn=False, timeout=TICK_DB_TIMEOUT_S, report_busy=True)
+                if res == "busy":
+                    return []
+
         day = rtime.day_key(ts)
-        ro = routines._open_ro()
+        ro = _open_ro(timeout=TICK_DB_TIMEOUT_S)
         if ro is None:
             return []
         with closing(ro):
@@ -863,9 +1518,11 @@ def tick(now=None):
             if _fired_total_today(ro, day) >= DAILY_FIRING_CAP:
                 return []
             _, kind_mutes, _ = _read_settings_and_mutes(ro, ts)
+            skip = _waiting_own_ids(ro)
             candidates = _rows(ro, "where status='active' and kind in ('topic','promise')")
             has_due = any(
-                not _row_muted(r, kind_mutes, ts)
+                r["id"] not in skip
+                and not _row_muted(r, kind_mutes, ts)
                 and (_topic_due(r, ts) if r["kind"] == "topic" else _promise_due(r, ts))
                 for r in candidates
             )
@@ -875,156 +1532,86 @@ def tick(now=None):
             return []
 
         fired = []
-        with _LOCK, closing(_open_rw()) as db, db:
-            db.execute("begin immediate")
-            total = _fired_total_today(db, day)
-            if total >= DAILY_FIRING_CAP:
-                return []
-            _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
-            rows = _rows(db, "where status='active' and kind in ('topic','promise')")
-            for row in rows:
+        if not _LOCK.acquire(timeout=TICK_DB_TIMEOUT_S):
+            _log("tick deferred (lock busy; will retry next minute)")
+            return []
+        try:
+            with closing(_open_rw(timeout=TICK_DB_TIMEOUT_S)) as db, db:
+                db.execute("begin immediate")
+                ts = routines._now(now)
+                day = rtime.day_key(ts)
+                if not speak.speaking_enabled():
+                    return []
+                total = _fired_total_today(db, day)
                 if total >= DAILY_FIRING_CAP:
-                    break
-                if _row_muted(row, kind_mutes, ts):
-                    continue
-                due = _topic_due(row, ts) if row["kind"] == "topic" else _promise_due(row, ts)
-                if not due:
-                    continue
-                sid = _source_id(row["id"])
-                if speak.has_waiting(source="reminder", source_id=sid, con=db):
-                    continue
-                if row["kind"] == "topic":
-                    why = (
-                        "follow-up topic (every %d days)" % row["every_days"]
-                        if row["every_days"] is not None else "follow-up topic"
+                    return []
+                _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
+                reserved = _waiting_checkin_reserved_ids(db, ts, day)
+                rows = _rows(db, "where status='active' and kind in ('topic','promise')")
+                for row in rows:
+                    if total >= DAILY_FIRING_CAP:
+                        break
+                    if row["id"] in reserved:
+                        continue
+                    if _row_muted(row, kind_mutes, ts):
+                        continue
+                    due = _topic_due(row, ts) if row["kind"] == "topic" else _promise_due(row, ts)
+                    if not due:
+                        continue
+                    sid = _source_id(row["id"])
+                    if speak.has_waiting(source="reminder", source_id=sid, con=db):
+                        continue
+                    if row["kind"] == "topic":
+                        why = (
+                            "follow-up topic (every %d days)" % row["every_days"]
+                            if row["every_days"] is not None else "follow-up topic"
+                        )
+                    else:
+                        why = "tracked promise (%d of %d)" % (row["raised_count"] + 1, PROMISE_MAX_RAISES)
+                    speak.enqueue(
+                        topic=row["text"],
+                        why=why,
+                        source="reminder",
+                        source_id=sid,
+                        now=ts,
+                        con=db,
+                        untrusted=False,
                     )
-                else:
-                    why = "tracked promise (%d of %d)" % (row["raised_count"] + 1, PROMISE_MAX_RAISES)
-                speak.enqueue(
-                    topic=row["text"],
-                    why=why,
-                    source="reminder",
-                    source_id=sid,
-                    now=ts,
-                    con=db,
-                    untrusted=False,
-                )
-                db.execute(
-                    "update followups set last_raised=?, raised_count=raised_count+1 where id=?",
-                    (ts, row["id"]),
-                )
-                db.execute(
-                    "insert into followup_firings(followup_id, kind, at, day) values(?,?,?,?)",
-                    (row["id"], row["kind"], ts, day),
-                )
-                total += 1
-                fired.append({"id": row["id"], "kind": row["kind"], "topic": row["text"], "source_id": sid})
-            if fired:
-                _prune_firings(db, ts)
+                    total += 1
+                    fired.append({"id": row["id"], "kind": row["kind"], "topic": row["text"], "source_id": sid})
+        finally:
+            _LOCK.release()
         return fired
+    except sqlite3.OperationalError:
+        _log("tick deferred (database busy; will retry next minute)")
+        return []
     except Exception as exc:  # noqa: BLE001
         _log("tick failed (%s)" % type(exc).__name__)
         return []
 
 
 def on_event(event, now=None):
-    """Called from rivia_context's event hook on presence changes. Runs morning check-in on app_open=True. Never raises."""
+    """Called from rivia_context's event hook on app_open=True. Never raises."""
     try:
         if not isinstance(event, dict) or event.get("signal") != "app_open" or event.get("value") is not True:
             return []
-        ts = routines._now(now if now is not None else event.get("at"))
-        day = rtime.day_key(ts)
-        if not _in_morning_window(ts):
-            return []
-
-        # Fast read-only pre-check (never creates routines.db when there is nothing to do).
-        ro = routines._open_ro()
-        has_db_due = False
-        if ro is not None:
-            with closing(ro):
-                checkin_on, kind_mutes, last_checkin_day = _read_settings_and_mutes(ro, ts)
-                if not checkin_on or _is_muted_value(kind_mutes.get("checkin"), ts):
-                    return []
-                if last_checkin_day == day:
-                    return []
-                if _fired_total_today(ro, day) >= DAILY_FIRING_CAP:
-                    return []
-                if _has_table(ro, "followups"):
-                    rows = _rows(ro, "where status='active' and kind in ('topic','promise')")
-                    has_db_due = any(
-                        not _row_muted(r, kind_mutes, ts)
-                        and (_topic_due(r, ts) if r["kind"] == "topic" else _promise_due(r, ts))
-                        and not speak.has_waiting(source="reminder", source_id=_source_id(r["id"]), con=ro)
-                        for r in rows
-                    )
-        if not _may_speak_now(ts):
-            return []
-
-        # Read calendar outside any DB write lock.
-        cal_label, cal_untrusted = _first_calendar_item(day)
-        if not cal_label and not has_db_due:
-            return []
-
-        with _LOCK, closing(_open_rw()) as db, db:
-            db.execute("begin immediate")
-            checkin_on, kind_mutes, last_checkin_day = _read_settings_and_mutes(db, ts)
-            if not checkin_on or _is_muted_value(kind_mutes.get("checkin"), ts):
-                return []
-            if last_checkin_day == day:
-                return []
-            if _fired_total_today(db, day) >= DAILY_FIRING_CAP:
-                return []
-            rows = _rows(db, "where status='active' and kind in ('topic','promise')")
-            due_promise = next(
-                (
-                    r for r in rows
-                    if r["kind"] == "promise"
-                    and not _row_muted(r, kind_mutes, ts)
-                    and _promise_due(r, ts)
-                    and not speak.has_waiting(source="reminder", source_id=_source_id(r["id"]), con=db)
-                ),
-                None,
-            )
-            due_topic = next(
-                (
-                    r for r in rows
-                    if r["kind"] == "topic"
-                    and not _row_muted(r, kind_mutes, ts)
-                    and _topic_due(r, ts)
-                    and not speak.has_waiting(source="reminder", source_id=_source_id(r["id"]), con=db)
-                ),
-                None,
-            )
-            text, why, used_rows = _build_checkin_text(cal_label, due_promise, due_topic)
-            if not text:
-                return []
-            cid = db.execute(
-                "insert into followups(kind, text, due_at, every_days, author, status, last_raised, "
-                "raised_count, created_at, done_at) values('checkin',?,null,null,'rivia','done',?,1,?,?)",
-                (text, ts, ts, ts),
-            ).lastrowid
-            sid = _source_id(cid)
-            speak.enqueue(
-                topic=text,
-                why=why,
-                source="reminder",
-                source_id=sid,
-                now=ts,
-                con=db,
-                untrusted=cal_untrusted,
-            )
-            for r in used_rows:
-                db.execute(
-                    "update followups set last_raised=?, raised_count=raised_count+1 where id=?",
-                    (ts, r["id"]),
-                )
-            db.execute(
-                "insert into followup_firings(followup_id, kind, at, day) values(?,'checkin',?,?)",
-                (cid, ts, day),
-            )
-            store.set_meta(db, _META_CHECKIN_LAST_DAY, day)
-            _prune_firings(db, ts)
-            return [{"id": cid, "kind": "checkin", "topic": text, "source_id": sid}]
+        effective_now = now if now is not None else event.get("at")
+        return _start_morning_checkin(now=effective_now, from_turn=False, timeout=TICK_DB_TIMEOUT_S)
+    except sqlite3.OperationalError:
+        _log("on_event deferred (database busy)")
+        return []
     except Exception as exc:  # noqa: BLE001
         _log("on_event failed (%s)" % type(exc).__name__)
+        return []
+
+
+def on_turn_open(now=None):
+    """Fallback morning check-in trigger when presence sensing is off and an ordinary turn fetches context."""
+    try:
+        return _start_morning_checkin(now=now, from_turn=True, timeout=TICK_DB_TIMEOUT_S)
+    except sqlite3.OperationalError:
+        _log("on_turn_open deferred (database busy)")
+        return []
+    except Exception as exc:  # noqa: BLE001
+        _log("on_turn_open failed (%s)" % type(exc).__name__)
         return []
