@@ -340,14 +340,22 @@ rid2 = new_card("A second question that also needs a plan")
 to_plan_ready(rid2)
 assert tap("start", rid2)["code"] == "busy"
 assert state(rid2) == "plan_ready"
-# cancelling a running run: no cancel call exists in the docs, so we stop polling and say so plainly
+# cancelling a running run: tap, then one cancel POST to /interactions/{id}/cancel for the saved id
 n_calls = len(fake.calls)
+iid = row(rid)["interaction_id"]
 c = tap("cancel", rid)
-assert c["ok"] and c["note"] == rs.NO_CANCEL_SAY and "may still be charged" in c["note"], c
+assert c["ok"] and c["note"] == rs.NO_CANCEL_SAY and "It may still be charged for the work already done." in c["note"], c
+assert fake.calls[n_calls:] == [], "the tap itself sends nothing"
+rs.tick()
+new = fake.calls[n_calls:]
+assert new == [("POST", "https://generativelanguage.googleapis.com/v1beta/interactions/%s/cancel" % iid, None)], new
+assert row(rid)["cancel_state"] == "sent"
 advance(100)
 rs.tick()
-assert not [x for x in fake.calls[n_calls:] if x[1].endswith("/" + iid) or "cancel" in x[1].lower() or x[0] not in ("GET", "POST")]
-assert state(rid) == "cancelled" and rs.CANCEL_SUPPORTED is False
+rs.tick()
+assert fake.calls[n_calls:] == new, "cancel is sent once, and a cancelled row is never polled again"
+assert state(rid) == "cancelled" and rs.CANCEL_SUPPORTED is True
+assert tap("cancel", rid)["code"] == "wrong_state"
 assert tap("start", rid2)["ok"]  # now free
 rs.tick()
 assert state(rid2) == "running"
@@ -691,7 +699,7 @@ assert [r_.path for r_ in door.routes()] == ["/phone/v1/screens/research", "/pho
 T[0] += 86400 * 3
 fake.script = {}
 scr = client.get("/phone/v1/screens/research")
-assert scr.status_code == 200 and scr.json()["ok"] and scr.json()["items"] == [] and scr.json()["cancel_supported"] is False
+assert scr.status_code == 200 and scr.json()["ok"] and scr.json()["items"] == [] and scr.json()["cancel_supported"] is True
 assert client.post("/phone/v1/screens/research").status_code == 405 and client.get("/phone/v1/settings/research").status_code == 405
 rid = new_card("Question that goes through the routes")
 card = client.get("/phone/v1/screens/research").json()["items"][0]
@@ -727,8 +735,121 @@ assert state(rid) == "running" and len(fake.posts()) == p0 + 2
 # ===== 19. contract: she cannot reach the sender or the taps from a tool =====
 import inspect
 src = inspect.getsource(rs)
-assert src.count("_http(\"POST\"") == 1, "exactly one place sends"
+assert src.count("_http(\"POST\", _api_base() + \"/interactions\", body") == 1, "exactly one paid POST"
+assert src.count("_http(\"POST\"") == 2, "one paid POST and one cancel POST, nothing else"
+assert src.count("/cancel\"") == 1 and src.count("def _http_cancel(") == 1
 assert src.count("def _send(") == 1
 for forbidden in ("rivia_memory", "rivia_emotion", "rivia_context", "rivia_gcal", "rivia_connectors", "today.db"):
     assert forbidden not in src.replace("rivia_connectors", "") or forbidden == "rivia_connectors", forbidden
+
+# ===== 20. cancelling at Google: its own function, well-formed ids only, three tries, plain words =====
+finish_all()
+T[0] += 86400 * 100
+fake.script = {}
+CAN = lambda iid: ("POST", "https://generativelanguage.googleapis.com/v1beta/interactions/%s/cancel" % iid, None)
+for bad in ("", "a/b", "../x", "int-1/cancel", "a b", "x?y=1", "a\nb", "x" * 201, None, 5, "id#frag", "a@b"):
+    p0 = len(fake.calls)
+    try:
+        rs._http_cancel(bad, KEY)
+        raise AssertionError("accepted %r" % (bad,))
+    except ValueError:
+        pass
+    assert len(fake.calls) == p0, repr(bad)
+rs._http_cancel("int-9_Z", KEY)
+assert fake.calls[-1] == CAN("int-9_Z")
+# a plan that is still being written: cancel sends the one cancel POST
+rid = new_card("Question for the plan cancel test now")
+assert tap("approve_card", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+p0 = len(fake.calls)
+assert tap("cancel", rid)["ok"]
+rs.tick(); rs.tick()
+assert fake.calls[p0:] == [CAN(iid)]
+# cards and ready plans never reach Google when cancelled; neither does an admin or phone door
+for st_ in ("card", "plan_ready"):
+    r2 = new_card("Question for the quiet cancel %s" % st_)
+    if st_ == "plan_ready":
+        to_plan_ready(r2)
+    p0 = len(fake.calls)
+    assert rs.settings(dict(action="cancel", id=r2), door="admin")["code"] == "not_allowed"
+    assert tap("cancel", r2)["ok"]
+    rs.tick()
+    assert fake.calls[p0:] == [] and row(r2)["cancel_state"] is None
+# the cancel call fails: two more tries, then stop and say so plainly
+finish_all()
+T[0] += 86400 * 100
+rid = new_card("Question for the cancel failure test")
+to_plan_ready(rid)
+assert tap("start", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+p0 = len(fake.calls)
+real_http = baseline.HTTP
+
+
+def broken(method, url, body, key, timeout=120):
+    fake.calls.append((method, url, body))
+    raise TimeoutError("down")
+
+
+with patch.object(baseline, "HTTP", broken):
+    assert tap("cancel", rid)["ok"]
+    for _ in range(6):
+        rs.tick()
+assert fake.calls[p0:] == [CAN(iid)] * 3, fake.calls[p0:]
+r = row(rid)
+assert r["state"] == "cancelled" and r["cancel_state"] == "failed" and r["cancel_tries"] == 3
+assert r["note"] == rs.CANCEL_FAILED_SAY and "It may still be charged for the work already done." in r["note"]
+n = len(fake.calls)
+advance(500)
+rs.tick()
+assert len(fake.calls) == n, "no more tries and no more polling"
+# one failure then success
+finish_all()
+T[0] += 86400 * 100
+rid = new_card("Question for the cancel retry test")
+to_plan_ready(rid)
+assert tap("start", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+p0 = len(fake.calls)
+with patch.object(baseline, "HTTP", broken):
+    tap("cancel", rid)
+    rs.tick()
+assert row(rid)["cancel_state"] == "pending"
+rs.tick()
+assert row(rid)["cancel_state"] == "sent" and fake.calls[p0:] == [CAN(iid)] * 2
+# two workers at once make one cancel call
+finish_all()
+T[0] += 86400 * 100
+rid = new_card("Question for the cancel race test")
+to_plan_ready(rid)
+assert tap("start", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+p0 = len(fake.calls)
+tap("cancel", rid)
+barrier_run(lambda: rs.tick())
+assert fake.calls[p0:] == [CAN(iid)], fake.calls[p0:]
+# a cancel attempt that died mid-way is retried after a restart, not lost
+finish_all()
+T[0] += 86400 * 100
+rid = new_card("Question for the cancel crash test")
+to_plan_ready(rid)
+assert tap("start", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+tap("cancel", rid)
+with patch.object(rs, "_http_cancel", side_effect=SystemExit("killed")):
+    try:
+        rs.tick()
+    except SystemExit:
+        pass
+assert row(rid)["cancel_state"] == "trying"
+rs.recover(startup=True)
+assert row(rid)["cancel_state"] == "pending"
+p0 = len(fake.calls)
+rs.tick()
+assert fake.calls[p0:] == [CAN(iid)] and row(rid)["cancel_state"] == "sent"
 print("research checks passed")

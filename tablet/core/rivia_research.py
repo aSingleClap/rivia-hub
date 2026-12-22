@@ -41,10 +41,14 @@ TOOLS = [{"type": "google_search"}]
 DOOR = "app_button"
 COST_TEXT = "about $1 to $3"
 KEEP_TEXT = "Google keeps the question and report for up to 55 days"
-# The API documents no way to cancel a background interaction (checked Dec 22 2026), so we never call one.
-CANCEL_SUPPORTED = False
-NO_CANCEL_SAY = ("I stopped waiting for it. Google has no way to cancel a research run that has started, "
-                 "so it may still be charged.")
+# Google documents POST /interactions/{id}/cancel (aistudio.google.com/docs/background-execution). It says nothing
+# about charges, so every cancel note says the work already done may still be charged.
+CANCEL_SUPPORTED = True
+CHARGE_SAY = "It may still be charged for the work already done."
+NO_CANCEL_SAY = "I asked Google to stop it and stopped waiting. " + CHARGE_SAY
+CANCEL_FAILED_SAY = "I tried three times to tell Google to stop it and couldn't, so it may keep running. " + CHARGE_SAY
+CANCEL_TRIES = 3                 # the first try and two more
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 
 POLL_S = 20
 RUN_GIVEUP_S = 65 * 60
@@ -94,7 +98,8 @@ create table if not exists research(
     state text not null, note text, interaction_id text, plan text, plan_edited text, changes_text text,
     changes_used integer not null default 0, allow_kind text, allow_tap text, allow_at real,
     send_kind text, send_started real, run_started real, last_poll real, plan_ready_at real,
-    report text, sources_json text, tokens_in integer, tokens_out integer, finished real);
+    report text, sources_json text, tokens_in integer, tokens_out integer, finished real,
+    cancel_iid text, cancel_state text, cancel_tries integer not null default 0, cancel_at real);
 create table if not exists taps(
     id text primary key, research_id integer not null, kind text not null, door text not null,
     at real not null, used integer not null default 0);
@@ -308,11 +313,14 @@ def _cancel(con, row, body, now):
     if st not in OPEN_STATES:
         return _wrong(row, "open")
     _retire_tap(con, row)
-    note = NO_CANCEL_SAY if st == "running" else (
+    live = st in ("plan_polling", "running") and row["interaction_id"]
+    note = NO_CANCEL_SAY if live else (
         "You cancelled it. Nothing was sent." if not row["interaction_id"] else "You cancelled it.")
-    con.execute("update research set state='cancelled', note=?, allow_kind=null, allow_tap=null, finished=? where id=?",
-                (note, now, row["id"]))
-    return {"ok": True, "state": "cancelled", "note": note}
+    # Only a row Jordan cancelled from the app door while Google may be working gets a cancel call (tick sends it).
+    con.execute("update research set state='cancelled', note=?, allow_kind=null, allow_tap=null, finished=?, "
+                "cancel_iid=?, cancel_state=? where id=?",
+                (note, now, row["interaction_id"] if live else None, "pending" if live else None, row["id"]))
+    return {"ok": True, "state": "cancelled", "note": note, "kick": bool(live)}
 
 
 def _edit_plan(con, row, body, now):
@@ -501,6 +509,47 @@ def _finish(rid, expect_state, state, note):
                     (state, note, _now(), rid, expect_state))
 
 
+# ---------- cancelling at Google (NOT a paid request, uses no tap) ----------
+
+def _http_cancel(iid, key):
+    """POST /interactions/{id}/cancel for one saved, well-formed interaction id. The only call of its kind."""
+    if not isinstance(iid, str) or not ID_RE.match(iid):
+        raise ValueError("bad interaction id")
+    url = _api_base() + "/interactions/" + iid + "/cancel"
+    return _http("POST", url, None, key, HTTP_TIMEOUT_S)
+
+
+def _cancel_remote(rid):
+    """One cancel attempt for a row Jordan cancelled. Three attempts in all (spread over ticks), then it stops
+    polling for good and the note says so plainly. Never touches the paid-request path or any tap."""
+    key = _api_key()
+    with closing(_open()) as con:
+        con.execute("begin immediate")
+        row = con.execute("select * from research where id=?", (rid,)).fetchone()
+        if (row is None or row["state"] != "cancelled" or row["cancel_state"] != "pending" or not row["cancel_iid"]
+                or not key):
+            con.execute("rollback")
+            return False
+        con.execute("update research set cancel_state='trying', cancel_tries=cancel_tries+1, cancel_at=? where id=?",
+                    (_now(), rid))
+        con.execute("commit")
+        iid, tries = row["cancel_iid"], row["cancel_tries"] + 1
+    ok = True
+    try:
+        _http_cancel(iid, key)
+    except Exception:  # noqa: BLE001
+        ok = False
+    with closing(_open()) as con:
+        if ok:
+            con.execute("update research set cancel_state='sent' where id=? and cancel_state='trying'", (rid,))
+        elif tries >= CANCEL_TRIES:
+            con.execute("update research set cancel_state='failed', note=? where id=? and cancel_state='trying'",
+                        (CANCEL_FAILED_SAY, rid))
+        else:
+            con.execute("update research set cancel_state='pending' where id=? and cancel_state='trying'", (rid,))
+    return ok
+
+
 # ---------- polling ----------
 
 def _usage(res):
@@ -629,6 +678,10 @@ def recover(*, startup=False, now=None):
     cutoff = now + 1 if startup else now - SEND_LEASE_S
     n = 0
     with closing(_open()) as con:
+        # a cancel attempt that died mid-way: try again, or stop and say so
+        con.execute("update research set cancel_state=case when cancel_tries>=? then 'failed' else 'pending' end, "
+                    "note=case when cancel_tries>=? then ? else note end where cancel_state='trying' and cancel_at<?",
+                    (CANCEL_TRIES, CANCEL_TRIES, CANCEL_FAILED_SAY, cutoff))
         for st in ("plan_sending", "run_sending"):
             n += con.execute(
                 "update research set state='unknown_charge', finished=?, note=? where state=? and send_started<?",
@@ -682,7 +735,11 @@ def tick(now=None):
             sent.append(r["id"])
     for rid in polls:
         _poll(rid, now)
-    return {"sent": sent, "polled": polls}
+    with closing(_open()) as con:
+        cancels = [r["id"] for r in con.execute("select id from research where cancel_state='pending'")]
+    for rid in cancels:
+        _cancel_remote(rid)
+    return {"sent": sent, "polled": polls, "cancelled": cancels}
 
 
 def kick():
@@ -753,7 +810,7 @@ def _item(row, con):
         item["report"] = row["report"]
         item["sources"] = json.loads(row["sources_json"] or "[]")
         item["usage"] = usage_for(row["id"])
-    if st in ("unknown_charge", "timed_out", "running"):
+    if st in ("unknown_charge", "timed_out", "running") or row["cancel_iid"]:
         item["may_be_charged"] = True
     return item
 
