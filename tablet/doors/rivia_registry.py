@@ -634,7 +634,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=10,
         fn=check_my_plan,
-        summary="check a plan against Jordan's rules",
+        summary="check a plan against his rules",
     ),
     ToolEntry(
         name="search_rules",
@@ -662,13 +662,13 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=5,
         fn=suggest_rule,
-        summary="suggest a new rule for Jordan to review",
+        summary="suggest a rule for him",
     ),
     ToolEntry(
         name="suggest_goal",
         description="Propose a goal for Jordan to approve. Steps are {tool,args}, {skill}, or {reason}.",
         label="Self", switch=None, kind="acts", time_budget_s=5, fn=suggest_goal,
-        summary="suggest a goal for Jordan to review",
+        summary="suggest a goal for him",
     ),
     ToolEntry(
         name="request_blueprint",
@@ -706,7 +706,7 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=10,
         fn=request_blueprint,
-        summary="file a blueprint request for Jordan and the builder",
+        summary="file a blueprint request for him",
     ),
     ToolEntry(
         name="my_blueprints",
@@ -832,7 +832,7 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=5,
         fn=add_trigger,
-        summary="add a trigger Jordan asked for (or a simple one of your own at level 3)",
+        summary="add a trigger Jordan asked for",
         gate=_triggers_gate,
     ),
     ToolEntry(
@@ -1160,20 +1160,36 @@ def _join_phrases(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
-_REQUEST_ONLY_ACTS = frozenset({"suggest_goal", "suggest_rule", "request_blueprint", "hand_off", "research_start"})
+_REQUEST_ONLY_ACTS = frozenset({"suggest_goal", "suggest_rule", "request_blueprint"})
 _LIST_ONLY_ACTS = frozenset({"track_promise", "close_followup"})
+# Wave 2: these tools are named by group in her self-description (it has 3,500 units; her memories come before tool names).
+_GROUPED = (
+    ("jobs he hands you", ("hand_off", "my_handoffs")),
+    ("notebooks", ("my_notebooks", "search_notebook", "add_note")),
+    ("projects", ("my_projects",)),
+    ("plugins", ("my_plugins",)),
+    ("health", ("my_health",)),
+    ("research", ("research_start", "my_research")),
+)
+_GROUPED_NAMES = frozenset(n for _, ns in _GROUPED for n in ns)
 
 
 def self_facts_tools_clause() -> str:
     """Build the tool-listing sentence for rivia_memory_app.SELF_FACTS from the live registry."""
-    entries = listed_entries()
-    if not entries:
+    all_listed = listed_entries()
+    entries = [e for e in all_listed if e.name not in _GROUPED_NAMES]
+    grouped = []
+    for label, names in _GROUPED:
+        have = [n for n in names if any(e.name == n for e in all_listed)]
+        if have:
+            grouped.append(label)
+    if not all_listed:
         return "right now there are no tools switched on."
     phrases = [
         ("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
         for e in entries
     ]
-    if all(e.kind == "reads" for e in entries):
+    if all(e.kind == "reads" for e in entries) and not grouped:
         return "right now they only read things: %s." % _join_phrases(phrases)
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
     acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
@@ -1200,6 +1216,8 @@ def self_facts_tools_clause() -> str:
         else:
             parts.append("acting tools that only file a suggestion or request for Jordan and never change anything (%s)"
                          % _join_phrases(request_acts))
+    if grouped:
+        parts.append("tools for %s" % _join_phrases(grouped))
     return "right now you have %s." % " and ".join(parts)
 
 

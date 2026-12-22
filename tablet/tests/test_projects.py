@@ -633,10 +633,10 @@ tcon.execute("delete from events")
 memory.add_event(tcon, "message", "checking my greenhouse valve sensor", at=ts(2026, 12, 10, 15, 5),
                  message_id="et-small")
 tcon.close()
-v4000_small = mapp.context_view("et-small", now=ts(2026, 12, 10, 15, 6), record=False, limit=4000)
-ok(mapp._units(v4000_small["text"]) <= 4000 and projects.CONTEXT_PREFIX in v4000_small["text"]
+v4000_small = mapp.context_view("et-small", now=ts(2026, 12, 10, 15, 6), record=False, limit=4300)
+ok(mapp._units(v4000_small["text"]) <= 4300 and projects.CONTEXT_PREFIX in v4000_small["text"]
    and 'This sounds like: "Greenhouse"' in v4000_small["text"],
-   "at 4,000 when space allows, projects line is included (%d units)" % mapp._units(v4000_small["text"]))
+   "at 4,300 (wave 1 added the Right-now line) when space allows, projects line is included (%d units)" % mapp._units(v4000_small["text"]))
 
 # =============================================================================
 print("8. Private chat: projects absent in context_view(private=True) and HTTP /turn/context?private=1")
