@@ -4,11 +4,13 @@ import os
 import sqlite3
 import time
 from contextlib import closing
+from datetime import datetime
 
 import rivia_caution as caution
 import rivia_goal_limits as policy
 import rivia_progress_settings as progress
 import rivia_routines as rt
+import rivia_time as rtime
 
 # Shared daily Gemini allowance when Layer 5 has no RPD configured.
 DEFAULT_DAILY_CALLS = 30
@@ -30,7 +32,18 @@ create table if not exists job_runs(
     model_calls integer default 0, tokens integer default 0, note_id integer
 );
 create index if not exists jobs_today on job_runs(at) where model_calls > 0;
+create table if not exists handoffs(
+    job_id integer primary key references jobs(id), batch text not null, created real not null,
+    finished real, outcome text, result text not null default '', answer text not null default '',
+    untrusted integer not null default 0, why text not null default '', line text not null default '',
+    talk_id integer, announced integer not null default 0
+);
+create index if not exists handoffs_created on handoffs(created);
 """
+
+
+class DailyCap(Exception):
+    """Today's hand-off allowance is used up."""
 
 
 def _steps(raw):
@@ -68,11 +81,14 @@ def _steps(raw):
     return steps
 
 
-def _add(body, suggested=False):
+def _add(body, suggested=False, handoff=None, steps=None):
+    """handoff=(batch, daily_cap): a job Jordan asked for in a call. Reading-only jobs (suggested=False) start at
+    once; a job with an acting step is made like a suggestion and waits for his approval on the phone.
+    Either way the caps are held to the defaults and he gets no looser limits from it."""
     name = body.get("name")
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise ValueError("provide a short goal name")
-    steps = _steps(body.get("steps"))
+    steps = _steps(body.get("steps")) if steps is None else steps
     kind = body.get("kind", "question")
     if kind not in ("debug", "question"):
         raise ValueError("invalid goal kind")
@@ -83,7 +99,7 @@ def _add(body, suggested=False):
     status = "pending" if suggested else "ready"
     _, tries = progress.goal_switch_and_tries(kind)
     caps = progress.goal_limits(kind)
-    if suggested:
+    if suggested or handoff:
         # A proposed goal cannot widen default caps, even if phone defaults are higher.
         for key, limit in policy.DEFAULT_LIMITS[kind].items():
             if limit is not None:
@@ -95,6 +111,12 @@ def _add(body, suggested=False):
             raise ValueError("token and call limits must be whole numbers")
     with closing(rt._open_rw()) as db:
         db.execute("begin immediate")
+        if handoff:
+            midnight = datetime.fromtimestamp(now, rtime.TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+            if db.execute("select count(*) from handoffs where created>=?",
+                          (midnight.timestamp(),)).fetchone()[0] >= handoff[1]:
+                db.rollback()
+                raise DailyCap()
         jid = db.execute(
             "insert into jobs(kind,name,steps_json,limits_json,status,created,by,approved_at,why,speak) "
             "values('goal',?,?,'{}',?,?,?,?,?,?)",
@@ -107,6 +129,8 @@ def _add(body, suggested=False):
         except (policy.GoalError, OverflowError) as exc:
             raise ValueError(str(exc)) from exc
         db.execute("update jobs set limits_json=? where id=?", (json.dumps(goal), jid))
+        if handoff:
+            db.execute("insert into handoffs(job_id,batch,created) values(?,?,?)", (jid, handoff[0], now))
         db.commit()
     return {"ok": True, "id": jid, "status": status}
 
@@ -199,6 +223,9 @@ def settings(body, *, door):
                    (status, approved, limits, jid))
         if status == "stopped":
             db.execute("update jobs set results='' where id=?", (jid,))
+        if status in ("stopped", "declined"):  # he did it himself: nothing to tell him
+            db.execute("update handoffs set announced=2, outcome=?, finished=? where job_id=?",
+                       (status, rt._now(), jid))
         db.commit()
     if pid and status == "stopped":
         _cancel(pid)
@@ -333,6 +360,8 @@ def _advance(db, row, now):
     tool = step.get("tool", "reason")
     pid = row["confirm_id"]
     results, outside = row["results"], row["untrusted"]
+    handed = db.execute("select 1 from handoffs where job_id=?", (jid,)).fetchone() is not None
+    answer = ""
     state = assessment(now)
     approved = bool(state["pause"] and goal.get("jordan_ok") == state["reasons"])
     if not approved:
@@ -356,7 +385,17 @@ def _advance(db, row, now):
                 _cancel(pid)
             status, note = "stopped", None
         nid = None
-        if status == "done":
+        if handed:
+            # Her talk item and my_handoffs carry the result; no second note from the local model.
+            if status == "done":
+                db.execute("update handoffs set finished=?,outcome='done',result=?,answer=?,untrusted=?,why='' "
+                           "where job_id=?", (now, results, answer, outside, jid))
+            elif status in ("stopped", "paused"):
+                db.execute("update handoffs set outcome=?,why=?,untrusted=? where job_id=?",
+                           (status, reason or status, outside, jid))
+                if status == "stopped":
+                    db.execute("update handoffs set finished=? where job_id=?", (now, jid))
+        elif status == "done":
             rt.queue_note(db, row["name"], results, outside, row["speak"], job_run=rid)
         elif note:
             nid = rt.add_note(row["name"], note, speak=bool(row["speak"]), source="goal",
@@ -364,7 +403,7 @@ def _advance(db, row, now):
         db.execute("update job_runs set status=?,note_id=? where id=?", (reason or status, nid, rid))
         if completing:
             db.commit()
-        return dict(id=jid, name=row["name"], status=status, note_id=nid)
+        return dict(id=jid, name=row["name"], status=status, note_id=nid, reason=reason)
 
     def check():
         decision = policy.check(goal, state, jordan_ok=approved, now=now)
@@ -431,7 +470,8 @@ def _advance(db, row, now):
                 goal = policy.record_try(goal, ok=False, failure=failure)
                 return check() or finish("ready", "retry")
 
-    results = (results + "\n" + rt.result_text(result)[:4000]).strip()[-12000:]
+    answer = rt.result_text(result)[:4000]
+    results = (results + "\n" + answer).strip()[-12000:]
     pos += 1
     # Only structured, trusted readings may satisfy a custom finish line.
     readings = result if isinstance(result, dict) and not outside else {}
@@ -454,11 +494,59 @@ def _advance(db, row, now):
 
 
 def recover():
-    """An interrupted step may already have acted. Never replay it on server restart."""
-    if os.path.isfile(rt.db_path()):
-        with closing(rt._open_rw()) as db:
-            db.execute("update jobs set status='stopped', results='' where status='running' and kind='goal'")
-            db.execute("update job_runs set status='interrupted' where status='running'")
+    """An interrupted step may already have acted. Never replay it on server restart.
+    Exception: a hand-off job whose interrupted step only reads or reasons starts that step again."""
+    if not os.path.isfile(rt.db_path()):
+        return
+    import rivia_registry as registry
+    with closing(rt._open_rw()) as db:
+        resume = []
+        for jid, pos, raw in db.execute("select j.id,j.position,j.steps_json from jobs j join handoffs h "
+                                        "on h.job_id=j.id where j.status='running' and j.kind='goal' "
+                                        "and j.confirm_id is null"):
+            try:
+                step = json.loads(raw)[pos]
+                entry = registry.entry_by_name(step["tool"]) if "tool" in step else None
+                if "tool" not in step or (entry and entry.kind == "reads"):
+                    resume.append(jid)
+            except (IndexError, KeyError, ValueError, TypeError):
+                pass
+        for jid in resume:
+            db.execute("update jobs set status='ready' where id=? and status='running'", (jid,))
+        db.execute("update handoffs set outcome='stopped', why='interrupted', finished=? where job_id in "
+                   "(select id from jobs where status='running' and kind='goal')", (rt._now(),))
+        db.execute("update jobs set status='stopped', results='' where status='running' and kind='goal'")
+        db.execute("update job_runs set status='interrupted' where status='running'")
+
+
+# At most this many hand-off jobs take a step at the same moment.
+HANDOFF_PARALLEL = 3
+_CLAIM = ("update jobs set status='running' where id=? and status in (%s)"
+          " and (select count(*) from jobs j2 join handoffs h2 on h2.job_id=j2.id where j2.status='running') < ?"
+          " returning *")
+
+
+def _step_one(db, row, now):
+    try:
+        return _advance(db, row, rt._now(now))
+    except Exception as exc:
+        db.rollback()
+        rt._log("goal %d paused (%s)" % (row["id"], type(exc).__name__))
+        db.execute("update jobs set status='paused' where id=? and status='running'", (row["id"],))
+
+
+def run_handoff_step(now=None):
+    """Claim the oldest ready hand-off job (3 at a time at most) and advance it once. None when nothing to do."""
+    if not os.path.isfile(rt.db_path()) or rt.in_practice_mode():
+        return None
+    with closing(rt._open_rw()) as db:
+        db.row_factory = sqlite3.Row
+        for item in db.execute("select j.id from jobs j join handoffs h on h.job_id=j.id where j.kind='goal' "
+                               "and j.approved_at is not null and j.status='ready' order by j.id").fetchall():
+            row = db.execute(_CLAIM % "'ready'", (item["id"], HANDOFF_PARALLEL)).fetchone()
+            if row:
+                return _step_one(db, row, now)
+    return None
 
 
 def tick(now=None):
@@ -468,16 +556,23 @@ def tick(now=None):
     events = []
     with closing(rt._open_rw()) as db:
         db.row_factory = sqlite3.Row
-        rows = db.execute("select id from jobs where kind='goal' and approved_at is not null "
-                          "and status in ('ready','waiting') order by id").fetchall()
+        rows = db.execute("select j.id, h.job_id is not null as handed from jobs j "
+                          "left join handoffs h on h.job_id=j.id where j.kind='goal' "
+                          "and j.approved_at is not null and j.status in ('ready','waiting') "
+                          "order by j.id").fetchall()
         for item in rows:
-            row = db.execute("update jobs set status='running' where id=? and status in ('ready','waiting') "
-                             "returning *", (item["id"],)).fetchone()
+            if item["handed"]:
+                row = db.execute(_CLAIM % "'ready','waiting'", (item["id"], HANDOFF_PARALLEL)).fetchone()
+            else:
+                row = db.execute("update jobs set status='running' where id=? and status in ('ready','waiting') "
+                                 "returning *", (item["id"],)).fetchone()
             if row:
-                try:
-                    events.append(_advance(db, row, rt._now(now)))
-                except Exception as exc:
-                    db.rollback()
-                    rt._log("goal %d paused (%s)" % (row["id"], type(exc).__name__))
-                    db.execute("update jobs set status='paused' where id=? and status='running'", (row["id"],))
+                event = _step_one(db, row, now)
+                if event:
+                    events.append(event)
+    try:
+        import rivia_handoff
+        rivia_handoff.after_tick(now)
+    except Exception as exc:
+        rt._log("handoff follow-up failed (%s)" % type(exc).__name__)
     return events
