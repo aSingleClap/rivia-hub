@@ -82,11 +82,29 @@ create index if not exists connector_pending_created on connector_pending(create
 # Tracks which connector is currently executing inside the loader wrapper or a confirmed run.
 _CURRENT_CONNECTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("rivia_current_connector", default=None)
 
+# The kind ("reads" or "acts") of the tool now running. The kit reads it: while a reads tool (or any summary_fn) runs,
+# every kit request is GET-only (T155 round 2: reading tools can't change anything).
+_CURRENT_KIND: contextvars.ContextVar[str | None] = contextvars.ContextVar("rivia_current_tool_kind", default=None)
+
 # Testable clock hook (tests may replace connectors.NOW or pass now=... explicitly).
 NOW = time.time
 
 # Review tripwire for connectors that arrive through reviewed PRs, not a security sandbox.
 _TRIPWIRE_CALLS = frozenset({"__import__", "exec", "eval", "compile"})
+# Modules a connector may never import: they reach the network or the system around the kit (T155 round 2). Matched on
+# the module and anything under it. urllib.parse stays allowed.
+BANNED_MODULES = frozenset({
+    "socket", "_socket", "ssl", "http.client", "http.server", "urllib.request", "urllib.robotparser", "ftplib",
+    "smtplib", "imaplib", "poplib", "nntplib", "telnetlib", "xmlrpc", "socketserver", "selectors", "select",
+    "asyncio", "subprocess", "_posixsubprocess", "multiprocessing", "concurrent.futures.process", "ctypes", "pty",
+    "pipes", "webbrowser", "posix", "nt", "signal", "code", "pdb",
+})
+# os functions that start programs or signal processes: refused as os.<name> and as from os import <name>.
+BANNED_OS_FUNCS = frozenset({
+    "system", "popen", "execv", "execve", "execvp", "execvpe", "execl", "execle", "execlp", "execlpe", "spawnv",
+    "spawnve", "spawnvp", "spawnvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "posix_spawn", "posix_spawnp",
+    "fork", "forkpty", "startfile", "kill", "killpg", "abort", "_exit", "setuid", "setgid", "chroot",
+})
 _TRIPWIRE_LITERALS = (".rivia", "today.db", "dream_archive", "token", "backup-state", "maps.key")
 
 MANIFEST_KEYS = frozenset({
@@ -279,6 +297,11 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
             raise ValueError("tool #%d name must be a non-empty string" % idx)
         if registry._is_forbidden_name(tname):
             raise ValueError("tool name %r is forbidden on Rivia's door" % (tname,))
+        import rivia_trust as trust
+        banned = trust.banned_tool(tname)
+        if banned is not None:
+            raise ValueError("tool name %r is a hard limit (%s) and can never be a tool: %s"
+                             % (tname, banned, trust.HARD_LIMITS[banned]))
         if not tname.startswith(prefix) or len(tname) <= len(prefix):
             raise ValueError("tool name %r must start with %r" % (tname, prefix))
         if not TOOL_NAME_RE.match(tname):
@@ -437,8 +460,13 @@ def scan_py_imports(py_path: str, connector_folder: str, *, allow_own: set[str] 
     sys_aliases: set[str] = {"sys"}
     importlib_aliases: set[str] = {"importlib"}
 
+    os_aliases: set[str] = {"os"}
+
     def _check(mod_name: str) -> None:
         top = mod_name.split(".")[0]
+        if any(mod_name == b or mod_name.startswith(b + ".") for b in BANNED_MODULES):
+            violations.append("disallowed network/system module %r" % mod_name)
+            return
         if top == "rivia_appkit":
             if mod_name != "rivia_appkit":
                 violations.append("disallowed import %r" % mod_name)
@@ -461,6 +489,8 @@ def scan_py_imports(py_path: str, connector_folder: str, *, allow_own: set[str] 
                 _check(alias.name)
                 if alias.name == "sys" and alias.asname:
                     sys_aliases.add(alias.asname)
+                if alias.name == "os" and alias.asname:
+                    os_aliases.add(alias.asname)
                 if alias.name == "importlib" and alias.asname:
                     importlib_aliases.add(alias.asname)
         elif isinstance(node, ast.ImportFrom):
@@ -472,6 +502,12 @@ def scan_py_imports(py_path: str, connector_folder: str, *, allow_own: set[str] 
                 continue
             if node.module:
                 _check(node.module)
+                for alias in node.names:
+                    combined = "%s.%s" % (node.module, alias.name)   # from http import client, from urllib import request
+                    if any(combined == b or combined.startswith(b + ".") for b in BANNED_MODULES):
+                        violations.append("disallowed network/system module %r" % combined)
+                    if node.module == "os" and alias.name in BANNED_OS_FUNCS:
+                        violations.append("disallowed os function %r" % alias.name)
                 if node.module == "sys":
                     for alias in node.names:
                         if alias.name == "modules":
@@ -495,6 +531,9 @@ def scan_py_imports(py_path: str, connector_folder: str, *, allow_own: set[str] 
                 ):
                     violations.append("disallowed call importlib.import_module()")
         elif isinstance(node, ast.Attribute):
+            if (node.attr in BANNED_OS_FUNCS or node.attr.startswith(("exec", "spawn"))) and isinstance(
+                    node.value, ast.Name) and node.value.id in os_aliases:
+                violations.append("disallowed os function %r" % node.attr)
             if node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
                 violations.append("disallowed access to sys.modules")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -682,6 +721,11 @@ def _connector_record(name: str) -> dict | None:
 def is_loaded(name: str) -> bool:
     rec = _connector_record(name)
     return bool(rec and rec["ok"])
+
+
+def current_tool_kind() -> str | None:
+    """'reads' or 'acts' for the tool executing now; 'reads' while a summary_fn runs; else None."""
+    return _CURRENT_KIND.get()
 
 
 def current_connector() -> str | None:
@@ -1294,9 +1338,11 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
         return miss_reply, None
 
     cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+    kind_tok = _CURRENT_KIND.set(runner.get("kind"))
     try:
         result = fn(*args, **kwargs)
     finally:
+        _CURRENT_KIND.reset(kind_tok)
         _CURRENT_CONNECTOR.reset(cv_tok)
     if not isinstance(result, dict):
         if fallback_note:
@@ -1422,9 +1468,11 @@ def _make_tool_wrapper(runner: dict):
                 bound.apply_defaults()
                 summary_fn = live["summary_fn"]
                 cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+                kind_tok = _CURRENT_KIND.set("reads")
                 try:
                     would_do = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
                 finally:
+                    _CURRENT_KIND.reset(kind_tok)
                     _CURRENT_CONNECTOR.reset(cv_tok)
             except Exception:  # noqa: BLE001
                 would_do = ""
@@ -1453,12 +1501,14 @@ def _make_tool_wrapper(runner: dict):
             bound.apply_defaults()
             summary_fn = live["summary_fn"]
             cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+            kind_tok = _CURRENT_KIND.set("reads")
             try:
                 summary_text = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
             except Exception:  # noqa: BLE001
                 return {"ok": False, "code": "summary_failed",
                         "error": {"code": "summary_failed", "msg": "Could not build confirmation summary."}}
             finally:
+                _CURRENT_KIND.reset(kind_tok)
                 _CURRENT_CONNECTOR.reset(cv_tok)
             if not summary_text:
                 summary_text = live.get("summary") or fallback_summary or tool_name

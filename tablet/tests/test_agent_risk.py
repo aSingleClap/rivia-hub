@@ -191,7 +191,8 @@ def make_job(
 
 
 FIXED_NOW = 1_765_900_000.0
-SAFE_JOB = make_job()
+# T155 round 2: a code job never routes auto, so the "auto" checks below use a read job.
+SAFE_JOB = make_job(kind="read")
 
 
 # ── 0. Read-only budget check before any calls creates no DB ──
@@ -484,7 +485,7 @@ with patch.object(ml, "current_table", return_value=({dream.MODEL: {"rpd": None}
         patch.object(risk.time, "sleep"), \
         patch.object(dream, "_record_usage") as rec_usage:
     # Snapshot mutation test: mutate caller_job AND gate arg inside _hard_gate -> sorter still sees original snapshot!
-    caller_job = make_job()
+    caller_job = make_job(kind="read")
     expected_snapshot = copy.deepcopy(caller_job)
     real_validate = risk.validate_job
     real_hard_gate = risk._hard_gate

@@ -40,7 +40,7 @@ from rivia_connector_compat import (
     resolve_data_file as _resolve_data_file,
 )
 from rivia_connector_settings import CONNECTOR_NAME_RE
-from rivia_connectors import current_connector as _current_connector
+from rivia_connectors import current_connector as _current_connector, current_tool_kind as _current_tool_kind
 from rivia_google import (
     CONNECTOR_CONNECT_TIMEOUT as _CONNECTOR_CONNECT_TIMEOUT,
     CONNECTOR_READ_TIMEOUT as _CONNECTOR_READ_TIMEOUT,
@@ -156,6 +156,33 @@ def fail(code: str, msg: str) -> dict:
     return {"ok": False, "code": c, "error": {"code": c, "msg": m}}
 
 
+# T155 round 2: a reading tool can't change anything. While a `reads` tool (or any summary_fn) runs, every kit request is
+# GET-only, plus this exact list of read-only Maps POSTs (they ask a question; they change nothing). Refused before the
+# network. Enforced here because the kit is the only door a connector has to the network.
+_READ_ONLY_POSTS = frozenset({
+    "https://routes.googleapis.com/directions/v2:computeRoutes",
+    "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix",
+    "https://places.googleapis.com/v1/places:searchText",
+})
+
+
+def _read_only_now() -> bool:
+    return _current_tool_kind() == "reads"
+
+
+def _read_only_refusal(method, url) -> str | None:
+    """Why a request must not be sent right now, or None. Only reads tools are restricted."""
+    if not _read_only_now():
+        return None
+    verb = method.strip().upper() if isinstance(method, str) else ""
+    if verb == "GET":
+        return None
+    base = url.split("?", 1)[0] if isinstance(url, str) else ""
+    if verb == "POST" and base in _READ_ONLY_POSTS:
+        return None
+    return "a reading tool can only GET (or ask one of the read-only Maps questions); it cannot %s" % (verb or "send")
+
+
 def google_request(
     connector: str,
     method: str,
@@ -177,6 +204,9 @@ def google_request(
         clean = _check_connector_name(connector)
     except ValueError:
         return 0, fail("bad_connector", "invalid connector name")
+    why = _read_only_refusal(method, url)
+    if why is not None:
+        return 0, fail("read_only", why)
     return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
 
 
@@ -389,6 +419,9 @@ def maps_request(
     if not isinstance(method, str) or method.strip().upper() not in _MAPS_HTTP_METHODS:
         raise ValueError("unsupported maps HTTP method %r" % (method,))
     verb = method.strip().upper()
+    why = _read_only_refusal(verb, url)
+    if why is not None:
+        raise ValueError(why)
 
     clean_url = _validate_maps_url(api, url)
     clean_mask = _validate_maps_field_mask(api, field_mask)
