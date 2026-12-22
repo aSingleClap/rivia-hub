@@ -63,6 +63,11 @@ def view():
     except Exception as e:  # noqa: BLE001
         out["counts"] = None
         out["problem"] = "couldn't count the memory databases (%s)" % type(e).__name__
+    from adaptive import bridge
+    if out["counts"] is not None and bridge.enabled():
+        extra, pending = bridge.items(time.time())
+        out["counts"]["memories"] += len(extra)
+        out["counts"]["open_questions"] += len(pending)
     # M3: the newest dream report (her model's plain lines and counts; checked to copy none of his words).
     try:
         import rivia_dream as dream
@@ -297,16 +302,21 @@ def context_view(after=None, now=None, record=True, limit=None):
     import rivia_memory as memory
     now = time.time() if now is None else now
     out = {"ok": True, "on": recall_on(), "text": "", "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}}
+    from adaptive import bridge
+    if bridge.private(after):
+        out["on"] = False
     if not out["on"]:
         return out
     try:
         his = ""
+        chat_id = None
         tcon = memory.today_open()
         try:
             if after:
-                r = tcon.execute("select text, at from events where kind = 'message' and message_id = ?",
+                r = tcon.execute("select text, at, chat_id from events where kind = 'message' and message_id = ?",
                                  (after,)).fetchone()
                 his = r[0] if r else ""
+                chat_id = r[2] if r else None
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
                      if h["kind"] in ("message", "reply", "tool")] if his else []
             for h in today:
@@ -403,6 +413,19 @@ def context_view(after=None, now=None, record=True, limit=None):
         situation = _situation_line(now)
         if situation and not fits(situation):
             situation = ""
+        delivery = set()
+        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery)
+        if "calm" in delivery:
+            out["_adaptive_delivery"] = "overload" if "overload" in delivery else "calm"
+        if isolated:
+            out["text"] = extra
+            return out
+        if extra and not fits(extra):
+            extra = ""
+        if "?" in extra:
+            q = None
+        if bridge.enabled():
+            t = [item for item in t if item["text"] not in (bridge.PRIVATE, bridge.COMMAND)]
         hit_line = lambda h: "- " + _cut(h["text"])  # noqa: E731
         kept_hits = fit_lines(hit_head, hits, hit_line)
         hit_lines = [hit_line(h) for h in kept_hits]
@@ -444,7 +467,7 @@ def context_view(after=None, now=None, record=True, limit=None):
                         mcon.execute("commit")
                 finally:
                     mcon.close()
-        parts = [p for p in (self_facts_text, situation, sel_part, prof_part, hit_part, today_part, q_part) if p]
+        parts = [p for p in (self_facts_text, situation, extra, sel_part, prof_part, hit_part, today_part, q_part) if p]
         out["text"] = "\n\n".join(parts)
         if t:
             out["counts"]["today"] = len(t)
@@ -504,7 +527,9 @@ def items_view(now=None):
                                       "order by id desc limit 7")]
     finally:
         mcon.close()
-    return {"ok": True, "memories": mems, "questions": qs, "reports": reps}
+    from adaptive import bridge
+    extra, pending = bridge.items(time.time() if now is None else now)
+    return {"ok": True, "memories": mems + extra, "questions": qs + pending, "reports": reps}
 
 
 def handle_item(body, now=None):
@@ -516,6 +541,10 @@ def handle_item(body, now=None):
     text = body.get("text")
     if body["action"] == "edit" and (not isinstance(text, str) or not text.strip() or len(text) > 300):
         return 400, {"ok": False, "code": "bad_value", "error": "edit needs text, up to 300 characters"}
+    if body["id"] < 0:
+        from adaptive import bridge
+        if bridge.enabled():
+            return bridge.change(body, now)
     con = memory.memory_open()
     try:
         con.execute("begin immediate")
@@ -543,6 +572,10 @@ def handle_question(body, now=None):
     if not isinstance(body, dict) or set(body) - {"id", "action"} or not isinstance(body.get("id"), int) \
             or body.get("action") != "drop":
         return 400, {"ok": False, "code": "bad_request", "error": "send id and action drop"}
+    if body["id"] < 0:
+        from adaptive import bridge
+        if bridge.enabled():
+            return bridge.change(body, now)
     con = memory.memory_open()
     try:
         n = con.execute("update questions set status = 'dropped', closed_at = ? where id = ? and status = 'open'",
@@ -593,7 +626,7 @@ async def image(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
-        if request.state.is_private:
+        if getattr(request.state, "is_private", False):
             from rivia_turn_app import PRIVATE_ANSWER
             return JSONResponse(PRIVATE_ANSWER)
         q = request.query_params
@@ -601,7 +634,17 @@ async def image(request: Request):
             at_ms = int(q["at"]) if "at" in q else None
         except ValueError:
             at_ms = None
-        status, reply = memory.save_image(request.state.image_body, q.get("message_id"), q.get("chat_id"), at_ms)
+        raw = getattr(request.state, "image_body", None)
+        if raw is None:
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > memory.IMAGE_MAX:
+                    return _err(413, "too_big", "a photo is at most %d bytes" % memory.IMAGE_MAX)
+        from adaptive import bridge
+        if bridge.private(q.get("message_id"), q.get("chat_id")):
+            return _err(403, "private", "No image archive for a private chat")
+        status, reply = memory.save_image(raw, q.get("message_id"), q.get("chat_id"), at_ms)
         return JSONResponse(reply, status_code=status)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
