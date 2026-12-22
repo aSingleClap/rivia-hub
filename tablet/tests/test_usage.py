@@ -2,14 +2,23 @@
 # Run: python3 test_usage.py   (loads 4.7 from ../../step4/4.9/merged, like test_goal_limits.py)
 import json
 import os
+import select
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import types
+from contextlib import ExitStack, closing
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
+TMP = tempfile.mkdtemp()
+os.environ.update(HOME=TMP, RIVIA_DIR=os.path.join(TMP, "rivia"), RIVIA_DOTDIR=os.path.join(TMP, "dot"),
+                  RIVIA_DB=os.path.join(TMP, "auth.db"), RIVIA_ADMIN_TOKEN_PATH=os.path.join(TMP, "admin_token"))
+for key in ("RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR"):
+    os.environ.pop(key, None)
+
 sys.path.insert(0, os.path.join(_paths.CODE, "..", "..", "step4", "4.9", "merged"))  # drafts fallback, behind CODE
 _paths.add_code_to_path()  # CODE goes to the front, as HERE did before the move
 
@@ -211,7 +220,86 @@ ok(con.execute("select count(*) from phone_calls").fetchone()[0] == 3, "11 a ref
 raises(lambda: us.record_phone_calls(con, [], NOW), "bad_value", "11 empty batch refused")
 raises(lambda: us.record_phone_calls(con, [pc(i, NOW - i) for i in range(201)], NOW), "bad_value", "11 over 200 refused")
 cols = [r[1] for r in con.execute("pragma table_info(phone_calls)")]
-ok(cols == ["call_id", "at", "model", "input_tokens", "output_tokens", "kind"], "11 phone_calls holds no words")
+ok(cols == ["call_id", "at", "model", "input_tokens", "output_tokens", "kind", "feature"],
+   "11 phone_calls holds no words (T156: plus the feature name)")
+
+private_call = {**pc(7, NOW - 11, inp=70, kind="lab_voice"), "id": "identifier-flag"}
+batch_call = {**pc(8, NOW - 12, inp=71, model="caller-supplied-message"), "feature": "text"}
+row_call = {**pc(9, NOW - 13, inp=72), "feature": "private"}
+us.record_phone_calls(con, [private_call], NOW, private=True)
+us.record_phone_calls(con, [batch_call], NOW, feature="private")
+us.record_phone_calls(con, [row_call], NOW, feature="text")
+rows = con.execute("select call_id, at, model, input_tokens, output_tokens, kind from phone_calls "
+                   "where feature = 'private' order by input_tokens").fetchall()
+ok(rows == [(None, ml.pacific_midnight(NOW - seconds), model, inp, 120, "other")
+            for seconds, model, inp in ((11, F, 70), (12, "other", 71), (13, F, 72))],
+   "12 flag, batch feature and per-call feature retain only date, counts and known model")
+resend = us.record_phone_calls(con, [row_call], NOW)
+ok(resend == {"added": 1, "already": 0, "too_old": 0}, "12 private reports have no retry identifier")
+
+
+def migration_race():
+    path = os.path.join(TMP, "race.db")
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.executescript(us.CALLS_SCHEMA)
+        db.execute("insert into model_calls values(1, 'gemini-3.8-flash', 2, 3)")
+
+    contender = r"""
+import json
+import sqlite3
+import sys
+from contextlib import closing
+
+sys.path[:0] = json.loads(sys.argv[2])
+import rivia_usage as usage
+
+original = usage._has_feature
+checks = []
+
+def synchronized_check(con, table):
+    exists = original(con, table)
+    if not checks:
+        assert not exists and not con.in_transaction
+        print("ready", flush=True)
+        assert sys.stdin.readline() == "go\n"
+    else:
+        assert con.in_transaction
+    checks.append(exists)
+    return exists
+
+usage._has_feature = synchronized_check
+with closing(sqlite3.connect(sys.argv[1], timeout=10, isolation_level=None)) as con:
+    usage._add_feature(con, "model_calls")
+assert len(checks) == 2, checks
+print("present" if checks[1] else "added")
+"""
+    cmd = [sys.executable, "-c", contender, path, json.dumps(sys.path)]
+    with ExitStack() as stack:
+        contenders = [stack.enter_context(subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+            for _ in range(2)]
+        try:
+            # Both processes see the original schema. Only then let them compete for the SQLite write lock.
+            for proc in contenders:
+                assert select.select([proc.stdout], [], [], 15)[0], "migration contender never reached the barrier"
+                assert proc.stdout.readline() == "ready\n", "migration contender failed before the barrier"
+            for proc in contenders:
+                proc.stdin.write("go\n")
+                proc.stdin.flush()
+            results = [proc.communicate(timeout=15)[0].strip() for proc in contenders]
+            ok(all(proc.returncode == 0 for proc in contenders) and sorted(results) == ["added", "present"],
+               "13 two processes race to migrate the old table: %r" % results)
+        finally:
+            for proc in contenders:
+                if proc.poll() is None:
+                    proc.kill()
+    with closing(sqlite3.connect(path)) as db:
+        columns = [row[1] for row in db.execute("pragma table_info(model_calls)")]
+        ok(columns.count("feature") == 1 and db.execute("select * from model_calls").fetchall() == [(1, F, 2, 3, None)],
+           "13 the older row survives and has a single nullable feature column")
+
+
+migration_race()
 
 # 10. Source: reads only, no network, no sleep, no sign-in, no fear words.
 for f in ("rivia_usage.py", "rivia_model_limits.py"):

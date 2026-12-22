@@ -72,7 +72,7 @@ memory.add_event(con, "message", "orthodontist question", at=at(15, 0), message_
 con.commit()
 con.close()
 
-view = mapp.context_view("m5", now=at(15, 1), record=False)
+view = mapp.context_view("m5", now=at(15, 1), record=False, limit=8000)
 ok(view["on"], "recall is on")
 block = view["text"].split(mapp.EARLIER_TODAY_HEAD, 1)[1].split("\n\n", 1)[0].split("\n")
 ok(block == ["- 9:05 AM, He said: orthodontist visit is Thursday",
@@ -135,11 +135,21 @@ finally:
 big = mapp.context_view("m5", now=at(15, 1), record=False)
 ok(big["ok"] and 0 < mapp._units(big["text"]) <= mapp.TEXT_MAX, "a full memory still fits the phone (%d chars)" % len(big["text"]))
 ok(big["text"].startswith(mapp.self_facts()), "her self-facts always stay, first")
-ok("Earlier today (word for word):" in big["text"], "earlier today is kept ahead of the long profile")
 _cap = mapp.TEXT_MAX
 mapp.TEXT_MAX = 10 ** 6
 roomy = mapp.context_view("m5", now=at(15, 1), record=False)
 mapp.TEXT_MAX = _cap
+# ACCEPTED (Jordan/coordinator, Dec 22): phones older than v105 send no mem_max and keep the legacy 4000 cap, so they may
+# lose the "Earlier today" block (and near 8000 units a profile line) now that her self-description is longer. Current
+# phones send 8000, so the tests below use the raised limit on purpose.
+# Wave 1 (Dec 22): her tool list grew by four tools and "Right now" can say location is off, so at the legacy 4000 cap
+# nothing is left for Earlier today once the profile is long (an app older than v105, which sends no mem_max). With
+# 100 more units it is kept ahead of the profile, as before; current phones send 8000 (checked below).
+mid = mapp.context_view("m5", now=at(15, 1), record=False, limit=4100)
+ok("Earlier today (word for word):" in mid["text"] and mid["counts"]["profile"] < roomy["counts"]["profile"],
+   "earlier today is kept ahead of the long profile (cap 4100: the profile is still cut)")
+ok("Earlier today (word for word):" in mapp.context_view("m5", now=at(15, 1), record=False, limit=8000)["text"],
+   "and with the 8000 current phones send it is there too")
 ok(len(roomy["text"]) > _cap, "without the limit this memory would be too long for the phone (%d)" % len(roomy["text"]))
 ok(big["counts"]["profile"] < roomy["counts"]["profile"],
    "fitting really drops profile lines (%d of %d kept)" % (big["counts"]["profile"], roomy["counts"]["profile"]))
@@ -153,7 +163,7 @@ try:
     mcon.commit()
 finally:
     mcon.close()
-rec = mapp.context_view("m5", now=at(15, 2), record=True)
+rec = mapp.context_view("m5", now=at(15, 2), record=True, limit=8000)
 mcon = memory.memory_open()
 try:
     marked = mcon.execute("select count(*) from memories where last_used is not null").fetchone()[0]

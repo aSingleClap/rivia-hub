@@ -238,7 +238,7 @@ ok(p1["ok"] is True and isinstance(p1["server"], str) and isinstance(p1["started
    and isinstance(p1["tool_budgets"], dict)
    and p1["tool_budgets"] == {
        "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_talk_queue": 5,
-       "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5,
+       "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5, "my_followups": 5, "track_promise": 5, "close_followup": 5, "my_activity": 5,
        "my_agent_jobs": 5, "request_agent_job": 10,
        "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5, "suggest_goal": 5,
    },
@@ -270,7 +270,7 @@ ok("/phone/v1/ping" in pf["routes"] and "/phone/v1/login" in pf["routes"]
    and "/phone/v1/turn/words" in pf["routes"] and "/phone/v1/turn/reply" in pf["routes"]
    and "/phone/v1/turn/image" in pf["routes"],
    "full server ping routes list includes ping, login and all mounted phone routes")
-ok(len(pf["routes"]) == 56 and pf["routes"] == sorted({path for path, _, _ in pp.ROUTE_MAP}),
+ok(len(pf["routes"]) == 59 and pf["routes"] == sorted({path for path, _, _ in pp.ROUTE_MAP}),
    "full server ping lists exactly the current phone route map")
 ok(pf["routes"] == sorted(set(pf["routes"])) and all(r.startswith("/phone/v1/") for r in pf["routes"]),
    "full server ping routes are sorted, unique, /phone/v1/ paths only")

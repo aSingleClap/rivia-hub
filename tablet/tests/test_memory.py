@@ -265,7 +265,8 @@ import asyncio  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 JPEG = b"\xff\xd8\xff\xe0" + b"made-up photo bytes" * 10
-img_client = TestClient(Starlette(routes=mapp.routes()))
+import rivia_server as _rs  # noqa: E402  the real server wraps every route (that is where a photo is bounded and checked)
+img_client = TestClient(Starlette(routes=[_rs._logged_route(r_, "app_memory", "route.memory") for r_ in mapp.routes()]))
 r = img_client.post("/phone/v1/turn/image?message_id=m-photo-1&chat_id=chat-p&at=%d" % NOW_MS, content=JPEG,
                     headers={"content-type": "image/jpeg"})
 j = r.json()
@@ -333,7 +334,7 @@ ok(n_err == 0 and tool_secret not in err_tool.getvalue() and "OSError" in err_to
 
 # context_view 'Earlier today' includes kind='tool' rows
 words(message_id="m-dentist-q", text="Did you check my dentist notes?", sent_at=NOW_MS + 130_000)
-ctx_tool = mapp.context_view("m-dentist-q", now=NOW_MS / 1000.0 + 131, record=False)
+ctx_tool = mapp.context_view("m-dentist-q", now=NOW_MS / 1000.0 + 131, record=False, limit=8000)
 ok("Earlier today" in ctx_tool["text"] and "Checked hello dentist notes for Thursday." in ctx_tool["text"],
    "context_view Earlier today includes matching kind='tool' rows")
 

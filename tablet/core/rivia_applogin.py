@@ -4,8 +4,8 @@
 # The app signs in with Google (offline access, serverClientId = the Web client) and posts
 # {"server_auth_code": "..."}. The server exchanges the code at Google's token endpoint, checks
 # the id_token (aud = the Web client, iss = Google, email_verified, email = RIVIA_LOGIN_EMAIL),
-# requires a refresh_token and every scope google-login asks for, backs up and saves the Google
-# token in google-login's format, then mints the app token the way `rivia token` does.
+# requires a refresh_token and the base scopes, backs up and saves the Google
+# token in google-login's format (unless the saved token already grants more and still refreshes: then it stays), then mints the app token the way `rivia token` does.
 #
 # The id_token is not signature-checked: it comes straight from Google's token endpoint over
 # TLS in exchange for our client secret, which OpenID Connect Core 3.1.3.7 accepts in place of
@@ -22,6 +22,7 @@ from collections import deque
 
 import jwt
 from starlette.requests import Request
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse
 
 import rivia_google as google
@@ -152,7 +153,7 @@ def login(code, mint, now=None):
     except google.GcalError:
         raise Refused(503, "not_configured")
     data = _exchange(code, cid, sec)
-    check_id_token(data.get("id_token"), cid, email, now=now)
+    claims = check_id_token(data.get("id_token"), cid, email, now=now)
     if not data.get("refresh_token") or not data.get("access_token"):
         raise Refused(403, "no_refresh_token")
     granted_str = data.get("scope") or ""
@@ -166,24 +167,120 @@ def login(code, mint, now=None):
         "scope": data.get("scope"),
         "token_type": data.get("token_type") or "Bearer",
     }
+    sub = claims.get("sub")
+    if isinstance(sub, str) and 0 < len(sub) <= 255:
+        tokens["account"] = sub
     if client_tag:
         tokens["client"] = client_tag
+    need = google.needed_permissions()
+    probes = [True]       # one refresh test at most, however often the decision is redone
+    for _ in range(3):
+        saved = _saved_tokens()
+        keep, checked, update = _keep_saved(tokens, need, saved, probes)    # may ask Google: no lock held here
+        try:
+            with google.token_lock():
+                cur = google.read_disk_tokens()
+                if (cur or {}).get("refresh_token") != (saved or {}).get("refresh_token"):
+                    continue                                          # changed meanwhile: decide again
+                if not keep:
+                    _backup_token_file()
+                    google.save_tokens(tokens)
+                elif update:
+                    google.save_tokens(dict(saved, **update))
+        except OSError:
+            raise Refused(500, "token_save_failed")
+        break
+    else:
+        raise Refused(503, "busy")
+    effective = tokens if not keep else dict(saved, **update)
+    if unexpected:
+        shown = google.clean_scopes(unexpected)
+        _log("unexpected_scopes=%s%s" % (json.dumps(shown), " (+%d odd)" % (len(unexpected) - len(shown))
+                                         if len(unexpected) > len(shown) else ""))
+    reply = google.permissions_payload(granted=google.granted_scopes(effective), need=need)
+    reply["kept"] = bool(keep)
+    reply["checked"] = bool(checked)
+    if keep:
+        _log("kept the saved Google token (the new one grants less)")
+    elif reply["missing_scopes"]:
+        _log("saved; still missing %d permission(s)" % len(reply["missing_scopes"]))
     try:
-        _backup_token_file()
-        google.save_tokens(tokens)
-    except OSError:
-        raise Refused(500, "token_save_failed")
-    try:
-        info = mint("app")
+        info = mint("app")      # last: this revokes the old app token, so the reply must be ready by now
     except (Exception, SystemExit):  # noqa: BLE001
         raise Refused(500, "app_token_failed")
-    if unexpected:
-        _log("unexpected_scopes=%s" % json.dumps(unexpected))
-    return {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
+    out = {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
+    out.update(reply)
+    return out
 
 
-def _reply(obj, status=200):
-    return JSONResponse(obj, status_code=status, headers={"Cache-Control": "no-store"})
+def _meaningful(scopes):
+    """Granted scopes that are permissions (not sign-in identity or the legacy phone scope)."""
+    return set(scopes) - google.OIDC_SCOPES - google.LEGACY_PHONE_SCOPES
+
+
+def _saved_tokens():
+    try:
+        return google.load_tokens()
+    except google.GcalError:
+        return None
+
+
+def _keep_saved(new, need, saved, probes=None):
+    """Decide whether the saved Google token stays instead of the new one. Returns (keep, checked, update): update is
+    what to write into the kept token (Google's rotated refresh token, its scopes, the account id it proved).
+    The new token has passed the id_token checks. The saved one stays only when ALL hold: it is proven the same Google
+    account; it holds every REQUIRED scope (an old token without drive.file never wins over one that has it); the new
+    one lacks something it has and covers no more of `needed`; and it still refreshes (Google's own answer on scopes
+    counts). A refresh that couldn't be tried (network) keeps it with checked False, unless the account is unproven."""
+    if not saved:
+        return False, False, {}
+    new_have = _meaningful(google.granted_scopes(new))
+    needed = set(need["needed"])
+    required = set(google.REQUIRED_SCOPES)
+    new_sub = new.get("account")
+    acct = google.same_account(saved, new_sub)
+    if acct is False:
+        return False, False, {}
+
+    def replaces(scope_str):
+        old_have = _meaningful(google.scope_set(scope_str))
+        return (not required <= old_have or old_have <= new_have
+                or len(new_have & needed) > len(old_have & needed))
+
+    if replaces(saved.get("scope")):
+        return False, False, {}
+    may_probe = probes is None or bool(probes)
+    if probes:
+        probes.pop()
+    probe = google.refresh_probe(saved) if may_probe else {"state": "unknown", "tokens": None, "sub": None}
+    if probe["state"] == "dead":
+        return False, True, {}
+    update = {}
+    if probe["state"] == "alive":
+        got = probe["tokens"]
+        if got.get("scope") and replaces(got["scope"]):
+            return False, True, {}
+        acct = google.same_account(saved, new_sub, probe["sub"])
+        update = {k: got[k] for k in ("refresh_token", "access_token", "expiry", "scope") if got.get(k)}
+    if acct is not True:
+        return False, probe["state"] == "alive", {}          # no proof it is the same account: the new one is saved
+    if new_sub and not saved.get("account"):
+        update["account"] = new_sub
+    return True, probe["state"] == "alive", update
+
+
+def after_reply(reply):
+    """Runs after the phone has its answer, in the background; never raises. The once-per-loss marker is brought in
+    line with a fresh read of the token, and left alone if the connectors couldn't be checked."""
+    try:
+        import rivia_gcal as gcal
+        gcal.sync_permission_marker()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _reply(obj, status=200, background=None):
+    return JSONResponse(obj, status_code=status, headers={"Cache-Control": "no-store"}, background=background)
 
 
 async def handle(request: Request, mint):
@@ -208,4 +305,4 @@ async def handle(request: Request, mint):
         _log("failed (%s)" % type(e).__name__)
         return _reply({"ok": False, "code": "internal", "error": "internal"}, 500)
     _log("ok (Google token saved, app token minted)")
-    return _reply(out)
+    return _reply(out, background=BackgroundTask(after_reply, out))

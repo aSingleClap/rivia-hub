@@ -50,6 +50,8 @@ ROUTE_MAP = (
     ("/phone/v1/screens/blueprints", ("GET",), "rivia_connectors_app.blueprints_screen"),
     ("/phone/v1/screens/speak", ("GET",), "rivia_speak_app.screen"),
     ("/phone/v1/screens/triggers", ("GET",), "rivia_triggers_app.screen"),
+    ("/phone/v1/screens/followups", ("GET",), "rivia_followups_app.screen"),
+    ("/phone/v1/screens/activity", ("GET",), "rivia_activity_app.screen"),
     ("/phone/v1/screens/places", ("GET",), "rivia_sense_app.screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
@@ -76,6 +78,7 @@ ROUTE_MAP = (
     ("/phone/v1/settings/blueprints", ("POST",), "rivia_connectors_app.blueprints_settings"),
     ("/phone/v1/settings/speak", ("POST",), "rivia_speak_app.settings"),
     ("/phone/v1/settings/triggers", ("POST",), "rivia_triggers_app.settings"),
+    ("/phone/v1/settings/followups", ("POST",), "rivia_followups_app.settings"),
     ("/phone/v1/settings/places", ("POST",), "rivia_sense_app.places"),
     ("/phone/v1/settings/wifi", ("POST",), "rivia_sense_app.wifi"),
 )

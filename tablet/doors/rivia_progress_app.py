@@ -10,7 +10,10 @@
 #   POST /phone/v1/turn/usage              {"calls": [{"id", "at", "model", "in", "out", "kind"}, ...]}  the phone app
 #                        reports its own Gemini calls (token counts only, never words) so Layer 5 counts them too
 #                        (Nov 25, Jordan: "I want the flash usage tracked"). Same id twice counts once. Writes
-#                        phone_calls only.
+#                        phone_calls only. T156: optional "feature" (text, live, read_aloud, emotion, private, research,
+#                        image, other; anything else counts as other, never a 400) for the batch or on each call, and
+#                        feature "private" stores anonymous daily counts. A request marked "private" returns
+#                        stored=false before recording usage.
 #   GET  /phone/v1/screens/progress/usage?days=14   what section 5.5's graphs and gauges draw. 5.5's usage_view()
 #                        (tokens per goal per day, requests and peaks per model per day), plus each model's
 #                        RPM/TPM/RPD right now against Jordan's numbers (5.5's rivia_model_limits.usage()), when
@@ -85,7 +88,7 @@ def usage_reply(now=None, days=USAGE_DAYS, con=None):
         con = normal.db_open()
     try:
         view = us.build(us.load_goal_rows(con, now - (days + 1) * 86400),
-                        us.load_calls(con, now - (days + 1) * 86400), now, days)
+                        us.load_calls(con, now - (max(days, 7) + 1) * 86400), now, days)
         today = us.load_calls(con, ml.pacific_midnight(now) - 120)
     finally:
         if own:
@@ -117,15 +120,16 @@ def phone_reply(body, now=None, con=None):
     import time
 
     import rivia_usage as us
-    if not isinstance(body, dict) or set(body) != {"calls"}:
-        return 400, {"ok": False, "code": "bad_request", "error": "send {\"calls\": [...]} and nothing else"}
+    if not isinstance(body, dict) or "calls" not in body or set(body) - {"calls", "feature", "private"}:
+        return 400, {"ok": False, "code": "bad_request",
+                     "error": "send {\"calls\": [...]}, and optionally feature and private"}
     now = time.time() if now is None else now
     own = con is None
     if own:
         import rivia_normal as normal
         con = normal.db_open()
     try:
-        r = us.record_phone_calls(con, body["calls"], now)
+        r = us.record_phone_calls(con, body["calls"], now, feature=body.get("feature"))
     except us.UsageError as e:
         return 400, {"ok": False, "code": e.code, "error": str(e)}
     finally:
@@ -138,6 +142,9 @@ async def usage_post(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
+        if getattr(request.state, "is_private", False):
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         raw = await request.body()
         if len(raw) > MAX_USAGE_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_USAGE_BODY)
@@ -179,6 +186,9 @@ async def settings(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
+        if getattr(request.state, "is_private", False):
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         raw = await request.body()
         if len(raw) > MAX_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_BODY)

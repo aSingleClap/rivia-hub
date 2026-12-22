@@ -161,6 +161,7 @@ def record_presence(rec: dict, now):
             since = {}
             # First sightings carry a timestamp for display but do not start a change trigger.
             seeded = set()
+            app_open_seen = False
             with closing(_open()) as db, db:
                 db.execute("begin immediate")
                 _prune(db, ts, _settings(db)["keep_days"])
@@ -168,6 +169,8 @@ def record_presence(rec: dict, now):
                     last = _last_event(db, signal)
                     if last is not None and ts < last[0]:
                         continue
+                    if signal == "app_open" and value is True:
+                        app_open_seen = True
                     if last is not None and str(int(value)) == last[1]:
                         if continuous and previous[1].get(signal) is value:
                             since[signal] = previous[2][signal]
@@ -188,18 +191,31 @@ def record_presence(rec: dict, now):
                 if _accepted is not None and ts < _accepted[0]:
                     return
                 _accepted = accepted
-        _publish(events, ts)
+        _publish(events, ts, app_open=app_open_seen)
     except Exception:
         # Context must never interfere with the presence endpoint.
         pass
 
 
-def _publish(events, now):
+def _publish(events, now, *, app_open=False):
+    followup_event = None
     for event in events:
         try:
             import rivia_triggers
 
             rivia_triggers.on_event(event, now)
+        except Exception:
+            pass
+        if (followup_event is None and isinstance(event, dict)
+                and event.get("signal") == "app_open" and event.get("value") is True):
+            followup_event = event
+    if followup_event is None and app_open:
+        followup_event = {"at": now, "signal": "app_open", "value": True}
+    if followup_event is not None:
+        try:
+            import rivia_followups
+
+            rivia_followups.on_event(followup_event, now)
         except Exception:
             pass
 
@@ -585,6 +601,10 @@ def situation_line(now=None) -> str:
         quiet = ("quiet hours are active" if snapshot["quiet_now"] else
                  "quiet hours start at " + _clock_label(time.fromisoformat(snapshot["quiet_start"])))
         clauses = []
+        if not _runs("ctx.location"):
+            clauses.append(
+                "location sensing is switched off, so you can't tell where he is (he can turn it on in Settings, Sensing)"
+            )
         place = snapshot["place"]
         if place:
             clauses.append(f"he's at {place['name']} (since {_since_label(place['since'])})")

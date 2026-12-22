@@ -18,6 +18,7 @@
 # folders on sys.path first, so every `import rivia_x` below finds its module by name.
 import rivia_paths; rivia_paths.add()  # noqa: E702,I001  (must stay the first import)
 import asyncio
+import logging
 import sys
 import traceback
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -190,7 +191,7 @@ def phone_routes():
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes()
-            + speak_routes() + triggers_routes() + sense_routes())
+            + speak_routes() + triggers_routes() + followups_routes() + activity_routes() + sense_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -330,6 +331,34 @@ def triggers_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["triggers"] = False
         print("rivia: triggers did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def followups_routes():
+    """Wave 1 (T157): GET /phone/v1/screens/followups, POST /phone/v1/settings/followups (app only)."""
+    try:
+        import rivia_followups_app
+        out = [_logged_route(r, "app_followups", "route.followups") for r in rivia_followups_app.routes()]
+        _LOADED_PHONE_GROUPS["followups"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["followups"] = False
+        print("rivia: followups did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def activity_routes():
+    """Wave 1 (T160): GET /phone/v1/screens/activity (app only, read-only)."""
+    try:
+        import rivia_activity_app
+        out = [_logged_route(r, "app_activity", "route.activity") for r in rivia_activity_app.routes()]
+        _LOADED_PHONE_GROUPS["activity"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["activity"] = False
+        print("rivia: activity did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 
@@ -515,11 +544,31 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
     rivia_tools.ACTIONS or tools/list. Logging never changes the reply."""
     import time
     from starlette.routing import Route
+    from starlette.responses import JSONResponse
+    import rivia_phone_paths as phone_paths
+    import rivia_turn_app as turn_app
     inner = route.endpoint
+    protected = turn_app.protects_request(route.path)
+    if protected:
+        allowed_methods = phone_paths.methods_for_paths()[route.path]
+        if "GET" in allowed_methods:
+            allowed_methods += ("HEAD",)
 
     async def endpoint(request):
         t0 = time.perf_counter()
         resp = None
+        if protected:
+            if request.method not in allowed_methods:
+                # The handler supplies its existing 405 before the wrapper reads or logs the request.
+                return await inner(request)
+            try:
+                request.state.is_private = await turn_app.request_is_private(request)
+            except turn_app.InvalidRequestBody as exc:
+                return exc.response
+            if request.state.is_private:
+                if request.method == "POST" and not turn_app.has_private_reply(route.path):
+                    return JSONResponse(turn_app.PRIVATE_ANSWER)
+                return await inner(request)
         try:
             resp = await inner(request)
             return resp
@@ -538,11 +587,25 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
     wrapped._rivia_log_action = action
     return wrapped
 
+
+class _AccessFormatter(logging.Formatter):
+    def format(self, record):
+        # Uvicorn passes (client address, method, request target, HTTP version, status).
+        _, method, target, _, status = record.args
+        return "%s %s %d" % (method, target.partition("?")[0], status)
+
+
 if __name__ == "__main__":
+    from copy import deepcopy
+
     import uvicorn
+    from uvicorn.config import LOGGING_CONFIG
+
     port = 8787
     if "--port" in sys.argv:
         port = int(sys.argv[sys.argv.index("--port") + 1])
     print("rivia server starting (doors /rivia/v1/mcp, /phone/v1/ and /hub/v1/mcp, http 127.0.0.1:%d). Ctrl+C to stop."
           % port, file=sys.stderr)
-    uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True)
+    log_config = deepcopy(LOGGING_CONFIG)
+    log_config["formatters"]["access"] = {"()": _AccessFormatter}
+    uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True, log_config=log_config)

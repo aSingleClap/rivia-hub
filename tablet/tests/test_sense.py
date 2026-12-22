@@ -142,9 +142,13 @@ with (
     assert picture["motion"] == {"type": "in_vehicle", "since": now}
     assert picture["wifi"] == {"name": "an unknown network", "known": False, "since": now}
     assert picture["distance"] is None
+    loc_off_clause = (
+        "location sensing is switched off, so you can't tell where he is (he can turn it on in Settings, Sensing)"
+    )
     line = context.situation_line(now)
     for label in ("he's at Home", "driving", "on an unknown Wi-Fi"):
         assert label in line
+    assert loc_off_clause not in line
     for raw in (str(lat), str(lon), str(speed), raw_ssid):
         assert raw not in line and raw not in json.dumps(picture)
     assert len(line) <= 240
@@ -217,6 +221,10 @@ with (
     assert send(now + 640, location(now + 640), fence(now + 640, home_id, "enter"))["dropped"] == 2
     assert context.current(now + 640)["place"] is None
     assert context.current(now + 640)["distance"] is None
+    off_line = context.situation_line(now + 640)
+    assert loc_off_clause in off_line and len(off_line) <= 240
+    for raw in (str(lat), str(lon)):
+        assert raw not in off_line
     switches["ctx.motion"] = False
     assert send(now + 641, activity(now + 641))["dropped"] == 1
     assert context.current(now + 641)["motion"] is None

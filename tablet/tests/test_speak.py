@@ -183,4 +183,86 @@ with patch.object(routines, "_local_completion", return_value="news"), \
 with speak.rules.origin_context("routine"):
     assert registry.my_talk_queue() == []
 assert registry.my_talk_queue()[0]["source"] == "routine"
+
+# drop_waiting and has_waiting (used when muting or closing follow-ups)
+f1 = speak.enqueue("Follow-up one", "followup topic", "reminder", "followup:1", now=now)
+f2 = speak.enqueue("Follow-up two", "followup topic", "reminder", "followup:2", now=now)
+other = speak.enqueue("Other reminder", "other", "reminder", "other:1", now=now)
+assert speak.has_waiting(source="reminder", source_id="followup:1")
+assert speak.drop_waiting(source="reminder", source_id="followup:1") == 1
+assert not speak.has_waiting(source="reminder", source_id="followup:1")
+assert speak.drop_waiting(source="reminder", source_id="followup:1") == 0
+speak.acknowledge("ignored", [f2], now=now)
+assert speak.drop_waiting(source="reminder", source_ids=["followup:2", "followup:3"]) == 1
+assert [row["id"] for row in registry.my_talk_queue()] == [other]
+
+# T182: delivery-time checks in my_talk_queue and speak.context (speak.on_own, kill switch, quiet hours, driving, mutes)
+import sqlite3 as _sqlite3  # noqa: E402
+import rivia_followups as fu  # noqa: E402
+
+# 1. speak.on_own off stops both notification (context) and my_talk_queue without losing waiting items
+q_sw = speak.enqueue("Switch test", "reason", "goal", "sw1", now=now)
+present(now)
+assert speak.context(now=now) == {"waiting": 1, "held": 0, "mode": "speak"}
+speak.toggles.set_switch("speak.on_own", False, door="app_button")
+assert speak.context(now=now) == {"waiting": 0, "held": 0, "mode": "wait"}, "speak.on_own off hides waiting & stops notify"
+assert speak.read_waiting(now=now) == [], "speak.on_own off blocks my_talk_queue"
+speak.toggles.set_switch("speak.on_own", True, door="app_button")
+assert speak.context(now=now) == {"waiting": 1, "held": 0, "mode": "speak"}, "turning speak.on_own back on restores waiting"
+assert [r["id"] for r in speak.read_waiting(now=now)] == [q_sw], "turning speak.on_own back on delivers waiting item"
+
+# 2. Kill switch stops both notification and my_talk_queue without losing waiting items
+q_kill = speak.enqueue("Kill test", "reason", "goal", "k1", now=now)
+with patch.dict(os.environ, RIVIA_TRUST_KILL="1"):
+    assert speak.context(now=now) == {"waiting": 0, "held": 0, "mode": "wait"}
+    assert speak.read_waiting(now=now) == []
+assert [r["id"] for r in speak.read_waiting(now=now)] == [q_kill]
+
+# 3. Quiet hours stop notifications (mode=wait), while my_talk_queue still delivers when Jordan starts a talk
+quiet_at = routines._now(datetime(2026, 12, 15, 23, 45))
+q_quiet = speak.enqueue("Quiet test", "reason", "goal", "q1", now=now)
+present(quiet_at, headphones=False)
+assert speak.context(now=quiet_at) == {"waiting": 1, "held": 0, "mode": "wait"}, "quiet hours stop notification"
+assert [r["id"] for r in speak.read_waiting(now=quiet_at)] == [q_quiet], "quiet hours still allow my_talk_queue when he talks"
+
+# 4. Driving without headphones/audio stops notifications (mode=wait), while my_talk_queue still delivers
+_fake_ctx2 = _types.ModuleType("rivia_context")
+_fake_ctx2.current = lambda ts=None: {"motion": {"type": "in_vehicle", "since": now - 300}}
+_sys.modules["rivia_context"] = _fake_ctx2
+try:
+    q_drv = speak.enqueue("Drive test", "reason", "goal", "d1", now=now)
+    present(now, headphones=False, audio_on=False)
+    assert speak.context(now=now) == {"waiting": 1, "held": 0, "mode": "wait"}, "driving stops notification"
+    assert [r["id"] for r in speak.read_waiting(now=now)] == [q_drv], "driving still allows my_talk_queue when he talks"
+finally:
+    _sys.modules.pop("rivia_context", None)
+
+# 5. Delivery-time recheck of item mute & checkin_on even when a row is already sitting in talk_queue
+t_m = routines._now(datetime(2026, 12, 16, 10, 0))
+item_m = fu.add("topic", "Mute at delivery", due_at="2026-12-16", now=t_m - 60)
+present(t_m, headphones=False)
+assert len(fu.tick(now=t_m)) == 1
+assert speak.context(now=t_m) == {"waiting": 1, "held": 0, "mode": "notify"}
+# Simulate direct DB mute (without drop_waiting) to prove delivery-time gate catches it in both context and read_waiting
+with _sqlite3.connect(routines.db_path()) as _c:
+    _c.execute("update followups set muted_until=-1 where id=?", (item_m["id"],))
+assert speak.context(now=t_m) == {"waiting": 0, "held": 0, "mode": "wait"}, "muted item excluded from notification"
+assert speak.read_waiting(now=t_m) == [], "muted item dropped at my_talk_queue delivery"
+assert [x for x in fu.list_followups(now=t_m) if x["id"] == item_m["id"]][0]["raised_count"] == 0, "dropped muted item not counted"
+
+# 6. Presence sensing off -> normal turn context(preview=False) counts as morning app open once, preview=True does not
+t_turn = routines._now(datetime(2026, 12, 17, 9, 15))
+p_turn = fu.add("promise", "Turn open promise", due_at="2026-12-17", now=t_turn - 3600)
+routines.clear_presence()
+speak.toggles.set_switch("ctx.presence", False, door="app_button")
+try:
+    assert speak.context(preview=True, now=t_turn) == {"waiting": 0, "held": 0, "mode": "wait"}, "preview=True does not start check-in"
+    ctx_turn = speak.context(preview=False, now=t_turn)
+    assert ctx_turn["waiting"] == 1 and ctx_turn["mode"] == "wait", f"normal turn queues morning check-in: {ctx_turn}"
+    delivered = speak.read_waiting(now=t_turn + 10)
+    assert len(delivered) == 1 and "Turn open promise" in delivered[0]["topic"], delivered
+    assert speak.context(preview=False, now=t_turn + 60)["waiting"] == 0, "never a second check-in the same day"
+finally:
+    speak.toggles.set_switch("ctx.presence", True, door="app_button")
+
 print("PASS Phase 2a talk queue and proactive speech gate")

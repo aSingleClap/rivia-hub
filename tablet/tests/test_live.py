@@ -170,7 +170,7 @@ ok(len(os.listdir(memory.archive_dir())) == 3, "only the last 3 nights are kept"
 tcon = memory.today_open()
 memory.add_event(tcon, "message", "Maya called me about her first exam", at=NOW + 200, message_id="m2")
 tcon.close()
-ctx = mapp.context_view("m2", now=NOW + 210)
+ctx = mapp.context_view("m2", now=NOW + 210, limit=8000)   # current phones send 8000 (older ones may lose a hit: accepted)
 ok(ctx["on"] and "His sister Maya started nursing school" in ctx["text"], "her memory goes into the reply")
 ok("How's Maya liking nursing school?" in ctx["text"] and ctx["counts"]["question"] == 1,
    "one queued question, offered only if he's just chatting")
@@ -193,7 +193,7 @@ mcon = memory.memory_open()
 mcon.execute("insert into memories(kind, text, created_at, updated_at) values ('self', ?, ?, ?)",
              ("She exists to understand Jordan, not to impress him.", NOW, NOW))
 mcon.close()
-ctx3 = mapp.context_view("m2", now=NOW + 4000, record=False)
+ctx3 = mapp.context_view("m2", now=NOW + 4000, record=False, limit=8000)
 t3 = ctx3["text"]
 ok("What Jordan has told you about yourself" in t3 and "She exists to understand Jordan" in t3
    and t3.index("about yourself (trust") < t3.index("What you remember about him") and ctx3["counts"]["self"] == 1,

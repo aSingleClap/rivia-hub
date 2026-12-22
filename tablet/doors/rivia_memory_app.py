@@ -8,6 +8,8 @@
 #   POST /phone/v1/settings/memory/question  M6: {"id", "action": "drop"}  Jordan only
 #   POST /phone/v1/turn/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
 #                     at most 4 MB), kept in ~/rivia/images/<day>/ with a line in the day log. Never returns the photo.
+#                     T156: with a priv-prefixed query key the photo is never kept or described: 200
+#                     {"ok": true, "stored": false, "private": true}.
 #   context_view() / context_after()      M5 recall half of GET /phone/v1/turn/context (rivia_turn_app).
 #
 # Same pattern as /phone/v1/screens/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or
@@ -586,22 +588,20 @@ question = _post(handle_question)
 
 
 async def image(request: Request):
-    """Dec 6: POST /phone/v1/turn/image (rivia_memory.save_image). Reads at most 4 MB and a byte more."""
+    """POST /phone/v1/turn/image. The request wrapper bounds the upload before dispatch."""
     import rivia_memory as memory
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
-        raw = b""
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > memory.IMAGE_MAX:
-                return _err(413, "too_big", "a photo is at most %d bytes" % memory.IMAGE_MAX)
+        if request.state.is_private:
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         q = request.query_params
         try:
             at_ms = int(q["at"]) if "at" in q else None
         except ValueError:
             at_ms = None
-        status, reply = memory.save_image(raw, q.get("message_id"), q.get("chat_id"), at_ms)
+        status, reply = memory.save_image(request.state.image_body, q.get("message_id"), q.get("chat_id"), at_ms)
         return JSONResponse(reply, status_code=status)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

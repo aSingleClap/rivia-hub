@@ -503,13 +503,14 @@ def _core_calls(since_iso, now_iso, rivia_dir=None):
     try:
         c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=2)
         try:
-            rows = c.execute("select ok, code, tool from calls where ts > ? and ts <= ?",
+            rows = c.execute("select ok, code, tool, action from calls where ts > ? and ts <= ?",
                              (since_iso, now_iso)).fetchall()
         finally:
             c.close()
     except sqlite3.Error:
         return []
-    return [(ok, code) for ok, code, tool in rows if not str(tool).startswith("app_") and tool != bs.LOOKUP_TOOL
+    return [(ok, code) for ok, code, tool, action in rows
+            if not str(tool).startswith("app_") and bs.counts_as_hers(tool, action)
             and (ok or (code or "internal") in bs.BODY_CODES)]
 
 

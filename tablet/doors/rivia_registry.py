@@ -369,7 +369,7 @@ def _triggers_gate() -> bool:
 # Carries only the triggers Jordan and Rivia wrote (no outside text), so this does not start the 10-minute rule.
 def my_triggers() -> list[dict]:
     """Read-only. Lists the triggers (max 30): name, when, what you would bring up, who added it, and whether it is
-    on or waiting for Jordan's yes."""
+    on or waiting for Jordan's OK (not on yet)."""
     import rivia_triggers as triggers
 
     return triggers.tool_my_triggers()
@@ -383,8 +383,10 @@ def suggest_trigger(
     then_text: str,
     cooldown_min: int | None = None,
 ) -> dict:
-    """Suggests a trigger for Jordan's approval in the app's triggers list (level 2 or 3 only).
-    A trigger can only bring up a topic in your talk queue."""
+    """Suggests a trigger (level 2 or 3 only). It is waiting for Jordan's OK and is NOT on yet — never say it is set
+    up, added or on until he approves it in the app: Settings, then Triggers, under "Waiting for you" (also under
+    Approvals, "Triggers Rivia suggested"), where he taps Approve. A trigger can only bring up a topic in your talk
+    queue."""
     import rivia_triggers as triggers
 
     return triggers.tool_suggest(name, when_kind, when, then_text, cooldown_min)
@@ -419,9 +421,11 @@ def add_trigger(
     author: str = "jordan",
     cooldown_min: int | None = None,
 ) -> dict:
-    """Adds a trigger. Use author 'jordan' when Jordan asked for it. It waits for his approval in the app's triggers list.
-    Use author 'rivia' only for a simple talk trigger of your own at ladder level 3. It runs at once and you
-    must tell Jordan in the same reply that you added it. A trigger can only bring up a topic in your talk queue."""
+    """Files a trigger. Use author 'jordan' when Jordan asked for it: it is waiting for his OK and is NOT on yet —
+    never say it is set up, added or on until he approves it in the app: Settings, then Triggers, under "Waiting for
+    you" (also under Approvals, "Triggers Rivia suggested"), where he taps Approve. Use author 'rivia' only for a
+    simple talk trigger of your own at ladder level 3: it runs at once and you must tell Jordan in the same reply that
+    you added it. A trigger can only bring up a topic in your talk queue."""
     import rivia_triggers as triggers
 
     return triggers.tool_add(name, when_kind, when, then_text, author, cooldown_min)
@@ -432,6 +436,41 @@ def my_talk_queue() -> list[dict]:
     """Read waiting topics when Jordan asks and mark them told."""
     import rivia_speak
     return rivia_speak.read_waiting()
+
+
+# ---- Wishlist 5+29: follow-ups (topics, promises, morning check-in, mutes) ----
+
+# Carries only Jordan's and Rivia's own follow-up list (no outside text), so this does not start the 10-minute rule.
+def my_followups() -> dict:
+    """Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning check-in
+    setting, and muted kinds."""
+    import rivia_followups as followups
+
+    return followups.tool_my_followups()
+
+
+# Acting tool on her own list only (no Confirm card; refused after untrusted text; author 'rivia'; max 10 new/day).
+def track_promise(text: str, due_date: str = "") -> dict:
+    """Records a promise Jordan made so you can check back on it later. Use only when Jordan clearly says he will do
+    something; never invent one; never nag; say plainly when you've added it."""
+    import rivia_followups as followups
+
+    return followups.tool_track_promise(text, due_date=due_date)
+
+
+# Read-only (wave 1, T160): one view of what is running, scheduled, done and waiting. No outside text.
+def my_activity() -> dict:
+    """Read-only. What is running, scheduled, done and waiting on Jordan (max 10 each). No outside text."""
+    import rivia_activity
+    return rivia_activity.tool_my_activity()
+
+
+# Acting tool on her own list only (no Confirm card; refused after untrusted text).
+def close_followup(id: int, how: str = "done") -> dict:
+    """Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it."""
+    import rivia_followups as followups
+
+    return followups.tool_close_followup(id, how=how)
 
 
 def my_routine_notes() -> list[dict]:
@@ -453,7 +492,9 @@ REGISTRY: list[ToolEntry] = [
             "battery, last backup and last dream. Numbers, codes and dates only. Use when Jordan asks how she, "
             "the server or the tablet (including the tablet's battery) is doing. "
             "If recent_errors is above 0, mention it plainly; don't say everything is running without errors. "
-            "temperature_c is the tablet's battery temperature, not a CPU core temperature."
+            "temperature_c is the tablet's battery temperature, not a CPU core temperature. "
+            "google.missing_permissions lists connector permissions the saved sign-in lacks; say so if a Gmail or "
+            "Calendar tool fails."
         ),
         label="Self",
         switch=None,
@@ -667,7 +708,11 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Lists the triggers (max 30): name, when (a time of day or a phone state like headphones on), "
             "what you would bring up, who added it (Jordan or you), and whether it is active, off or waiting for "
-            "Jordan's yes. A trigger can only bring up a topic in your talk queue; it never needs a tap. Jordan can also make one himself in the app: Settings, Triggers, Add trigger. A trigger waiting for him is under Waiting for you on that screen and under Approvals, Triggers Rivia suggested; he taps Approve. "
+            "Jordan's OK (status 'suggested', not on yet). A trigger can only bring up a topic in your talk queue; "
+            "it never needs a tap. Jordan can also make one himself in the app: Settings, Triggers, Add trigger. "
+            "A trigger waiting for him is not on yet — never say it is set up, added or on until he approves it; "
+            "he finds it in the app under Settings, then Triggers, under \"Waiting for you\" (also under Approvals, "
+            "\"Triggers Rivia suggested\"), where he taps Approve."
         ),
         label="Self",
         switch="triggers",
@@ -680,8 +725,10 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="suggest_trigger",
         description=(
-            "Suggests a trigger that waits for Jordan's approval in the app's triggers list. Works only "
-            "when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
+            "Suggests a trigger. It is waiting for Jordan's OK and is NOT on yet — never say it is set up, added or "
+            "on until he approves it. Tell him he can approve it in the app: Settings, then Triggers, under "
+            "\"Waiting for you\" (also under Approvals, \"Triggers Rivia suggested\"), where he taps Approve. Works "
+            "only when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
             "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
             "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
             "when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, for_min: 0 to 120} (needs driving and walking sensing on). "
@@ -699,13 +746,18 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="add_trigger",
         description=(
-            "Adds a trigger. Use author 'jordan' when Jordan asked you for it in chat. It waits for his approval in the "
-            "app's triggers list. Use author 'rivia' only for a simple talk trigger of your own and only when the "
-            "trigger ladder is at level 3: it then runs at once with the default cooldown or longer, shows in his "
-            "list as added by Rivia, and you must tell him in the same reply that you added it. when_kind 'time': "
-            "when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, "
-            "headphones, in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to "
-            "120}. when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, for_min: 0 to 120} (needs driving and walking sensing on). "
+            "Files a trigger. Use author 'jordan' when Jordan asked you for it in chat: it is waiting for his OK and "
+            "is NOT on yet — never say it is set up, added or on until he approves it. Tell him he can approve it in "
+            "the app: Settings, then Triggers, under \"Waiting for you\" (also under Approvals, \"Triggers Rivia "
+            "suggested\"), where he taps Approve. Use author 'rivia' only for a simple talk trigger of your own and "
+            "only when the trigger ladder is at level 3: it then runs at once with the default cooldown or longer, "
+            "shows in his list as added by Rivia, and you must tell him in the same reply that you added it. "
+            "when_kind 'time': when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, "
+            "live_open, headphones, in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, "
+            "for_min: 0 to 120}. when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs "
+            "location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs "
+            "Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, "
+            "for_min: 0 to 120} (needs driving and walking sensing on). "
             "Your own (author 'rivia') triggers can only be 'time' or 'change'. "
             "then_text (max 120 characters) is the topic you would bring up. cooldown_min is at least 10 "
             "(default 360). A trigger can only bring up a topic in your talk queue. You can't change the ladder level."
@@ -717,6 +769,61 @@ REGISTRY: list[ToolEntry] = [
         fn=add_trigger,
         summary="add a trigger Jordan asked for (or a simple one of your own at level 3)",
         gate=_triggers_gate,
+    ),
+    ToolEntry(
+        name="my_followups",
+        description=(
+            "Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning "
+            "check-in setting, and muted kinds. Never invent a promise or nag Jordan; use track_promise only when "
+            "he clearly says he will do something, and close_followup when he says it is done or to drop it."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_followups,
+        summary="",
+    ),
+    ToolEntry(
+        name="track_promise",
+        description=(
+            "Records a promise Jordan made so you can check back on it later (acts only on your own follow-up list; "
+            "max 10 new a day; refused after reading outside text). text is up to 120 characters; "
+            "due_date is optional YYYY-MM-DD (or YYYY-MM-DDTHH:MM in New York time). Use only when Jordan clearly "
+            "says he will do something; never invent one; never nag; say plainly in your reply when you've added it."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=5,
+        fn=track_promise,
+        summary="note his promise",
+    ),
+    ToolEntry(
+        name="close_followup",
+        description=(
+            "Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it "
+            "(acts only on your own follow-up list; refused after reading outside text). id is from "
+            "my_followups; how is 'done' or 'drop'. Never invent or close one he didn't mention; never nag; say "
+            "plainly when you've closed it."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=5,
+        fn=close_followup,
+        summary="close one",
+    ),
+    ToolEntry(
+        name="my_activity",
+        description=("Read-only. What is running, scheduled, done (last 7 days) and waiting on Jordan, at most 10 of each, "
+                     "with plain titles and an app screen to open. It carries no message, email or action text."),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_activity,
+        summary="",
     ),
 ]
 
@@ -897,6 +1004,7 @@ def _join_phrases(items: list[str]) -> str:
 
 
 _REQUEST_ONLY_ACTS = frozenset({"suggest_goal", "suggest_rule", "request_blueprint"})
+_LIST_ONLY_ACTS = frozenset({"track_promise", "close_followup"})
 
 
 def self_facts_tools_clause() -> str:
@@ -913,7 +1021,9 @@ def self_facts_tools_clause() -> str:
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
     acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
             for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS
-            and e.name != "request_agent_job"]
+            and e.name not in _LIST_ONLY_ACTS and e.name != "request_agent_job"]
+    list_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+                 for e in entries if e.kind == "acts" and e.name in _LIST_ONLY_ACTS]
     request_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
                     for e in entries if e.kind == "acts" and e.name in _REQUEST_ONLY_ACTS]
     parts = []
@@ -921,6 +1031,8 @@ def self_facts_tools_clause() -> str:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    if list_acts:
+        parts.append("follow-up tools (%s)" % _join_phrases(list_acts))
     if any(e.name == "request_agent_job" for e in entries):
         parts.append("request_agent_job (files a request that goes through the risk check and Jordan's approval when required)")
     if request_acts:

@@ -531,13 +531,13 @@ def at_limit(now):
         return False
 
 
-def _record_usage(tin, tout):
+def _record_usage(tin, tout, feature=None):
     try:
         import rivia_reading as reading
         import rivia_usage as usage
         con, own = reading._open(None)
         try:
-            usage.record_call(con, MODEL, time.time(), input_tokens=tin, output_tokens=tout)
+            usage.record_call(con, MODEL, time.time(), input_tokens=tin, output_tokens=tout, feature=feature)
         finally:
             if own:
                 con.close()

@@ -196,26 +196,30 @@ def db_path() -> str:
     return os.path.join(_rivia_root(), DB_NAME + ".db")
 
 
-def _open_ro() -> sqlite3.Connection | None:
+def _open_ro(timeout: float = 5) -> sqlite3.Connection | None:
     """Open routines.db read-only if it exists, else return None without creating any file."""
     path = db_path()
     if not os.path.isfile(path):
         return None
-    return sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+    return sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=timeout)
 
 
-def _open_rw() -> sqlite3.Connection:
+def _open_rw(timeout: float = 10) -> sqlite3.Connection:
     """Open routines.db for writing (creating it and its schema if needed)."""
     path = db_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    con = sqlite3.connect(path, timeout=10, isolation_level=None)
-    import rivia_jobs
-    con.executescript(SCHEMA + rivia_jobs.SCHEMA)
+    con = sqlite3.connect(path, timeout=timeout, isolation_level=None)
     try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    return con
+        import rivia_jobs
+        con.executescript(SCHEMA + rivia_jobs.SCHEMA)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return con
+    except BaseException:
+        con.close()
+        raise
 
 
 def loop_enabled() -> bool:
@@ -1660,72 +1664,76 @@ def tick(now=None) -> list[dict]:
     enabled_names = {rec["name"] for rec in enabled}
     if not enabled:
         _save_last_tick_state(now_ts, set())
-        return events
+    else:
+        ny_now = datetime.fromtimestamp(now_ts, tz=rtime.TZ)
+        ny_midnight_ts = datetime(ny_now.year, ny_now.month, ny_now.day, 0, 0, 0, tzinfo=rtime.TZ).timestamp()
 
-    ny_now = datetime.fromtimestamp(now_ts, tz=rtime.TZ)
-    ny_midnight_ts = datetime(ny_now.year, ny_now.month, ny_now.day, 0, 0, 0, tzinfo=rtime.TZ).timestamp()
+        for rec in enabled:
+            name = rec["name"]
+            sched = rec["schedule"]
+            try:
+                due_slots = _slots_in_range(sched, win_start, win_start + 59.999, start_inclusive=True, end_inclusive=True)
+                due_now = due_slots[0] if due_slots else None
 
-    for rec in enabled:
-        name = rec["name"]
-        sched = rec["schedule"]
-        try:
-            due_slots = _slots_in_range(sched, win_start, win_start + 59.999, start_inclusive=True, end_inclusive=True)
-            due_now = due_slots[0] if due_slots else None
-
-            last_due = _last_recorded_due_ts(name)
-            if prev_tick is not None:
-                was_enabled = (prev_enabled is None) or (name in prev_enabled)
-                if was_enabled:
-                    refs = [t for t in (last_due, prev_tick) if t is not None and t < win_start]
-                    if refs:
-                        lb_start = max(max(refs), win_start - MISSED_LOOKBACK_DAYS * 86400)
-                        missed_slots = _slots_in_range(sched, lb_start, win_start, start_inclusive=False, end_inclusive=False)
+                last_due = _last_recorded_due_ts(name)
+                if prev_tick is not None:
+                    was_enabled = (prev_enabled is None) or (name in prev_enabled)
+                    if was_enabled:
+                        refs = [t for t in (last_due, prev_tick) if t is not None and t < win_start]
+                        if refs:
+                            lb_start = max(max(refs), win_start - MISSED_LOOKBACK_DAYS * 86400)
+                            missed_slots = _slots_in_range(sched, lb_start, win_start, start_inclusive=False, end_inclusive=False)
+                        else:
+                            missed_slots = []
                     else:
                         missed_slots = []
+                elif last_due is not None and last_due < win_start:
+                    lb_start = max(last_due, win_start - MISSED_LOOKBACK_DAYS * 86400)
+                    missed_slots = _slots_in_range(sched, lb_start, win_start, start_inclusive=False, end_inclusive=False)
+                elif due_now is None:
+                    earlier = _slots_in_range(sched, ny_midnight_ts, win_start, start_inclusive=True, end_inclusive=False)
+                    missed_slots = [earlier[-1]] if earlier else []
                 else:
                     missed_slots = []
-            elif last_due is not None and last_due < win_start:
-                lb_start = max(last_due, win_start - MISSED_LOOKBACK_DAYS * 86400)
-                missed_slots = _slots_in_range(sched, lb_start, win_start, start_inclusive=False, end_inclusive=False)
-            elif due_now is None:
-                earlier = _slots_in_range(sched, ny_midnight_ts, win_start, start_inclusive=True, end_inclusive=False)
-                missed_slots = [earlier[-1]] if earlier else []
-            else:
-                missed_slots = []
 
-            if continuous:
-                due_slots = missed_slots + due_slots
-                missed_slots = []
-            for mslot in missed_slots:
-                due_iso = _slot_iso(mslot)
-                if _record_missed_run(name, due_iso, now_ts):
-                    events.append({
-                        "name": name,
-                        "due_at": due_iso,
-                        "status": "missed",
-                        "note_id": None,
-                    })
+                if continuous:
+                    due_slots = missed_slots + due_slots
+                    missed_slots = []
+                for mslot in missed_slots:
+                    due_iso = _slot_iso(mslot)
+                    if _record_missed_run(name, due_iso, now_ts):
+                        events.append({
+                            "name": name,
+                            "due_at": due_iso,
+                            "status": "missed",
+                            "note_id": None,
+                        })
 
-            for slot in due_slots:
-                due_iso = _slot_iso(slot)
-                if _claim_due_run(name, due_iso, now_ts):
-                    try:
-                        res = _execute_routine(rec, now_ts=now_ts, practice=False, ignore_switch=False)
-                        status = str(res.get("status") or "failed")
-                    except Exception as e:  # noqa: BLE001
-                        _log("routine %s raised (%s)" % (name, type(e).__name__))
-                        status, res = "failed", {}
-                    _finish_due_run(name, slot, _now(now), status, res)
-                    events.append({
-                        "name": name,
-                        "due_at": due_iso,
-                        "status": status,
-                        "note_id": None,
-                    })
-        except Exception as e:  # noqa: BLE001
-            _log("tick failed for %s (%s); continuing" % (name, type(e).__name__))
+                for slot in due_slots:
+                    due_iso = _slot_iso(slot)
+                    if _claim_due_run(name, due_iso, now_ts):
+                        try:
+                            res = _execute_routine(rec, now_ts=now_ts, practice=False, ignore_switch=False)
+                            status = str(res.get("status") or "failed")
+                        except Exception as e:  # noqa: BLE001
+                            _log("routine %s raised (%s)" % (name, type(e).__name__))
+                            status, res = "failed", {}
+                        _finish_due_run(name, slot, _now(now), status, res)
+                        events.append({
+                            "name": name,
+                            "due_at": due_iso,
+                            "status": status,
+                            "note_id": None,
+                        })
+            except Exception as e:  # noqa: BLE001
+                _log("tick failed for %s (%s); continuing" % (name, type(e).__name__))
 
-    _save_last_tick_state(now_ts, enabled_names)
+        _save_last_tick_state(now_ts, enabled_names)
+    try:  # Wave 1 (T157/T182): follow-ups run AFTER ordinary routines with a 1s DB wait; retries next minute if busy.
+        import rivia_followups
+        rivia_followups.tick(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("followups tick failed (%s)" % type(exc).__name__)
     return events
 
 

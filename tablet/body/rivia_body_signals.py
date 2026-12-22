@@ -88,6 +88,12 @@ PLANNED_GRACE_S = 180
 # "15 minutes", the same span as 4.3's average, so a problem shows within about 15 minutes, not an hour.
 WINDOW_S = 900
 LOOKUP_TOOL = "check_myself"  # Rivia's self-check lookup; its rows are not her body (4.9 merge, piece 9)
+# Wave 1 (T183): the ONE list of call-log rows that are not her own tool use. Her lookup, the phone's activity screen
+# (the owner looking, not her working) and background work nobody asked for (calls logged as "proactive.<action>", such
+# as the morning check-in's calendar read) leave her speed, failure and mood numbers alone. A tool she used that worked
+# still counts. Both the body numbers and the appraisal read this list.
+NOT_HER_TOOLS = frozenset({LOOKUP_TOOL, "app_activity"})
+NOT_HER_ACTION_PREFIXES = ("proactive.",)
 
 
 def _read(path):
@@ -218,6 +224,11 @@ def error_rate(lines, elapsed_s):
 
 # ---------- core.db calls table: tool failures, response time, failed connections ----------
 
+def counts_as_hers(tool, action=""):
+    """True when a call-log row is her own tool use (see NOT_HER_TOOLS and NOT_HER_ACTION_PREFIXES)."""
+    return tool not in NOT_HER_TOOLS and not str(action or "").startswith(NOT_HER_ACTION_PREFIXES)
+
+
 def _calls(window_s, now, rivia_dir):
     """(ok, code, ms) rows from core.db's calls table in the window, opened read-only. None if unreadable."""
     path = os.path.join(rivia_dir or RIVIA_DIR, "core.db")
@@ -229,8 +240,9 @@ def _calls(window_s, now, rivia_dir):
         try:
             # 4.9 merge (piece 9): her own check_myself lookups are left out, so looking at her numbers can't
             # pull her median response time down or dilute her tool failure rate.
-            return list(con.execute("select ok, code, ms from calls where ts > ? and ts <= ? and tool != ?",
-                                    (since, now.replace(microsecond=0).isoformat(), LOOKUP_TOOL)))
+            return [(ok, code, ms) for ok, code, ms, tool, action in con.execute(
+                "select ok, code, ms, tool, action from calls where ts > ? and ts <= ?",
+                (since, now.replace(microsecond=0).isoformat())) if counts_as_hers(tool, action)]
         finally:
             con.close()
     except sqlite3.Error:

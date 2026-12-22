@@ -9,15 +9,172 @@
 #       - If one half raises, the other still answers 200 (failed line -> empty strings and read "error";
 #         failed memory -> {"ok": false, "code": "internal"}). Returns 500 only when both halves fail.
 #
+# T156 (C): GET /phone/v1/turn/context?private=1 is a private chat. It answers the same shape with nothing in it (line,
+#       style, caution, permissions "", actions [], no talk, a fixed memory sentence, delivery notes for the default
+#       palette) and touches nothing: no mood-line log, no last_used, no question shown, no Confirm result consumed, no
+#       wait for a Flash read, no database or file opened. Any query key beginning with "priv" counts as private.
+#
 # Plain HTTP behind the app token, read-only (never changes Rivia's mood), never an MCP tool.
 import asyncio
+import json
+from importlib import import_module
 
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 PATH = "/phone/v1/turn/context"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+PRIVATE_MEMORY_TEXT = "This is a private chat: you have no memories here and nothing is saved."
+PRIVATE_ANSWER = {"ok": True, "private": True, "stored": False}
+
+_IMAGE_PATH = "/phone/v1/turn/image"
+_BODY_LIMITS = {
+    "/phone/v1/turn/words": ("rivia_trust_app", "MAX_BODY"),
+    "/phone/v1/turn/reply": ("rivia_appraisal_app", "REPLY_MAX_BODY"),
+    "/phone/v1/turn/usage": ("rivia_progress_app", "MAX_USAGE_BODY"),
+    "/phone/v1/turn/notifications_note": ("rivia_connectors_app", "TAINT_MAX_BODY"),
+    "/phone/v1/turn/presence": ("rivia_connectors_app", "PRESENCE_MAX_BODY"),
+    "/phone/v1/turn/sense": ("rivia_sense_app", "MAX_SENSE_BYTES"),
+    "/phone/v1/settings/trust/feedback": ("rivia_trust_app", "MAX_BODY"),
+    "/phone/v1/settings/appraisal": ("rivia_appraisal_app", "MAX_BODY"),
+    "/phone/v1/settings/progress": ("rivia_progress_app", "MAX_BODY"),
+}
+_PRIVATE_SETTINGS = frozenset(path for path in _BODY_LIMITS if path.startswith("/phone/v1/settings/"))
+_PRIVATE_REPLY_TURNS = {PATH, _IMAGE_PATH, "/phone/v1/turn/words", "/phone/v1/turn/reply", "/phone/v1/turn/usage"}
+
+
+def protects_request(path):
+    return path.startswith("/phone/v1/turn/") or path in _PRIVATE_SETTINGS
+
+
+def has_private_reply(path):
+    """These handlers use the precomputed request state to return their private response."""
+    return path in _PRIVATE_REPLY_TURNS or path in _PRIVATE_SETTINGS
+
+
+class InvalidRequestBody(Exception):
+    def __init__(self, status, code, message):
+        self.response = _err(status, code, message)
+
+
+class _ObjectPairs(list):
+    """Keep duplicate JSON keys until the top-level flags have been checked."""
+
+
+async def request_is_private(request):
+    """Classify one turn or message-related settings request before dispatch.
+
+    A missing flag is an ordinary turn. The app must send the flag for a private chat.
+    The presence of a priv-prefixed query key marks the request. In JSON, only the
+    boolean false leaves a priv-prefixed key unmarked, even when keys are repeated.
+    Invalid or oversized bodies raise before the handler or call logger can run.
+    """
+    from rivia_phone_paths import MAX_BODY_BYTES
+
+    path = request.url.path
+    query_marked = any(key.lower().startswith("priv") for key in request.query_params)
+    image = path == _IMAGE_PATH
+    try:
+        if image:
+            from rivia_memory import IMAGE_MAX
+
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > IMAGE_MAX:
+                    raise InvalidRequestBody(413, "too_big", "a photo is at most %d bytes" % IMAGE_MAX)
+                data.extend(chunk)
+            if data.startswith(b"\xff\xd8\xff"):
+                request.state.image_body = data
+                return query_marked
+            raw = data
+        else:
+            raw = await request.body()
+            module_limit = _BODY_LIMITS.get(path)
+            limit = getattr(import_module(module_limit[0]), module_limit[1]) if module_limit else MAX_BODY_BYTES
+            if path == "/phone/v1/turn/talk":
+                limit = 16384
+            if len(raw) > limit:
+                if path == "/phone/v1/turn/sense":
+                    raise InvalidRequestBody(400, "bad_request", "send a valid JSON body within the size limit")
+                raise InvalidRequestBody(413, "too_big", "body is over %d bytes" % limit)
+    except ClientDisconnect:
+        raise InvalidRequestBody(400, "bad_json", "body must be JSON") from None
+
+    if not raw and request.method != "POST":
+        return query_marked
+    try:
+        body = json.loads(raw, object_pairs_hook=_ObjectPairs)
+    except (ValueError, RecursionError):
+        if image:
+            if not raw:
+                raise InvalidRequestBody(400, "bad_request", "send the JPEG as the body") from None
+            raise InvalidRequestBody(415, "not_jpeg", "send a JPEG") from None
+        if path == "/phone/v1/turn/sense":
+            raise InvalidRequestBody(400, "bad_request", "send a valid JSON body within the size limit") from None
+        raise InvalidRequestBody(400, "bad_json", "body must be JSON") from None
+
+    private = query_marked or (
+        isinstance(body, _ObjectPairs) and any(key.lower().startswith("priv") and value is not False
+                                               for key, value in body)
+    )
+    if image and not private:
+        raise InvalidRequestBody(415, "not_jpeg", "send a JPEG")
+    return private
+
+
+def private_context(after=None):
+    """What a private chat gets in place of the context: the normal shape, empty, and no reads or writes at all."""
+    from rivia_delivery import delivery
+    out = {"ok": True, "line": "", "shadow": False, "style": "", "delivery": delivery(None, None, False),
+           "caution": "", "permissions": "",
+           "memory": {"ok": True, "on": True, "text": PRIVATE_MEMORY_TEXT,
+                      "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}},
+           "actions": [], "routine_notes_waiting": 0, "approvals_waiting": 0,
+           "talk": {"waiting": 0, "held": 0, "mode": "wait"}}
+    if after is not None:
+        out["read"] = "skipped"
+        out["waited_ms"] = 0
+    return out
+
+
+CHANNELS = ("text", "voice")
+
+
+def channel_of(body):
+    """The copy's channel: "text" (the default) or "voice". Returns None for anything else."""
+    ch = body.get("channel", "text")
+    return ch if ch in CHANNELS else None
+
+
+def tag_channel(kind, message_id, channel):
+    """Voice copies are kept in the day log like typed ones, with channel "voice" in the row's meta. Text rows carry
+    no channel. Never raises; returns True when a row was tagged."""
+    if channel != "voice" or not isinstance(message_id, str) or not message_id:
+        return False
+    try:
+        import json
+
+        import rivia_memory as memory
+        con = memory.today_open()
+        try:
+            row = con.execute("select id, meta from events where kind = ? and message_id = ?",
+                              (kind, message_id)).fetchone()
+            if row is None:
+                return False
+            meta = json.loads(row[1] or "{}")
+            if meta.get("channel") == "voice":
+                return False
+            meta["channel"] = "voice"
+            con.execute("update events set meta = ? where id = ?", (json.dumps(meta, sort_keys=True), row[0]))
+            con.commit()
+            return True
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _err(status, code, msg):
@@ -55,6 +212,8 @@ async def context(request: Request):
         return _err(405, "method_not_allowed", "use GET")
     try:
         after = request.query_params.get("after")
+        if getattr(request.state, "is_private", False):
+            return JSONResponse(private_context(after))
         record = request.query_params.get("preview") != "1"
         line_res, mem_res = await asyncio.gather(
             _run_line(after),
