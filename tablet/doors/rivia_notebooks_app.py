@@ -58,12 +58,14 @@ def handle_get(params=None, *, door=DOOR):
         return 200, nb.screen_one(_int(params["id"]), _int(source) if source not in (None, "") else None)
     except nb.NotebookError as exc:
         return _fail(exc)
+    except (OverflowError, ValueError):
+        return 400, _error("bad_request", "id must be a whole number")
 
 
 def handle_post(body, *, door=DOOR, now=None):
     if door != DOOR:
         return 403, _error("not_allowed", "app only")
-    if not isinstance(body, dict) or body.get("action") not in FIELDS:
+    if not isinstance(body, dict) or not isinstance(body.get("action"), str) or body["action"] not in FIELDS:
         return 400, _error("bad_request", "send an action: " + ", ".join(FIELDS))
     extra = body.keys() - FIELDS[body["action"]]
     if extra:
@@ -72,6 +74,8 @@ def handle_post(body, *, door=DOOR, now=None):
         return 200, nb.act(body, now=now)
     except nb.NotebookError as exc:
         return _fail(exc)
+    except (OverflowError, ValueError, TypeError):
+        return 400, _error("bad_request", "a value in the request is not usable")
 
 
 async def screen(request: Request):
