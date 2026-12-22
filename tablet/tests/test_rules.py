@@ -63,6 +63,10 @@ import rivia_server as rs  # noqa: E402
 import rivia_skills as trust_skills  # noqa: E402
 import rivia_taint as taint  # noqa: E402
 import rivia_toggles as toggles  # noqa: E402
+import rivia_trust as _trust  # noqa: E402
+# T155 round 2: an acting connector tool not on trust.REVIEWED_ACTING_TOOLS is always asked first. This suite's fixture
+# acting tool plays a reviewed tool so it can still test mode 2 (the hard-limit suite tests the unreviewed case).
+_trust.REVIEWED_ACTING_TOOLS = _trust.REVIEWED_ACTING_TOOLS | {"hello_mark"}
 import rivia_tools as tools  # noqa: E402
 
 TZ = ZoneInfo("America/New_York")

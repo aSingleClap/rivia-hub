@@ -40,7 +40,18 @@ HARD_LIMITS = {
     "kill_switch": "The off switch stays out of her reach.",
 }
 
-# T155 (Dec 22): tool names no connector or app may register, one list per hard limit. Spending money, bulk or account
+# T155 round 2 (Dec 22): the STRUCTURAL rule. The exact acting (kind "acts") connector tools that have been reviewed. Any
+# acting connector tool NOT on this list still loads, but rivia_skills.hard() is true for it: capped at mode 1, a Confirm
+# card every single time, whatever its name, level, rule or goal. Only a code change adds a name here. (The calendar
+# deletes are the two deliberate one-item delete exceptions.) tests/test_hard_limits.py builds this from the shipped
+# manifests and fails when they differ.
+REVIEWED_ACTING_TOOLS = frozenset({
+    "calendar_add_event", "calendar_change_event", "calendar_delete_event",
+    "calendar_reminder_add", "calendar_reminder_delete",
+})
+
+# T155 (Dec 22): FIRST FILTER only (a word list is never the proof; REVIEWED_ACTING_TOOLS and the kit's read-only rule are).
+# Tool names or app may register, one list per hard limit. Spending money, bulk or account
 # data deletes, root, editing herself, skipping the ask, asking for more access and the off switch are never a tool at
 # all, so no Confirm, level, rule or setting can ever run one. (Sending as Jordan and a single calendar delete are not
 # listed: they stay one-tap-per-action tools that always ask, see HARD_WORDS in rivia_skills.) Whole words (split on _)
@@ -70,11 +81,17 @@ NO_NAME_BAN = {
 }
 
 
+OK_PHRASES = ("pay_attention", "pay_attn", "kill_timer", "kill_time", "root_cause", "root_of")
+
+
 def banned_tool(name):
     """The HARD_LIMITS key a tool name falls under, or None. Used by the connector loader (and any registry check)."""
     if not isinstance(name, str):
         return None
-    words = [w for w in re.split(r"[^a-z0-9]+", name.lower()) if w]
+    lowered = name.lower()
+    for ok_phrase in OK_PHRASES:   # ordinary phrases that contain a listed word
+        lowered = lowered.replace(ok_phrase, "_")
+    words = [w for w in re.split(r"[^a-z0-9]+", lowered) if w]
     joined = "_%s_" % "_".join(words)
     for key, phrases in BANNED_PHRASES.items():
         if any("_%s_" % p in joined for p in phrases):

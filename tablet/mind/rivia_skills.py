@@ -519,7 +519,24 @@ def wilson(right, wrong):
 def hard(skill):
     name = skill.split(":", 1)[-1].lower()
     import rivia_trust as trust
-    return skill.startswith("tool:") and (name in trust.HARD_LIMITS or any(w in name for w in HARD_WORDS))
+    if not skill.startswith("tool:"):
+        return False
+    if name in trust.HARD_LIMITS or any(w in name for w in HARD_WORDS):   # the first filter (words)
+        return True
+    return _unreviewed_acting_connector_tool(skill, name, trust)   # the structure (T155 round 2)
+
+
+def _unreviewed_acting_connector_tool(skill, name, trust):
+    """True for an acting connector tool that is not on trust.REVIEWED_ACTING_TOOLS: hard, whatever it is called."""
+    if name in trust.REVIEWED_ACTING_TOOLS:
+        return False
+    try:
+        import rivia_registry as registry
+        entry = registry.entry_by_name(name)
+        return (entry is not None and entry.kind == "acts"
+                and isinstance(entry.source, str) and entry.source.startswith("connector:"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # Refactor piece 9: one-time migration from the five old Rivia-door tool skills to the three new ones.
