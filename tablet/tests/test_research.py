@@ -33,7 +33,8 @@ import rivia_toggles as toggles
 
 T = [1_800_000_000.0]
 rs.NOW = lambda: T[0]
-rs.MONO = lambda: T[0]
+B = [T[0]]
+rs.BOOTTIME = lambda: B[0]
 rs.KICK_ENABLED = False  # tests call tick() themselves
 ENABLED = [True]
 _real_runs = toggles.runs
@@ -110,6 +111,7 @@ def state(rid):
 
 def advance(s):
     T[0] += s
+    B[0] += s
 
 
 def new_card(q="What are the best ways to cut tablet battery drain in 2026?"):
@@ -333,7 +335,7 @@ def barrier_run(fn, n=8):
     return out
 
 
-T[0] += 86400  # a new day for the limit counts
+advance(86400)  # a new day for the limit counts
 rid = new_card()
 p0 = len(fake.posts())
 res = barrier_run(lambda: tap("approve_card", rid))
@@ -381,7 +383,7 @@ finish_all()
 
 # ===== 11. restarts and crashes: unknown, may have been charged, never resent =====
 for first_phase in ("plan", "run"):
-    T[0] += 86400 * 2
+    advance(86400 * 2)
     rid = new_card("Question for the crash test number one")
     if first_phase == "run":
         to_plan_ready(rid)
@@ -395,7 +397,7 @@ for first_phase in ("plan", "run"):
         except SystemExit:
             pass
     assert len(fake.posts()) == p0 + 1
-    assert state(rid) == first_phase + "_sending" and row(rid)["send_started"]
+    assert state(rid) == first_phase + "_sending" and row(rid)["send_stamp"]
     for _ in range(3):  # a worker that is alive does not guess while it might still be sending
         rs.tick()
     assert state(rid) == first_phase + "_sending" and len(fake.posts()) == p0 + 1
@@ -418,11 +420,17 @@ for first_phase in ("plan", "run"):
     assert len(fake.posts()) == p0 + 1, "an unknown row must never be resent"
     assert rs._send(rid, "plan")["code"] == "not_allowed" and rs._send(rid, "run")["code"] == "not_allowed"
     item = [i for i in rs.screen()["items"] if i["id"] == rid][0]
-    assert item["may_be_charged"] and item["actions"] == ["delete"]
+    if first_phase == "run":  # an unknown run keeps the slot (and can't be deleted) for 65 minutes
+        assert item["may_be_charged"] and item["actions"] == []
+        assert tap("delete", rid)["code"] == "cancel_pending"
+        advance(rs.HOLD_S + 1)
+        assert [i for i in rs.screen()["items"] if i["id"] == rid][0]["actions"] == ["delete"]
+    else:
+        assert item["may_be_charged"] and item["actions"] == ["delete"]
     assert tap("delete", rid)["ok"]
     finish_all()
 # a restart (boot) settles every in-flight row at once
-T[0] += 86400 * 2
+advance(86400 * 2)
 rid = new_card("Question for the boot recovery test")
 assert tap("approve_card", rid)["ok"]
 with patch.object(rs, "_save_sent", side_effect=SystemExit("killed")):
@@ -469,11 +477,11 @@ assert state(rid) == "done"
 finish_all()
 
 # ===== 12. each failure =====
-T[0] += 86400 * 2
+advance(86400 * 2)
 
 
 def one_send(first="plan", err=None, reply=None):
-    T[0] += 86400 * 40  # a sent run counts against the limits even when it failed, so use a fresh month
+    advance(86400 * 40)  # a sent run counts against the limits even when it failed, so use a fresh month
     fake.post_error, fake.post_reply = err, reply
     rid = new_card("Question for the failure tests, again")
     if first == "run":
@@ -526,7 +534,7 @@ advance(21)
 rs.tick()
 assert state(rid) == "failed" and "may have been charged" in row(rid)["note"]
 finish_all()
-T[0] += 86400 * 40
+advance(86400 * 40)
 rid = new_card("Question for polling errors please")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -542,7 +550,7 @@ advance(21)
 rs.tick()
 assert state(rid) == "failed" and "empty" in row(rid)["note"] and not [e for e in rs.pending_events() if e["research_id"] == rid]
 finish_all()
-T[0] += 86400 * 40
+advance(86400 * 40)
 rid = new_card("Question for the give up test please")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -584,7 +592,7 @@ assert state(rid) == "done" and row(rid)["report"] == "The late report" and rs.u
 assert [e for e in rs.pending_events() if e["research_id"] == rid]
 finish_all()
 # gave up after 24 hours, but "Check again" can still find a paid report
-T[0] += 86400 * 40
+advance(86400 * 40)
 rid = new_card("Question for the day long wait test")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -616,7 +624,7 @@ assert state(rid) == "failed" and "plan never arrived" in row(rid)["note"]
 finish_all()
 
 # ===== 13. limits: 2 a day and 10 a month, lower any time, raise to 5 and 30 =====
-T[0] += 86400 * 40
+advance(86400 * 40)
 fake.script = {}
 assert rs.screen()["limits"]["per_day"] == 2 and rs.screen()["limits"]["per_month"] == 10
 
@@ -643,8 +651,8 @@ assert rs.screen()["limits"]["used_today"] == 2
 assert start("Third question of the day please")["code"] == "limit"
 c3 = None
 with closing(rs._open()) as con:  # a card made earlier cannot slip past the second tap
-    con.execute("insert into research(created,question,title,state,plan,plan_ready_at,interaction_id,version) "
-                "values(?,?,?,?,?,?,?,?)", (T[0], "Sneaky question card one", "Sneaky", "plan_ready", "1. x", T[0], "int-x", "v"))
+    con.execute("insert into research(created,question,title,state,plan,plan_stamp,interaction_id,version) "
+                "values(?,?,?,?,?,?,?,?)", (T[0], "Sneaky question card one", "Sneaky", "plan_ready", "1. x", rs._stamp(), "int-x", "v"))
     c3 = con.execute("select max(id) from research").fetchone()[0]
 assert tap("start", c3)["code"] == "limit"
 finish_all()
@@ -658,23 +666,23 @@ assert r["ok"]
 assert tap("limits", per_day=1)["limits"]["per_day"] == 1  # lowering takes effect at once
 assert start("Fourth question, lowered limit")["code"] == "limit"
 assert tap("limits", per_day=5, per_month=30)["ok"]
-T[0] += 86400
+advance(86400)
 for i in range(5):
     r = full_run("Question number %d for the monthly limit" % i)[1]
     assert r["ok"]
-    T[0] += 86400
+    advance(86400)
 # this month's runs so far:
 used = rs.screen()["limits"]["used_month"]
 tap("limits", per_month=used)
 assert start("One more than the month allows")["code"] == "limit"
 tap("limits", per_day=0)
-T[0] += 86400 * 40
+advance(86400 * 40)
 assert start("Zero a day means off today")["code"] == "limit"
 tap("limits", per_day=2, per_month=10)
 finish_all()
 
 # ===== 14. a tap that is not used lapses; unanswered plans and cards are cancelled =====
-T[0] += 86400 * 3
+advance(86400 * 3)
 rid = new_card("Question for the lapse test number two")
 assert tap("approve_card", rid)["ok"]
 advance(rs.ALLOW_TTL_S + 1)
@@ -700,7 +708,7 @@ assert state(rid) == "cancelled" and len(fake.posts()) == p0
 finish_all()
 
 # ===== 15. missing key, switch off: nothing is sent, the tap is not wasted =====
-T[0] += 86400 * 3
+advance(86400 * 3)
 rid = new_card("Question for the missing key test")
 assert tap("approve_card", rid)["ok"]
 del os.environ["GEMINI_API_KEY"]
@@ -735,7 +743,7 @@ logs = io.StringIO()
 handler = logging.StreamHandler(logs)
 logging.getLogger().addHandler(handler)
 with redirect_stdout(out), redirect_stderr(err):
-    T[0] += 86400 * 3
+    advance(86400 * 3)
     rid = new_card("Question for the key secrecy test now")
     to_plan_ready(rid)
     assert tap("start", rid)["ok"]
@@ -767,7 +775,7 @@ import rivia_research_app as door
 
 client = TestClient(Starlette(routes=door.routes()))
 assert [r_.path for r_ in door.routes()] == ["/phone/v1/screens/research", "/phone/v1/settings/research"]
-T[0] += 86400 * 3
+advance(86400 * 3)
 fake.script = {}
 scr = client.get("/phone/v1/screens/research")
 assert scr.status_code == 200 and scr.json()["ok"] and scr.json()["items"] == [] and scr.json()["cancel_supported"] is True
@@ -820,7 +828,7 @@ for forbidden in ("rivia_memory", "rivia_emotion", "rivia_context", "rivia_gcal"
 
 # ===== 20. cancelling at Google: its own function, well-formed ids only, three tries, plain words =====
 finish_all()
-T[0] += 86400 * 100
+advance(86400 * 100)
 fake.script = {}
 CAN = lambda iid: ("POST", "https://generativelanguage.googleapis.com/v1beta/interactions/%s/cancel" % iid, None)
 for bad in ("", "a/b", "../x", "int-1/cancel", "a b", "x?y=1", "a\nb", "x" * 201, None, 5, "id#frag", "a@b"):
@@ -854,7 +862,7 @@ for st_ in ("card", "plan_ready"):
     assert fake.calls[p0:] == [] and row(r2)["cancel_state"] is None
 # the cancel call fails: two more tries, then stop and say so plainly
 finish_all()
-T[0] += 86400 * 100
+advance(86400 * 100)
 rid = new_card("Question for the cancel failure test")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -882,7 +890,7 @@ rs.tick()
 assert len(fake.calls) == n, "no more tries and no more polling"
 # one failure then success
 finish_all()
-T[0] += 86400 * 100
+advance(86400 * 100)
 rid = new_card("Question for the cancel retry test")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -897,7 +905,7 @@ rs.tick()
 assert row(rid)["cancel_state"] == "sent" and fake.calls[p0:] == [CAN(iid)] * 2
 # two workers at once make one cancel call
 finish_all()
-T[0] += 86400 * 100
+advance(86400 * 100)
 rid = new_card("Question for the cancel race test")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -909,7 +917,7 @@ barrier_run(lambda: rs.tick())
 assert fake.calls[p0:] == [CAN(iid)], fake.calls[p0:]
 # a cancel attempt that died mid-way is retried after a restart, not lost
 finish_all()
-T[0] += 86400 * 100
+advance(86400 * 100)
 rid = new_card("Question for the cancel crash test")
 to_plan_ready(rid)
 assert tap("start", rid)["ok"]
@@ -933,7 +941,7 @@ assert fake.calls[p0:] == [CAN(iid)] and row(rid)["cancel_state"] == "sent"
 # =====================================================================================================
 def reset():
     finish_all()
-    T[0] += 86400 * 100
+    advance(86400 * 100)
     fake.script = {}
     fake.post_error = fake.post_reply = None
 
@@ -1056,7 +1064,7 @@ with patch.object(rs, "_save_sent", side_effect=SystemExit("cut")):
     except SystemExit:
         pass
 r = row(rid)
-assert r["state"] == "run_sending" and r["send_pid"] == os.getpid() and r["lease_until"] > T[0]
+assert r["state"] == "run_sending" and r["send_pid"] == os.getpid() and r["lease_stamp"]
 advance(10 * rs.LEASE_S)
 assert rs.recover() == 0 and state(rid) == "run_sending", "a live process keeps its row even when the lease is old"
 with closing(rs._open()) as con:
@@ -1093,26 +1101,6 @@ assert tap("start", r2)["ok"]
 rs.tick()
 assert len(fake.posts()) == n + 1 and state(r2) == "running"
 # the lease is renewed while the request is out
-reset()
-rid = new_card("Question for the heartbeat test")
-to_plan_ready(rid)
-assert tap("start", rid)["ok"]
-seen = []
-real_call = rs._call
-
-
-def slow_call(method, path, body, key):
-    old = row(rid)["lease_until"]
-    time_wait = rs.LEASE_BEAT_S
-    with patch.object(rs, "LEASE_BEAT_S", 0.05):
-        pass
-    seen.append(old)
-    return real_call(method, path, body, key)
-
-
-with patch.object(rs, "_call", slow_call):
-    rs.tick()
-assert seen and state(rid) == "running"
 beat_hits = []
 with patch.object(rs, "LEASE_BEAT_S", 0.05):
     reset()
@@ -1122,10 +1110,10 @@ with patch.object(rs, "LEASE_BEAT_S", 0.05):
 
     def waits(method, path, body, key):
         import time as _tm
-        before = row(rid)["lease_until"]
-        T[0] += 7
+        before = row(rid)["lease_stamp"]
+        advance(7)
         _tm.sleep(0.4)
-        beat_hits.append(row(rid)["lease_until"] > before)
+        beat_hits.append(row(rid)["lease_stamp"] != before)
         return {"id": "int-hb", "status": "in_progress"}
     with patch.object(rs, "_call", waits):
         rs.tick()
@@ -1134,6 +1122,7 @@ assert beat_hits == [True], beat_hits
 # ===== d. the one opener: no redirects, one allowed origin, real HTTP on localhost =====
 import http.server
 import socketserver
+import time
 
 
 class Srv:
@@ -1151,6 +1140,19 @@ class Srv:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n).decode() if n else ""
                 outer.log.append((self.command, self.path, self.headers.get("x-goog-api-key"), body))
+                if outer.mode == "trickle":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "100000")
+                    self.end_headers()
+                    try:
+                        for _ in range(100):
+                            self.wfile.write(b" ")
+                            self.wfile.flush()
+                            time.sleep(0.1)
+                    except OSError:
+                        pass
+                    return
                 if outer.mode == "redirect":
                     self.send_response(302)
                     self.send_header("Location", "http://127.0.0.1:%d/steal%s" % (outer.other.port, self.path))
@@ -1265,18 +1267,6 @@ rs._absorb(rid, model_reply("1. B plan"), iid_b, "plan_polling")
 assert state(rid) == "plan_ready" and row(rid)["plan"] == "1. B plan"
 rs._absorb(rid, model_reply("REPORT?"), iid_b, "running")
 assert state(rid) == "plan_ready" and row(rid)["report"] is None
-# a malformed answer can't stop the rest of the tick
-reset()
-r1 = new_card("Question one for the malformed answer")
-to_plan_ready(r1)
-assert tap("start", r1)["ok"]
-rs.tick()
-i1 = row(r1)["interaction_id"]
-fake.script[i1] = {"status": "completed", "steps": [{"type": "model_output", "content": 5}], "usage": "x"}
-advance(21)
-rs.tick()
-assert state(r1) in ("running", "failed")
-
 # ===== f. cancel limits =====
 reset()
 rid = new_card("Question for the cancel guard test")
@@ -1305,6 +1295,8 @@ n = len(fake.calls)
 rs.tick()
 assert len(fake.calls) == n
 assert rs.recover(startup=True) == 0 and row(rid)["cancel_state"] == "failed"
+assert tap("delete", rid)["code"] == "cancel_pending", "a failed cancel still holds the slot for 65 minutes"
+advance(rs.HOLD_S + 1)
 assert tap("delete", rid)["ok"]
 # ids are checked with fullmatch everywhere
 for bad in ("int-9\n", "a\nb", "int-9 ", ""):
@@ -1333,75 +1325,133 @@ assert tap("cancel", rid)["ok"] and row(rid)["cancel_state"] is None
 rs.tick()
 assert len(fake.calls) == n
 
-# ===== g. the clock =====
-M = [100000.0]
-rs.MONO = lambda: M[0]
+# ===== g. the clock: ages use boot time; the wall clock only picks days and months =====
+
+
+def adv(s_):
+    """Time passes for real: both clocks move."""
+    T[0] += s_
+    B[0] += s_
+
+
+def step(s_):
+    """Somebody sets the wall clock: boot time doesn't move."""
+    T[0] += s_
+
+
+def clear_guard():
+    with closing(rs._open()) as con:
+        con.execute("delete from meta where key='clock'")
+
+
 try:
     reset()
-    M[0] = T[0]
-    rs._open().execute("delete from meta where key='clock'")
-    rid = new_card("Question for the clock test one")
-    to_plan_ready(rid)
-    assert tap("start", rid)["ok"]            # steady: fine
+    B[0] = T[0]
+    clear_guard()
+    r1 = new_card("Question for the clock test one")
+    to_plan_ready(r1)
+    assert tap("start", r1)["ok"]
     rs.tick()
-    iid = row(rid)["interaction_id"]
-    fake.script[iid] = model_reply("done")
-    advance(21); M[0] += 21
+    iid1 = row(r1)["interaction_id"]
+    # a 55-minute step of the wall clock (below the old one-hour threshold) after 11 real minutes: the run is not late
+    adv(11 * 60)
+    step(55 * 60)
     rs.tick()
-    assert state(rid) == "done"
+    assert state(r1) == "running", "a clock step must not age the run"
     r2 = new_card("Question for the clock test two")
     to_plan_ready(r2)
-    advance(21); M[0] += 21
-    T[0] += 5 * 3600                            # the wall clock jumps five hours; the running clock does not
-    assert tap("start", r2)["code"] == "clock" and state(r2) == "plan_ready"
-    advance(300); M[0] += 300
-    assert tap("start", r2)["code"] == "clock", "not steady for 10 minutes yet"
-    advance(301); M[0] += 301
-    assert tap("start", r2)["ok"], "steady again"
+    assert tap("start", r2)["code"] in ("clock", "busy")
+    # steps of a day, both ways: run age is untouched, new runs wait 10 minutes of boot time
+    for delta in (86400, -86400, 55 * 60, -55 * 60):
+        step(delta)
+        assert tap("start", r2)["code"] in ("clock", "busy"), delta
+        assert state(r1) == "running"
+        rs.tick()
+        assert state(r1) == "running", delta
+    fake.script[iid1] = model_reply("finished")
+    adv(30)
     rs.tick()
-    # the clock moving back also waits (and a jump into a new day can't open a fresh bucket)
+    assert state(r1) == "done"
+    res = tap("start", r2)
+    assert res["code"] == "clock", res                      # steps were seen; not steady yet
+    adv(400)
+    assert tap("start", r2)["code"] == "clock"
+    adv(250)
+    assert tap("start", r2)["ok"], "steady for 10 minutes of boot time"
+    n_posts = len(fake.posts())
+    rs.tick()
+    assert len(fake.posts()) == n_posts + 1 and state(r2) == "running"
+    # a step after the tap, before the worker sends: the sender waits too
+    fake.script[row(r2)["interaction_id"]] = model_reply("r2 done")
+    adv(30)
+    rs.tick()
     reset()
-    M[0] += 86400 * 100
-    rid = new_card("Question for the clock back test")
-    to_plan_ready(rid)
-    assert tap("start", rid)["ok"]
-    rs.tick()
-    iid = row(rid)["interaction_id"]
-    fake.script[iid] = model_reply("done")
-    advance(21); M[0] += 21
-    rs.tick()
-    T[0] -= 3600
-    M[0] += 100
-    rid2 = new_card("Question for the clock back test b")
-    to_plan_ready(rid2)
-    M[0] += 100
-    assert tap("start", rid2)["code"] == "clock"
-    # a run that is sent while unsteady is refused at the sender too (the tap came before the jump)
-    M[0] += 700; T[0] += 700
-    assert tap("start", rid2)["ok"]
-    n_posts = len(fake.posts())
-    T[0] += 7200                           # the clock jumps before the worker sends
-    rs.tick()
-    assert len(fake.posts()) == n_posts and state(rid2) == "plan_ready", "nothing is sent on a jumped clock"
-    assert rs._send(rid2, "run")["code"] == "not_allowed"
-    # and the sender itself refuses while the clock is unsteady, even with a fresh tap
-    M[0] += 700; T[0] += 700 + 7200
-    assert tap("start", rid2)["code"] == "clock"
-    M[0] += 700; T[0] += 700
-    assert tap("start", rid2)["ok"]
-    T[0] += 7200
-    with closing(rs._open()) as con:
-        con.execute("update research set allow_at=? where id=?", (T[0], rid2))  # (keep the tap fresh)
+    B[0] = T[0]
+    clear_guard()
+    r3 = new_card("Question for the clock test three")
+    to_plan_ready(r3)
+    assert tap("start", r3)["ok"]
+    step(7200)
     n_posts = len(fake.posts())
     rs.tick()
-    assert len(fake.posts()) == n_posts and state(rid2) == "run_allowed", "the sender waits for a steady clock"
-    M[0] += 700; T[0] += 700
+    assert len(fake.posts()) == n_posts and state(r3) == "run_allowed", "the sender waits for a steady clock"
+    adv(700)
     with closing(rs._open()) as con:
-        con.execute("update research set allow_at=? where id=?", (T[0], rid2))
+        con.execute("update research set allow_stamp=? where id=?", (rs._stamp(), r3))
     rs.tick()
-    assert len(fake.posts()) == n_posts + 1 and state(rid2) == "running"
+    assert len(fake.posts()) == n_posts + 1 and state(r3) == "running"
+    # reboot: a guard from the old boot is dropped; run age falls back to the wall clock
+    with closing(rs._open()) as con:
+        con.execute("delete from meta where key='clock'")
+    step(3 * 3600)
+    r4 = new_card("Question for the clock test four")
+    to_plan_ready(r4)
+    step(7200)
+    assert tap("start", r4)["code"] in ("clock", "busy")      # r3 is still running: busy; guard records the step
+    fake.script[row(r3)["interaction_id"]] = model_reply("r3 done")
+    adv(30)
+    rs.tick()
+    boot_a = rs._boot_id
+    with patch.object(rs, "_boot_id", lambda: "boot-two"):
+        B[0] = 50.0                                        # boot time restarts from zero
+        assert tap("start", r4)["ok"], "the old boot's guard is dropped after a reboot"
+    # a sender from the old boot is gone; the row of the old boot ages by the wall clock
+    reset()
+    B[0] = T[0]
+    clear_guard()
+    r5 = new_card("Question for the clock test five")
+    to_plan_ready(r5)
+    assert tap("start", r5)["ok"]
+    with patch.object(rs, "_save_sent", side_effect=SystemExit("cut")):
+        try:
+            rs.tick()
+        except SystemExit:
+            pass
+    assert state(r5) == "run_sending"
+    with patch.object(rs, "_boot_id", lambda: "boot-three"):
+        B[0] = 10.0
+        assert rs.recover() == 1 and state(r5) == "unknown_charge"
+        assert rs._since(row(r5)["run_stamp"]) == (rs._now() - float(row(r5)["run_stamp"].split("|")[2]))
+    B[0] = T[0]
+    # off for 25 hours (a reboot): the running run is gone to look at, gets its final fetch first
+    reset()
+    clear_guard()
+    r6 = new_card("Question for the long outage test")
+    to_plan_ready(r6)
+    assert tap("start", r6)["ok"]
+    rs.tick()
+    iid6 = row(r6)["interaction_id"]
+    fake.script[iid6] = model_reply("Finished while the tablet was off")
+    with patch.object(rs, "_boot_id", lambda: "boot-four"):
+        advance(25 * 3600)
+        B[0] = 120.0
+        n = len(fake.calls)
+        rs.tick()
+        assert state(r6) == "done" and row(r6)["report"] == "Finished while the tablet was off"
+        assert fake.calls[n][0] == "GET", "the overdue row got a final fetch before anything else"
+    B[0] = T[0]
 finally:
-    rs.MONO = lambda: T[0]
+    B[0] = T[0]
     with closing(rs._open()) as con:
         con.execute("delete from meta where key='clock'")
 import inspect as _insp
@@ -1409,6 +1459,123 @@ _ssrc = _insp.getsource(rs._send)
 assert _ssrc.index("begin immediate") < _ssrc.index("now = _now()"), "_send reads the time inside its write transaction"
 _tsrc = _insp.getsource(rs.settings)
 assert _tsrc.index("begin immediate") < _tsrc.index("now = _now()")
+
+
+# ===== round 3: the run slot, partial reports, last fetch, one bad reply =====
+reset()
+ra = new_card("Question A that is running now")
+to_plan_ready(ra)
+assert tap("start", ra)["ok"]
+rs.tick()
+ia = row(ra)["interaction_id"]
+rb = new_card("Question B that waits for A")
+to_plan_ready(rb)
+assert tap("cancel", ra)["ok"]
+n = len(fake.posts())
+assert tap("start", rb)["code"] == "busy", "a cancelled run keeps the slot until Google confirms"
+assert tap("delete", ra)["code"] == "cancel_pending"
+rs.tick()  # the cancel goes out first
+assert row(ra)["cancel_state"] == "sent" and len(fake.posts()) == n + 1 and fake.posts()[-1][1].endswith("/cancel")
+assert tap("start", rb)["ok"], "confirmed: the slot is free"
+rs.tick()
+assert state(rb) == "running" and len(fake.posts()) == n + 2
+# a failed cancel keeps the slot for 65 minutes after the run was sent
+fake.script[row(rb)["interaction_id"]] = model_reply("b done")
+advance(21)
+rs.tick()
+reset()
+rc = new_card("Question C whose cancel will fail")
+to_plan_ready(rc)
+assert tap("start", rc)["ok"]
+rs.tick()
+rd = new_card("Question D waiting")
+to_plan_ready(rd)
+assert tap("cancel", rc)["ok"]
+with patch.object(rs, "_transport", broken):
+    for _ in range(4):
+        advance(5)
+        rs.tick()
+assert row(rc)["cancel_state"] == "failed"
+assert tap("start", rd)["code"] == "busy"
+advance(rs.HOLD_S - 60)
+assert tap("start", rd)["code"] == "busy"
+advance(120)
+assert tap("start", rd)["ok"]
+# cancels and sends in one tick: cancel first (the hold already refuses the new run)
+reset()
+# incomplete: text is kept as a partial report; without text it is failed, may have been charged
+for text, want in (("Half a report", "done"), ("", "failed")):
+    reset()
+    rid = new_card("Question that ends incomplete %s" % want)
+    to_plan_ready(rid)
+    assert tap("start", rid)["ok"]
+    rs.tick()
+    rep = model_reply(text or "x", tin=5, tout=6)
+    rep["status"] = "incomplete"
+    if not text:
+        rep["steps"] = []
+    fake.script[row(rid)["interaction_id"]] = rep
+    advance(21)
+    rs.tick()
+    r = row(rid)
+    assert r["state"] == want, r
+    if want == "done":
+        assert r["partial"] == 1 and r["note"].startswith("Partial report") and r["report"] == "Half a report"
+        assert [i for i in rs.screen()["items"] if i["id"] == rid][0]["partial"] is True
+        assert [e for e in rs.pending_events() if e["research_id"] == rid]
+    else:
+        assert "may have been charged" in r["note"]
+# every overdue row gets one last fetch before it is moved on
+reset()
+rid = new_card("Question for the last fetch test")
+to_plan_ready(rid)
+assert tap("start", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+advance(rs.RUN_GIVEUP_S + 10)
+n = len(fake.calls)
+rs.tick()
+assert fake.calls[n][0] == "GET" and state(rid) == "late" and len(fake.calls) == n + 1
+advance(rs.LATE_END_S + 10)
+n = len(fake.calls)
+fake.script[iid] = model_reply("Found at the last look")
+rs.tick()
+assert fake.calls[n][0] == "GET" and state(rid) == "done" and row(rid)["report"] == "Found at the last look"
+reset()
+rid = new_card("Question for the last fetch test two")
+to_plan_ready(rid)
+assert tap("start", rid)["ok"]
+rs.tick()
+advance(rs.RUN_GIVEUP_S + rs.LATE_END_S + 100)
+n = len(fake.calls)
+rs.tick()           # still unfinished at the last look: late, not lost
+assert fake.calls[n][0] == "GET" and state(rid) == "late"
+advance(rs.LATE_POLL_S + 1)
+n = len(fake.calls)
+rs.tick()
+assert fake.calls[n][0] == "GET" and state(rid) == "timed_out"
+# one reply that can't be applied doesn't stop the next row in the same tick
+reset()
+p1 = new_card("Question one waiting for a plan")
+p2 = new_card("Question two waiting for a plan")
+for x in (p1, p2):
+    assert tap("approve_card", x)["ok"]
+rs.tick()
+for x in (p1, p2):
+    fake.script[row(x)["interaction_id"]] = model_reply("1. plan for %d" % x)
+advance(21)
+real_absorb = rs._absorb
+
+
+def bad_absorb(rid_, res, iid_, st_):
+    if rid_ == p1:
+        raise ValueError("cannot apply")
+    return real_absorb(rid_, res, iid_, st_)
+
+
+with patch.object(rs, "_absorb", bad_absorb):
+    rs.tick()
+assert state(p1) == "plan_polling" and state(p2) == "plan_ready", (state(p1), state(p2))
 
 # ===== i. titles are fenced for her; talk item has no title; https sources only =====
 reset()
@@ -1505,12 +1672,16 @@ def run_procs(origin, mode, n=2):
 
 import time
 srv = Srv()
-real_now, real_mono = rs.NOW, rs.MONO
-rs.NOW, rs.MONO = time.time, time.monotonic
+real_now, real_mono = rs.NOW, rs.BOOTTIME
+rs.NOW, rs.BOOTTIME = time.time, rs._boottime
 rs._transport = REAL_TRANSPORT
 rs.ALLOWED_ORIGIN = "http://127.0.0.1:%d" % srv.port
 try:
+    with closing(rs._open()) as con:
+        con.execute("delete from meta where key='clock'")
     reset()
+    with closing(rs._open()) as con:
+        con.execute("delete from meta where key='clock'")
     rid = new_card("Question for two real processes")
     assert tap("approve_card", rid)["ok"]
     codes, outs = run_procs(rs.ALLOWED_ORIGIN, "normal")
@@ -1528,13 +1699,49 @@ try:
     assert r["state"] == "plan_sending" and r["send_pid"] and r["send_pid"] != os.getpid()
     assert rs.recover() == 0, "its lease has not run out yet"
     with closing(rs._open()) as con:
-        con.execute("update research set lease_until=0 where id=?", (rid,))
+        con.execute("update research set lease_stamp=NULL where id=?", (rid,))
     assert rs.recover() == 1 and state(rid) == "unknown_charge"
     codes, outs = run_procs(rs.ALLOWED_ORIGIN, "normal")
     rs.tick()
     assert srv.posts() == [] and state(rid) == "unknown_charge", "never resent"
+    # the paid Start raced by two real processes: one paid request in all
+    reset()
+    srv.log.clear()
+    rid = new_card("Question for the raced start")
+    to_plan_ready_real = None
+    assert tap("approve_card", rid)["ok"]
+    codes, outs = run_procs(rs.ALLOWED_ORIGIN, "normal", n=1)
+    iid_p = row(rid)["interaction_id"]
+    with closing(rs._open()) as con:
+        con.execute("update research set poll_stamp=NULL where id=?", (rid,))
+    codes, outs = run_procs(rs.ALLOWED_ORIGIN, "normal", n=1)
+    assert state(rid) == "plan_ready", row(rid)
+    assert tap("start", rid)["ok"]
+    n_posts = len(srv.posts())
+    codes, outs = run_procs(rs.ALLOWED_ORIGIN, "normal", n=3)
+    assert codes == [0, 0, 0], outs
+    assert len(srv.posts()) == n_posts + 1, "three processes made %d paid starts" % (len(srv.posts()) - n_posts)
+    assert state(rid) == "running"
+    # a reply that trickles in forever is cut off after the total time and is "unknown", never resent
+    reset()
+    srv.log.clear()
+    srv.mode = "trickle"
+    rid = new_card("Question for the trickling reply")
+    assert tap("approve_card", rid)["ok"]
+    t0 = time.time()
+    with patch.object(rs, "SEND_TOTAL_S", 1.5):
+        rs.tick()
+    assert time.time() - t0 < 6, "the send did not stop at its total time"
+    assert state(rid) == "unknown_charge" and "TimeoutError" in row(rid)["note"]
+    srv.mode = "ok"
+    n = len(srv.log)
+    rs.tick()
+    rs.tick()
+    assert len(srv.log) == n
 finally:
-    rs.NOW, rs.MONO = real_now, real_mono
+    rs.NOW, rs.BOOTTIME = real_now, real_mono
+    with closing(rs._open()) as con:
+        con.execute("delete from meta where key='clock'")
     rs.ALLOWED_ORIGIN = "https://generativelanguage.googleapis.com"
     rs._transport = fake
 

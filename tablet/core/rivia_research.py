@@ -58,6 +58,7 @@ CHARGE_SAY = "It may still be charged for the work already done."
 NO_CANCEL_SAY = "I asked Google to stop it and stopped waiting. " + CHARGE_SAY
 CANCEL_FAILED_SAY = "I tried three times to tell Google to stop it and couldn't, so it may keep running. " + CHARGE_SAY
 LATE_SAY = "This is taking longer than expected. I'll keep looking once an hour. " + CHARGE_SAY
+PARTIAL_SAY = "Partial report: Google stopped before it finished. It may have been charged for the work done."
 GAVE_UP_SAY = "I gave up looking after 24 hours. It may still have been charged."
 CANCEL_TRIES = 3
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,200}")
@@ -72,10 +73,10 @@ ALLOW_TTL_S = 10 * 60            # a tap that was not used to send within 10 min
 LEASE_S = 120                    # a sender renews this every LEASE_BEAT_S while its request is out
 SEND_LEASE_S = LEASE_S
 LEASE_BEAT_S = 20
-STALE_LEASE_S = 3600             # a lease this old is taken even if the process id seems alive (id reuse)
+SEND_TOTAL_S = 120               # a request has this long in all, however slowly the reply trickles in
+HOLD_S = 65 * 60                 # a lost or uncancelled run keeps the run slot this long
 HTTP_TIMEOUT_S = 60
 CHECK_MIN_S = 60                 # "Check again" at most once a minute
-CLOCK_JUMP_S = 3600
 CLOCK_STEADY_S = 600
 DEFAULT_PER_DAY, DEFAULT_PER_MONTH = 2, 10
 MAX_PER_DAY, MAX_PER_MONTH = 5, 30
@@ -88,7 +89,16 @@ REPORT_MAX = 200000
 RESPONSE_MAX = 8_000_000
 
 NOW = time.time
-MONO = time.monotonic            # tests may point this at their fake clock
+def _boottime():
+    """Seconds since boot including sleep: setting the clock can't change it."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return time.monotonic()
+
+
+BOOTTIME = _boottime             # tests may point this at their fake clock
+CLOCK_TOL_S = 120                # the wall clock may differ from boot time by this much between looks
 KICK_ENABLED = True
 PRIVATE_CHECK = lambda: False    # noqa: E731  (the integrator points this at the private-chat flag)
 
@@ -123,10 +133,11 @@ create table if not exists research(
     id integer primary key autoincrement, created real not null, question text not null, title text not null,
     state text not null, version text, note text, interaction_id text, plan text, plan_long integer not null default 0,
     plan_edited text, changes_text text, changes_used integer not null default 0, allow_kind text, allow_tap text,
-    allow_at real, send_kind text, send_started real, send_pid integer, send_boot text, lease_until real,
-    run_started real, last_poll real, check_now integer not null default 0, plan_ready_at real, report text,
+    allow_stamp text, send_kind text, send_stamp text, send_pid integer, send_pstart text, send_boot text,
+    lease_stamp text, run_stamp text, poll_stamp text, check_now integer not null default 0, plan_stamp text,
+    created_stamp text, partial integer not null default 0, report text,
     sources_json text, tokens_in integer, tokens_out integer, finished real,
-    cancel_iid text, cancel_state text, cancel_tries integer not null default 0, cancel_at real);
+    cancel_iid text, cancel_state text, cancel_tries integer not null default 0, cancel_stamp text);
 create table if not exists taps(
     id text primary key, research_id integer not null, kind text not null, door text not null,
     at real not null, used integer not null default 0);
@@ -142,6 +153,38 @@ create table if not exists meta(key text primary key, value text);
 
 def _now():
     return float(NOW())
+
+
+def _boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _stamp():
+    """A moment that survives restarts: boot id, time since boot (sleep counts), and the wall clock as a fallback."""
+    return "%s|%.3f|%.3f" % (_boot_id(), float(BOOTTIME()), _now())
+
+
+def _same_boot(boot, bt):
+    return boot == _boot_id() and (boot != "" or float(BOOTTIME()) >= bt)
+
+
+def _since(stamp):
+    """Seconds since a stamp, the ONE way every limit is measured. Same boot: boot time (the clock can't change it).
+    After a reboot: the wall clock. No stamp: infinitely long ago."""
+    if not stamp:
+        return float("inf")
+    try:
+        boot, bt, wall = stamp.split("|")
+        bt, wall = float(bt), float(wall)
+    except ValueError:
+        return float("inf")
+    if _same_boot(boot, bt):
+        return max(0.0, float(BOOTTIME()) - bt)
+    return max(0.0, _now() - wall)
 
 
 def db_path():
@@ -246,7 +289,24 @@ def _transport(method, url, body, key, timeout):
 
 
 def _call(method, path, body, key):
-    return _transport(method, ALLOWED_ORIGIN + API_PATH + path, body, key, HTTP_TIMEOUT_S)
+    """One request with a total time limit (SEND_TOTAL_S, boot time) however slowly the reply trickles in: the
+    request runs in a helper thread and is abandoned, never retried, when the time is up."""
+    box = {}
+
+    def run():
+        try:
+            box["res"] = _transport(method, ALLOWED_ORIGIN + API_PATH + path, body, key, HTTP_TIMEOUT_S)
+        except BaseException as exc:  # noqa: BLE001
+            box["exc"] = exc
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(SEND_TOTAL_S)
+    if t.is_alive():
+        raise TimeoutError("no complete answer within %d seconds" % SEND_TOTAL_S)
+    if "exc" in box:
+        raise box["exc"]
+    return box["res"]
 
 
 def _api_key():
@@ -256,25 +316,25 @@ def _api_key():
 # ---------- the clock ----------
 
 def _clock_unsteady(con, now):
-    """True while the clock is not trusted: it moved back, or jumped more than an hour against the machine's own
-    running clock, in the last 10 minutes. Called inside a write transaction, so the note is kept."""
-    mono = float(MONO())
+    """True while the wall clock is not trusted: since the last look it moved by more than a couple of minutes
+    against boot time (which setting the clock can't change). Days and months use the wall clock, so new runs wait
+    10 minutes of boot time after any step, either way. A guard from an earlier boot is dropped."""
+    bt = float(BOOTTIME())
+    boot = _boot_id()
     row = con.execute("select value from meta where key='clock'").fetchone()
     until = 0.0
     if row:
         try:
             last = json.loads(row[0])
-            dm = mono - float(last["m"])
-            until = float(last.get("until", 0.0))
-            if dm >= 0:  # (a smaller number means the machine restarted: nothing to compare)
-                dw = now - float(last["w"])
-                if dw < -1 or abs(dw - dm) > CLOCK_JUMP_S:
-                    until = mono + CLOCK_STEADY_S
+            if _same_boot(last["b"], float(last["bt"])):
+                until = float(last.get("until", 0.0))
+                if abs(now - (float(last["w"]) + (bt - float(last["bt"])))) > CLOCK_TOL_S:
+                    until = bt + CLOCK_STEADY_S
         except (ValueError, KeyError, TypeError):
             until = 0.0
     con.execute("insert or replace into meta(key,value) values('clock',?)",
-                (json.dumps({"w": now, "m": mono, "until": until}),))
-    return mono < until
+                (json.dumps({"b": boot, "bt": bt, "w": now, "until": until}),))
+    return bt < until
 
 
 # ---------- limits ----------
@@ -314,17 +374,28 @@ def _limit_problem(con, now):
     return None
 
 
-def _run_busy(con, now, exclude=None):
-    """Another run is going, or one whose start is unknown is younger than 65 minutes."""
-    marks = ",".join("?" * len(RUN_STATES))
-    args = list(RUN_STATES)
-    sql = ("select count(*) from research where (state in (%s) or "
-           "(state='unknown_charge' and send_kind='run' and send_started>?))" % marks)
-    args.append(now - RUN_GIVEUP_S)
-    if exclude is not None:
-        sql += " and id!=?"
-        args.append(exclude)
-    return con.execute(sql, args).fetchone()[0] > 0
+def _holds(row):
+    """True while this row keeps the one run slot: a run being started or running, a run whose start is unknown, or
+    a cancelled run until Google confirms the cancel (or 65 minutes after it was sent when the cancel failed).
+    Only `late` rows don't hold it, on purpose."""
+    st = row["state"]
+    if st in RUN_STATES:
+        return True
+    if row["send_kind"] != "run":
+        return False
+    young = _since(row["run_stamp"]) < HOLD_S
+    if st == "unknown_charge":
+        return young
+    if st == "cancelled":
+        cs = row["cancel_state"]
+        return cs in ("pending", "trying") or (cs == "failed" and young)
+    return False
+
+
+def _run_busy(con, exclude=None):
+    rows = con.execute("select * from research where state in ('run_allowed','run_sending','running','unknown_charge',"
+                       "'cancelled') and id is not ?", (exclude,)).fetchall()
+    return any(_holds(r) for r in rows)
 
 
 # ---------- Rivia's entry: makes a card and nothing else ----------
@@ -361,8 +432,8 @@ def research_start(question, *, origin=None, private=None):
                 con.execute("rollback")
                 return _err("limit", problem)
             title = " ".join(q.split())[:60]
-            rid = con.execute("insert into research(created,question,title,state,version) values(?,?,?,'card',?)",
-                              (now, q, title, _ver())).lastrowid
+            rid = con.execute("insert into research(created,question,title,state,version,created_stamp) "
+                              "values(?,?,?,'card',?,?)", (now, q, title, _ver(), _stamp())).lastrowid
             con.execute("commit")
         except BaseException:
             _rollback(con)
@@ -394,8 +465,8 @@ def _retire_tap(con, row):
 
 def _expire(con, row, now):
     """Cancel a card or plan nobody answered for 24 hours, inside the transaction that sees it."""
-    if (row["state"] == "card" and row["created"] < now - EXPIRE_S) or (
-            row["state"] == "plan_ready" and (row["plan_ready_at"] or now) < now - EXPIRE_S):
+    if (row["state"] == "card" and _since(row["created_stamp"]) > EXPIRE_S) or (
+            row["state"] == "plan_ready" and _since(row["plan_stamp"]) > EXPIRE_S):
         note = ("Nobody answered the card for 24 hours. Nothing was sent." if row["state"] == "card"
                 else "The plan went unanswered for 24 hours, so I cancelled it.")
         _upd(con, row["id"], state="cancelled", note=note, finished=now)
@@ -463,7 +534,7 @@ def _approve_card(con, row, body, now):
     if not rivia_toggles.runs(SWITCH):
         return _err("disabled", "Research is switched off.")
     tid = _tap(con, row["id"], "plan", now)
-    _upd(con, row["id"], state="plan_allowed", allow_kind="plan", allow_tap=tid, allow_at=now)
+    _upd(con, row["id"], state="plan_allowed", allow_kind="plan", allow_tap=tid, allow_stamp=_stamp())
     return {"ok": True, "state": "plan_allowed", "kick": True}
 
 
@@ -507,7 +578,7 @@ def _ask_changes(con, row, body, now):
     if not rivia_toggles.runs(SWITCH):
         return _err("disabled", "Research is switched off.")
     tid = _tap(con, row["id"], "refine", now)
-    _upd(con, row["id"], state="refine_allowed", allow_kind="refine", allow_tap=tid, allow_at=now,
+    _upd(con, row["id"], state="refine_allowed", allow_kind="refine", allow_tap=tid, allow_stamp=_stamp(),
          changes_text=text, changes_used=row["changes_used"] + 1)
     return {"ok": True, "state": "refine_allowed", "kick": True}
 
@@ -527,21 +598,22 @@ def _start(con, row, body, now):
         return _err("plan_too_long", "That plan is too long to show in full. Ask for a shorter plan.")
     if _clock_unsteady(con, now):
         return _err("clock", "The tablet's clock just changed, so new research waits a few minutes.", commit=True)
-    if _run_busy(con, now):
+    if _run_busy(con):
         return _err("busy", "Another research is running (or may be). Wait for it to finish.")
     problem = _limit_problem(con, now)
     if problem:
         return _err("limit", problem)
     tid = _tap(con, row["id"], "run", now)
-    _upd(con, row["id"], state="run_allowed", allow_kind="run", allow_tap=tid, allow_at=now)
+    _upd(con, row["id"], state="run_allowed", allow_kind="run", allow_tap=tid, allow_stamp=_stamp())
     return {"ok": True, "state": "run_allowed", "kick": True}
 
 
 def _delete(con, row, body, now):
     if row["state"] not in TERMINAL:
         return _err("not_finished", "Cancel it first, then delete it.", state=row["state"])
-    if row["cancel_state"] in ("pending", "trying"):
-        return _err("cancel_pending", "I'm still telling Google to stop it. Delete it after that.")
+    if row["cancel_state"] in ("pending", "trying") or _holds(row):
+        return _err("cancel_pending", "I'm still making sure Google stopped it, or can't tell if it started. "
+                    "Delete it after that.")
     con.execute("delete from research where id=?", (row["id"],))
     con.execute("delete from events where research_id=?", (row["id"],))
     return {"ok": True, "deleted": row["id"]}
@@ -551,7 +623,7 @@ def _check_again(con, row, body, now):
     """Look at Google once more for a run that is taking long (or that I gave up on)."""
     if row["state"] not in ("late", "timed_out") or not row["interaction_id"]:
         return _wrong(row, "late")
-    if row["check_now"] == 0 and row["last_poll"] and now - row["last_poll"] < CHECK_MIN_S:
+    if row["check_now"] == 0 and _since(row["poll_stamp"]) < CHECK_MIN_S:
         return _err("too_soon", "I just looked. Try again in a minute.")
     con.execute("update research set check_now=1 where id=?", (row["id"],))
     return {"ok": True, "state": row["state"], "kick": True}
@@ -595,11 +667,12 @@ def _body_for(row, kind):
             "agent_config": {"type": "deep-research", "collaborative_planning": False}, "tools": list(TOOLS)}
 
 
-def _boot_id():
+def _pstart(pid):
+    """When a process started (field 22 of /proc/<pid>/stat): with the pid it names one process, even after pid reuse."""
     try:
-        with open("/proc/sys/kernel/random/boot_id") as fh:
-            return fh.read().strip()
-    except OSError:
+        with open("/proc/%d/stat" % pid) as fh:
+            return fh.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError, ValueError):
         return ""
 
 
@@ -618,8 +691,8 @@ class _Beat:
         while not self.stop.wait(LEASE_BEAT_S):
             try:
                 with closing(_open()) as con:
-                    con.execute("update research set lease_until=? where id=? and state=? and send_pid=?",
-                                (_now() + LEASE_S, self.rid, self.post, os.getpid()))
+                    con.execute("update research set lease_stamp=? where id=? and state=? and send_pid=?",
+                                (_stamp(), self.rid, self.post, os.getpid()))
             except sqlite3.Error:
                 pass
 
@@ -648,7 +721,7 @@ def _send(rid, kind):
                     or tap["research_id"] != rid or tap["kind"] != kind or tap["door"] != DOOR):
                 con.execute("rollback")
                 return _err("not_allowed", "No unused tap allows that request.")
-            if (row["allow_at"] or 0) < now - ALLOW_TTL_S:
+            if _since(row["allow_stamp"]) > ALLOW_TTL_S:
                 con.execute("rollback")
                 return _err("lapsed", "That tap is too old to use.")
             if kind == "run":
@@ -658,7 +731,7 @@ def _send(rid, kind):
                 if _clock_unsteady(con, now):
                     con.execute("commit")
                     return _err("clock", "The clock just changed, so new research waits a few minutes.")
-                if _run_busy(con, now, exclude=rid):
+                if _run_busy(con, exclude=rid):
                     con.execute("rollback")
                     return _err("busy", "Another research is running.")
                 problem = _limit_problem(con, now)
@@ -677,9 +750,9 @@ def _send(rid, kind):
             day = _day(now)
             con.execute("insert into ledger(research_id,kind,at,day,month) values(?,?,?,?,?)",
                         (rid, kind, now, day, day[:7]))
-            _upd(con, rid, state=post, allow_kind=None, allow_tap=None, send_kind=kind, send_started=now,
-                 send_pid=os.getpid(), send_boot=_boot_id(), lease_until=now + LEASE_S,
-                 run_started=now if kind == "run" else row["run_started"])
+            _upd(con, rid, state=post, allow_kind=None, allow_tap=None, send_kind=kind, send_stamp=_stamp(),
+                 send_pid=os.getpid(), send_pstart=_pstart(os.getpid()), send_boot=_boot_id(), lease_stamp=_stamp(),
+                 run_stamp=_stamp() if kind == "run" else row["run_stamp"])
             con.execute("commit")
         except BaseException:
             _rollback(con)
@@ -709,9 +782,9 @@ def _save_sent(rid, kind, post, iid, res):
     state = "running" if kind == "run" else "plan_polling"
     with closing(_open()) as con:
         for st in (post, "unknown_charge"):
-            if con.execute("update research set interaction_id=?, state=?, last_poll=?, version=?, note=null, "
+            if con.execute("update research set interaction_id=?, state=?, poll_stamp=?, version=?, note=null, "
                            "finished=null where id=? and state=? and send_kind=?",
-                           (iid, state, _now(), _ver(), rid, st, kind)).rowcount:
+                           (iid, state, _stamp(), _ver(), rid, st, kind)).rowcount:
                 break
     _absorb(rid, res, iid, state)
 
@@ -742,8 +815,8 @@ def _cancel_remote(rid):
             con.execute("rollback")
             return False
         tries = row["cancel_tries"] + 1
-        con.execute("update research set cancel_state='trying', cancel_tries=?, cancel_at=? where id=?",
-                    (tries, _now(), rid))
+        con.execute("update research set cancel_state='trying', cancel_tries=?, cancel_stamp=? where id=?",
+                    (tries, _stamp(), rid))
         con.execute("commit")
         iid = row["cancel_iid"]
     ok = True
@@ -814,24 +887,26 @@ def _absorb(rid, res, iid, state):
                     or state not in ("plan_polling", "running", "late", "timed_out")):
                 con.execute("rollback")
                 return
-            if status == "completed":
+            if status in ("completed", "incomplete"):
+                partial = status == "incomplete"
                 text = _clean(_output_text(res)).strip()
+                tin, tout = _usage(res)
                 if state == "plan_polling":
-                    if not text:
-                        _upd(con, rid, state="failed", note="Google sent back an empty plan.", finished=now)
+                    if not text or partial:
+                        _upd(con, rid, state="failed", finished=now,
+                             note="Google sent back an empty or unfinished plan.")
                     else:
                         _upd(con, rid, state="plan_ready", plan=text[:PLAN_MAX], plan_long=int(len(text) > PLAN_MAX),
-                             plan_edited=None, plan_ready_at=now)
+                             plan_edited=None, plan_stamp=_stamp())
+                elif not text:
+                    _upd(con, rid, state="failed", finished=now, tokens_in=tin, tokens_out=tout,
+                         note="Google finished but the report was empty. It may have been charged.")
                 else:
-                    tin, tout = _usage(res)
-                    if not text:
-                        _upd(con, rid, state="failed", finished=now, tokens_in=tin, tokens_out=tout,
-                             note="Google finished but the report was empty. It may have been charged.")
-                    else:
-                        _upd(con, rid, state="done", note=None, report=text[:REPORT_MAX],
-                             sources_json=json.dumps(_sources(res)), tokens_in=tin, tokens_out=tout, finished=now)
-                        con.execute("insert into events(research_id,text,created) values(?,?,?)",
-                                    (rid, "Your research is ready", now))
+                    _upd(con, rid, state="done", partial=int(partial), report=text[:REPORT_MAX],
+                         sources_json=json.dumps(_sources(res)), tokens_in=tin, tokens_out=tout, finished=now,
+                         note=PARTIAL_SAY if partial else None)
+                    con.execute("insert into events(research_id,text,created) values(?,?,?)",
+                                (rid, "Your research is ready", now))
             elif status in ("failed", "cancelled"):
                 tin, tout = _usage(res)
                 note = ("Google stopped it (%s)." % status) + (" It may have been charged." if state != "plan_polling" else "")
@@ -846,6 +921,8 @@ def _absorb(rid, res, iid, state):
 
 
 def _poll(rid, now):
+    """Look at Google for one row. Before a row is moved on to late, timed_out or failed for being too slow, it gets
+    one last fetch, so a report that finished while the tablet was off or slow is not lost."""
     with closing(_open()) as con:
         con.execute("begin immediate")
         row = con.execute("select * from research where id=?", (rid,)).fetchone()
@@ -854,46 +931,48 @@ def _poll(rid, now):
             con.execute("rollback")
             return
         st = row["state"]
-        start = row["run_started"] if st != "plan_polling" else row["send_started"]
-        age = now - (start or now)
+        age = _since(row["send_stamp"] if st == "plan_polling" else row["run_stamp"])
         forced = bool(row["check_now"])
+        move = None  # what to do if the last fetch finds it still unfinished
         if st == "running" and age > RUN_GIVEUP_S:
-            _upd(con, rid, "running", state="late", note=LATE_SAY)
-            con.execute("update research set last_poll=? where id=?", (now, rid))
-            con.execute("commit")
-            return
-        if st == "late" and age > LATE_END_S and not forced:
-            _upd(con, rid, "late", state="timed_out", note=GAVE_UP_SAY, finished=now)
-            con.execute("commit")
-            return
-        if st == "plan_polling" and age > PLAN_GIVEUP_S:
-            _upd(con, rid, "plan_polling", state="failed", note="The plan never arrived.", finished=now)
-            con.execute("commit")
-            return
-        if st == "timed_out" and not forced:
+            move = ("late", LATE_SAY)
+        elif st == "late" and age > LATE_END_S and not forced:
+            move = ("timed_out", GAVE_UP_SAY)
+        elif st == "plan_polling" and age > PLAN_GIVEUP_S:
+            move = ("failed", "The plan never arrived.")
+        elif st == "timed_out" and not forced:
             con.execute("rollback")
             return
         gap = LATE_POLL_S if st == "late" else POLL_S
-        if not forced and row["last_poll"] is not None and now - row["last_poll"] < gap:
+        if not move and not forced and _since(row["poll_stamp"]) < gap:
             con.execute("rollback")
             return
-        con.execute("update research set last_poll=?, check_now=0 where id=?", (now, rid))  # claim: others skip it
+        con.execute("update research set poll_stamp=?, check_now=0 where id=?", (_stamp(), rid))  # claim
         con.execute("commit")
     iid = row["interaction_id"]
     key = _api_key()
-    if not key:
-        return
-    try:
-        res = _call("GET", "/interactions/" + iid, None, key)
-    except Exception:  # noqa: BLE001  (transient: try again at the next poll)
-        return
-    _absorb(rid, res, iid, st)
+    if key:
+        try:
+            _absorb(rid, _call("GET", "/interactions/" + iid, None, key), iid, st)
+        except Exception:  # noqa: BLE001  (transient: the move below still happens, once)
+            pass
+    if move:
+        with closing(_open()) as con:
+            extra = {"finished": now} if move[0] in ("timed_out", "failed") else {}
+            con.execute("begin immediate")
+            cur = con.execute("select * from research where id=?", (rid,)).fetchone()
+            if cur and cur["state"] == st and cur["interaction_id"] == iid:
+                _upd(con, rid, state=move[0], note=move[1], **extra)
+                if move[0] == "late":
+                    con.execute("update research set poll_stamp=? where id=?", (_stamp(), rid))
+            con.execute("commit")
 
 
 # ---------- the worker tick ----------
 
-def _gone(row, startup, now):
-    """True only when the process that was sending is really gone."""
+def _gone(row, startup):
+    """True only when the process that was sending is really gone: another boot, no such process, or a different
+    process with the same id (compared by its start time)."""
     boot = row["send_boot"]
     if boot and boot != _boot_id():
         return True
@@ -901,35 +980,38 @@ def _gone(row, startup, now):
     if not pid:
         return True
     if pid == os.getpid():
-        return startup or now - (row["lease_until"] or 0) > STALE_LEASE_S
+        return startup
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     except OSError:
         pass  # alive (or not ours to signal)
-    return now - (row["lease_until"] or 0) > STALE_LEASE_S
+    want = row["send_pstart"] or ""
+    return bool(want) and _pstart(pid) != want
 
 
 def recover(*, startup=False, now=None):
     """Rows left in *_sending whose sender is really gone: unknown, may have been charged. Never resends. A live
-    sender keeps its row (its lease is renewed). startup=True is for server boot: a dead sender's lease need not
-    have run out."""
-    now = _now() if now is None else now
+    sender keeps its row however long it takes (its lease is renewed). startup=True is for server boot: a dead
+    sender's lease need not have run out."""
     n = 0
     with closing(_open()) as con:
         con.execute("begin immediate")
         try:
             for row in con.execute("select * from research where state in ('plan_sending','run_sending')").fetchall():
-                if (startup or (row["lease_until"] or 0) < now) and _gone(row, startup, now):
-                    n += _upd(con, row["id"], row["state"], state="unknown_charge", finished=now,
+                if (startup or (row["send_boot"] or "") != _boot_id() or _since(row["lease_stamp"]) > LEASE_S) \
+                        and _gone(row, startup):
+                    n += _upd(con, row["id"], row["state"], state="unknown_charge", finished=_now(),
                               note="The server stopped while I was sending it, so I can't tell if Google started it. "
                                    "It may have been charged. I will not send it again.")
             # a cancel attempt that died mid-way: try again, or stop and say so
-            cutoff = now + 1 if startup else now - LEASE_S
-            con.execute("update research set cancel_state=case when cancel_tries>=? then 'failed' else 'pending' end, "
-                        "note=case when cancel_tries>=? then ? else note end where cancel_state='trying' and cancel_at<?",
-                        (CANCEL_TRIES, CANCEL_TRIES, CANCEL_FAILED_SAY, cutoff))
+            for row in con.execute("select * from research where cancel_state='trying'").fetchall():
+                if startup or _since(row["cancel_stamp"]) > LEASE_S:
+                    if row["cancel_tries"] >= CANCEL_TRIES:
+                        _upd(con, row["id"], cancel_state="failed", note=CANCEL_FAILED_SAY)
+                    else:
+                        con.execute("update research set cancel_state='pending' where id=?", (row["id"],))
             con.execute("commit")
         except BaseException:
             _rollback(con)
@@ -942,9 +1024,9 @@ def _lapse(now):
     with closing(_open()) as con:
         con.execute("begin immediate")
         try:
-            stale = now - ALLOW_TTL_S
-            for row in con.execute("select * from research where state in ('plan_allowed','refine_allowed','run_allowed') "
-                                   "and allow_at<?", (stale,)).fetchall():
+            for row in con.execute("select * from research where state in ('plan_allowed','refine_allowed','run_allowed')").fetchall():
+                if _since(row["allow_stamp"]) <= ALLOW_TTL_S:
+                    continue
                 _retire_tap(con, row)
                 if row["state"] == "plan_allowed":
                     _upd(con, row["id"], state="cancelled", note="The tap lapsed before it was sent. Nothing was sent.",
@@ -962,10 +1044,15 @@ def _lapse(now):
 
 
 def tick(now=None):
-    """One pass for the worker (call about every 5 s): recover, lapse, send what taps allowed, poll what is due."""
+    """One pass for the worker (call about every 5 s): recover, lapse, cancel, send what taps allowed, poll what is
+    due. Cancels go first, so a run being stopped is settled before any new run is considered."""
     now = _now() if now is None else now
-    recover(now=now)
+    recover()
     _lapse(now)
+    with closing(_open()) as con:
+        cancels = [r["id"] for r in con.execute("select id from research where cancel_state='pending'")]
+    for rid in cancels:
+        _cancel_remote(rid)
     sent = []
     with closing(_open()) as con:
         todo = con.execute("select id, allow_kind from research where allow_tap is not null "
@@ -981,10 +1068,6 @@ def tick(now=None):
             _poll(rid, now)
         except Exception:  # noqa: BLE001  (one bad reply must not stop the rest of the tick)
             LOG.warning("research: a poll could not be applied")
-    with closing(_open()) as con:
-        cancels = [r["id"] for r in con.execute("select id from research where cancel_state='pending'")]
-    for rid in cancels:
-        _cancel_remote(rid)
     return {"sent": sent, "polled": polls, "cancelled": cancels}
 
 
@@ -1037,11 +1120,11 @@ def _can(row):
     if st == "late":
         return ["check_again", "cancel"]
     if st == "timed_out":
-        return ["check_again"] if row["cancel_state"] in ("pending", "trying") else ["check_again", "delete"]
+        return ["check_again"] if (row["cancel_state"] in ("pending", "trying") or _holds(row)) else ["check_again", "delete"]
     if st in ("plan_allowed", "plan_polling", "refine_allowed", "run_allowed", "running"):
         return ["cancel"]
     if st in TERMINAL:
-        return [] if row["cancel_state"] in ("pending", "trying") else ["delete"]
+        return [] if (row["cancel_state"] in ("pending", "trying") or _holds(row)) else ["delete"]
     return []
 
 
@@ -1060,6 +1143,7 @@ def _item(row):
     if st == "plan_ready":
         item["cost_note"] = "Starting is the second tap: " + COST_TEXT + ". " + KEEP_TEXT + "."
     if st == "done":
+        item["partial"] = bool(row["partial"])
         item["report"] = row["report"]
         item["sources"] = json.loads(row["sources_json"] or "[]")
         item["usage"] = usage_for(row["id"])
