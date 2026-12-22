@@ -702,14 +702,22 @@ r = trg.tool_add(**args, author="rivia")
 ok(r.get("ok") is False and r.get("code") == "level_too_low", "level 1: add_trigger as Rivia refused")
 r = trg.tool_add(**args, author="jordan")
 ok(r["ok"] and r["status"] == "suggested", "level 1: add_trigger for Jordan files it, waiting for his yes: %s" % r)
-ok("approval in the app's triggers list" in r["say"], "Jordan's requested trigger names the app list for approval")
+ok("not on yet" in r["say"].lower() and "never say it is set up, added or on" in r["say"].lower()
+   and 'Settings, then Triggers, under "Waiting for you"' in r["say"]
+   and 'under Approvals, "Triggers Rivia suggested"' in r["say"]
+   and "Approve" in r["say"] and "next app update" not in r["say"].lower(),
+   "Jordan's requested trigger says not on yet and names the exact approval screens: %s" % r["say"])
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "jordan",
    "it is stored as suggested, author jordan")
 ok(trg.evaluate({}, None, at(21, 21, 0)) == [] and QUEUE == [], "a waiting trigger never fires")
 reset(level=2)
 r = trg.tool_suggest(**args)
 ok(r["ok"] and r["status"] == "suggested", "level 2: suggest_trigger files a suggestion: %s" % r)
-ok("approval in the app's triggers list" in r["say"], "the suggestion names the app list for approval")
+ok("not on yet" in r["say"].lower() and "never say it is set up, added or on" in r["say"].lower()
+   and 'Settings, then Triggers, under "Waiting for you"' in r["say"]
+   and 'under Approvals, "Triggers Rivia suggested"' in r["say"]
+   and "Approve" in r["say"] and "next app update" not in r["say"].lower(),
+   "the suggestion says not on yet and names the exact approval screens: %s" % r["say"])
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "rivia", "stored suggested by rivia")
 r = trg.tool_add(**args, author="rivia")
 ok(r.get("ok") is False and r.get("code") == "level_too_low" and "suggest" in r["say"],
@@ -740,7 +748,8 @@ ok(r.get("ok") is False and r.get("code") == "bad_request", "level 3: no place t
 r = trg.tool_add("p", "time", {"days": ["mon"], "at": "07:00"}, "x" * 201, author="rivia")
 ok(r.get("ok") is False, "level 3: bad input is refused with a reply, not an exception")
 for i in range(trg.MAX_WAITING):
-    trg.add("w%d" % i, "time", {"days": ["mon"], "at": "07:00"}, "x", author="rivia", status="suggested")
+    trg.add("w%d" % i, "time", {"days": ["mon"], "at": "07:00"}, "x", author="rivia", status="suggested",
+            now=CREATED - 86400)
 r = trg.tool_suggest(**args)
 ok(r.get("code") == "too_many_waiting", "no more than 10 suggestions waiting at once: %s" % r)
 ok(CTX["update_calls"] == [], "none of Rivia's tool calls above changed the level or any context setting")
@@ -851,6 +860,14 @@ for name, kind in (("my_triggers", "reads"), ("suggest_trigger", "acts"), ("add_
     descriptions = e.description + "\n" + inspect.getdoc(e.fn)
     ok(not any(word in descriptions.lower() for word in ("confirm", "decline", "in approvals")),
        "%s describes the current approval flow" % name)
+    ok("not on yet" in e.description.lower()
+       and "never say it is set up, added or on" in e.description.lower()
+       and 'Settings, then Triggers, under "Waiting for you"' in e.description
+       and 'under Approvals, "Triggers Rivia suggested"' in e.description
+       and "Approve" in e.description,
+       "%s description warns not on yet and names the exact approval screens" % name)
+ok("Settings, Triggers, Add trigger" in by_name["my_triggers"].description,
+   "my_triggers description keeps the Add trigger screen path")
 ok(not any(registry._is_forbidden_name(n) for n in ("my_triggers", "suggest_trigger", "add_trigger")),
    "names pass the forbidden-name check")
 ok(by_name["add_trigger"].fn is registry.add_trigger and callable(registry.add_trigger_summary), "add_trigger has a summary function")

@@ -369,7 +369,7 @@ def _triggers_gate() -> bool:
 # Carries only the triggers Jordan and Rivia wrote (no outside text), so this does not start the 10-minute rule.
 def my_triggers() -> list[dict]:
     """Read-only. Lists the triggers (max 30): name, when, what you would bring up, who added it, and whether it is
-    on or waiting for Jordan's yes."""
+    on or waiting for Jordan's OK (not on yet)."""
     import rivia_triggers as triggers
 
     return triggers.tool_my_triggers()
@@ -383,8 +383,10 @@ def suggest_trigger(
     then_text: str,
     cooldown_min: int | None = None,
 ) -> dict:
-    """Suggests a trigger for Jordan's approval in the app's triggers list (level 2 or 3 only).
-    A trigger can only bring up a topic in your talk queue."""
+    """Suggests a trigger (level 2 or 3 only). It is waiting for Jordan's OK and is NOT on yet — never say it is set
+    up, added or on until he approves it in the app: Settings, then Triggers, under "Waiting for you" (also under
+    Approvals, "Triggers Rivia suggested"), where he taps Approve. A trigger can only bring up a topic in your talk
+    queue."""
     import rivia_triggers as triggers
 
     return triggers.tool_suggest(name, when_kind, when, then_text, cooldown_min)
@@ -419,9 +421,11 @@ def add_trigger(
     author: str = "jordan",
     cooldown_min: int | None = None,
 ) -> dict:
-    """Adds a trigger. Use author 'jordan' when Jordan asked for it. It waits for his approval in the app's triggers list.
-    Use author 'rivia' only for a simple talk trigger of your own at ladder level 3. It runs at once and you
-    must tell Jordan in the same reply that you added it. A trigger can only bring up a topic in your talk queue."""
+    """Files a trigger. Use author 'jordan' when Jordan asked for it: it is waiting for his OK and is NOT on yet —
+    never say it is set up, added or on until he approves it in the app: Settings, then Triggers, under "Waiting for
+    you" (also under Approvals, "Triggers Rivia suggested"), where he taps Approve. Use author 'rivia' only for a
+    simple talk trigger of your own at ladder level 3: it runs at once and you must tell Jordan in the same reply that
+    you added it. A trigger can only bring up a topic in your talk queue."""
     import rivia_triggers as triggers
 
     return triggers.tool_add(name, when_kind, when, then_text, author, cooldown_min)
@@ -667,7 +671,11 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Lists the triggers (max 30): name, when (a time of day or a phone state like headphones on), "
             "what you would bring up, who added it (Jordan or you), and whether it is active, off or waiting for "
-            "Jordan's yes. A trigger can only bring up a topic in your talk queue; it never needs a tap. Jordan can also make one himself in the app: Settings, Triggers, Add trigger. A trigger waiting for him is under Waiting for you on that screen and under Approvals, Triggers Rivia suggested; he taps Approve. "
+            "Jordan's OK (status 'suggested', not on yet). A trigger can only bring up a topic in your talk queue; "
+            "it never needs a tap. Jordan can also make one himself in the app: Settings, Triggers, Add trigger. "
+            "A trigger waiting for him is not on yet — never say it is set up, added or on until he approves it; "
+            "he finds it in the app under Settings, then Triggers, under \"Waiting for you\" (also under Approvals, "
+            "\"Triggers Rivia suggested\"), where he taps Approve."
         ),
         label="Self",
         switch="triggers",
@@ -680,8 +688,10 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="suggest_trigger",
         description=(
-            "Suggests a trigger that waits for Jordan's approval in the app's triggers list. Works only "
-            "when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
+            "Suggests a trigger. It is waiting for Jordan's OK and is NOT on yet — never say it is set up, added or "
+            "on until he approves it. Tell him he can approve it in the app: Settings, then Triggers, under "
+            "\"Waiting for you\" (also under Approvals, \"Triggers Rivia suggested\"), where he taps Approve. Works "
+            "only when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
             "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
             "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
             "when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, for_min: 0 to 120} (needs driving and walking sensing on). "
@@ -699,13 +709,18 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="add_trigger",
         description=(
-            "Adds a trigger. Use author 'jordan' when Jordan asked you for it in chat. It waits for his approval in the "
-            "app's triggers list. Use author 'rivia' only for a simple talk trigger of your own and only when the "
-            "trigger ladder is at level 3: it then runs at once with the default cooldown or longer, shows in his "
-            "list as added by Rivia, and you must tell him in the same reply that you added it. when_kind 'time': "
-            "when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, "
-            "headphones, in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to "
-            "120}. when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, for_min: 0 to 120} (needs driving and walking sensing on). "
+            "Files a trigger. Use author 'jordan' when Jordan asked you for it in chat: it is waiting for his OK and "
+            "is NOT on yet — never say it is set up, added or on until he approves it. Tell him he can approve it in "
+            "the app: Settings, then Triggers, under \"Waiting for you\" (also under Approvals, \"Triggers Rivia "
+            "suggested\"), where he taps Approve. Use author 'rivia' only for a simple talk trigger of your own and "
+            "only when the trigger ladder is at level 3: it then runs at once with the default cooldown or longer, "
+            "shows in his list as added by Rivia, and you must tell him in the same reply that you added it. "
+            "when_kind 'time': when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, "
+            "live_open, headphones, in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, "
+            "for_min: 0 to 120}. when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs "
+            "location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs "
+            "Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, "
+            "for_min: 0 to 120} (needs driving and walking sensing on). "
             "Your own (author 'rivia') triggers can only be 'time' or 'change'. "
             "then_text (max 120 characters) is the topic you would bring up. cooldown_min is at least 10 "
             "(default 360). A trigger can only bring up a topic in your talk queue. You can't change the ladder level."

@@ -585,6 +585,10 @@ def situation_line(now=None) -> str:
         quiet = ("quiet hours are active" if snapshot["quiet_now"] else
                  "quiet hours start at " + _clock_label(time.fromisoformat(snapshot["quiet_start"])))
         clauses = []
+        if not _runs("ctx.location"):
+            clauses.append(
+                "location sensing is switched off, so you can't tell where he is (he can turn it on in Settings, Sensing)"
+            )
         place = snapshot["place"]
         if place:
             clauses.append(f"he's at {place['name']} (since {_since_label(place['since'])})")
