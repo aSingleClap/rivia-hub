@@ -630,7 +630,9 @@ def tool_suggest(name, when_kind, when, then_text, cooldown_min=None, now=None):
     except TriggerError as e:
         return {"ok": False, "code": e.code, "error": str(e)}
     return {"ok": True, "id": trig["id"], "status": "suggested",
-            "say": "Suggested. It waits for Jordan's approval in the app's triggers list, coming in the next app update."}
+            "say": "Suggested, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until "
+                   "he approves it. Tell him it is in the app: Settings, then Triggers, under \"Waiting for you\" "
+                   "(also under Approvals, \"Triggers Rivia suggested\"), where he taps Approve."}
 
 
 def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=None, now=None):
@@ -658,7 +660,9 @@ def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=Non
                         "'added by Rivia' and he can switch it off.",
                 "say": "Added. Jordan can switch it off in his trigger list."}
     return {"ok": True, "id": trig["id"], "status": "suggested", "author": "jordan",
-            "say": "Filed. It waits for Jordan's approval in the app's triggers list, coming in the next app update."}
+            "say": "Filed, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until he "
+                   "approves it. Tell him it is in the app: Settings, then Triggers, under \"Waiting for you\" "
+                   "(also under Approvals, \"Triggers Rivia suggested\"), where he taps Approve."}
 
 
 # ---------- firing ----------

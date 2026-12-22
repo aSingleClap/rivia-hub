@@ -116,12 +116,24 @@ with patch.object(toggles, "runs", side_effect=lambda switch: switches.get(switc
     assert context.current(ts + 149)["presence"] is not None
     assert context.current(ts + 150)["presence"] is None
 
+    loc_off_clause = (
+        "location sensing is switched off, so you can't tell where he is (he can turn it on in Settings, Sensing)"
+    )
     line = context.situation_line(ts + 30)
-    for phrase in ("Friday evening", "7:40 PM", "Do Not Disturb", "headphones",
+    for phrase in ("Friday evening", "7:40 PM", loc_off_clause, "Do Not Disturb",
                    "since 7:40 PM", "11:30 PM"):
         assert phrase in line, line
+    assert "headphones" not in line, line
     assert len(line) <= 240 and line.count(".") == 1
     assert "fear" not in line.lower() and "scared" not in line.lower()
+
+    switches["ctx.location"] = True
+    line_loc_on = context.situation_line(ts + 30)
+    for phrase in ("Friday evening", "7:40 PM", "Do Not Disturb", "headphones",
+                   "since 7:40 PM", "11:30 PM"):
+        assert phrase in line_loc_on, line_loc_on
+    assert loc_off_clause not in line_loc_on and len(line_loc_on) <= 240 and line_loc_on.count(".") == 1
+    switches.pop("ctx.location")
 
     with patch.dict(sys.modules, trigger_module):
         assert send(ts + 40, headphones=False, dnd=True)["ok"]
@@ -173,8 +185,14 @@ with patch.object(toggles, "runs", side_effect=lambda switch: switches.get(switc
     routines.set_presence(True, True, now=dense_at,
                           **dict.fromkeys(routines.PRESENCE_FLAGS, True))
     line = context.situation_line(dense_at)
-    assert "Do Not Disturb" in line and "headphones" in line and len(line) <= 240
+    assert loc_off_clause in line and "Do Not Disturb" in line and "headphones" not in line and len(line) <= 240
     assert "fear" not in line.lower() and "scared" not in line.lower()
+    switches["ctx.location"] = True
+    line_loc_on = context.situation_line(dense_at)
+    assert loc_off_clause not in line_loc_on and "Do Not Disturb" in line_loc_on and "headphones" in line_loc_on
+    assert len(line_loc_on) <= 240
+    assert "fear" not in line_loc_on.lower() and "scared" not in line_loc_on.lower()
+    switches.pop("ctx.location")
     assert context.situation_line(datetime(2026, 12, 20, 1)).endswith("quiet hours are active.")
     with patch.object(context, "current", side_effect=RuntimeError):
         assert context.situation_line(dense_at) == ""
