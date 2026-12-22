@@ -45,10 +45,12 @@ HARD_LIMITS = {
 # card every single time, whatever its name, level, rule or goal. Only a code change adds a name here. (The calendar
 # deletes are the two deliberate one-item delete exceptions.) tests/test_hard_limits.py builds this from the shipped
 # manifests and fails when they differ.
-REVIEWED_ACTING_TOOLS = frozenset({
-    "calendar_add_event", "calendar_change_event", "calendar_delete_event",
-    "calendar_reminder_add", "calendar_reminder_delete",
-})
+REVIEWED_ACTING_TOOLS = {   # connector -> its reviewed acting tools; applies only to the connector installed under that folder name
+    "calendar": frozenset({
+        "calendar_add_event", "calendar_change_event", "calendar_delete_event",
+        "calendar_reminder_add", "calendar_reminder_delete",
+    }),
+}
 
 # T155 (Dec 22): FIRST FILTER only (a word list is never the proof; REVIEWED_ACTING_TOOLS and the kit's read-only rule are).
 # Tool names or app may register, one list per hard limit. Spending money, bulk or account
