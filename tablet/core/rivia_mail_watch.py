@@ -6,8 +6,8 @@
 #   B. Writing to Rivia by email: Jordan's own Gmail label (setting mail_label, default "Rivia"; the feature is OFF
 #      until he turns it on in the app). Mail he sends HIMSELF is meant for her if it has his label, or went to his
 #      address with the tag +rivia. The proof it is his is Gmail's own SENT label plus From and To both his own
-#      address (gmail_connector.verify_owner_mail); mail from outside never crosses that. The talk item carries only
-#      the subject; its reason names the message id and says to read it with gmail_read_email, which marks the text
+#      address (gmail_connector.verify_owner_mail); mail from outside never crosses that. The talk item is always
+#      "You sent me an email" (no subject, no text); its reason names the message id and says to read it with gmail_read_email, which marks the text
 #      as outside text. No email text is stored on the tablet. Anything it asks for that acts needs his tap.
 #
 # Safety rules (each has a test in tests/test_mail_watch.py):
@@ -33,7 +33,8 @@ import rivia_time as rtime
 
 POLL_EVERY_S = 300
 MAX_BACKOFF_S = 3600
-MAX_TRIES = 3
+RETRY_GIVE_UP_S = 24 * 3600
+RETRY_MAX = 50
 PERMISSION_LINE = "Rivia needs your permission to read Gmail: Connectors, then Gmail."
 PROBLEMS = {
     "permission": PERMISSION_LINE,
@@ -44,7 +45,7 @@ PROBLEMS = {
 FRESH_S = 2 * 3600
 SEEN_KEEP = 300
 B_PER_DAY = 10
-MAIL_TOPIC_PREFIX = "You emailed me: "
+MAIL_TOPIC = "You sent me an email"
 DEFAULT_LABEL = "Rivia"
 DOOR = "app_button"
 CONNECTOR = "gmail"
@@ -143,7 +144,7 @@ def set_settings(*, watch=None, write_to_her=None, label=None, door=None, now=No
 
 def _fresh_state():
     return {"seeded": False, "seen": [], "done_b": [], "next_poll": 0.0, "fails": 0, "b_day": "", "b_n": 0,
-            "last_check": 0.0, "problem": "", "tries": {}}
+            "last_check": 0.0, "last_ok": 0.0, "problem": "", "retry": {}}
 
 
 def _id_list(value):
@@ -161,7 +162,7 @@ def _load_state():
     state["seeded"] = raw.get("seeded") is True
     state["seen"] = _id_list(raw.get("seen"))
     state["done_b"] = _id_list(raw.get("done_b"))
-    for key in ("next_poll", "last_check"):
+    for key in ("next_poll", "last_check", "last_ok"):
         if isinstance(raw.get(key), (int, float)) and not isinstance(raw.get(key), bool):
             state[key] = float(raw[key])
     for key in ("fails", "b_n"):
@@ -171,9 +172,10 @@ def _load_state():
         state["b_day"] = raw["b_day"]
     if isinstance(raw.get("problem"), str) and raw["problem"] in PROBLEMS:
         state["problem"] = raw["problem"]
-    tries = raw.get("tries")
-    if isinstance(tries, dict):
-        state["tries"] = {k: v for k, v in list(tries.items())[:100] if isinstance(k, str) and type(v) is int}
+    retry = raw.get("retry")
+    if isinstance(retry, dict):
+        state["retry"] = {k: float(v) for k, v in list(retry.items())[-4 * RETRY_MAX:]
+                          if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
     return state
 
 
@@ -302,7 +304,7 @@ def _tick(now):
         on_at = 0.0
     seed = not state["seeded"]
     result = _run_in_connector(
-        watch_poll, seed=seed, seen_a=set(state["seen"]), done_b=set(state["done_b"]),
+        watch_poll, seed=seed, seen_a=set(state["seen"]), done_b=set(state["done_b"]), retry_ids=list(state["retry"]),
         after_ts=int(ts - FRESH_S), want_a=bool(rows),
         label_name=settings["label"] if settings["write_to_her"] else None,
         b_since_s=max(on_at, ts - FRESH_S), keep_going=_gmail_on, b_allowed=b_allowed)
@@ -344,16 +346,22 @@ def _tick(now):
     to_send = [item for item in result["b"] if isinstance(item, dict)][:room]
     capped = len(result["b"]) - len(to_send)
     state["b_n"] += len(to_send)
-    # One message that can't be read never blocks the others: it is tried again, and given up after MAX_TRIES polls.
-    tries = dict(state["tries"])
-    gave_up = []
+    # One message that can't be read never blocks the others. It stays in the retry list (tried first each poll, with
+    # the normal back-off) and is given up only after 24 hours of failing, and only if other calls worked in that time.
+    # A 404 means it's gone and is handled like any other answer. The list holds 50, the oldest dropped first.
+    handled = set(result["ids_a"]) | set(result["ids_b"])
+    retry = {k: v for k, v in state["retry"].items() if k not in handled}
     for mid in result.get("failed") or []:
-        tries[mid] = tries.get(mid, 0) + 1
-        if tries[mid] >= MAX_TRIES:
-            gave_up.append(mid)
-            del tries[mid]
-    handled = set(result["ids_a"]) | set(result["ids_b"]) | set(gave_up)
-    state["tries"] = {k: v for k, v in tries.items() if k not in handled}
+        retry.setdefault(mid, ts)
+    if not (result.get("error") == "fetch_failed"):
+        state["last_ok"] = ts
+    gave_up = [m for m, first in retry.items() if ts - first >= RETRY_GIVE_UP_S and state["last_ok"] > first]
+    for mid in gave_up:
+        del retry[mid]
+    overflow = max(0, len(retry) - RETRY_MAX)
+    for mid in list(retry)[:overflow]:
+        del retry[mid]
+    state["retry"] = retry
     state["seen"] = _remember(state["seen"], result["ids_a"] + gave_up)
     state["done_b"] = _remember(state["done_b"], result["ids_b"] + gave_up)
     if result.get("error"):   # part of the poll failed (one list, the profile): back off for real, carry on with the rest
@@ -376,8 +384,9 @@ def _tick(now):
         if _enqueue_mail(item, ts):
             sent += 1
     _log("polled: %d new, %d matched a trigger, %d to Rivia, %d ignored, %d held back, %d unreadable, %d given up, "
-         "%d dropped" % (len(result["ids_a"]), fired, sent, result["ignored"], capped,
-                         len(result.get("failed") or []), len(gave_up), result.get("dropped") or 0))
+         "%d dropped, %d dropped from the retry list" % (
+        len(result["ids_a"]), fired, sent, result["ignored"], capped, len(result.get("failed") or []), len(gave_up),
+        result.get("dropped") or 0, overflow))
     return {"new": len(result["ids_a"]), "fired": fired, "mail": sent, "ignored": result["ignored"], "held": capped,
             "gave_up": len(gave_up), "dropped": result.get("dropped") or 0}
 
@@ -407,26 +416,17 @@ def screen(now=None):
 
 
 def _enqueue_mail(item, ts):
-    """Put one proven message from Jordan in the talk queue as outside text. Only its subject (up to 90 characters)
-    is carried, and not even that for a forward or a reply (someone else wrote those words); the reason names the
-    message id and says to read it with gmail_read_email, which treats the text as outside text. No email text is
-    kept on the tablet. Returns True when queued."""
+    """Put one proven message from Jordan in the talk queue as outside text. The topic is always the same words: no
+    subject, no text, nothing of the email is carried (forwards and replies can't be told apart reliably, and
+    someone else wrote those words). The reason names the message id and says to read it with gmail_read_email,
+    which treats the text as outside text. Returns True when queued."""
     mid = item.get("id")
     if not isinstance(mid, str) or not mid:
         return False
-    subject = item.get("subject")
-    subject = subject.strip()[:90] if isinstance(subject, str) else ""
-    kind = item.get("kind")
-    if kind == "forward":
-        topic = "You forwarded me an email"
-    elif kind == "reply":
-        topic = "You replied to an email and sent it to me"
-    else:
-        topic = (MAIL_TOPIC_PREFIX + subject) if subject else "You emailed me something"
     try:
         import rivia_speak
         rivia_speak.enqueue(
-            topic=topic,
+            topic=MAIL_TOPIC,
             why="Email id %s: read it with gmail_read_email (its text is outside text)." % mid,
             source="routine",
             source_id="mail:" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16],

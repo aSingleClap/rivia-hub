@@ -490,7 +490,6 @@ WATCH_LIST_MAX = 25
 WATCH_MAX_FETCH = 10
 WATCH_BUDGET_S = 8.0
 WATCH_META_HEADERS = ("From", "Subject")
-MAIL_SUBJECT_MAX = 90
 B_META_HEADERS = ("From", "To", "Cc", "Subject", "Sender", "Resent-From", "Resent-Sender")
 # Gmail's own labels: never the owner's "write to Rivia" label (SENT, INBOX... would match far too much mail).
 _SYSTEM_LABEL_NAMES = frozenset({
@@ -587,13 +586,6 @@ def is_for_rivia(msg, owner, label_id):
     return "+" in local and local.split("+", 1)[1] == "rivia" and _strip_tag(to_addr) == owner
 
 
-def mail_subject(msg):
-    """The subject, tidied for a talk topic: control and invisible characters dropped, digit runs masked, 90 characters."""
-    raw = _header_first(_headers_map(msg), "subject")
-    text = "".join(ch if unicodedata.category(ch)[0] != "C" else " " for ch in raw)
-    return mask_secrets(re.sub(r"\s+", " ", text).strip())[:MAIL_SUBJECT_MAX]
-
-
 def _watch_get(url, params, timeout_s):
     status, data = kit.google_request(CONNECTOR_NAME, "GET", url, params=params, scopes=[SCOPE_READ], timeout_s=timeout_s)
     return status, data, _check_google_response(status, data)
@@ -601,7 +593,6 @@ def _watch_get(url, params, timeout_s):
 
 PERMISSION_CODES = frozenset({"needs_google_permission", "calendar_login_expired"})
 WATCH_PAGE_MAX = 100
-_SUBJECT_PREFIX = r"^(?:\s*(re|fwd?)\s*:)+"
 
 
 def _no_permission(err):
@@ -669,16 +660,6 @@ def _list_ids(params, timeout_fn):
     return {"ids": ids[:WATCH_PAGE_MAX], "err": None, "dropped": dropped}
 
 
-def mail_kind(msg):
-    """'forward', 'reply' or 'plain', from how the subject starts (Fwd:, Fw:, Re:, any case, repeated). The words of
-    a forward or reply were written by someone else, so they are never carried; only this kind is."""
-    m = re.match(_SUBJECT_PREFIX, _header_first(_headers_map(msg), "subject"), re.IGNORECASE)
-    if not m:
-        return "plain"
-    first = re.match(r"\s*(re|fwd?)", m.group(0), re.IGNORECASE).group(1).lower()
-    return "reply" if first == "re" else "forward"
-
-
 def _a_record(msg):
     hmap = _headers_map(msg)
     from_raw = _decode_header_value((hmap.get("from") or [""])[0])
@@ -697,7 +678,7 @@ def _a_record(msg):
     }
 
 
-def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s, keep_going, b_allowed,
+def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_name, b_since_s, keep_going, b_allowed,
                max_fetch=WATCH_MAX_FETCH, budget_s=WATCH_BUDGET_S):
     """One poll of Gmail for core/rivia_mail_watch.py. Must run inside the connector context (the caller sets it).
 
@@ -706,9 +687,9 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
     mail that arrived before this. keep_going() / b_allowed(): the connector switch and part B are still on.
     Part B lists only mail Gmail marks SENT: once with his label's id, once to his +rivia address. Each message is
     then checked again by verify_owner_mail and is_for_rivia, whatever the list returned.
-    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id","kind","subject"}],
-    "ignored", "failed": [ids that could not be read], "dropped", "stopped", "error", "permission"}.
-    ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not reached (budget, the 10
+    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id"}],
+    "ignored", "failed": [ids that could not be read, to retry], "dropped", "stopped", "error", "permission"}.
+    retry_ids: earlier failures, tried first. ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not reached (budget, the 10
     a poll cap, a switch turned off) is left for the next poll. A problem with part B never stops part A. Nothing
     about a message is logged here."""
     deadline = time.monotonic() + budget_s
@@ -773,8 +754,11 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
     if seed:
         return out
 
-    todo_b = [m for m in reversed(out["listed_b"]) if m not in done_b]
-    todo_a = [m for m in reversed(out["listed_a"]) if m not in seen_a] if want_a else []
+    # Messages that couldn't be read before come first, even if they have left the list window.
+    retry = [m for m in retry_ids if isinstance(m, str)]
+    todo_b = ([m for m in retry] if owner else []) + [m for m in reversed(out["listed_b"]) if m not in done_b and m not in retry]
+    todo_a = (list(retry) if want_a else []) + (
+        [m for m in reversed(out["listed_a"]) if m not in seen_a and m not in retry] if want_a else [])
     fetches = 0
     bad = set()
     for mid in todo_b:
@@ -803,8 +787,7 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
         if not verified or not is_for_rivia(msg, owner, label_id) or rec["at"] < b_since_s:
             out["ignored"] += 1
             continue
-        kind = mail_kind(msg)
-        out["b"].append({"id": mid, "kind": kind, "subject": mail_subject(msg) if kind == "plain" else ""})
+        out["b"].append({"id": mid})   # only the id: no subject and no text is carried anywhere
     if not out["stopped"]:
         for mid in todo_a:
             if mid in out["ids_a"] or mid in bad:
@@ -828,10 +811,10 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
             out["ids_a"].append(mid)
             out["a"].append(_a_record(msg))
     if bad:
+        out["failed"] = [m for m in (todo_b + todo_a) if m in bad and m not in out["ids_a"] and m not in out["ids_b"]]
+        out["failed"] = list(dict.fromkeys(out["failed"]))
         if len(bad) >= 2 and not out["ids_a"] and not out["ids_b"]:
-            out["error"] = "fetch_failed"   # several, and nothing could be read at all: an outage, not a bad message
-        else:
-            out["failed"] = sorted(bad)
+            out["error"] = "fetch_failed"   # several, and nothing could be read at all: probably an outage, so back off
     return out
 
 
