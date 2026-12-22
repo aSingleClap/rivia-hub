@@ -226,7 +226,7 @@ def _rivia_data_root() -> str:
     return os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
 
 
-_WAVE2_WORD_SEGMENTS = frozenset({"import", "projects", "notebooks", "plugins", "health", "email", "research"})
+_WAVE2_WORD_SEGMENTS = frozenset({"import", "projects", "notebooks", "plugins", "health", "email", "research", "history", "routines"})
 
 
 def _phone_segments() -> frozenset[str]:

@@ -2110,6 +2110,19 @@ def allow_trigger(routine: str, *, door: str | None = None, now=None) -> dict:
     return trigger_info(routine, tname)
 
 
+def disallow_trigger(routine: str, *, door: str | None = None, now=None) -> dict:
+    """Jordan takes the pairing back. App door only. Raises RoutineTriggerError."""
+    if door != PRESENCE_DOOR:
+        raise RoutineTriggerError("not_allowed", "app only")
+    rec = _ROUTINES.get(routine) if isinstance(routine, str) else None
+    tname = _trigger_name_of(rec["schedule"]) if rec else None
+    if not tname:
+        raise RoutineTriggerError("not_found", "that routine does not wait for a trigger")
+    with contextlib.closing(_open_rw()) as db:
+        db.execute("delete from routine_triggers where routine=?", (routine,))
+    return trigger_info(routine, tname)
+
+
 def _paused(now_ts: float) -> bool:
     try:
         import rivia_agent_pause
