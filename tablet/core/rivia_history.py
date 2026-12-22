@@ -343,12 +343,121 @@ def _photos_apply(w, sid, **_):
     return n
 
 
+# ---------------------------------------------------------------- saved wording (body.db: the mood tables)
+# Rows of the mood tables that were made for his messages hold words he or she wrote. The WORDS go; every number stays,
+# so her mood and skills do not change. Rows newer than a day are left (the reading, style and trust code still
+# works from them) and are cleaned by the next delete of that day or the nightly run once they are a day old.
+#   expression_replies  rows deleted (not 'waiting' ones); a row still waiting for its verdict keeps its numbers and loses
+#                       its wording (plain, reworded, changed, why)
+#   reading_messages    said -> null        reading_log  topic -> null, and 'question'/'phrase' removed from its row
+#   trust_feedback      text, note -> null
+RECENT_S = 86400
+WORDS_BODY = "body"
+WORD_JSON_KEYS = ("question", "phrase")
+
+
+def _body_rows(con, w):
+    """{'expr_delete': [rowid], 'expr_blank': [rowid], 'reading': [rowid], 'readlog': [(rowid, new_row, )], 'trust': [rowid]}"""
+    tbls = _tables(con)
+    p = {"lo": w.lo, "hi": min(w.hi, w.now - RECENT_S)}
+    mids = None
+    if w.mode == "chat":
+        mids = set()
+        for label, path in _event_files():
+            c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+            try:
+                if "events" in _tables(c):
+                    mids |= memory.history_message_ids(c, w.chat_id)
+            finally:
+                c.close()
+        p["lo"], p["hi"] = 0.0, w.now - RECENT_S
+
+    def pick(table, cols, extra=""):
+        if table not in tbls:
+            return []
+        rows = con.execute("select rowid, %s from %s where at >= :lo and at < :hi %s order by rowid" % (cols, table, extra), p)
+        out = []
+        for r in rows.fetchall():
+            if mids is not None and r[1] not in mids:
+                continue
+            out.append(r)
+        return out
+
+    out = {"expr_delete": [], "expr_blank": [], "reading": [], "readlog": [], "trust": []}
+    for r in pick("expression_replies", "message_id, judged, asks, plain, reworded, changed, why",
+                  "and outcome != 'waiting'"):
+        if r[2] or not r[3]:
+            out["expr_delete"].append(r[0])
+        elif r[4] != "" or r[5] is not None or r[6] is not None or r[7] is not None:    # not already blanked
+            out["expr_blank"].append(r[0])
+    out["reading"] = [r[0] for r in pick("reading_messages", "message_id", "and said is not null")]
+    out["trust"] = [r[0] for r in pick("trust_feedback", "message_id", "and (text is not null or note is not null)")]
+    if w.mode != "chat" and "reading_log" in tbls:       # no message link: day and age only
+        for rid, topic, row in con.execute("select rowid, topic, row from reading_log where at >= :lo and at < :hi "
+                                           "order by rowid", p).fetchall():
+            try:
+                d = json.loads(row)
+            except ValueError:
+                d = {}
+            if topic is not None or (isinstance(d, dict) and any(k in d for k in WORD_JSON_KEYS)):
+                out["readlog"].append((rid, json.dumps({k: v for k, v in d.items() if k not in WORD_JSON_KEYS},
+                                                       sort_keys=True)))
+    return out
+
+
+def _wording_plan(w, **_):
+    con = _ro(WORDS_BODY)
+    if con is None:
+        return {"count": 0, "fp": _fp([])}
+    try:
+        rows = _body_rows(con, w)
+    finally:
+        con.close()
+    return {"count": sum(len(v) for v in rows.values()), "fp": _fp(sorted(rows.items()))}
+
+
+def _wording_apply(w, sid, **_):
+    con = _rw(WORDS_BODY)
+    if con is None:
+        return 0
+    try:
+        con.execute("begin immediate")
+        try:
+            rows = _body_rows(con, w)
+            n = 0
+            for key, sql in (("expr_delete", "delete from expression_replies where rowid = ?"),
+                             ("expr_blank", "update expression_replies set plain = '', reworded = null, changed = null, "
+                                            "why = null where rowid = ?"),
+                             ("reading", "update reading_messages set said = null where rowid = ?"),
+                             ("trust", "update trust_feedback set text = null, note = null where rowid = ?")):
+                ids = rows[key]
+                for i in range(0, len(ids), max(1, BATCH)):
+                    n += con.executemany(sql, [(x,) for x in ids[i:i + max(1, BATCH)]]).rowcount
+            for rid, new in rows["readlog"]:
+                con.execute("update reading_log set topic = null, row = ? where rowid = ?", (new, rid))
+                n += 1
+            if _TEST_HOOK:
+                _TEST_HOOK(sid)
+            con.execute("commit")
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+    return n
+
+
 # ---------------------------------------------------------------- the stores (one table, in the order they run)
+# Order matters: photos and saved wording are found through the day-log rows of a chat, so they run before it.
 # "what" is the plain-English list of what counts as history in that store; the rest of each store is not touched.
 
 STORES = [
     {"id": "photos", "label": "Photos you sent", "what": "the photo files in the images folder (by day, or the ones "
      "sent in the chat)", "plan": _photos_plan, "apply": _photos_apply, "chat": True},
+    {"id": "saved_wording", "label": "Saved wording", "what": "the words kept in her mood tables for those messages "
+     "(her reworded replies, what he said about how he is, his feedback notes); the numbers stay, so her mood and "
+     "skills do not change. Wording from the last day is cleaned once it is a day old", "plan": _wording_plan,
+     "apply": _wording_apply, "chat": True},
     {"id": "day_log", "label": "Today's unsorted messages", "what": "day-log rows (his messages, her replies, the mood "
      "and style lines made for them, photo rows, tool rows) not yet sorted by the dream",
      "plan": lambda w, **k: _events_plan(w, "today"), "apply": lambda w, sid, **k: _events_apply(w, "today", sid),

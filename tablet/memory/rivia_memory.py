@@ -623,6 +623,23 @@ def history_select(con, *, before=None, day=None, chat_id=None):
     return sorted(out)
 
 
+def history_message_ids(con, chat_id):
+    """The message ids of one chat's day-log rows (his message ids, her reply ids, the ids a photo was sent for), so
+    other stores that key their rows by message id can be found. Ids only, never text."""
+    out = set()
+    for mid, kind, meta in con.execute("select message_id, kind, meta from events where chat_id = ?", (chat_id,)):
+        if isinstance(mid, str) and mid:
+            out.add(mid[7:] if mid.startswith("before:") else mid)
+        if kind == "image":
+            try:
+                f = json.loads(meta or "{}").get("for")
+            except ValueError:
+                f = None
+            if isinstance(f, str) and f:
+                out.add(f)
+    return out
+
+
 def history_delete(con, ids):
     """Delete exactly these day-log rows (their search-index entries go with them) inside the caller's open
     transaction. Returns how many rows went."""

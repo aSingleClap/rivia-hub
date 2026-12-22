@@ -49,6 +49,12 @@ import rivia_history_app as app  # noqa: E402
 import rivia_import as rimport  # noqa: E402
 import rivia_jobs as jobs  # noqa: E402
 import rivia_memory as memory  # noqa: E402
+import rivia_appraisal as appraisal  # noqa: E402
+import rivia_expression as expression  # noqa: E402
+import rivia_normal as normal  # noqa: E402
+import rivia_reading as reading  # noqa: E402
+import rivia_satisfaction as satisfaction  # noqa: E402
+import rivia_style as style  # noqa: E402
 import rivia_research as research  # noqa: E402
 import rivia_routines as routines  # noqa: E402
 import rivia_speak as speak  # noqa: E402
@@ -327,6 +333,53 @@ def seed():
         rs.execute("insert into meta values ('k', 'v')")
     finally:
         rs.close()
+    # body.db: the mood tables (real schemas). Numbers must survive; only wording goes.
+    bc = normal.db_open()
+    try:
+        bc.executescript(reading.SCHEMA + style.SCHEMA + appraisal.SCHEMA + expression.TABLE + satisfaction.SCHEMA)
+        def ex(mid, when, outcome="passed", judged=0, asks=0):
+            bc.execute("insert into expression_replies(message_id, at, received, words, tool_only, asks, judged, "
+                       "asked_result, plain, reworded, outcome, why, changed, ms, mood, style) values "
+                       "(?,?,?,12,0,?,?,'answered','her plain reply','her reworded reply',?,'because','what changed',"
+                       "310,'calm','warm')", (mid, when, when, asks, judged, outcome))
+        ex("r1", at(2026, 12, 10, 10, 1))
+        ex("r2", at(2026, 12, 10, 14, 1), asks=1)
+        ex("rx", at(2026, 12, 10, 15), outcome="waiting")
+        ex("r4", at(2026, 12, 9, 9))
+        ex("r9", at(2026, 12, 22, 9))
+        ex("rold", at(2026, 8, 1, 9))
+        def rm(mid, when, said):
+            bc.execute("insert into reading_messages(message_id, at, day, situation, words, terse, correction, lex_v, "
+                       "flash_v, flash_status, personal, said, received, text_hash) values (?,?,?,'chat',9,0,0,0.4,0.2,"
+                       "'ok',1,?,?,'h')", (mid, when, time_day(when), said, when))
+        rm("m1", at(2026, 12, 10, 10), "tired")
+        rm("m2", at(2026, 12, 10, 14), None)
+        rm("m4", at(2026, 12, 9, 9), "fine")
+        rm("old1", at(2026, 8, 1, 9), "fine")
+        rm("m6", at(2026, 12, 22, 9), "fine")
+        def rl(when, topic, row):
+            bc.execute("insert into reading_log(at, day, kind, situation, topic, row) values (?,?,'would_ask','chat',?,?)",
+                       (when, time_day(when), topic, json.dumps(row)))
+        rl(at(2026, 12, 10, 11), "work", {"question": "How was work?", "zone": "weak", "size": 0.5})
+        rl(at(2026, 12, 10, 12), None, {"zone": "weak", "size": 0.25})
+        rl(at(2026, 12, 9, 11), "home", {"phrase": "a phrase", "size": 0.75})
+        rl(at(2026, 8, 1, 11), "old", {"question": "old q", "size": 1.0})
+        def tf(mid, when, text, note):
+            bc.execute("insert into trust_feedback(at, day, source, value, area, door, message_id, text, note) values "
+                       "(?,?,'words',-1.0,'conversation','app_button',?,?,?)", (int(when), time_day(when), mid, text, note))
+        tf("m1", at(2026, 12, 10, 10, 5), "you got that wrong", "he said so")
+        tf("m2", at(2026, 12, 10, 14, 5), None, None)
+        tf("m4", at(2026, 12, 9, 9, 5), "thanks", None)
+        tf("old1", at(2026, 8, 1, 9, 5), "old words", "old note")
+        bc.execute("insert into appraisal_state values ('l1', 0.1, 0.2, 0.3, 1.0)")
+        bc.execute("insert into appraisal_events(at, day, name, kind, strength, ref, message_id, counted, why) values "
+                   "(?, ?, 'thanked', 'x', 2, 'ref1', 'm1', 1, 'a reason')", (at(2026, 12, 10, 10, 2), D))
+        bc.execute("insert into style_messages(message_id, at, day, situation, swears, caps, rapid, worked_up, why, "
+                   "reaction, received) values ('m1', ?, ?, 'chat', 0, 0, 1, 0, 'why', 'ok', 1.0)", (at(2026, 12, 10, 10), D))
+        bc.execute("insert into style_log(at, day, kind, message_id, styled, row) values (?, ?, 'line', 'm1', 1, '{}')",
+                   (at(2026, 12, 10, 10), D))
+    finally:
+        bc.close()
     # stores that are NOT history: files and databases that must stay byte for byte
     for name, body in (("emotion.db", b"mood and baseline bytes"), ("baseline.json", b"{\"v\": 0.1}"),
                        ("toggles.json", b"{\"l9\": true}"), ("notebooks.db", b"notebooks"),
@@ -401,7 +454,7 @@ def counts_of(pv):
 # ================================================================ 1. the table of stores
 print("\n1. the stores")
 ok([s["id"] for s in history.STORES] == [
-    "photos", "day_log", "day_log_copies", "dream_reports", "memory_changes", "talk_items", "notes", "routine_runs",
+    "photos", "saved_wording", "day_log", "day_log_copies", "dream_reports", "memory_changes", "talk_items", "notes", "routine_runs",
     "goals", "followups", "agent_jobs", "research", "import_items"], "the stores and their order are the contract's")
 ok(all(s.get("label") and s.get("what") for s in history.STORES), "every store has a plain label and a what")
 ok(history.ALLOWED_MONTHS == (0, 3, 18, 36), "lengths are off, 3, 18 or 36 months")
@@ -446,7 +499,7 @@ ok(pv["ok"] and pv["kind"] == "day" and pv["day"] == D and isinstance(pv["token"
    "preview returns a token and what it is for")
 ok(pv["expires_at"] == NOW + 300, "the token ends 5 minutes after the preview")
 c = counts_of(pv)
-ok(c == {"photos": 2, "day_log": 9, "day_log_copies": 3, "dream_reports": 1, "memory_changes": 2, "talk_items": 2,
+ok(c == {"photos": 2, "day_log": 9, "day_log_copies": 3, "saved_wording": 5, "dream_reports": 1, "memory_changes": 2, "talk_items": 2,
          "notes": 1, "routine_runs": 1, "goals": 3, "followups": 4, "agent_jobs": 1, "research": 3,
          "import_items": 2}, "exact counts for a day: %s" % c)
 ok(pv["total"] == sum(c.values()), "the total is the sum")
@@ -868,6 +921,96 @@ for body in ({}, {"action": "nope"}, {"action": "preview"}, {"action": "preview"
 paths = sorted(r.path for r in app.routes())
 ok(paths == ["/phone/v1/screens/history", "/phone/v1/settings/history"], "two routes, on the phone path groups: %s" % paths)
 ok(app.DOOR == "app_button", "the door is the app button")
+
+# ================================================================ 11b. saved wording: words go, every number stays
+print("\n11b. saved wording (the mood tables)")
+WORD_COLS = {"expression_replies": {"plain", "reworded", "changed", "why"}, "reading_messages": {"said"},
+             "trust_feedback": {"text", "note"}, "reading_log": {"topic", "row"}}
+
+
+def body_rows():
+    """{table: {rowid: {column: value}}} for every table in body.db, as it is."""
+    con = connect("body.db")
+    con.row_factory = sqlite3.Row
+    out = {}
+    for (t,) in con.execute("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'").fetchall():
+        out[t] = {r["_rid"]: {k: r[k] for k in r.keys() if k != "_rid"} for r in con.execute("select rowid as _rid, * from %s" % t)}
+    con.close()
+    return out
+
+
+def numbers_only(rows, drop_ids=()):
+    """The rows with every wording column and the deleted rows taken out, so only numbers and labels are compared."""
+    out = {}
+    for t, rs in rows.items():
+        out[t] = {}
+        for rid, r in rs.items():
+            if (t, rid) in drop_ids:
+                continue
+            r = {k: v for k, v in r.items() if k not in WORD_COLS.get(t, ())}
+            if t == "reading_log":
+                r["row"] = {k: v for k, v in json.loads(rows[t][rid]["row"]).items() if k not in ("question", "phrase")}
+            out[t][rid] = r
+    return out
+
+
+def exp_id(mid):
+    c = connect("body.db")
+    r = c.execute("select rowid from expression_replies where message_id = ?", (mid,)).fetchone()
+    c.close()
+    return r[0] if r else None
+
+
+for label, run in (("a day", lambda: history.preview(day=D, now=NOW)), ("a chat", lambda: history.preview(chat_id="chatA", now=NOW))):
+    seed()
+    before = body_rows()
+    files_before = kept_files()
+    pv = run()
+    wc = counts_of(pv)["saved_wording"]
+    st, rep = history.delete(pv["token"], now=NOW + 3)
+    after = body_rows()
+    deleted = {("expression_replies", rid) for rid, r in before["expression_replies"].items()
+               if rid not in after["expression_replies"]}
+    ok(st == 200 and rep["ok"], "%s: deleted" % label)
+    ok(rep["stores"]["saved_wording"]["deleted"] == wc, "%s: the reply counts what the preview counted (%d)" % (label, wc))
+    ok(numbers_only(after) == numbers_only(before, deleted), "%s: every number and label in every mood table is exactly as before" % label)
+    mids = {r["message_id"] for rid, r in before["expression_replies"].items() if (("expression_replies", rid) in deleted)}
+    ok(mids == ({"r1"}), "%s: only the finished expression rows of those messages were deleted: %s" % (label, mids))
+    left_words = json.dumps(after["expression_replies"]) + json.dumps(after["reading_messages"]) + json.dumps(after["trust_feedback"])
+    for gone_word in ("you got that wrong", "he said so", "tired"):
+        ok(gone_word not in left_words, "%s: the words %r are gone from the mood tables" % (label, gone_word))
+    ok(after["appraisal_state"] == before["appraisal_state"] and after["appraisal_events"] == before["appraisal_events"]
+       and after["style_messages"] == before["style_messages"] and after["style_log"] == before["style_log"],
+       "%s: appraisal (her mood state and events) and style rows are byte for byte the same" % label)
+    ok(kept_files() == files_before, "%s: protected files unchanged" % label)
+
+seed()
+before = body_rows()
+history.delete(history.preview(day=D, now=NOW)["token"], now=NOW + 3)
+after = body_rows()
+rid = [i for i, r in before["expression_replies"].items() if r["message_id"] == "r2"][0]
+ok(after["expression_replies"][rid]["plain"] == "" and after["expression_replies"][rid]["reworded"] is None,
+   "a reply still waiting for its verdict keeps its row and numbers but loses its wording")
+rid = [i for i, r in before["expression_replies"].items() if r["message_id"] == "rx"][0]
+ok(after["expression_replies"][rid] == before["expression_replies"][rid], "a reply still waiting to be reworded is untouched")
+rid = [i for i, r in before["expression_replies"].items() if r["message_id"] == "r9"][0]
+ok(after["expression_replies"][rid] == before["expression_replies"][rid], "wording newer than a day is left (the code still uses it)")
+rid = [i for i, r in before["reading_log"].items() if r["topic"] == "work"][0]
+ok(json.loads(after["reading_log"][rid]["row"]) == {"zone": "weak", "size": 0.5} and after["reading_log"][rid]["topic"] is None,
+   "a reading-log row loses its question and topic, keeps its numbers")
+pv = history.preview(day=D, now=NOW)
+ok(counts_of(pv)["saved_wording"] == 0, "nothing left to clean for that day")
+
+# the nightly run cleans old wording too, numbers unchanged
+seed()
+before = body_rows()
+history.set_months(3)
+history.tick(at(2026, 12, 22, 5, 0))
+after = body_rows()
+deleted = {("expression_replies", rid) for rid in before["expression_replies"] if rid not in after["expression_replies"]}
+ok(len(deleted) == 1 and numbers_only(after) == numbers_only(before, deleted), "nightly: only old wording goes, every number stays")
+ok("old words" not in json.dumps(after["trust_feedback"]) and "old q" not in json.dumps(after["reading_log"]),
+   "nightly: old wording is gone")
 
 # ================================================================ 12. static: no mood, no model tool, no paywall
 print("\n12. static")
