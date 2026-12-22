@@ -61,6 +61,10 @@ begin select raise(abort,'the approved plan and goal are fixed'); end;
 create trigger if not exists agent_plan_once before update of approved_plan on agent_jobs
 when old.approved_plan is not null and new.approved_plan is not old.approved_plan
 begin select raise(abort,'the approved plan is fixed'); end;
+create trigger if not exists agent_code_done_proof before update of status on agent_jobs
+when new.kind='code' and new.status='done' and (new.pr_url is null or new.pr_url=''
+    or coalesce(json_extract(new.usage_json,'$.tests_passed'),0) != 1 or new.approved_plan is null)
+begin select raise(abort,'a code job is done only with a PR and a passing test run'); end;
 """
 _SCHEMA_DONE = set()
 
@@ -181,6 +185,40 @@ def _looks_like_email(text):
     """Pasted email (headers or a forwarded-message marker) never goes into a code job's goal."""
     return (len(_MAIL_HEADER.findall(text)) >= 2
             or bool(re.search(r"(?i)-{3,}\s*(?:original|forwarded) message|^>+\s*on .+ wrote:", text, re.M)))
+
+
+def parse_plan(text):
+    """The paths under the plan's "Files:" heading (one per line or comma separated, up to the next heading), or None
+    when the plan has no usable file list. At least one path must be a test file (its name contains "test")."""
+    if not isinstance(text, str):
+        return None
+    paths, inside = [], False
+    for line in text.split("\n"):
+        head = re.match(r"(?i)^\s*files\s*:\s*(.*)$", line)
+        if head:
+            inside, line = True, head.group(1)
+        elif inside and re.match(r"^\s*[A-Za-z][A-Za-z ]{1,30}:\s*", line):
+            inside = False
+        if inside:
+            for item in re.split(r"[,\n]", line):
+                item = re.sub(r"^[\s\-*]+|[\s`]+$", "", item).strip("`").strip()
+                if item and _relative_path(item) and not item.endswith("/"):
+                    paths.append(item)
+    if not paths or not any("test" in path.rsplit("/", 1)[-1].lower() for path in paths):
+        return None
+    return paths
+
+
+def plan_folders(text):
+    """The folders the approved plan allows: the folder of every path in its Files list (exact folder, not below)."""
+    return {path.rsplit("/", 1)[0] if "/" in path else "" for path in parse_plan(text) or ()}
+
+
+def outside_plan(text, changed):
+    """Changed paths (relative to the clone) whose folder the approved plan does not list."""
+    allowed = plan_folders(text)
+    return [path for path in changed
+            if (path.rsplit("/", 1)[0] if "/" in path else "") not in allowed]
 
 
 def _clean_plan(text):
@@ -351,7 +389,7 @@ def plan_claim(job_id, worker_id, now=None):
 def plan_submit(job_id, worker_id, text, now=None):
     """The worker hands in the plan: planning -> plan_ready. Only the claiming worker, only once."""
     plan = _clean_plan(text)
-    if plan is None:
+    if plan is None or parse_plan(plan) is None:
         return {"ok": False, "code": "bad_plan"}
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
