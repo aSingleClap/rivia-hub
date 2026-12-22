@@ -179,6 +179,16 @@ def my_tools() -> dict:
     items = []
     for entry in listed_entries():
         mode = stored_modes.get(entry.skill_id, 1)
+        gate_now = None
+        try:
+            import rivia_action_gate as gate
+            info = gate.tool_info(entry.name) or {}
+            gate_now = gate.preview(entry.name, acts=entry.kind == "acts", action_kind=info.get("action_kind", "other"),
+                                    mode=mode if isinstance(mode, int) else 1)["words"]
+            if entry.name == "research_start" and gate_now != gate.OUTCOME_WORDS["blocked"]:
+                gate_now = "She asks you first with a card, every time."
+        except Exception:  # noqa: BLE001
+            gate_now = None
         items.append({
             "name": entry.name,
             "description": entry.description,
@@ -187,6 +197,7 @@ def my_tools() -> dict:
             "mode": mode,
             "offer": entry.skill_id in waiting,
             "mode_words": skills.MODES.get(mode, skills.MODES[1]),
+            "what_happens_now": gate_now,
         })
     return {"ok": True, "tools": items}
 
@@ -1270,6 +1281,19 @@ def _check_rules_for_entry(entry: ToolEntry, call_args: dict, *, count: bool = T
         return None
 
 
+def _gate_blocked_reply(entry: ToolEntry) -> dict | None:
+    """T159: Jordan blocked this built-in or row tool in the app (or the gate's settings can't be read): a plain refusal.
+    Connector tools are checked in the connector wrapper. Only blocking applies here: built-ins keep their own rules."""
+    try:
+        import rivia_action_gate as gate
+        if _is_connector_entry(entry) or not gate.is_blocked(entry.name):
+            return None
+        gate.log_decision(entry.name, "blocked", gate.BLOCKED_SAY)
+        return gate.blocked_reply()
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "code": "gate_blocked", "say": "Jordan has blocked this."}
+
+
 def _in_practice_mode() -> bool:
     """True when Gate 5 practice_mode is active in the current execution context."""
     try:
@@ -1317,6 +1341,9 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
             unmet = _connector_depends_unmet(live)
             if unmet is not None:
                 return unmet
+        gate_blocked = _gate_blocked_reply(live)
+        if gate_blocked is not None:
+            return gate_blocked
         if not in_practice and not _gate_open(live):
             return {"ok": False, "code": "locked"}
         if not _is_connector_entry(live):
@@ -1405,6 +1432,13 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
             except ImportError:
                 from fastmcp.tools.base import ToolResult
             return ToolResult(content=json.dumps(payload), structured_content=payload)
+        gate_blocked = _gate_blocked_reply(live)
+        if gate_blocked is not None:
+            try:
+                from fastmcp.tools import ToolResult
+            except ImportError:
+                from fastmcp.tools.base import ToolResult
+            return ToolResult(content=json.dumps(gate_blocked), structured_content=gate_blocked)
         if not _is_connector_entry(live):
             call_args = {}
             raw_preset = (entry.row or {}).get("preset")
