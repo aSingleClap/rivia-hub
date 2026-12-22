@@ -909,6 +909,21 @@ try:
     readme_txt = open(os.path.join(CONNECTOR_DIR, "README.md"), encoding="utf-8").read().lower()
     ok("masked" in readme_txt and "rule 3" in readme_txt, "README notes bodies are masked and rule 3 (email text is data)")
 
+    # T161: the mail-watch helpers are internal. They are not tools, add no scope, and pass the loader's code check.
+    print("T161 mail-watch helpers are not tools")
+    manifest = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
+    fn_names = {t["fn"] for t in manifest["tools"]}
+    ok(fn_names == {"check_important", "read_email", "search_email"}, "the manifest still has only the three read tools")
+    ok(manifest["google_scopes"] == [SCOPE_READ], "still only the gmail.readonly scope")
+    for helper in ("watch_poll", "verify_owner_mail", "owner_address", "is_for_rivia"):
+        ok(hasattr(gmail, helper) and helper not in fn_names, "%s exists and is not a tool" % helper)
+    try:
+        connectors.check_connector_imports(CONNECTOR_DIR)
+        passed = True
+    except ValueError:
+        passed = False
+    ok(passed, "the loader's import and code check accepts the connector with the helpers")
+
 finally:
     connectors.clear_taint()
     kit.google_request = ORIG_GOOGLE_REQUEST
