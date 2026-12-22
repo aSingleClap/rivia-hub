@@ -143,6 +143,13 @@ def check_myself() -> dict:
         tunnel = None
         tailscale = None
 
+    def _wave2():
+        # Wave 2 parts: switch states only, no content.
+        return {"notebooks": bool(toggles.runs("notebooks")), "health_data": bool(toggles.runs("health.data.on")),
+                "research": bool(toggles.runs("research.on")),
+                "plugins_on": sorted(n[len("plugin."):] for n in toggles.SWITCHES
+                                     if n.startswith("plugin.") and toggles.runs(n))}
+
     return {
         "ok": True,
         "device": battery.DEVICE,
@@ -165,6 +172,7 @@ def check_myself() -> dict:
         "google": google_info,
         "last_backup": last_backup,
         "last_dream": last_dream,
+        "wave2": _part("wave2", _wave2),
         "errors": errors,
     }
 
