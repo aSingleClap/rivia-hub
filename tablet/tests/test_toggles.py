@@ -161,7 +161,7 @@ KEYS = {"id", "layer", "step", "title", "where", "switchable", "value", "state",
         "would_also_turn_off"}
 ok(all(set(p) == KEYS for p in r["pieces"]), "every piece has exactly the contract's fields, step included")
 ok(all(p["step"] is None or isinstance(p["step"], str) for p in r["pieces"]), "step is a string or null")
-ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers", "ctx.location", "ctx.wifi", "ctx.motion") or p["id"].startswith(("app.", "skill.")))))
+ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers", "ctx.location", "ctx.wifi", "ctx.motion") or p["id"].startswith(("app.", "skill.", "plugin.")))))
        for p in r["pieces"]), "layer is 1 to 9, or 10 for apps, skills, speak.on_own, agent.jobs.on and the context switches (Dec 19)")
 layers = [p["layer"] for p in r["pieces"]]
 ok(layers == sorted(layers) and set(range(1, 10)) <= set(layers) <= set(range(1, 11)),
@@ -671,7 +671,7 @@ try:
     ok(s_ == 200 and piece(r, "connector.demo")["layer"] == 10 and piece(r, "connector.demo")["state"] == "off"
        and not any(p["id"] == "app.demo" for p in r["pieces"]),
        "GET /phone/v1/screens/toggles exposes layer-10 connector as connector.demo (off), no app.demo alias")
-    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers", "ctx.location", "ctx.wifi", "ctx.motion") or p["id"].startswith(("app.", "connector.", "skill.")))))
+    ok(all(isinstance(p["layer"], int) and (1 <= p["layer"] <= 9 or (p["layer"] == 10 and (p["id"] in ("speak.on_own", "agent.jobs.on", "ctx", "ctx.presence", "triggers", "ctx.location", "ctx.wifi", "ctx.motion") or p["id"].startswith(("app.", "connector.", "skill.", "plugin.")))))
            for p in r["pieces"]), "with connector.demo loaded, layer 10 is still for connectors, skills and speak.on_own and agent.jobs.on")
     layers_with_conn = [p["layer"] for p in r["pieces"]]
     ok(layers_with_conn == sorted(layers_with_conn) and set(layers_with_conn) == set(range(1, 11)),
@@ -726,6 +726,62 @@ finally:
     os.environ.pop("RIVIA_CONNECTORS", None)
     tg.remove_connector_switch("demo")
     tg.remove_connector_switch("later")
+    clear()
+
+# T170: plugin.<name> switches come and go like skill.<name>, and a plugin that lists a skill or routine gates it
+print("T170. Plugin switches and gates")
+try:
+    sw = tg.add_plugin_switch("demo_bundle", "Demo bundle")
+    ok(sw["id"] == "plugin.demo_bundle" and sw["layer"] == 10 and sw["default"] is False and sw["kind"] == "switch"
+       and "plugin.demo_bundle" in tg.SWITCHES and tg.DEFAULTS["plugin.demo_bundle"] is False,
+       "add_plugin_switch registers a layer-10 switch that is OFF by default")
+    ok(tg.add_plugin_switch("demo_bundle", "Demo bundle again")["title"] == "Demo bundle again"
+       and [p["id"] for p in tg.P].count("plugin.demo_bundle") == 1, "adding it twice updates it (idempotent)")
+    for bad in ("", "  ", None, 5):
+        try:
+            tg.add_plugin_switch(bad, "t")
+            ok(False, "a bad plugin switch name %r was accepted" % (bad,))
+        except ValueError:
+            ok(True, "a bad plugin switch name %r is refused" % (bad,))
+    ok(not tg.runs("plugin.demo_bundle"), "off until Jordan turns it on")
+    tg.set_switch("plugin.demo_bundle", True, door="app_button")
+    ok(tg.runs("plugin.demo_bundle") and piece(tg.view(), "plugin.demo_bundle")["state"] == "on", "his button turns it on")
+    try:
+        tg.set_switch("plugin.demo_bundle", False, door="rivia")
+        ok(False, "another door changed a plugin switch")
+    except tg.ToggleError as e:
+        ok(e.status == 403 and tg.runs("plugin.demo_bundle"), "any door but the app's button is refused (403)")
+    tg.add_skill_switch("demo_skill", "Demo skill")
+    tg.add_routine_switch("demo_routine", "Demo routine")
+    tg.set_switch("skill.demo_skill", True, door="app_button")
+    tg.set_switch("routine.demo_routine", True, door="app_button")
+    tg.set_switch("plugin.demo_bundle", False, door="app_button")
+    ok(tg.runs("skill.demo_skill") and tg.runs("routine.demo_routine"), "with no gate set, a skill and routine run as before")
+    tg.set_plugin_gates({"skill.demo_skill": ["plugin.demo_bundle"], "routine.demo_routine": ["plugin.demo_bundle"]})
+    sts = tg.states()
+    ok(sts["skill.demo_skill"][0] == "off_by_parent" and sts["routine.demo_routine"][0] == "off_by_parent"
+       and "Demo bundle" in sts["skill.demo_skill"][1] and not tg.runs("skill.demo_skill") and not tg.runs("routine.demo_routine"),
+       "a gated skill and routine are quiet while their plugin is off, and the state says why: %s" % (sts["skill.demo_skill"],))
+    ok(tg.values()["skill.demo_skill"] is True and tg.values()["routine.demo_routine"] is True,
+       "their own saved choices are untouched (nothing is saved, nothing is turned off for good)")
+    tg.set_switch("plugin.demo_bundle", True, door="app_button")
+    ok(tg.runs("skill.demo_skill") and tg.runs("routine.demo_routine"), "plugin on: they run again, as their own switches say")
+    tg.set_switch("skill.demo_skill", False, door="app_button")
+    ok(not tg.runs("skill.demo_skill"), "plugin on does not switch a skill on by itself")
+    tg.set_plugin_gates({"skill.demo_skill": ["plugin.nope", "l1"], "connector.x": ["plugin.demo_bundle"], "l5": ["plugin.demo_bundle"]})
+    ok(tg.PLUGIN_GATES == {"skill.demo_skill": ["plugin.nope"]},
+       "a gate only applies to a skill or routine and only names plugin switches: %s" % tg.PLUGIN_GATES)
+    tg.set_plugin_gates({"routine.demo_routine": ["plugin.gone"]})
+    tg.set_switch("routine.demo_routine", True, door="app_button")
+    ok(tg.runs("routine.demo_routine"), "a gate naming a plugin switch that doesn't exist is ignored (never silences by mistake)")
+    ok(tg.remove_plugin_switch("demo_bundle") is True and "plugin.demo_bundle" not in tg.BY_ID
+       and tg.remove_plugin_switch("demo_bundle") is False, "remove_plugin_switch removes it once")
+finally:
+    tg.set_plugin_gates({})
+    for _n in ("demo_bundle",):
+        tg.remove_plugin_switch(_n)
+    tg.remove_skill_switch("demo_skill")
+    tg.remove_routine_switch("demo_routine")
     clear()
 
 server.should_exit = True
