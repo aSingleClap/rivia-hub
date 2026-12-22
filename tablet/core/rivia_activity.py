@@ -20,7 +20,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 
 import rivia_agent_jobs as agent_jobs
@@ -63,8 +63,12 @@ def _rows(path, sql, args=()):
         con.close()
 
 
+# A pair of coordinates ("40.7128, -74.0060") is sensing data: it never stays in a title or detail, on either surface.
+_COORD_RE = re.compile(r"[-+]?\d{1,3}\.\d{2,}\s*[,;/]?\s*[-+]?\d{1,3}\.\d{2,}")
+
+
 def _clip(text, limit):
-    return " ".join(str(text).split())[:limit]
+    return " ".join(_COORD_RE.sub("", str(text)).split())[:limit]
 
 
 OUTSIDE_PREFIX = "From outside text: "
@@ -136,19 +140,21 @@ def _goals(now):
         else:
             word = "Finished" if status == "done" else "Stopped"
             out["done"].append(_item("goal", jid, label, "%s." % word, ran, "ok" if status == "done" else "stopped",
-                                     "job_log"))
+                                     "job_log", u))
     return out
 
 
 def _agent_job_rows(now):
     out = _empty()
-    sql = ("select id, agent, kind, status, created, started_at, finished_at, goal from agent_jobs where "
+    sql = ("select id, agent, kind, status, created, started_at, finished_at, goal, by from agent_jobs where "
            "status in ('waiting_jordan','running','queued','approved') or "
            "(status in ('done','failed') and finished_at >= ?)")
-    for jid, agent, kind, status, created, started, finished, goal in _rows(_routines_db(), sql,
-                                                                            (now - DONE_DAYS * 86400,)):
-        lines = str(goal or "").strip().splitlines()
-        label = (lines[0][:120] if lines else "") or "%s %s job #%s" % (_agent_word(agent), _kind_word(kind), jid)
+    for jid, agent, kind, status, created, started, finished, goal, by in _rows(_routines_db(), sql,
+                                                                                (now - DONE_DAYS * 86400,)):
+        # Her own jobs are named by number: the first line of a goal she filed may quote a message or an email. Only a
+        # job Jordan wrote himself in the app is named by his own words.
+        lines = str(goal or "").strip().splitlines() if by == "jordan" else []
+        label = (lines[0][:120] if lines else "") or "Coding job #%s" % jid
         if status == "waiting_jordan":
             out["waiting"].append(_item("agent_job", jid, label, "Waiting for your yes before it starts.", created,
                                         "waiting_jordan", "approvals"))
@@ -216,9 +222,34 @@ def _trigger_rows(now):
     return out
 
 
+def _followup_next(row, now):
+    """When the follow-ups scheduler will next raise this item, or None when it never will. Asked of the scheduler's own
+    rules (rivia_followups._topic_due / _promise_due, which count New York calendar days and his set times), never
+    recomputed here: each New York day from today on is tried at the moments a rule can turn true (midnight, the set
+    time of day, the exact due time)."""
+    due_fn = followups._topic_due if row["kind"] == "topic" else followups._promise_due
+    if due_fn(row, now):
+        return now
+    first = rtime.dt(now).date()
+    for offset in range(0, 40):
+        day = first + timedelta(days=offset)
+        marks = [datetime.combine(day, dtime(0, 0), tzinfo=rtime.TZ)]
+        if row["due_at"] is not None:
+            local = rtime.dt(row["due_at"])
+            marks.append(datetime.combine(day, dtime(local.hour, local.minute), tzinfo=rtime.TZ))
+            if local.date() == day:
+                marks.append(local)
+        for mark in sorted(marks):
+            ts = mark.timestamp()
+            if ts > now and due_fn(row, ts):
+                return ts
+    return None
+
+
 def _followup_rows(now):
-    """Wave 1 (T157): active topics and promises are 'scheduled' (due now, or when they next come up). A muted item,
-    or one of a muted kind, is left out. Read-only (the followups tables are read through a mode=ro connection)."""
+    """Wave 1 (T157): active topics and promises that WILL be raised are 'scheduled', at the time the follow-ups
+    scheduler will really raise them. Muted items (or muted kinds), a one-time topic already raised, and a promise
+    raised its maximum number of times are left out. Read-only (routines.db opened mode=ro)."""
     out = _empty()
     path = _routines_db()
     if not os.path.isfile(path):
@@ -235,23 +266,11 @@ def _followup_rows(now):
     for row in rows:
         if followups._row_muted(row, kind_mutes, now):
             continue
-        if row["kind"] == "topic":
-            due_now = followups._topic_due(row, now)
-            nxt = row["due_at"] if row["due_at"] is not None else row["created_at"]
-            if row["every_days"] and row["last_raised"] is not None:
-                nxt = row["last_raised"] + row["every_days"] * 86400
-            about = "A topic you wanted Rivia to bring up."
-        else:
-            if row["raised_count"] >= followups.PROMISE_MAX_RAISES:
-                continue
-            due_now = followups._promise_due(row, now)
-            if row["raised_count"] == 0:
-                nxt = row["due_at"] if row["due_at"] is not None else (
-                    row["created_at"] + followups.PROMISE_INTERVAL_DAYS * 86400)
-            else:
-                nxt = (row["last_raised"] or row["created_at"]) + followups.PROMISE_INTERVAL_DAYS * 86400
-            about = "A promise Rivia is keeping track of."
-        at = now if due_now else nxt
+        at = _followup_next(row, now)
+        if at is None:
+            continue
+        about = ("A topic you wanted Rivia to bring up." if row["kind"] == "topic"
+                 else "A promise Rivia is keeping track of.")
         out["scheduled"].append(_item("followup", row["id"], row["text"], about, at, "scheduled", "followups"))
     return out
 
@@ -336,7 +355,6 @@ def view(now=None):
 
 _GENERIC_SOURCE = {"goal": "goal", "blueprint": "blueprint", "agent_job": "agent job", "trigger": "trigger",
                    "routine": "routine", "confirm": "action", "followup": "follow-up"}
-_GENERIC_TAIL = {"waiting": " waiting for Jordan", "running": " running", "scheduled": " scheduled", "done": " done"}
 
 
 def tool_my_activity(now=None):
@@ -347,7 +365,10 @@ def tool_my_activity(now=None):
         kept = []
         for item in full[key][:TOOL_MAX_PER_LIST]:
             if item["_u"]:
-                item = dict(item, title="A %s%s" % (_GENERIC_SOURCE.get(item["source"], "item"), _GENERIC_TAIL[key]))
+                # what Gemini sees: the kind, never the words
+                kind = _GENERIC_SOURCE.get(item["source"], "item")
+                item = dict(item, title="%s %s from outside text" % ("An" if kind[0] in "aeiou" else "A", kind),
+                            detail="")
             kept.append(item)
         full[key] = _strip(kept)
     return full

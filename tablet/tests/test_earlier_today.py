@@ -139,6 +139,9 @@ _cap = mapp.TEXT_MAX
 mapp.TEXT_MAX = 10 ** 6
 roomy = mapp.context_view("m5", now=at(15, 1), record=False)
 mapp.TEXT_MAX = _cap
+# ACCEPTED (Jordan/coordinator, Dec 22): phones older than v105 send no mem_max and keep the legacy 4000 cap, so they may
+# lose the "Earlier today" block (and near 8000 units a profile line) now that her self-description is longer. Current
+# phones send 8000, so the tests below use the raised limit on purpose.
 # Wave 1 (Dec 22): her tool list grew by four tools and "Right now" can say location is off, so at the legacy 4000 cap
 # nothing is left for Earlier today once the profile is long (an app older than v105, which sends no mem_max). With
 # 100 more units it is kept ahead of the profile, as before; current phones send 8000 (checked below).

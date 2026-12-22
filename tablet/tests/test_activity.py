@@ -145,7 +145,8 @@ def main():
           "values(?,?,?,?,?,?,?,?,?,?)")
     for st, fin in (("waiting_jordan", None), ("running", None), ("queued", None), ("done", NOW - 200),
                     ("failed", NOW - 100), ("declined", None)):
-        con.execute(aj, (NOW - 3000, "rivia", "codex", "code", NAME + " job " + st + "\n" + SECRET, "[]", "[]", st,
+        con.execute(aj, (NOW - 3000, "jordan" if st == "waiting_jordan" else "rivia", "codex", "code",
+                         NAME + " job " + st + "\n" + SECRET, "[]", "[]", st,
                       NOW - 2900, fin))
     con.execute("update agent_jobs set answer=?, risk_json=?, usage_json=?", (SECRET, json.dumps({"x": SECRET}), SECRET))
     con.execute(aj, (NOW - 3000, "rivia", SECRET, SECRET, "", "[]", "[]", "waiting_jordan", None, None))
@@ -192,20 +193,20 @@ def main():
     ok(SECRET not in text, "privacy: no planted secret in a hidden field (summary, args, notes, results, topic) appears")
     ok("NAME-SHOWN goal pending" in text and "NAME-SHOWN blueprint" in text
        and "NAME-SHOWN job waiting_jordan" in text and "NAME-SHOWN at home" in text and "Send an email" in text,
-       "names show: goal, blueprint, agent job (first line), trigger, Confirm tool label")
+       "names show: goal, blueprint, agent job he wrote himself (first line), trigger, Confirm tool label")
+    ok("NAME-SHOWN job running" not in text and "NAME-SHOWN job done" not in text and "Coding job #" in text,
+       "a job Rivia filed is named by number, never by the first line of its goal")
     ok("NAME-SHOWN trig2" in text and "every day at 09:00" in text, "trigger detail uses describe()")
     ok(v["unavailable"] == [], "full: nothing unavailable: %s" % v["unavailable"])
     ids = lambda key: [i["id"] for i in v[key]]  # noqa: E731
-    ok(ids("waiting") == ["confirm:p4", "confirm:p1", "blueprint:2", "trigger:2", "blueprint:1", "goal:2", "goal:1"]
-       or set(ids("waiting")) == {"confirm:p4", "confirm:p1", "blueprint:2", "blueprint:1", "trigger:2", "goal:1",
-                                  "goal:2", "agent_job:1", "agent_job:7"}, "waiting set: %s" % ids("waiting"))
+    ok(ids("waiting") == ["confirm:p4", "confirm:p1", "blueprint:2", "trigger:2", "blueprint:1", "goal:2", "goal:1",
+                          "agent_job:1", "agent_job:7"], "waiting, exact ids in order: %s" % ids("waiting"))
     ok(set(ids("waiting")) == {"confirm:p4", "confirm:p1", "blueprint:2", "blueprint:1", "trigger:2", "goal:1",
                                "goal:2", "agent_job:1", "agent_job:7"}, "waiting holds every kind that needs Jordan")
     ok(ids("waiting") == sorted(ids("waiting"), key=lambda i: -next(x["at"] for x in v["waiting"] if x["id"] == i)),
        "waiting is newest first")
     ok(set(ids("running")) == {"goal:3", "goal:4", "agent_job:2", "agent_job:3"}, "running: %s" % ids("running"))
-    ok(ids("scheduled") == ["goal:5", "routine:daily_brief", "trigger:1"] or
-       [i["source"] for i in v["scheduled"]] == ["goal", "routine", "trigger"], "scheduled: %s" % ids("scheduled"))
+    ok(ids("scheduled") == ["goal:5", "routine:daily_brief", "trigger:1"], "scheduled, exact ids: %s" % ids("scheduled"))
     ok(all(v["scheduled"][i]["at"] <= v["scheduled"][i + 1]["at"] for i in range(len(v["scheduled"]) - 1)),
        "scheduled is soonest first")
     sched = {i["id"]: i for i in v["scheduled"]}
@@ -360,11 +361,72 @@ def main():
     ok(titles["trigger:1"] == "Near the cafe", "a trigger named after a place is shown (he named it)")
     ok(SECRET not in json.dumps(v), "a Wi-Fi network name is never shown")
     ttitles = {i["id"]: i["title"] for k in ("waiting", "running") for i in t[k]}
-    ok(ttitles["blueprint:1"] == "A blueprint waiting for Jordan" and ttitles["goal:1"] == "A goal running",
+    ok(ttitles["blueprint:1"] == "A blueprint from outside text" and ttitles["goal:1"] == "A goal from outside text",
        "tool: untrusted rows are generic: %s" % ttitles)
     ok("OUTSIDE" not in json.dumps(t), "tool: outside words never appear")
     ok(ttitles["blueprint:2"] == "OWN-WORDS add a thing" and ttitles["goal:2"] == "OWN-GOAL", "tool: trusted rows keep names")
     ok(all("_u" not in i for k in ("waiting", "running") for i in v[k] + t[k]), "no internal marker leaks")
+
+    # ---- 8c. wave 1 fixes: markers in every field the view reads, coordinates, done goals, follow-up schedule ----
+    rm_all()
+    COORD = "40.7128, -74.0060"
+    con = seed_routines()
+    ins = ("insert into jobs(kind,name,steps_json,limits_json,status,created,by,untrusted) values"
+           "('goal',?,'[]','{}',?,?,?,?)")
+    cur = con.execute(ins, ("DONE-OUTSIDE-GOAL " + COORD, "done", NOW - 500, "rivia-suggested", 1))
+    con.execute("insert into job_runs(job_id,at,step,tool,status) values(?,?,?,?,?)", (cur.lastrowid, NOW - 400, 0, "x", "ok"))
+    con.execute("insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,status,started_at) "
+                "values(?,?,?,?,?,?,?,?,?)", (NOW - 300, "rivia", "codex", "code", "QUOTED-EMAIL-LINE\nmore", "[]", "[]",
+                                               "running", NOW - 290))
+    con.close()
+    con = seed_builder()
+    con.execute("insert into requests(at, body_json, status, gate1_json, gate2_json) values(?,?,?,?,?)",
+                (NOW - 5, json.dumps({"goal": "BP-OUTSIDE " + COORD, "after_outside_text": True}), "checked", "{}", "[]"))
+    con.commit()
+    con.close()
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded():
+        v = act.view(NOW)
+        t = act.tool_my_activity(NOW)
+    dumped_v, dumped_t = json.dumps(v), json.dumps(t)
+    ok("40.7128" not in dumped_v and "74.0060" not in dumped_v and "40.7128" not in dumped_t,
+       "a coordinate pair is removed from every title and detail, on both surfaces")
+    done_goal = [i for i in v["done"] if i["id"].startswith("goal:")][0]
+    ok(done_goal["title"].startswith("From outside text: DONE-OUTSIDE-GOAL"), "a done goal keeps its outside-text mark on the phone")
+    tdone = [i for i in t["done"] if i["id"].startswith("goal:")][0]
+    ok(tdone["title"] == "A goal from outside text" and "DONE-OUTSIDE" not in dumped_t, "and Gemini sees only its kind")
+    ok("BP-OUTSIDE" not in dumped_t and "QUOTED-EMAIL-LINE" not in dumped_v and "QUOTED-EMAIL-LINE" not in dumped_t,
+       "no outside words, and no first line of a goal Rivia filed, on either surface")
+    ok(any(i["title"] == "Coding job #%d" % int(i["id"].split(":")[1]) for i in v["running"] if i["source"] == "agent_job"),
+       "a coding job Rivia filed is 'Coding job #n'")
+
+    # follow-ups: scheduled only when the scheduler will really raise them (its own rules, New York days)
+    import rivia_followups as fu
+    rm_all()
+    day0 = ny(2026, 12, 22, 12, 0)
+    once = fu.add("topic", "Once topic", now=day0 - 3 * DAY)
+    rep = fu.add("topic", "Every three days", every_days=3, now=day0 - 9 * DAY)
+    never = fu.add("promise", "Dated promise", due_at="2026-12-24", now=day0 - DAY)
+    muted = fu.add("topic", "Muted topic", now=day0 - 3 * DAY)
+    fu.mute_item(muted["id"], "always", now=day0)
+    con = rt._open_rw()
+    con.execute("update followups set last_raised=?, raised_count=1 where id=?", (day0 - 2 * 3600, once["id"]))
+    con.execute("update followups set last_raised=?, raised_count=2 where id=?", (ny(2026, 12, 21, 23, 50), rep["id"]))
+    con.commit()
+    con.close()
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded():
+        v = act.view(day0)
+    sched = {i["id"]: i for i in v["scheduled"]}
+    ok("followup:%d" % once["id"] not in sched, "a one-time topic already raised is not scheduled")
+    ok("followup:%d" % muted["id"] not in sched, "a muted topic is not scheduled")
+    ok(sched["followup:%d" % rep["id"]]["at"] == int(ny(2026, 12, 24, 0, 0)),
+       "a repeating topic raised late at night comes back on the third New York day, not 72 hours later")
+    ok(sched["followup:%d" % never["id"]]["at"] == int(fu._parse_due("2026-12-24")), "a dated promise is scheduled at its due time")
+    near = fu.add("topic", "Walk to 40.7128, -74.0060 later", now=day0 - 3 * DAY)
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded():
+        v2, t2 = act.view(day0), act.tool_my_activity(day0)
+    ok("40.7128" not in json.dumps(v2) and "40.7128" not in json.dumps(t2)
+       and any(i["id"] == "followup:%d" % near["id"] for i in v2["scheduled"]),
+       "a follow-up's text loses a coordinate pair on both surfaces but the item stays")
 
     # ---- 9. a partial database (a table missing) ----
     rm_all()

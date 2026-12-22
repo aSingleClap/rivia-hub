@@ -277,8 +277,13 @@ def rows_since(table, days=7, now=None):
 def log_call(door, tool, action, ok, code, ms):
     import rivia_rules as rules
     # Retain agent calls in the operational log and mark them for ratings collection.
-    if rules.current_origin() == "agent":
+    origin = rules.current_origin()
+    if origin == "agent":
         action = "agent." + action
+    elif origin == "proactive":
+        # Wave 1 (T183): background work nobody asked for (the morning check-in's calendar read) is marked, so her
+        # body numbers and her appraisal can leave it out (rivia_body_signals.NOT_HER_ACTION_PREFIXES).
+        action = "proactive." + action
     con = open_db()
     try:
         con.execute(

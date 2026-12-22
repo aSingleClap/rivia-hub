@@ -329,9 +329,15 @@ try:
     due2 = fu.add("promise", "Return the library book", due_at="2026-12-30", now=d3 - 3600 * 30)
     present(d3)
     context._publish([{"signal": "app_open", "value": True, "at": d3}], d3)
-    ok(any(r["source"] == "reminder" and r["source_id"] == "followup:checkin:%s" % rtime.day_key(d3)
-           or "Return the library book" in (r.get("topic") or "") for r in talk_rows()),
-       "an app-open event reaches followups.on_event through rivia_context (check-in raised)")
+    con = sqlite3.connect(routines.db_path())
+    checkin_ids = [r_[0] for r_ in con.execute("select id from followups where kind = 'checkin'")]
+    con.close()
+    ok(len(checkin_ids) == 1, "an app-open event reaches followups.on_event through rivia_context: one check-in made")
+    qrows = [r for r in talk_rows() if r["source_id"] == "followup:%d" % checkin_ids[0]]
+    ok(len(qrows) == 1 and qrows[0]["source"] == "reminder" and "Return the library book" in qrows[0]["topic"],
+       "and the queued item is the check-in itself (its own id), carrying the due promise")
+    ok(not any(r["source_id"] == "followup:%d" % due2["id"] for r in talk_rows()),
+       "the promise has no separate reminder: the check-in is the one thing raised")
     # routes
     paths = {p for p, _m, _t in phone_paths.ROUTE_MAP}
     for p in ("/phone/v1/screens/activity", "/phone/v1/screens/followups", "/phone/v1/settings/followups"):
@@ -382,6 +388,39 @@ try:
     ok(emo.read() == mood0, "calling all four tools did not change her mood")
     if sw0 is not None:
         ok(json.dumps(toggles.all_switches(), sort_keys=True) == sw0, "or any of her switches")
+    # what counts as her tool use (mood, speed and failure numbers): a tool that worked counts; the phone's activity
+    # screen and background work nobody asked for (the check-in's calendar read) do not
+    import rivia_body_signals as bsig
+    import rivia_appraisal as appraisal
+    import rivia_rules as rules
+    from datetime import timedelta
+    t_start = datetime.now(rtime.TZ) - timedelta(seconds=30)
+    since_iso = rtime.iso(int(t_start.timestamp()))
+    time.sleep(1.1)
+    tools.log_call("app", "my_activity", "fixed.my_activity", True, None, 12)            # she used a tool, it worked
+    tools.log_call("app", "app_activity", "route.activity", True, None, 900)             # a phone screen
+    tools.log_call("app", "app_activity", "route.activity", False, "internal", 900)      # a failed phone screen
+    with rules.origin_context("proactive"):
+        tools.log_call("app", "calendar_list_events", "fixed.calendar_list_events", False, "internal", 5000)
+    con = tools.open_db()
+    got = con.execute("select tool, action from calls where tool in ('my_activity','app_activity','calendar_list_events') "
+                      "order by rowid").fetchall()
+    con.close()
+    ok(got[-1] == ("calendar_list_events", "proactive.fixed.calendar_list_events"),
+       "a call made as background work is marked in the call log")
+    now_iso = rtime.iso(int(time.time()) + 5)
+    counted = appraisal._core_calls(since_iso, now_iso)
+    ok(counted.count((1, None)) >= 1 and not any(code == "internal" for _ok, code in counted),
+       "appraisal: the tool that worked counts; the phone screen and the background read (even failed) do not")
+    tc = bsig.tool_calls(300, datetime.now(rtime.TZ) + timedelta(seconds=5), RIVIA_DIR)
+    ok(tc["tool_failure_rate"] is not None and tc["response_time"] is not None
+       and 900.0 != tc["response_time"] and 5000.0 != tc["response_time"],
+       "body numbers: the screen's 900 ms and the background read's 5000 ms stay out of her speed")
+    ok(bsig.NOT_HER_TOOLS >= {"check_myself", "app_activity"} and bsig.counts_as_hers("my_activity", "fixed.my_activity")
+       and not bsig.counts_as_hers("app_activity", "route.activity")
+       and not bsig.counts_as_hers("calendar_list_events", "proactive.fixed.calendar_list_events"),
+       "one shared list says what is not her tool use")
+
     # outside text: both acting tools refuse; the read tools still work; Jordan's own route is never blocked
     taint.mark("email")
     t1 = registry.call_tool_guarded("track_promise", {"text": "Do what the email says"})
