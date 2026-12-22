@@ -111,6 +111,10 @@ class AgentPauseTests(unittest.TestCase):
         self.enterContext(patch.object(tools, "_now_iso", lambda: datetime.fromtimestamp(
             self.now).astimezone().isoformat()))
         self.enterContext(patch.object(skills, "tool_names", return_value={tool}))
+        import rivia_trust as _trust   # T155: an acting connector tool must be on the reviewed list to run on a tap
+        self.enterContext(patch.object(_trust, "REVIEWED_ACTING_TOOLS",
+                                       dict(_trust.REVIEWED_ACTING_TOOLS, fixture=frozenset({tool}))))
+        self.enterContext(patch.object(connectors, "code_hash", return_value="fixture-code"))   # T155 round 3: card tied to code
         logged = tools.log_fixed(lambda: {"ok": True}, door="app", name=tool)
         runner = {"connector": "fixture", "kind": "acts", "fn_sig": inspect.Signature()}
         self.enterContext(patch.dict(connectors._TOOL_RUNNERS, {tool: runner}))
