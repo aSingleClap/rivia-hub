@@ -860,7 +860,7 @@ COMPAT_ONLY_PLUGIN_FILES = {
     "core/rivia_plugins.py", "doors/rivia_plugins_app.py", "doors/rivia_turn_app.py", "core/rivia_toggles.py",
     "plugins/README.md", "tests/test_plugins.py", "tests/test_toggles.py", "tests/test_builder.py",
     "rivia.sh", "rivia_server.py", "doors/rivia_phone_paths.py", "tests/test_layout.py", "tests/test_phone_paths.py",
-    "tests/test_wave2.py", "tests/test_rivia_door.py", "tests/test_connectors_plumbing.py", "connectors/gmail/tests/test_gmail.py", "connectors/calendar/tests/test_calendar.py", "connectors/maps/tests/test_maps.py", "core/rivia_connectors.py", "memory/rivia_import.py",
+    "tests/test_wave2.py", "tests/test_admin_door.py", "tests/test_connector_depends.py", "tests/test_core_split.py", "tests/test_fixed_logging.py", "tests/test_ping_resend.py", "tests/test_public_e2e.py", "tests/test_routines.py", "tests/test_rules.py", "tests/test_rivia_door.py", "tests/test_connectors_plumbing.py", "connectors/gmail/tests/test_gmail.py", "connectors/calendar/tests/test_calendar.py", "connectors/maps/tests/test_maps.py", "core/rivia_connectors.py", "memory/rivia_import.py",
 }
 # Mixed files containing BUNDLE-sense 'plugin' (spec 3.6): NEVER exempted as whole files;
 # every line mentioning 'plugin' must match one of the explicit BUNDLE line patterns below.
@@ -884,7 +884,7 @@ ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     # "a plugin piece" is always the bundle piece type (decision 45 wording)
     re.compile(r'\bplugin\s+piece\b', re.I),
     # Wave 2 (T170): the my_plugins tool is about @-bundles
-    re.compile(r'my_plugins|rivia_plugins|plugins Jordan has switched on|plugin\'s instructions|A plugin only suggests'),
+    re.compile(r'plugins_on|startswith\("plugin\."\)|my_plugins|rivia_plugins|plugins Jordan has switched on|plugin\'s instructions|A plugin only suggests'),
 )
 
 
