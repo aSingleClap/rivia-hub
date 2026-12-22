@@ -133,8 +133,8 @@ def effective_policy(kind, kinds=None):
     floor = LOCKED_FLOOR.get(kind)
     if floor is None:
         return policy
-    wanted = {"act": "review", "act_if_preapproved": "ask"}.get(policy, policy)   # compare on the same scale
-    return policy if RANK.get(wanted, 2) >= RANK[floor] else floor
+    strict = {"act": 0, "act_if_preapproved": 1, "ask": 2, "hand_off": 3}   # how restrictive each policy is
+    return policy if strict[policy] >= strict[floor] else floor
 
 
 def _policy_outcome(policy, preapproved):
@@ -251,13 +251,16 @@ def _hard(tool):
 
 # ---------- the decision ----------
 
-def is_blocked(tool):
-    """True when Jordan blocked this tool (reads too), or the settings can't be read (fail closed). Never raises."""
+def is_blocked(tool, can_ask=False):
+    """True when Jordan blocked this tool (reads too). When the settings can't be read: a connector's acting tool can still
+    ask (so it is not blocked here; decide() asks), anything else is blocked (fail closed). Never raises."""
     try:
         _k, tools, problem = _read()
-        return bool(problem) or tools.get(tool) == "blocked"
+        if problem:
+            return not can_ask
+        return tools.get(tool) == "blocked"
     except Exception:  # noqa: BLE001
-        return True
+        return not can_ask
 
 
 def blocked_reply():
@@ -299,6 +302,8 @@ def _decide(tool, kind, state):
     preapproved = isinstance(mode, int) and mode >= 2 and not hard
     policy = effective_policy(akind, kinds)
     po = _policy_outcome(policy, preapproved)
+    if level == "auto_review" and policy == "act_if_preapproved":
+        po = "review"   # Jordan chose a check for this tool instead of waiting to raise it; ask/hand_off policies still win
     lo = _level_outcome(level, preapproved)
     outcomes = [
         ("ask" if reasons else "run", "; ".join(reasons) or "nothing says to ask"),

@@ -1592,7 +1592,7 @@ def _make_tool_wrapper(runner: dict):
     def wrapper(*args, **kwargs):
         live = _TOOL_RUNNERS.get(tool_name) or runner
         in_practice = _in_practice_mode()
-        if gate.is_blocked(tool_name):
+        if gate.is_blocked(tool_name, can_ask=(kind == "acts" and not in_practice)):
             # T159: Jordan blocked this tool (reads too), or the gate's settings can't be read. Nothing is written.
             gate.log_decision(tool_name, "blocked", gate.BLOCKED_SAY)
             return gate.blocked_reply()
@@ -1684,9 +1684,9 @@ def _make_tool_wrapper(runner: dict):
             if decision["do"] == "blocked":
                 gate.log_decision(tool_name, "blocked", decision["why"])
                 return gate.blocked_reply()
+            bound = live["fn_sig"].bind(*args, **kwargs)   # bad arguments still raise here, as before the gate
+            bound.apply_defaults()
             try:
-                bound = live["fn_sig"].bind(*args, **kwargs)
-                bound.apply_defaults()
                 summary_fn = live["summary_fn"]
                 cv_tok = _CURRENT_CONNECTOR.set(connector_name)
                 kind_tok = _CURRENT_KIND.set("reads")
