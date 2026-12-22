@@ -128,8 +128,10 @@ def make_connector(root, name, *, depends=None, include_act=False, marker_env=No
     mod_file = "%s_mod.py" % name
     lines = []
     if marker_env:
-        lines.append("import os")
-        lines.append("os.environ[%r] = '1'" % marker_env)
+        # (a connector may no longer import os, so the canary goes through the kit: if this module ever ran,
+        # open_db would create the connector's data folder, checked below)
+        lines.append("import rivia_appkit as kit")
+        lines.append("kit.open_db(%r)" % name)
     lines.extend([
         "def read_val(tag='ok'):",
         "    return {'ok': True, 'connector': %r, 'tag': tag}" % name,
@@ -584,10 +586,10 @@ make_connector(cyc_dir, "tri_c", depends=[{"connector": "tri_a"}])
 # Indirect cycle via tool: ind_a depends on tool ind_b_read; ind_b depends on connector ind_a
 make_connector(cyc_dir, "ind_a", depends=[{"tool": "ind_b_read"}])
 make_connector(cyc_dir, "ind_b", depends=[{"connector": "ind_a"}])
-# Non-cyclic diamond: dm_top -> dm_left, dm_right -> dm_root
-make_connector(cyc_dir, "dm_root")
-make_connector(cyc_dir, "dm_left", depends=[{"connector": "dm_root"}])
-make_connector(cyc_dir, "dm_right", depends=[{"connector": "dm_root"}])
+# Non-cyclic diamond: dm_top -> dm_left, dm_right -> dm_base
+make_connector(cyc_dir, "dm_base")
+make_connector(cyc_dir, "dm_left", depends=[{"connector": "dm_base"}])
+make_connector(cyc_dir, "dm_right", depends=[{"connector": "dm_base"}])
 make_connector(cyc_dir, "dm_top", depends=[{"connector": "dm_left"}, {"connector": "dm_right"}])
 
 os.environ["RIVIA_CONNECTORS_DIR"] = cyc_dir
@@ -601,7 +603,8 @@ ok(cyc_loaded["cyc_a"]["ok"] is False
 ok(cyc_loaded["cyc_b"]["ok"] is False
    and cyc_loaded["cyc_b"]["error"] == "dependency cycle: cyc_b -> cyc_a -> cyc_b",
    "cyc_b refused with exact cycle reason: %s" % cyc_loaded["cyc_b"]["error"])
-ok("RIVIA_TEST_CYC_A_RAN" not in os.environ and "RIVIA_TEST_CYC_B_RAN" not in os.environ,
+ok(not os.path.exists(os.path.join(RIVIA_DIR, "connectors", "cyc_a"))
+   and not os.path.exists(os.path.join(RIVIA_DIR, "connectors", "cyc_b")),
    "cyclic connector module code is NEVER executed")
 ok("connector.cyc_a" not in toggles.BY_ID and "connector.cyc_b" not in toggles.BY_ID
    and reg.entry_by_name("cyc_a_read") is None and reg.entry_by_name("cyc_b_read") is None,
@@ -625,7 +628,7 @@ ok(cyc_loaded["ind_a"]["ok"] is False
    and cyc_loaded["ind_b"]["error"] == "dependency cycle: ind_b -> ind_a -> ind_b",
    "indirect tool cycle refused: %s / %s" % (cyc_loaded["ind_a"]["error"], cyc_loaded["ind_b"]["error"]))
 
-for dn in ("dm_root", "dm_left", "dm_right", "dm_top"):
+for dn in ("dm_base", "dm_left", "dm_right", "dm_top"):
     ok(cyc_loaded[dn]["ok"] is True, "non-cyclic diamond connector %s loads cleanly" % dn)
 
 # Screen view also exposes cyclic connector error & missing cleanly

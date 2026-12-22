@@ -431,11 +431,11 @@ ok(len(probe_hits) == 3, "AST guard rejects baseline, core.*, and rivia_toggles:
 # Item 6: AST tripwires — one test per tripwire (checked both by scan_py_imports and by loader before exec).
 TRIPWIRE_CASES = [
     ("dunder_import", 'def run():\n    return __import__("os")\n', "__import__"),
-    ("importlib_import_module", 'import importlib\ndef run():\n    return importlib.import_module("os")\n', "import_module"),
+    ("importlib_import_module", 'import importlib\ndef run():\n    return importlib.import_module("os")\n', "importlib"),
     ("call_exec", 'def run():\n    exec("x = 1")\n', "exec"),
     ("call_eval", 'def run():\n    return eval("1 + 1")\n', "eval"),
     ("call_compile", 'def run():\n    return compile("1+1", "<x>", "eval")\n', "compile"),
-    ("sys_modules", 'import sys\ndef run():\n    return list(sys.modules)\n', "sys.modules"),
+    ("sys_modules", 'import sys\ndef run():\n    return list(sys.modules)\n', "import sys"),
     ("lit_dot_rivia", 'PATH = "~/.rivia/x"\ndef run():\n    return {"ok": True}\n', ".rivia"),
     ("lit_today_db", 'DB = "today.db"\ndef run():\n    return {"ok": True}\n', "today.db"),
     ("lit_dream_archive", 'D = "dream_archive"\ndef run():\n    return {"ok": True}\n', "dream_archive"),
@@ -450,7 +450,9 @@ for case_name, body_src, expect_frag in TRIPWIRE_CASES:
     os.makedirs(cdir, exist_ok=True)
     mfile = os.path.join(cdir, "mod.py")
     with open(mfile, "w", encoding="utf-8") as fh:
-        fh.write("import os\nos.environ['RIVIA_TW_RAN'] = '1'\n" + body_src)
+        # The canary now goes through the kit (a connector may no longer import os): if the module ever ran, open_db
+        # would create the connector's data folder, which is checked below.
+        fh.write("import rivia_appkit as kit\nkit.open_db(%r)\n" % conn_nm + body_src)
     with open(os.path.join(cdir, "manifest.json"), "w", encoding="utf-8") as fh:
         json.dump({
             "name": conn_nm, "label": conn_nm, "version": "0.1.0", "description": "tripwire test",
@@ -462,11 +464,10 @@ for case_name, body_src, expect_frag in TRIPWIRE_CASES:
     ok(bool(tw_hits) and any(expect_frag in h for h in tw_hits),
        "tripwire %s caught by AST scan: %s" % (case_name, tw_hits))
 
-os.environ.pop("RIVIA_TW_RAN", None)
 os.environ["RIVIA_CONNECTORS_DIR"] = tw_root
 tw_loaded = connectors.load_all()
 ok(len(tw_loaded) == len(TRIPWIRE_CASES) and all(a["ok"] is False for a in tw_loaded)
-   and os.environ.get("RIVIA_TW_RAN") is None,
+   and not any(os.path.exists(os.path.join(RIVIA_DIR, "connectors", "tw_" + n[:18])) for n, _b, _e in TRIPWIRE_CASES),
    "loader refuses all %d tripwire connectors BEFORE module execution" % len(TRIPWIRE_CASES))
 
 # Item 1c: also verify *args, async def, and FastMCP dry-run failures are refused per-connector.

@@ -9,6 +9,11 @@
 #   - authenticated Google API calls for declared scopes (connectors never see a token)
 #   - key-authenticated Google Maps Platform calls with daily caps (connectors never see the key)
 #
+# HONEST WORDING (T155 round 3): connector code is checked when it loads and runs inside Rivia. The check stops accidents
+# and careless code. It is not a sandbox: a hostile author who also gets past Jordan's review could still find a way.
+# The loader allow-list (rivia_connectors.ALLOWED_MODULES, KIT_PUBLIC) is what a connector may import and call; files and
+# databases are reached only through open_db and read_text below, inside the connector's own folder.
+#
 # Safety boundary: this module binds only the specific functions it uses (never whole Rivia
 # modules) and exposes no state writes outside ~/rivia/connectors/<name>/, no switch writes, no
 # skill changes, no access to tokens or ~/.rivia (except the Maps key, read only inside maps_request
@@ -29,10 +34,22 @@ from os.path import (
     dirname as _dirname,
     expanduser as _expanduser,
     isfile as _isfile,
+    islink as _islink,
     join as _join,
+    realpath as _realpath,
 )
 from re import IGNORECASE as _IGNORECASE, compile as _re_compile
-from sqlite3 import Connection as _Connection, connect as _sqlite_connect
+from sqlite3 import (
+    Connection as _Connection,
+    Cursor as _Cursor,
+    SQLITE_ATTACH as _SQLITE_ATTACH,
+    SQLITE_DENY as _SQLITE_DENY,
+    SQLITE_DETACH as _SQLITE_DETACH,
+    SQLITE_FUNCTION as _SQLITE_FUNCTION,
+    SQLITE_OK as _SQLITE_OK,
+    SQLITE_PRAGMA as _SQLITE_PRAGMA,
+    connect as _sqlite_connect,
+)
 from urllib.parse import parse_qsl as _parse_qsl, urlencode as _urlencode, urlsplit as _urlsplit
 
 from rivia_connector_compat import (
@@ -40,7 +57,7 @@ from rivia_connector_compat import (
     resolve_data_file as _resolve_data_file,
 )
 from rivia_connector_settings import CONNECTOR_NAME_RE
-from rivia_connectors import current_connector as _current_connector
+from rivia_connectors import current_connector as _current_connector, current_tool_kind as _current_tool_kind
 from rivia_google import (
     CONNECTOR_CONNECT_TIMEOUT as _CONNECTOR_CONNECT_TIMEOUT,
     CONNECTOR_READ_TIMEOUT as _CONNECTOR_READ_TIMEOUT,
@@ -76,8 +93,80 @@ def connector_dir(name: str) -> str:
     return folder
 
 
+_BAD_SQL = _re_compile(r"\b(attach|detach|vacuum|load_extension)\b", _IGNORECASE)
+_READ_PRAGMAS = frozenset({"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list",
+                           "data_version", "user_version", "schema_version", "page_count", "page_size",
+                           "freelist_count", "foreign_keys", "journal_mode", "encoding"})   # plain reads (no value given)
+
+
+def _check_sql(sql) -> None:
+    if not isinstance(sql, str) or _BAD_SQL.search(sql):
+        raise ValueError("this statement can reach another file and is not allowed")
+
+
+def _authorizer(action, arg1, arg2, dbname, source):
+    """sqlite's authorizer: no ATTACH or DETACH, no load_extension, and no pragma except a plain read of table info."""
+    if action in (_SQLITE_ATTACH, _SQLITE_DETACH):
+        return _SQLITE_DENY
+    if action == _SQLITE_FUNCTION and isinstance(arg2, str) and arg2.lower() == "load_extension":
+        return _SQLITE_DENY
+    if action == _SQLITE_PRAGMA and not (arg2 is None and isinstance(arg1, str) and arg1.lower() in _READ_PRAGMAS):
+        return _SQLITE_DENY
+    return _SQLITE_OK
+
+
+class _SafeCursor(_Cursor):
+    def execute(self, sql, *args):
+        _check_sql(sql)
+        return super().execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        _check_sql(sql)
+        return super().executemany(sql, *args)
+
+    def executescript(self, sql):
+        _check_sql(sql)
+        return super().executescript(sql)
+
+
+class _SafeConnection(_Connection):
+    """A connection that can't reach another file: no ATTACH, DETACH, VACUUM INTO, load_extension, writable pragma,
+    backup or serialize, and it can't take the authorizer off."""
+
+    def _no(self, *args, **kwargs):
+        raise ValueError("not allowed on a connector database")
+
+    enable_load_extension = load_extension = set_authorizer = backup = serialize = deserialize = _no
+
+    def cursor(self, factory=None):
+        return super().cursor(_SafeCursor)
+
+    def execute(self, sql, *args):
+        _check_sql(sql)
+        return self.cursor().execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        _check_sql(sql)
+        return self.cursor().executemany(sql, *args)
+
+    def executescript(self, sql):
+        _check_sql(sql)
+        return self.cursor().executescript(sql)
+
+
+def _own_file(folder: str, fname: str) -> str:
+    """The path of a plain file name inside folder; refuses anything that is a link or leaves the folder."""
+    path = _join(folder, fname)
+    real_folder = _realpath(folder)
+    if _islink(path) or _dirname(_realpath(path)) != real_folder or _dirname(_abspath(path)) != _abspath(folder):
+        raise ValueError("path leaves the connector data folder: %r" % (fname,))
+    return path
+
+
 def open_db(name: str, filename: str | None = None) -> _Connection:
-    """Open a sqlite database inside ~/rivia/connectors/<name>/ (file mode 600, default '<name>.db')."""
+    """Open a sqlite database inside ~/rivia/connectors/<name>/ (file mode 600, default '<name>.db'). The connection
+    can't reach another file (see _SafeConnection). Even while a reads tool runs this stays open: a connector's
+    own notes and cache tables are the only thing in this folder, and nothing outside it can change."""
     clean = _check_connector_name(name)
     fname = ("%s.db" % clean) if filename is None else filename
     if (
@@ -90,15 +179,38 @@ def open_db(name: str, filename: str | None = None) -> _Connection:
     ):
         raise ValueError("invalid connector database filename %r" % (fname,))
     folder = connector_dir(clean)
-    db_path = _join(folder, fname)
-    if _dirname(_abspath(db_path)) != _abspath(folder):
-        raise ValueError("database path escapes connector data folder: %r" % (fname,))
+    db_path = _own_file(folder, fname)
     fd = _os_open(db_path, _O_CREAT | _O_RDWR, 0o600)
     _os_close(fd)
     _chmod(db_path, 0o600)
-    con = _sqlite_connect(db_path, timeout=10, isolation_level=None)
+    con = _sqlite_connect(db_path, timeout=10, isolation_level=None, factory=_SafeConnection)
+    _Connection.set_authorizer(con, _authorizer)   # set once here; the subclass blocks any later change
     _chmod(db_path, 0o600)
     return con
+
+
+_TEXT_NAME_RE = _re_compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_TEXT_MAX = 256 * 1024
+
+
+def read_text(name: str, filename: str) -> str | None:
+    """Read one small text file (at most 256 KB, plain file name, no path) from this connector's own data folder.
+    None when it is missing, too big, not text or can't be read. Raises ValueError for a bad name or a link."""
+    clean = _check_connector_name(name)
+    if (not isinstance(filename, str) or not _TEXT_NAME_RE.match(filename) or ".." in filename
+            or _SECRET_WORD_RE.search(filename)):
+        raise ValueError("invalid connector file name %r" % (filename,))
+    path = _own_file(connector_dir(clean), filename)
+    if not _isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(_TEXT_MAX + 1)
+        if len(raw) > _TEXT_MAX:
+            return None
+        return raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def switch_on(name: str) -> bool:
@@ -156,6 +268,53 @@ def fail(code: str, msg: str) -> dict:
     return {"ok": False, "code": c, "error": {"code": c, "msg": m}}
 
 
+# T155 round 2: a reading tool can't change anything. While a `reads` tool (or any summary_fn) runs, every kit request is
+# GET-only, plus this exact list of read-only Maps POSTs (they ask a question; they change nothing). Refused before the
+# network. Enforced here because the kit is the only door a connector has to the network.
+_READ_ONLY_POSTS = frozenset({
+    "https://routes.googleapis.com/directions/v2:computeRoutes",
+    "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix",
+    "https://places.googleapis.com/v1/places:searchText",
+})
+
+
+def _read_only_now() -> bool:
+    return _current_tool_kind() == "reads"
+
+
+def _read_only_refusal(method, url) -> str | None:
+    """Why a request must not be sent right now, or None. Only reads tools are restricted."""
+    if not _read_only_now():
+        return None
+    verb = method.strip().upper() if isinstance(method, str) else ""
+    if verb == "GET":
+        return None
+    base = url.split("?", 1)[0] if isinstance(url, str) else ""
+    if verb == "POST" and base in _READ_ONLY_POSTS:
+        return None
+    return "a reading tool can only GET (or ask one of the read-only Maps questions); it cannot %s" % (verb or "send")
+
+
+_OVERRIDE_NAMES = frozenset({"httpmethod", "method", "xhttpmethodoverride", "xmethodoverride", "xhttpmethod",
+                             "methodoverride", "override"})
+
+
+def _method_override_refusal(url, params) -> str | None:
+    """A parameter named like a method override ($httpMethod, _method, X-HTTP-Method-Override, any case) could turn a GET
+    into a change on Google's side, so the kit refuses it in the URL's query and in params."""
+    keys = []
+    try:
+        keys += [k for k, _v in _parse_qsl(_urlsplit(url).query, keep_blank_values=True)]
+    except ValueError:
+        return "bad URL"
+    if isinstance(params, dict):
+        keys += [k for k in params if isinstance(k, str)]
+    for k in keys:
+        if "".join(ch for ch in k.lower() if ch.isalpha()) in _OVERRIDE_NAMES:
+            return "a method-override parameter (%s) is not allowed" % k[:40]
+    return None
+
+
 def google_request(
     connector: str,
     method: str,
@@ -177,6 +336,13 @@ def google_request(
         clean = _check_connector_name(connector)
     except ValueError:
         return 0, fail("bad_connector", "invalid connector name")
+    if type(method) is not str or type(url) is not str:
+        return 0, fail("bad_request", "method and url must be plain text")
+    verb = method.strip().upper()   # once, here: the checks below and the request itself use this exact value
+    why = _read_only_refusal(verb, url) or _method_override_refusal(url, params)
+    if why is not None:
+        return 0, fail("read_only" if "read" in why else "bad_request", why)
+    method = verb
     return _google_api_request(clean, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
 
 
@@ -386,9 +552,14 @@ def maps_request(
 
     if not isinstance(api, str) or api not in _MAPS_DEFAULT_CAPS:
         raise ValueError("unsupported maps api %r" % (api,))
-    if not isinstance(method, str) or method.strip().upper() not in _MAPS_HTTP_METHODS:
+    if type(method) is not str or method.strip().upper() not in _MAPS_HTTP_METHODS:
         raise ValueError("unsupported maps HTTP method %r" % (method,))
+    if type(url) is not str:
+        raise ValueError("maps URL must be plain text")
     verb = method.strip().upper()
+    why = _read_only_refusal(verb, url) or _method_override_refusal(url, params)
+    if why is not None:
+        raise ValueError(why)
 
     clean_url = _validate_maps_url(api, url)
     clean_mask = _validate_maps_field_mask(api, field_mask)
