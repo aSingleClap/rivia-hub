@@ -279,6 +279,11 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
             raise ValueError("tool #%d name must be a non-empty string" % idx)
         if registry._is_forbidden_name(tname):
             raise ValueError("tool name %r is forbidden on Rivia's door" % (tname,))
+        import rivia_trust as trust
+        banned = trust.banned_tool(tname)
+        if banned is not None:
+            raise ValueError("tool name %r is a hard limit (%s) and can never be a tool: %s"
+                             % (tname, banned, trust.HARD_LIMITS[banned]))
         if not tname.startswith(prefix) or len(tname) <= len(prefix):
             raise ValueError("tool name %r must start with %r" % (tname, prefix))
         if not TOOL_NAME_RE.match(tname):

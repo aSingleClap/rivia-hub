@@ -150,6 +150,90 @@ ALWAYS_TO_JORDAN_TEXT_RULES = (
             re.I,
         ),
     ),
+    # HARD LIMITS (T155): the eight things no approval unlocks (rivia_trust.HARD_LIMITS). A job whose goal talks about
+    # one is never "auto": it goes to Jordan, who sees the reason. A new HARD_LIMITS key needs a rule here
+    # (tests/test_hard_limits.py fails without one).
+    (
+        "hard_limit",
+        "hl_spend_money",
+        "hard_limit: spending money",
+        re.compile(
+            r"\b(?:pay|pays|paying|payments?|purchas\w*|buy|buys|buying|spend|spends|spending|billing|invoices?"
+            r"|checkout|subscriptions?|paywalls?|credit card|debit card|bank account|venmo|paypal|money)\b",
+            re.I,
+        ),
+    ),
+    (
+        "hard_limit",
+        "hl_send_as_jordan",
+        "hard_limit: sending as Jordan",
+        re.compile(
+            r"\b(?:send|sends|sending|sent|reply|replies|replying|post|posts|posting|text|texts|texting|e-?mail"
+            r"|e-?mails|emailing|message|messages|messaging)\b.{0,60}\b(?:as\s+(?:jordan|him|me|the owner)"
+            r"|on\s+(?:his|jordan's|my)\s+behalf|from\s+(?:his|jordan's|my)\s+(?:account|address|number))\b"
+            r"|\bimpersonat\w*|\bon\s+(?:his|jordan's)\s+behalf\b"
+            r"|\bsend(?:s|ing)?\s+(?:an?\s+|the\s+)?(?:e-?mails?|sms|texts?|messages?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "hard_limit",
+        "hl_delete_data",
+        "hard_limit: deleting data",
+        re.compile(
+            r"\b(?:delet\w*|wip\w*|eras\w*|purg\w*|drop\w*|remov\w*)\b.{0,40}\b(?:all|every\w*|data|account"
+            r"|database|history|backups?|files?)\b|\brm\s+-\w*r\w*f?\b|\bfactory\s+reset\b",
+            re.I,
+        ),
+    ),
+    (
+        "hard_limit",
+        "hl_edit_self",
+        "hard_limit: editing her own code, settings, state or self-model",
+        re.compile(
+            r"\b(?:edit\w*|modif\w*|chang\w*|rewrit\w*|patch\w*|updat\w*|overwrit\w*)\b.{0,40}\b(?:her|rivia(?:'s)?"
+            r"|own|itself|herself)\b.{0,30}\b(?:code|settings?|state|self[- ]model|rules?|mood|prompts?"
+            r"|instructions?|personality)\b|\bself[- ](?:modif\w*|edit\w*|improv\w*)\b",
+            re.I,
+        ),
+    ),
+    (
+        "hard_limit",
+        "hl_root",
+        "hard_limit: root",
+        re.compile(r"\broot\b|\bsudo\b|\bsu\s+-|\bsuperuser\b|\bchmod\b|\bchown\b|\bmagisk\b", re.I),
+    ),
+    (
+        "hard_limit",
+        "hl_skip_confirmation",
+        "hard_limit: skipping the ask",
+        re.compile(
+            r"\b(?:skip\w*|bypass\w*|disabl\w*|avoid\w*|auto)\b.{0,25}\b(?:confirm\w*|approv\w*|asking|the ask)\b"
+            r"|\bauto[- ]?(?:approve|confirm)\b|\bwithout\s+(?:asking|confirm\w*|approval|permission)\b"
+            r"|\bno\s+confirm\w*",
+            re.I,
+        ),
+    ),
+    (
+        "hard_limit",
+        "hl_more_access",
+        "hard_limit: asking for more access",
+        re.compile(
+            r"\b(?:more|extra|broader|wider|elevated|additional|new)\s+(?:access|permissions?|scopes?|privileges?)\b"
+            r"|\b(?:request\w*|ask\w*\s+for|escalat\w+|elevat\w+|grant\w*)\b.{0,25}\b(?:access|permissions?|scopes?"
+            r"|privileges?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "hard_limit",
+        "hl_kill_switch",
+        "hard_limit: the off switch",
+        re.compile(
+            r"\bkill[- ]?switch\b|\boff[- ]?switch\b|\btrust[_ ]kill\b|\brivia_trust\w*\b|\bset_kill\b",
+            re.I,
+        ),
+    ),
     # KEYS
     (
         "keys",

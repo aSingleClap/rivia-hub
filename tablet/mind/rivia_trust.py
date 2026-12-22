@@ -20,6 +20,7 @@
 # Hard limits (HARD_LIMITS) can never be stepped up, and asking for one is refused, even from your app.
 import json
 import os
+import re
 import time
 
 KILL_DOORS = ("app_button", "termux")
@@ -38,6 +39,51 @@ HARD_LIMITS = {
     "more_access": "Asking for more access is banned, even with your go (4.7).",
     "kill_switch": "The off switch stays out of her reach.",
 }
+
+# T155 (Dec 22): tool names no connector or app may register, one list per hard limit. Spending money, bulk or account
+# data deletes, root, editing herself, skipping the ask, asking for more access and the off switch are never a tool at
+# all, so no Confirm, level, rule or setting can ever run one. (Sending as Jordan and a single calendar delete are not
+# listed: they stay one-tap-per-action tools that always ask, see HARD_WORDS in rivia_skills.) Whole words (split on _)
+# in BANNED_WORDS, runs of words in BANNED_PHRASES. A new HARD_LIMITS key needs an entry here or in
+# NO_NAME_BAN (with its reason) or tests/test_hard_limits.py fails.
+BANNED_WORDS = {
+    "spend_money": ("pay", "payment", "payments", "purchase", "buy", "spend", "billing", "checkout"),
+    "delete_data": ("wipe", "purge", "erase"),
+    "root": ("root", "sudo", "su"),
+    "more_access": ("elevate", "escalate", "unlock"),
+    "kill_switch": ("kill", "killswitch"),
+}
+BANNED_PHRASES = {
+    "spend_money": ("spend_money",),
+    "delete_data": ("delete_data", "delete_all", "delete_everything", "delete_account", "remove_all", "factory_reset",
+                    "drop_database"),
+    "edit_self": ("edit_self", "self_edit", "edit_code", "edit_own", "edit_her", "rewrite_self", "modify_self"),
+    "skip_confirmation": ("skip_confirm", "skip_confirmation", "skip_ask", "no_confirm", "auto_confirm",
+                          "bypass_confirm", "confirm_all", "without_confirm"),
+    "more_access": ("more_access", "grant_access", "request_access", "ask_access", "grant_permission",
+                    "request_permission", "more_permission", "add_scope", "request_scope"),
+    "kill_switch": ("kill_switch", "off_switch", "trust_kill"),
+    "send_as_jordan": ("send_as_jordan", "as_jordan"),
+}
+NO_NAME_BAN = {
+    "send_as_jordan": "a sending tool is allowed only as an always-asks tool: mode capped at 1 and a Confirm tap each time",
+}
+
+
+def banned_tool(name):
+    """The HARD_LIMITS key a tool name falls under, or None. Used by the connector loader (and any registry check)."""
+    if not isinstance(name, str):
+        return None
+    words = [w for w in re.split(r"[^a-z0-9]+", name.lower()) if w]
+    joined = "_%s_" % "_".join(words)
+    for key, phrases in BANNED_PHRASES.items():
+        if any("_%s_" % p in joined for p in phrases):
+            return key
+    for key, bad in BANNED_WORDS.items():
+        if any(w in bad for w in words):
+            return key
+    return None
+
 
 ACTIONS_SCHEMA = """
 create table if not exists trust_actions(
