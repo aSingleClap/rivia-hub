@@ -7,8 +7,8 @@ real model, never the network.
      characters ...): every one refused; a plain control passes.
   4. A plugin grants nothing: switching it on changes no tool, level, unlock, connector, skill or routine switch;
      an acting tool is still stopped; only the app's button switches it; the code has no path that calls a tool.
-  5. The switch is real: default off, off means the whole bundle is quiet (a skill and a routine it lists stop running),
-     on means they MAY run (their own switches still apply).
+  5. The switch is real: default off; off silences what the plugin OWNS (own: one owner per piece), never what it only
+     lists; on means they MAY run (their own switches still apply).
   6. Connectors switched off: loads as "needs: ...", and one switched off mid-use is said plainly in the next reply.
   7. @ over HTTP (GET /phone/v1/turn/context?use=): two at once, a third dropped, unknown / off / refused names get a
      plain reason, sizes stay inside the limits next to a full memory block, a private chat gets no plugin and reads
@@ -418,7 +418,7 @@ ok(plugins.my_plugins("@day")["ok"] and plugins.my_plugins("day")["text"].starts
 toggles.set_switch("plugin.errands", True, door="app_button")
 
 # =============================================================================
-print("5. The switch is real: a skill and a routine it lists stop when it is off")
+print("5. The switch is real: only what a plugin OWNS stops when it is off; listed pieces keep running")
 # =============================================================================
 os.makedirs(os.path.join(SKILLS_DIR, "plug_skill"))
 json.dump({"name": "plug_skill", "label": "Plug skill", "summary": "A fixture skill.", "version": "1.0.0",
@@ -440,20 +440,38 @@ ok("plug_skill" in skillbook._SKILLS and "plug_check" in routines._ROUTINES and 
    "fixture skill and routines loaded")
 ok(problems_of(good("bundle_a", skills=["plug_skill"], routines=["plug_check"]), name="bundle_a") == [],
    "a plugin may list a real skill and routine")
+ok(has(problems_of(good("bundle_a", skills=["plug_skill"], own=["plug_check"]), name="bundle_a"), "not in its skills or routines"),
+   "own must name pieces the plugin lists")
+ok(has(problems_of(good("bundle_a", skills=["plug_skill"], own="plug_skill"), name="bundle_a"), "own must be a list"),
+   "own as a string is refused")
+ok(has(problems_of(good("bundle_a", skills=["plug_skill"], own=["plug_skill", "plug_skill"]), name="bundle_a"), "twice"),
+   "own naming a piece twice is refused")
+ok(problems_of(good("bundle_a", skills=["plug_skill"], own=["plug_skill"]), name="bundle_a") == []
+   and problems_of(good("bundle_a", skills=["plug_skill"]), name="bundle_a") == [],
+   "own is optional; a plugin may own a piece it lists")
 PROOT = os.path.join(TMP, "plugins_fixture")
 os.makedirs(PROOT)
-write_plugin(PROOT, "bundle_a", good("bundle_a", label="Bundle A", skills=["plug_skill"], routines=["plug_check"]))
-write_plugin(PROOT, "bundle_b", good("bundle_b", label="Bundle B", skills=["plug_skill"]))
-plugins.load_plugins(PROOT)
+write_plugin(PROOT, "bundle_a", good("bundle_a", label="Bundle A", skills=[], routines=["plug_check", "free_check"],
+                                     own=["plug_check"]))
+write_plugin(PROOT, "bundle_b", good("bundle_b", label="Bundle B", skills=["plug_skill"], own=["plug_skill"]))
+write_plugin(PROOT, "bundle_c", good("bundle_c", label="Bundle C", routines=["plug_check"], own=["plug_check"]))
+status5 = {x["name"]: x for x in plugins.load_plugins(PROOT)}
+ok(status5["bundle_a"]["valid"] and status5["bundle_b"]["valid"] and not status5["bundle_c"]["valid"]
+   and has(status5["bundle_c"]["problems"], "already owned by the bundle_a plugin"),
+   "two owners: the second plugin claiming plug_check is refused with a plain problem: %s" % status5["bundle_c"]["problems"])
+ok("plugin.bundle_c" not in toggles.BY_ID and plugins.screen()["plugins"][-1]["name"] == "bundle_c",
+   "the refused claimant has no switch and shows on the plugins screen")
+ok(toggles.PLUGIN_GATES == {"routine.plug_check": ["plugin.bundle_a"], "skill.plug_skill": ["plugin.bundle_b"]},
+   "only OWNED pieces are gated (free_check, listed by bundle_a, is not): %s" % toggles.PLUGIN_GATES)
 ok(toggles.runs("plugin.bundle_a") is False and toggles.runs("plugin.bundle_b") is False, "a new plugin is OFF by default")
 toggles.set_switch("skill.plug_skill", True, door="app_button")
 toggles.set_switch("routine.plug_check", True, door="app_button")
 toggles.set_switch("routine.free_check", True, door="app_button")
 sts = toggles.states()
 ok(sts["skill.plug_skill"][0] == "off_by_parent" and "plugin" in sts["skill.plug_skill"][1].lower(),
-   "skill switched on but its plugin off: quiet, and it says why (%s)" % (sts["skill.plug_skill"],))
-ok(sts["routine.plug_check"][0] == "off_by_parent", "routine switched on but its plugin off: quiet")
-ok(sts["routine.free_check"][0] == "on", "a routine no plugin lists is not touched")
+   "an owned skill switched on but its plugin off: quiet, and it says why (%s)" % (sts["skill.plug_skill"],))
+ok(sts["routine.plug_check"][0] == "off_by_parent", "an owned routine switched on but its plugin off: quiet")
+ok(sts["routine.free_check"][0] == "on", "a routine the plugin only LISTS keeps running while the plugin is off")
 ok("plug_skill" not in [s["name"] for s in skillbook.visible_skills()], "the skillbook doesn't show a silenced skill")
 FAKE_NOW = [datetime(2026, 12, 22, 8, 0, 5, tzinfo=rtime.TZ).timestamp()]
 routines.NOW = lambda: FAKE_NOW[0]
@@ -462,28 +480,41 @@ taint.NOW = lambda: FAKE_NOW[0]
 connectors.NOW = lambda: FAKE_NOW[0]
 ev = routines.tick()
 ran = [e["name"] for e in ev]
-ok(ran == ["free_check"], "the 08:00 tick runs the unlisted routine and NOT the silenced one: %s" % ev)
+ok(ran == ["free_check"], "the 08:00 tick: the listed routine runs although its plugin is off, the OWNED one doesn't: %s" % ev)
 toggles.set_switch("plugin.bundle_a", True, door="app_button")
 sts = toggles.states()
-ok(sts["skill.plug_skill"][0] == "on" and sts["routine.plug_check"][0] == "on",
-   "plugin on: the skill and routine MAY run (their own switches are on)")
-ok("plug_skill" in [s["name"] for s in skillbook.visible_skills()], "the skillbook shows the skill again")
+ok(sts["routine.plug_check"][0] == "on" and sts["skill.plug_skill"][0] == "off_by_parent",
+   "bundle_a on: its owned routine MAY run; bundle_b's skill is still quiet")
 FAKE_NOW[0] += 86400
 ev = routines.tick()
 ok(sorted(e["name"] for e in ev) == ["free_check", "plug_check"] and all(e["status"] == "ok" for e in ev),
-   "next 08:00: both run once the plugin is on: %s" % ev)
+   "next 08:00: both run once the owner is on: %s" % ev)
 toggles.set_switch("routine.plug_check", False, door="app_button")
 ok(toggles.states()["routine.plug_check"][0] == "off", "plugin on does NOT override the routine's own switch")
 toggles.set_switch("routine.plug_check", True, door="app_button")
+blk = plugins.bundle_text("bundle_a")["text"]
+ok("Routines for this job: plug_check, free_check." in blk and "Switched off" not in blk,
+   "the reply block names a listed routine when it is on")
+toggles.set_switch("routine.free_check", False, door="app_button")
+blk = plugins.bundle_text("bundle_a")["text"]
+ok("Routines for this job: plug_check." in blk and "Switched off or missing right now: routine free_check." in blk,
+   "a listed routine that is off is named only under 'switched off or missing'")
+toggles.set_switch("routine.free_check", True, door="app_button")
 toggles.set_switch("plugin.bundle_a", False, door="app_button")
-ok(toggles.states()["skill.plug_skill"][0] == "off_by_parent", "plugin off again: silent again")
+ok(toggles.states()["routine.plug_check"][0] == "off_by_parent" and toggles.states()["routine.free_check"][0] == "on",
+   "owner off again: the owned routine is silent again, the listed one untouched")
 toggles.set_switch("plugin.bundle_b", True, door="app_button")
 ok(toggles.states()["skill.plug_skill"][0] == "on" and toggles.states()["routine.plug_check"][0] == "off_by_parent",
-   "a skill two plugins list runs while either is on; the routine only bundle_a lists stays quiet")
+   "bundle_b on frees its skill; bundle_a's routine stays quiet (one owner each)")
+ok("Skills for this job: plug_skill." in plugins.bundle_text("bundle_b")["text"], "and its block names the skill")
 FAKE_NOW[0] += 86400
 ev = routines.tick()
 ok([e["name"] for e in ev] == ["free_check"], "and the tick agrees: %s" % ev)
 ok(toggles.states(only="plugin.bundle_b")["plugin.bundle_b"][0] == "on", "a plugin switch itself is never gated")
+plugins.load_plugins(PROOT)
+ok(toggles.PLUGIN_GATES == {"routine.plug_check": ["plugin.bundle_a"], "skill.plug_skill": ["plugin.bundle_b"]}
+   and toggles.states()["routine.plug_check"][0] == "off_by_parent",
+   "reload: the same gates come back, from the files alone")
 plugins.load_plugins(SHIPPED)
 ok("skill.plug_skill" not in toggles.PLUGIN_GATES and toggles.states()["skill.plug_skill"][0] == "on",
    "reloading without those plugins lifts the gates (the skill is its own again)")
@@ -669,7 +700,7 @@ for c in ("calendar", "gmail", "maps"):
 st, scr = http(PBASE, "/phone/v1/screens/plugins")
 ok(st == 200 and scr["ok"] and [p["name"] for p in scr["plugins"]] == ["day", "errands"], "the screen lists both plugins")
 d0 = scr["plugins"][0]
-ok(set(d0) == {"name", "label", "about", "on", "state", "state_text", "needs", "tools", "skills", "routines", "examples",
+ok(set(d0) == {"name", "label", "about", "on", "state", "state_text", "needs", "tools", "skills", "routines", "own", "examples",
                "valid", "problems"} and d0["on"] is False and d0["state"] == "off" and d0["examples"][0].startswith("@day"),
    "each row: what's inside, its state, needs, examples: %s" % sorted(d0))
 ok(d0["needs"] == ["calendar", "gmail", "maps"] and {t["name"] for t in d0["tools"]} == set(plugins._PLUGINS["day"]["tools"])

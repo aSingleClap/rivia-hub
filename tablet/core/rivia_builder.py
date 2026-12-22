@@ -868,7 +868,8 @@ def run_gate1(
                 refused = True
                 refusal_problems.append(
                     "existing plugin bundle '%s': no plugin bundle by that name exists; "
-                    "reference an existing connector as tool pieces" % pname
+                    "a bundle only groups existing reading tools, skills and routines (it owns a skill or routine "
+                    "only if it says so), so reference an existing connector as tool pieces" % pname
                 )
             else:
                 problems.append("existing %s '%s': does not exist" % (ptype, pname))

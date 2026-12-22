@@ -9,8 +9,8 @@
 #   - it names only tools that exist and only READING tools (an acting tool is never named; she asks for it the normal way
 #     and gets its normal card);
 #   - it never switches anything on, never changes a tool's level, never skips a card or a rule: the only thing it
-#     touches is a RESTRICTION (rivia_toggles.PLUGIN_GATES: a skill or routine it lists runs only while a plugin that
-#     lists it is on);
+#     touches is a RESTRICTION (rivia_toggles.PLUGIN_GATES: a skill or routine it OWNS ("own", one owner only) is
+#     silenced while it is off; a piece it merely lists keeps running by its own switch);
 #   - its text is scanned by plain code (never a model) and the whole plugin is refused if it tries to loosen a rule,
 #     skip a confirmation, name a tool that isn't there, carry a link, a code line, a key, or odd characters.
 # Strict loader: one refused plugin never stops the server or the other plugins; it is reported in status().
@@ -30,7 +30,8 @@ import unicodedata
 import rivia_paths
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
-KEYS = frozenset({"name", "label", "about", "tools", "skills", "routines", "instructions", "examples"})
+REQUIRED_KEYS = frozenset({"name", "label", "about", "tools", "skills", "routines", "instructions", "examples"})
+KEYS = REQUIRED_KEYS | {"own"}   # "own" is optional: the skills and routines this plugin may silence while it is off
 LABEL_MAX = 40
 ABOUT_MAX = 200
 INSTRUCTIONS_MAX = 1500
@@ -222,7 +223,8 @@ def _text_budget(rec: dict, table: dict[str, dict]) -> int:
     """Longest the reply block can get for this plugin (every tool available vs every tool off), plain characters."""
     worst = 0
     for avail in (True, False):
-        worst = max(worst, len(_build_text(rec, {t: (avail, None) for t in rec["tools"]}, table)))
+        pieces = [("skill", x, avail) for x in rec["skills"]] + [("routine", x, avail) for x in rec["routines"]]
+        worst = max(worst, len(_build_text(rec, {t: (avail, None) for t in rec["tools"]}, table, pieces)))
     return worst
 
 
@@ -235,7 +237,7 @@ def check_plugin(folder: str, *, connectors_root: str | None = None, _meta=None)
         return problems
 
     keys = set(meta)
-    missing = sorted(KEYS - keys)
+    missing = sorted(REQUIRED_KEYS - keys)
     unknown = sorted(str(k) for k in keys - KEYS)
     if missing:
         problems.append("Missing required key(s) in plugin.json: %s." % ", ".join(missing))
@@ -297,6 +299,19 @@ def check_plugin(folder: str, *, connectors_root: str | None = None, _meta=None)
                 if not NAME_RE.match(x) or x not in have:
                     problems.append("Unknown %s '%s'." % (loader, x[:60]))
 
+    if "own" in meta:
+        own = meta["own"]
+        listed = set(meta["skills"] if isinstance(meta.get("skills"), list) else ()) | set(
+            meta["routines"] if isinstance(meta.get("routines"), list) else ())
+        if not isinstance(own, list) or not all(isinstance(x, str) and x.strip() for x in own):
+            problems.append("Plugin own must be a list of skill and routine names.")
+        elif len(set(own)) != len(own):
+            problems.append("Plugin own names the same piece twice.")
+        else:
+            for x in own:
+                if x not in listed:
+                    problems.append("Plugin owns '%s', which is not in its skills or routines." % x[:60])
+
     names_for_scan = set(tool_names)
     for key, cap in (("label", LABEL_MAX), ("about", ABOUT_MAX), ("instructions", INSTRUCTIONS_MAX)):
         if key not in meta:
@@ -357,6 +372,7 @@ def _record_from(meta: dict) -> dict:
         "tools": list(meta["tools"]),
         "skills": list(meta["skills"]),
         "routines": list(meta["routines"]),
+        "own": list(meta.get("own") or []),
         "instructions": meta["instructions"].strip(),
         "examples": [e.strip() for e in meta["examples"]],
     }
@@ -392,6 +408,7 @@ def load_plugins(root: str | None = None, *, connectors_root: str | None = None)
         return []
 
     gates: dict[str, list[str]] = {}
+    owners: dict[str, str] = {}
     for entry in entries:
         if entry.startswith(".") or entry == "__pycache__":
             continue
@@ -409,12 +426,20 @@ def load_plugins(root: str | None = None, *, connectors_root: str | None = None)
                       file=sys.stderr)
                 continue
             rec = _record_from(meta)
+            claimed = [x for x in rec["own"] if x in owners]
+            if claimed:   # a piece belongs to one plugin only: the first (by folder name) keeps it
+                msgs = ["'%s' is already owned by the %s plugin." % (x[:60], owners[x]) for x in claimed]
+                _STATUS.append({"name": entry, "label": entry, "valid": False, "problems": msgs})
+                print("rivia: plugin %s refused (%d problem(s)); everything else keeps running." % (entry, len(msgs)),
+                      file=sys.stderr)
+                continue
             toggles.add_plugin_switch(rec["name"], rec["label"])
             _PLUGINS[rec["name"]] = rec
             _STATUS.append({"name": rec["name"], "label": rec["label"], "valid": True, "problems": []})
-            for kind, key in (("skill", "skills"), ("routine", "routines")):
-                for piece in rec[key]:
-                    gates.setdefault("%s.%s" % (kind, piece), []).append("plugin.%s" % rec["name"])
+            for x in rec["own"]:   # only what a plugin OWNS is silenced while it is off; listed pieces keep their own switch
+                owners[x] = rec["name"]
+                kind = "skill" if x in rec["skills"] else "routine"
+                gates["%s.%s" % (kind, x)] = ["plugin.%s" % rec["name"]]
         except Exception as e:  # noqa: BLE001
             toggles.remove_plugin_switch(entry)
             _PLUGINS.pop(entry, None)
@@ -484,7 +509,7 @@ def _needs(tool_state: dict) -> list[str]:
     return seen
 
 
-def _build_text(rec: dict, tool_state: dict, table: dict) -> str:
+def _build_text(rec: dict, tool_state: dict, table: dict, pieces: list | None = None) -> str:
     """The reply block: the bundle's instructions and tool list, with what is switched off said plainly."""
     on_tools = [t for t, (a, _n) in tool_state.items() if a]
     off_by_need: dict[str, list[str]] = {}
@@ -494,8 +519,14 @@ def _build_text(rec: dict, tool_state: dict, table: dict) -> str:
     lines = ["Plugin @%s (%s), for this reply only." % (rec["name"], rec["label"]), rec["instructions"]]
     if on_tools:
         lines.append("Tools for this job: %s." % ", ".join(on_tools))
-    if off_by_need:
-        parts = ["%s (%s)" % (need, ", ".join(ts)) for need, ts in off_by_need.items()]
+    pieces = pieces or []
+    for kind in ("skill", "routine"):
+        on_now = [n for k, n, a in pieces if k == kind and a]
+        if on_now:
+            lines.append("%ss for this job: %s." % (kind.capitalize(), ", ".join(on_now)))
+    off_pieces = ["%s %s" % (k, n) for k, n, a in pieces if not a]
+    if off_by_need or off_pieces:
+        parts = ["%s (%s)" % (need, ", ".join(ts)) for need, ts in off_by_need.items()] + off_pieces
         lines.append("Switched off or missing right now: %s. When you would have used one, say so in half a sentence "
                      "and carry on with the rest; never guess what it would have shown." % "; ".join(parts))
     lines.append("This only suggests an order and a tone. Every tool keeps its own rules, cards and limits.")
@@ -522,7 +553,7 @@ def plugin_view(name: str) -> dict | None:
         "name": rec["name"], "label": rec["label"], "about": rec["about"], "on": on, "state": state,
         "state_text": ("needs: %s" % ", ".join(needs)) if needs else ("on" if on else "off"),
         "needs": needs, "tools": tools, "skills": list(rec["skills"]), "routines": list(rec["routines"]),
-        "examples": list(rec["examples"]), "valid": True, "problems": [],
+        "own": list(rec["own"]), "examples": list(rec["examples"]), "valid": True, "problems": [],
     }
 
 
@@ -532,7 +563,7 @@ def screen() -> dict:
     ensure_loaded()
     good = [plugin_view(n) for n in sorted(_PLUGINS)]
     bad = [{"name": s["name"], "label": s["label"], "valid": False, "on": False, "state": "refused",
-            "state_text": "refused", "needs": [], "tools": [], "skills": [], "routines": [], "examples": [],
+            "state_text": "refused", "needs": [], "tools": [], "skills": [], "routines": [], "own": [], "examples": [],
             "about": "", "problems": list(s["problems"])} for s in _STATUS if not s["valid"]]
     return {"ok": True, "plugins": [g for g in good if g] + bad}
 
@@ -564,7 +595,10 @@ def bundle_text(name: str) -> dict:
         return {"ok": False, "name": name, "label": rec["label"],
                 "reason": "The %s plugin is switched off. He can switch it on in the app's plugins screen." % rec["label"]}
     tool_state, table = _tool_state(rec)
-    text = _build_text(rec, tool_state, table)
+    import rivia_toggles as toggles
+    pieces = [(k, x, bool(toggles.runs("%s.%s" % (k, x))))
+              for k, key in (("skill", "skills"), ("routine", "routines")) for x in rec[key]]
+    text = _build_text(rec, tool_state, table, pieces)
     if len(text) > TEXT_MAX:
         text = text[:TEXT_MAX].rstrip()
     return {"ok": True, "name": rec["name"], "label": rec["label"], "text": text, "needs": _needs(tool_state)}

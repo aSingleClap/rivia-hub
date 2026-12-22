@@ -369,8 +369,8 @@ def remove_plugin_switch(name):
     return False
 
 
-# A skill or routine that a plugin lists runs only while at least one plugin that lists it is on (a plugin switched off
-# silences its whole bundle). This only ever RESTRICTS: the piece's own switch, connector and rules still apply, and a
+# A skill or routine that a plugin OWNS (its "own" list; one owner only) runs only while that plugin is on. A piece a plugin
+# merely lists is never gated. This only ever RESTRICTS: the piece's own switch, connector and rules still apply, and a
 # plugin that is on turns nothing on. {piece id ("skill.x" / "routine.y"): [plugin switch ids]}, set by the plugin loader.
 PLUGIN_GATES = {}
 
