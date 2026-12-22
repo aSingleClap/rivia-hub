@@ -291,9 +291,13 @@ def earlier_today_lines(hits):
     return "\n".join(out)
 
 
-def context_view(after=None, now=None, record=True, limit=None):
+def context_view(after=None, now=None, record=True, limit=None, private=False):
     """M5: the memory block for one reply. Never raises; {"ok", "on", "text", "counts"}; text "" when there's nothing
     (or recall is off). record=False (a preview) changes nothing."""
+    if private:
+        return {"ok": True, "on": True,
+                "text": "This is a private chat: you have no memories here and nothing is saved.",
+                "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}}
     import rivia_memory as memory
     now = time.time() if now is None else now
     out = {"ok": True, "on": recall_on(), "text": "", "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}}
@@ -336,8 +340,9 @@ def context_view(after=None, now=None, record=True, limit=None):
                 lines.append(line)
                 used.append(mid)
                 size += len(line)
-            hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX)
-                    if h["id"] not in used][:HITS_MAX] if his else []
+            raw_hits = memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX) if his else []
+            hits = [h for h in raw_hits if h["id"] not in used][:HITS_MAX]
+            proj_hits = list(raw_hits)
             # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
             if his:
                 try:
@@ -345,13 +350,23 @@ def context_view(after=None, now=None, record=True, limit=None):
                     if embed.available():
                         embed.index(mcon, limit=5)   # a few new or edited ones; the dream indexes the rest nightly
                         seen = set(used) | {h["id"] for h in hits}
+                        proj_seen = {h["id"] for h in proj_hits}
                         for h in embed.search(mcon, his, limit=HITS_MAX):
+                            if h["id"] not in proj_seen:
+                                proj_hits.append(h)
+                                proj_seen.add(h["id"])
                             if h["id"] not in seen and len(hits) < HITS_MAX:
                                 hits.append(h)
                                 seen.add(h["id"])
                                 h["by_meaning"] = True   # counted after fitting (only the ones she sees)
                 except Exception:  # noqa: BLE001
                     pass
+            proj_line, proj_count = "", 0
+            try:
+                import rivia_projects as projects
+                proj_line, proj_count = projects.context_line(mcon, proj_hits)
+            except Exception:  # noqa: BLE001
+                proj_line, proj_count = "", 0
             q = None
             if record:
                 mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
@@ -423,6 +438,9 @@ def context_view(after=None, now=None, record=True, limit=None):
         lines = [p[1] for p in prof_pairs]
         if lines:
             fits(prof_part := prof_head + "\n".join(lines))
+        # T168: projects line goes after self-facts and situation, but is dropped BEFORE memories when space is short.
+        if proj_line and not fits(proj_line):
+            proj_line = ""
         if record:
             ids = [p[0] for p in self_pairs + prof_pairs] + [h["id"] for h in kept_hits]
             if ids or q_part:
@@ -444,10 +462,13 @@ def context_view(after=None, now=None, record=True, limit=None):
                         mcon.execute("commit")
                 finally:
                     mcon.close()
-        parts = [p for p in (self_facts_text, situation, sel_part, prof_part, hit_part, today_part, q_part) if p]
+        parts = [p for p in (self_facts_text, situation, proj_line, sel_part, prof_part, hit_part, today_part, q_part)
+                 if p]
         out["text"] = "\n\n".join(parts)
         if t:
             out["counts"]["today"] = len(t)
+        if proj_line:
+            out["counts"]["projects"] = proj_count
         out["counts"].update(profile=len(lines), hits=len(hit_lines), question=1 if q_part else 0, self=len(selves))
         return out
     except Exception as e:  # noqa: BLE001
