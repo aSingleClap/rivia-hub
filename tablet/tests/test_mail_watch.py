@@ -812,7 +812,9 @@ calls_before = len(fetch_calls())
 t += 301
 poll(t)
 ok(any("old1" in c[1] for c in fetch_calls()[calls_before:]), "a message that has left the 2-hour window is still retried")
-ok("old1" not in mw._load_state()["retry"] and QUEUE == [], "when read at last it is resolved, but far too old to act on")
+ok("old1" not in mw._load_state()["retry"] and len(QUEUE) == 1, "when read at last (within a day of arriving) it is handled normally, once")
+poll(t + 400)
+ok(len(QUEUE) == 1, "and not again")
 # given up after 24 h, only if other calls worked since
 reset()
 seed(NOW)
@@ -866,6 +868,42 @@ poll(NOW + 301)
 kept = mw._load_state()["retry"]
 ok(len(kept) == 50 and "r00" not in kept and "r54" in kept, "the retry list holds at most 50, the oldest dropped first (%d)" % len(kept))
 ok("5 dropped from the retry list" in ERR.getvalue()[n0:], "and says how many it dropped, as a count only")
+# a long outage: mail that arrived meanwhile is handled once when Gmail answers again (a day at most)
+reset()
+trg.add("During outage", "email", {"from": OTHER_DOM}, "Mail came during the outage", now=NOW - 100, cooldown_s=600)
+seed(NOW)
+SERVER.fail_list = 1
+SERVER.add(make_msg("out_b", subject="sent in the outage", at=3600, labels=["SENT"], to=tagged))
+SERVER.add(make_msg("out_a", frm=rand_addr(OTHER_DOM), headers=google_headers(OTHER), labels=["INBOX"], subject="x", at=3700))
+SERVER.add(make_msg("too_old", subject="30 hours before", at=-30 * 3600, labels=["SENT"], to=tagged))
+t = NOW + 301
+for _ in range(40):
+    poll(t)
+    t = max(mw._load_state()["next_poll"], t + 1)
+    if t > NOW + 4 * 3600:
+        break
+ok(QUEUE == [] and t > NOW + 3 * 3600, "three hours of Gmail failing: nothing yet")
+SERVER.fail_list = 0
+n0 = len(ERR.getvalue())
+poll(mw._load_state()["next_poll"] + 1)
+topics = sorted(q["topic"] for q in QUEUE)
+ok(topics == ["Mail came during the outage", "You sent me an email"], "when Gmail answers again, both the mail to her and the email trigger are handled: %r" % topics)
+ok(len(QUEUE) == 2 and all("too_old" not in q["why"] for q in QUEUE), "mail older than a day is not (30 hours back)")
+poll(mw._load_state()["next_poll"] + 1)
+poll(mw._load_state()["next_poll"] + 1)
+ok(len(QUEUE) == 2, "and only once")
+# a retry that finally works more than a day after arriving is dropped, with a count
+reset()
+seed(NOW)
+SERVER.add(make_msg("day1", subject="x", at=10, labels=["SENT"], to=tagged))
+SERVER.bad_ids = {"day1"}
+poll(NOW + 301)
+SERVER.add(make_msg("fill", subject="other", at=26 * 3600))
+n0 = len(ERR.getvalue())
+poll(NOW + 25 * 3600)
+SERVER.bad_ids = set()
+ok("day1" not in mw._load_state()["retry"] and not any("day1" in q["why"] for q in QUEUE), "after 24 hours of failing it is dropped, not acted on")
+ok("1 given up" in ERR.getvalue()[n0:], "with the count-only log line")
 # no work at all when there is nothing to do
 reset(label_on=False)
 SERVER.add(make_msg("n1", subject="x", at=10))

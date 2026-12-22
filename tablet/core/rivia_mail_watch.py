@@ -16,8 +16,9 @@
 #   M3  The owner's address is asked of Google at run time. No address is stored here, in a test, in a log.
 #   M4  Nothing about an email is logged except counts. State (ids, times, counts) lives in routines.db meta.
 #   M5  Ids are remembered BEFORE anything fires, so a restart never fires twice (at most once, never twice).
-#   M6  The first poll only seeds the list of ids and fires nothing; mail older than 2 hours, or from before a
-#       trigger was armed or the label feature was turned on, is never acted on.
+#   M6  The first poll only seeds the list of ids and fires nothing; mail from before a trigger was armed or
+#       writing to her was turned on is never acted on, and nor is mail older than a day. After an outage longer than
+#       2 hours the lists go back to the last good poll (a day at most), so mail from the outage is handled once.
 #   M7  At most 10 messages fetched a poll, 8 seconds in all, backing off (5 min -> 1 h) after errors; at most
 #       10 mail-to-Rivia talk items a day.
 #   M8  The label setting and the on/off are changed only from the app (door app_button); Rivia has no tool for it.
@@ -42,7 +43,8 @@ PROBLEMS = {
     "profile_failed": "Rivia couldn't find out which Google account is signed in, so mail to her is paused.",
     "fetch_failed": "Rivia couldn't read your mail on the last check. She will try again later.",
 }
-FRESH_S = 2 * 3600
+FRESH_S = 2 * 3600            # the usual look-back
+LOOKBACK_MAX_S = 24 * 3600    # after an outage or a retry: back to the last good poll, never more than a day
 SEEN_KEEP = 300
 B_PER_DAY = 10
 MAIL_TOPIC = "You sent me an email"
@@ -222,8 +224,8 @@ def _matching_trigger_ids(triggers_rows, records, ts):
     for row in triggers_rows:
         for rec in records:
             at = rec.get("at") or 0.0
-            if at < row["armed_at"] or at < ts - FRESH_S:
-                continue   # arrived before the trigger was switched on, or long ago
+            if at < row["armed_at"] or at < ts - LOOKBACK_MAX_S:
+                continue   # arrived before the trigger was switched on, or more than a day ago
             if email_matches(row["when"], rec):
                 ids.append(row["id"])
                 break
@@ -303,11 +305,16 @@ def _tick(now):
     except ValueError:
         on_at = 0.0
     seed = not state["seeded"]
+    # Usually the last 2 hours. After a longer outage the lists go back to the last good poll (a day at most), and
+    # a message from the retry list counts if it arrived within a day. Handled ids are remembered, so it is still once.
+    after_ts = ts - FRESH_S
+    if state["last_ok"] and ts - state["last_ok"] > FRESH_S:
+        after_ts = max(state["last_ok"] - POLL_EVERY_S, ts - LOOKBACK_MAX_S)
     result = _run_in_connector(
         watch_poll, seed=seed, seen_a=set(state["seen"]), done_b=set(state["done_b"]), retry_ids=list(state["retry"]),
-        after_ts=int(ts - FRESH_S), want_a=bool(rows),
+        after_ts=int(after_ts), want_a=bool(rows),
         label_name=settings["label"] if settings["write_to_her"] else None,
-        b_since_s=max(on_at, ts - FRESH_S), keep_going=_gmail_on, b_allowed=b_allowed)
+        b_since_s=max(on_at, ts - LOOKBACK_MAX_S), keep_going=_gmail_on, b_allowed=b_allowed)
     state["last_check"] = ts
     if not isinstance(result, dict) or result.get("ok") is not True:
         code = result.get("error") if isinstance(result, dict) else None
@@ -327,7 +334,7 @@ def _tick(now):
     if seed:
         state["seen"] = _remember(state["seen"], result["listed_a"])
         state["done_b"] = _remember(state["done_b"], result["listed_b"])
-        state.update(seeded=True, fails=0, problem="", next_poll=ts + POLL_EVERY_S)
+        state.update(seeded=True, fails=0, problem="", next_poll=ts + POLL_EVERY_S, last_ok=ts)
         _save_state(state)
         _log("seeded (%d known)" % len(result["listed_a"]))
         return None
