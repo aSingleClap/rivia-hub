@@ -227,14 +227,122 @@ def missing_scopes(*needed, tokens=None):
 
 def scopes_payload(tokens=None):
     """Granted OAuth scopes on the saved token. Safe if no token is present.
-    scopes_complete checks REQUIRED_SCOPES only, so extra per-connector scopes never break the 05:30 check."""
+    scopes_complete is True only when the token has REQUIRED_SCOPES and every permission a switched-on connector needs
+    (T171: a sign-in that quietly lost Gmail or calendar-change permission used to read as complete). It also carries
+    missing_permissions (by connector, with the full scope strings), missing_scopes, needed_scopes and
+    connectors_checked (False when the connector list could not be read; then needed is the base set)."""
     if tokens is None:
         try:
             tokens = load_tokens()
         except GcalError:
             return {"scopes": [], "scopes_complete": False}
     scopes = sorted(granted_scopes(tokens))
-    return {"scopes": scopes, "scopes_complete": has_scopes(*REQUIRED_SCOPES, tokens=tokens)}
+    out = {"scopes": scopes}
+    out.update(permissions_payload(tokens=tokens))
+    out["scopes_complete"] = bool(has_scopes(*REQUIRED_SCOPES, tokens=tokens) and not out["missing_scopes"])
+    return out
+
+
+# ---------- What a sign-in must grant (T171) ----------
+
+BASE_GROUP = "rivia"
+BASE_LABEL = "Calendar and backup"
+
+
+def _connector_manifests():
+    """[(name, label, [scopes])] for every connector Rivia knows. The loaded list when the server has loaded
+    connectors; otherwise the manifests on disk (so `rivia sched ...` in its own process sees them too).
+    Raises on a failure so the caller can say it could not check."""
+    import rivia_connectors as connectors
+    if connectors._CONNECTORS:
+        return [(rec["name"], rec.get("label") or rec["name"], list(rec.get("google_scopes") or ()))
+                for rec in connectors._CONNECTORS if rec.get("ok")]
+    if not connectors.connectors_enabled():
+        return []
+    root = connectors.connectors_dir()
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for entry in sorted(os.listdir(root)):
+        mpath = os.path.join(root, entry, "manifest.json")
+        if entry.startswith(".") or not os.path.isfile(mpath):
+            continue
+        try:
+            with open(mpath) as f:
+                m = json.load(f)
+            scopes = [x.strip() for x in (m.get("google_scopes") or []) if isinstance(x, str) and x.strip()]
+            out.append((str(m.get("name") or entry), str(m.get("label") or m.get("name") or entry), scopes))
+        except (OSError, ValueError, AttributeError):
+            continue  # one broken manifest never stops the rest
+    return out
+
+
+def _connector_switched_on(name):
+    """True when Jordan's switch connector.<name> is on. Works in the server (registered switches) and in a separate
+    process (the saved choice in the switches file)."""
+    import rivia_toggles as toggles
+    pid = "connector.%s" % name
+    if pid in toggles.BY_ID:
+        return bool(toggles.runs(pid))
+    known, unknown, _problem, _broken = toggles._read_file_parts()
+    choice = known.get(pid, unknown.get(pid, False))
+    return choice is True and toggles.env_allows("RIVIA_CONNECTORS")
+
+
+def needed_permissions():
+    """What the saved Google token must grant: REQUIRED_SCOPES plus the scopes of every connector switched on.
+    Returns {"groups": [{"connector", "label", "scopes"}], "needed": [scope, ...], "checked": bool}. The first group
+    is always the base set. If the connector list can't be read, only the base set is needed and checked is False.
+    Never raises."""
+    groups = [{"connector": BASE_GROUP, "label": BASE_LABEL, "scopes": list(REQUIRED_SCOPES)}]
+    checked = True
+    try:
+        have = set(REQUIRED_SCOPES)
+        for name, label, scopes in _connector_manifests():
+            extra = [x for x in scopes if x not in have]
+            if not scopes or not _connector_switched_on(name):
+                continue
+            have.update(extra)
+            if extra:
+                groups.append({"connector": name, "label": label, "scopes": extra})
+    except Exception:  # noqa: BLE001
+        groups = groups[:1]
+        checked = False
+    needed = []
+    for g in groups:
+        for x in g["scopes"]:
+            if x not in needed:
+                needed.append(x)
+    return {"groups": groups, "needed": needed, "checked": checked}
+
+
+def missing_permissions_for(granted, need=None):
+    """The groups of `need` (default needed_permissions()) with the scopes `granted` (a set) lacks:
+    [{"connector", "label", "scopes"}]. Empty when nothing is missing."""
+    need = need or needed_permissions()
+    out = []
+    for g in need["groups"]:
+        lacking = [x for x in g["scopes"] if x not in granted]
+        if lacking:
+            out.append({"connector": g["connector"], "label": g["label"], "scopes": lacking})
+    return out
+
+
+def permissions_payload(tokens=None, *, granted=None, need=None):
+    """{"missing_permissions": [by connector], "missing_scopes": [flat full strings], "needed_scopes": [...],
+    "connectors_checked": bool}. Scope names only, never token values. Never raises."""
+    if granted is None:
+        granted = granted_scopes(tokens)
+    need = need or needed_permissions()
+    missing = missing_permissions_for(set(granted), need)
+    flat = []
+    for g in missing:
+        flat.extend(x for x in g["scopes"] if x not in flat)
+    out = {"missing_permissions": missing, "missing_scopes": flat, "needed_scopes": list(need["needed"]),
+           "connectors_checked": bool(need["checked"])}
+    if not need["checked"]:
+        out["note"] = "couldn't check connectors"
+    return out
 
 
 def allowed_scopes() -> set[str]:
@@ -247,6 +355,7 @@ def allowed_scopes() -> set[str]:
                 out.add(s.strip())
     except Exception:  # noqa: BLE001
         pass
+    out.update(needed_permissions()["needed"])  # a separate process (rivia sched google-login) has no loaded list
     return out
 
 
@@ -259,8 +368,9 @@ def unexpected_scopes(tokens=None) -> list[str]:
 
 
 def login_scope():
-    """Scopes requested by rivia sched google-login: calendar read and Drive file backup."""
-    return SCOPE_ALL
+    """Scopes requested by rivia sched google-login: calendar read and Drive file backup, plus those of every
+    connector that is switched on (the same set the app is told to ask for). With no connector on, SCOPE_ALL."""
+    return " ".join(needed_permissions()["needed"])
 
 
 def require_scopes(*needed, tokens=None):
@@ -361,7 +471,8 @@ def exchange_code(code, verifier, redirect_uri):
     return data
 
 
-def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
+def _refresh_tokens(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
+    """Ask Google for a new access token; returns the updated token dict without saving it."""
     cid, sec = creds_for(tokens)
     refresh = tokens.get("refresh_token")
     if not refresh:
@@ -386,8 +497,32 @@ def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
         tokens["refresh_token"] = data["refresh_token"]
     if data.get("scope"):
         tokens["scope"] = data["scope"]
+    return tokens
+
+
+def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
+    tokens = _refresh_tokens(tokens, timeout=timeout, retries=retries)
     save_tokens(tokens)
     return tokens
+
+
+def refresh_alive(tokens, *, timeout=5):
+    """Does this saved token still refresh? Nothing is saved. True: yes. False: Google definitely refused it
+    (invalid_grant, or no refresh token). None: could not tell (network, timeout, a server error, missing client
+    settings): the caller must not treat that as dead."""
+    if not (tokens or {}).get("refresh_token"):
+        return False
+    try:
+        creds_for(tokens)
+    except GcalError:
+        return None
+    try:
+        _refresh_tokens(tokens, timeout=timeout, retries=0)
+        return True
+    except GcalError as e:
+        return False if e.code == "calendar_login_expired" else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def load_tokens():

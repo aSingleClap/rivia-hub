@@ -4,8 +4,8 @@
 # The app signs in with Google (offline access, serverClientId = the Web client) and posts
 # {"server_auth_code": "..."}. The server exchanges the code at Google's token endpoint, checks
 # the id_token (aud = the Web client, iss = Google, email_verified, email = RIVIA_LOGIN_EMAIL),
-# requires a refresh_token and every scope google-login asks for, backs up and saves the Google
-# token in google-login's format, then mints the app token the way `rivia token` does.
+# requires a refresh_token and the base scopes, backs up and saves the Google
+# token in google-login's format (unless the saved token already grants more and still refreshes: then it stays), then mints the app token the way `rivia token` does.
 #
 # The id_token is not signature-checked: it comes straight from Google's token endpoint over
 # TLS in exchange for our client secret, which OpenID Connect Core 3.1.3.7 accepts in place of
@@ -168,9 +168,13 @@ def login(code, mint, now=None):
     }
     if client_tag:
         tokens["client"] = client_tag
+    need = google.needed_permissions()
+    keep, checked, saved = _keep_saved(tokens, need)
+    effective = saved if keep else tokens
     try:
-        _backup_token_file()
-        google.save_tokens(tokens)
+        if not keep:
+            _backup_token_file()
+            google.save_tokens(tokens)
     except OSError:
         raise Refused(500, "token_save_failed")
     try:
@@ -179,7 +183,55 @@ def login(code, mint, now=None):
         raise Refused(500, "app_token_failed")
     if unexpected:
         _log("unexpected_scopes=%s" % json.dumps(unexpected))
-    return {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
+    reply = {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
+    reply.update(google.permissions_payload(granted=google.granted_scopes(effective), need=need))
+    reply["kept"] = bool(keep)
+    reply["checked"] = bool(checked)
+    _note_permissions(reply["missing_scopes"])
+    if keep:
+        _log("kept the saved Google token (the new one grants less)")
+    elif reply["missing_scopes"]:
+        _log("saved; still missing %d permission(s)" % len(reply["missing_scopes"]))
+    return reply
+
+
+def _meaningful(scopes):
+    """Granted scopes that are permissions (not sign-in identity or the legacy phone scope)."""
+    return set(scopes) - google.OIDC_SCOPES - google.LEGACY_PHONE_SCOPES
+
+
+def _keep_saved(new_tokens, need):
+    """Decide whether the saved Google token stays instead of the new one. Returns (keep, checked, saved_tokens).
+    Only reached after the id token proved the new token is the same account as the saved sign-in is allowed to be.
+    The saved token stays when the new one lacks something it has AND does not cover more of what is needed, and the
+    saved one still refreshes. If the refresh could not be tried (network), it stays too, with checked False. Only
+    Google's definite refusal (invalid_grant) lets the new token replace it."""
+    try:
+        saved = google.load_tokens()
+    except google.GcalError:
+        return False, False, None
+    new_have = _meaningful(google.granted_scopes(new_tokens))
+    old_have = _meaningful(google.granted_scopes(saved))
+    if old_have <= new_have:
+        return False, False, saved           # equal or broader: the new token replaces it
+    needed = set(need["needed"])
+    if len(new_have & needed) > len(old_have & needed):
+        return False, False, saved           # lacks some, but covers more of what is needed
+    alive = google.refresh_alive(saved)
+    if alive is False:
+        return False, True, saved            # the saved one is dead: save the new one, mark what is missing
+    return True, alive is True, saved
+
+
+def _note_permissions(missing_scopes):
+    """A fully restored set re-arms the once-per-loss notice. Never raises."""
+    if missing_scopes:
+        return
+    try:
+        import rivia_gcal as gcal
+        gcal.clear_permission_notice()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _reply(obj, status=200):

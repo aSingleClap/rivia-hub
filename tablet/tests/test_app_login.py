@@ -222,7 +222,7 @@ c = code("good")
 r = login(c)
 body = r.json()
 ok(r.status == 200 and body["ok"] is True and isinstance(body["app_token"], str)
-   and body["expires_in"] == ra.APP_TOKEN_DAYS * 86400 and set(body) == {"ok", "app_token", "expires_in"},
+   and body["expires_in"] == ra.APP_TOKEN_DAYS * 86400 and {"ok", "app_token", "expires_in"} <= set(body) and body["kept"] is False and body["missing_scopes"] == [],
    "a good sign-in returns ok, app_token and expires_in (%d days)" % ra.APP_TOKEN_DAYS)
 ok(r.headers.get("cache-control") == "no-store", "the reply is not cached")
 form = SEEN[-1]

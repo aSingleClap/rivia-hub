@@ -68,6 +68,7 @@ from rivia_google import (  # noqa: F401  Google credentials and tokens (core); 
     has_scopes,
     missing_scopes,
     scopes_payload,
+    BASE_GROUP,
     allowed_scopes,
     login_scope,
     require_scopes,
@@ -397,6 +398,7 @@ NOTIFY_TITLE = "Rivia"
 NOTIFY_CONTENT = "Google sign-in expired. Run rivia sched google-login"
 NOTIFY_SCOPE_CONTENT = "Google sign-in needs the Drive backup scope. Run rivia sched google-login"
 SCOPE_NOTICE_DAY_KEY = "gcal_scope_notice_day"
+PERM_NOTICE_KEY = "gcal_permission_announced"   # JSON list: the missing scopes already announced (T171)
 NOTIFY_TIMEOUT_S = 8
 DEFAULT_CHECK_HOUR = 5
 DEFAULT_CHECK_MINUTE = 30
@@ -503,6 +505,75 @@ def maybe_notify_missing_scopes(now=None):
         sent = post_termux_notification(NOTIFY_SCOPE_CONTENT)
         return {"first_today": True, "reason": "no_db", "notified": bool(sent.get("ok")),
                 "notify": sent, "fix": FIX_RELOGIN}
+
+
+def _plain_names(groups):
+    labels = [g["label"] for g in groups]
+    if len(labels) <= 1:
+        return "".join(labels)
+    return ", ".join(labels[:-1]) + " and " + labels[-1]
+
+
+def permission_notice_text(groups):
+    """One plain sentence naming the connectors that need permission again. No tokens, no addresses."""
+    return "%s need your permission again: Connectors, then %s" % (_plain_names(groups), groups[0]["label"])
+
+
+def clear_permission_notice():
+    """Everything is granted again: the next loss is announced afresh."""
+    try:
+        _meta_set(PERM_NOTICE_KEY, "[]")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _announce_talk(text, source_id):
+    """Put one talk item in Rivia's queue. Never raises."""
+    try:
+        import rivia_routines as routines
+        import rivia_speak as speak
+        con = routines._open_rw()
+        try:
+            speak.enqueue(text[:120], "google permissions", "reminder", source_id, con=con)
+        finally:
+            con.close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def maybe_announce_missing_permissions(missing_groups, now=None):
+    """Once per loss, not every night: a talk item and a notification naming the connectors that lost permission.
+    missing_groups is rivia_google.missing_permissions_for(...) (connector groups; the base set has its own daily
+    notice). Announces again only when the missing set grows (compared with the last set seen, so a partial restore followed
+    by a new loss counts as growth), or after it was fully restored and lost again.
+    Never raises."""
+    groups = [g for g in (missing_groups or []) if g.get("connector") != BASE_GROUP]
+    missing = {x for g in groups for x in g["scopes"]}
+    try:
+        raw = _meta_get(PERM_NOTICE_KEY)
+        announced = set(json.loads(raw)) if raw else set()
+    except Exception:  # noqa: BLE001
+        announced = set()
+    if not missing:
+        if announced:
+            clear_permission_notice()
+        return {"announced": False, "reason": "nothing_missing"}
+    if missing <= announced:
+        if missing != announced:   # part of it came back: remember the smaller set, so a new loss counts as growth
+            try:
+                _meta_set(PERM_NOTICE_KEY, json.dumps(sorted(missing)))
+            except Exception:  # noqa: BLE001
+                pass
+        return {"announced": False, "reason": "already_announced"}
+    text = permission_notice_text(groups)
+    try:
+        _meta_set(PERM_NOTICE_KEY, json.dumps(sorted(missing)))
+    except Exception:  # noqa: BLE001
+        pass
+    talk = _announce_talk(text, "perm:%d" % int((now or datetime.now(TZ)).timestamp()))
+    sent = post_termux_notification(text)
+    return {"announced": True, "reason": "recorded", "text": text, "talk": talk, "notified": bool(sent.get("ok"))}
 
 
 def _store():
@@ -638,17 +709,31 @@ def run_signin_check(now=None, *, mark_ran=True):
         out["status"] = status
         out["scopes"] = scopes["scopes"]
         out["scopes_complete"] = scopes["scopes_complete"]
+        for k in ("missing_permissions", "missing_scopes", "needed_scopes", "connectors_checked"):
+            out[k] = scopes[k]
+        if "note" in scopes:
+            out["note"] = scopes["note"]
+        base_missing = [g for g in scopes["missing_permissions"] if g["connector"] == BASE_GROUP]
+        other_missing = [g for g in scopes["missing_permissions"] if g["connector"] != BASE_GROUP]
         if scopes["scopes_complete"]:
             out["message"] = "Google sign-in is valid."
             out["needs_relogin"] = False
+            maybe_announce_missing_permissions([], now=now)   # restored: the next loss is announced afresh
         else:
             out["needs_relogin"] = True
-            out["message"] = (
-                "Google sign-in is valid for calendar reads, but is missing "
-                "the Drive backup scope. Run: rivia sched google-login"
-            )
-            rec = maybe_notify_missing_scopes(now=now)
-            out["notified"] = bool(rec.get("notified"))
+            if base_missing:
+                out["message"] = (
+                    "Google sign-in is valid for calendar reads, but is missing "
+                    "the Drive backup scope. Run: rivia sched google-login"
+                )
+                rec = maybe_notify_missing_scopes(now=now)
+                out["notified"] = bool(rec.get("notified"))
+            else:
+                out["message"] = "Google sign-in is valid, but " + permission_notice_text(other_missing)
+        if other_missing:
+            ann = maybe_announce_missing_permissions(other_missing, now=now)
+            out["permission_notice"] = bool(ann.get("announced"))
+            out["notified"] = bool(out["notified"] or ann.get("notified"))
         checked = True
     except GcalError as e:
         rec = maybe_notify_signin_expired(e, now=now)
