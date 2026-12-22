@@ -69,6 +69,24 @@ def risk(job):
     return {"route": "auto", "why": ["fake read-only risk decision"]}
 
 
+PLAN_EXTRA = dict(plan=None, plan_hash=None, approved_plan=None, approved_at=None, goal_edits=0,
+                  plan_started=False, status_note="", can_edit_goal=False)
+
+
+PLAN_TEXT = "What: add a helper.\nFiles: skills/demo/helper.py, skills/demo/tests/test_helper.py\nRisks: none."
+
+
+def approved_code_job(goal="Add a tiny helper."):
+    """A code job taken the whole way: request, plan, Jordan's approval."""
+    made = request(kind="code", goal=goal)
+    assert made["status"] == "planning" and made["route"] == "jordan", made
+    assert jobs.plan_claim(made["id"], "planner")
+    assert jobs.plan_submit(made["id"], "planner", PLAN_TEXT)["ok"]
+    stored = next(j for j in jobs.waiting() if j["id"] == made["id"])
+    jobs.settings(dict(id=made["id"], action="approve", plan_hash=stored["plan_hash"]), door="app_button")
+    return made
+
+
 def row(job_id):
     return next(job for job in jobs.screen()["jobs"] if job["id"] == job_id)
 
@@ -80,9 +98,12 @@ def stored_risk(job_id):
 
 def worker_finishes(job_id, status, answer=None):
     with closing(rt._open_rw()) as db:
+        proof = ""
+        if status == "done" and db.execute("select kind from agent_jobs where id=?", (job_id,)).fetchone()[0] == "code":
+            proof = ",pr_url='https://example.com/pr/9',usage_json='{\"tests_passed\": true}'"
         assert db.execute(
-            "update agent_jobs set status=?,finished_at=110,exit_code=0,answer=? "
-            "where id=? and status='running'", (status, answer, job_id)).rowcount == 1
+            "update agent_jobs set status=?,finished_at=110,exit_code=0,answer=?" + proof +
+            " where id=? and status='running'", (status, answer, job_id)).rowcount == 1
 
 
 assert jobs.screen() == {"ok": True, "jobs": []}
@@ -145,11 +166,11 @@ assert jobs.waiting()[1]["risk"]["why"] == ["risk check not installed"]
 assert not jobs.claim(review["id"], "worker")
 
 with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=risk)}):
-    auto = request(kind="code")
+    auto = approved_code_job()
     stale = request(kind="test")
     timeout = request()
     assert request()["code"] == "daily_limit"
-assert auto["route"] == "auto" and auto["status"] == "queued"
+assert auto["route"] == "jordan" and row(auto["id"])["status"] == "queued"
 
 routes = [route for route in rivia_server.phone_routes() if route.path in (SCREEN, APPROVALS, SETTINGS)]
 assert {route.path for route in routes} == {SCREEN, APPROVALS, SETTINGS}
@@ -185,11 +206,11 @@ with TestClient(app) as client:
         "agent_jobs": [
             dict(id=decline["id"], created=row(decline["id"])["created"], agent="codex", kind="read",
                  goal="x" * 1000, targets=["tablet"], capabilities=["repo.read"],
-                 risk={"route": "jordan", "write_up": WRITE_UP}, status="waiting_jordan"),
+                 risk={"route": "jordan", "write_up": WRITE_UP}, status="waiting_jordan", **PLAN_EXTRA),
             dict(id=review["id"], created=row(review["id"])["created"], agent="codex", kind="read",
                  goal=ARGS["goal"], targets=["tablet"], capabilities=[],
                  risk={"route": "jordan", "why": ["risk check not installed"], "write_up": UNAVAILABLE},
-                 status="waiting_jordan"),
+                 status="waiting_jordan", **PLAN_EXTRA),
         ],
     }
 
@@ -298,7 +319,7 @@ with patch.object(jobs.time, "time", return_value=tomorrow):
     assert invalid_risk["route"] == "jordan" and invalid_risk["status"] == "waiting_jordan"
     assert stored_risk(invalid_risk["id"])["write_up"] == UNAVAILABLE
     with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=risk)}):
-        code = request(kind="code")
+        code = approved_code_job()
         read = request(kind="read")
         empty = request()
 
