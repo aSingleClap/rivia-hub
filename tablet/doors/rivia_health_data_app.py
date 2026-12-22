@@ -72,8 +72,10 @@ def handle_post(body, *, door=DOOR, now=None) -> tuple[int, dict]:
         return 200, health_data.ingest_days(body["days"], door=door, now=now)
     except PermissionError:
         return 403, _error("not_allowed", "app only")
-    except ValueError as exc:
+    except health_data.HealthValidationError as exc:
         return 400, _error("bad_request", str(exc))
+    except (ValueError, OverflowError):
+        return 400, _error("bad_request", "invalid health data")
 
 
 async def screen(request: Request):
@@ -81,8 +83,8 @@ async def screen(request: Request):
         return JSONResponse(_error("method_not_allowed", "use GET"), status_code=405)
     try:
         status, reply = await asyncio.to_thread(handle_get)
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse(_error("internal", type(exc).__name__), status_code=500)
+    except Exception:  # noqa: BLE001
+        return JSONResponse(_error("internal", "health data is unavailable"), status_code=500)
     return JSONResponse(reply, status_code=status)
 
 
@@ -97,8 +99,8 @@ async def settings(request: Request):
         return JSONResponse(err[1], status_code=err[0])
     try:
         status, reply = await asyncio.to_thread(handle_post, body)
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse(_error("internal", type(exc).__name__), status_code=500)
+    except Exception:  # noqa: BLE001
+        return JSONResponse(_error("internal", "health data is unavailable"), status_code=500)
     return JSONResponse(reply, status_code=status)
 
 
