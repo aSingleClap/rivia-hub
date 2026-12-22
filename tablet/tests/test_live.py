@@ -193,7 +193,7 @@ mcon = memory.memory_open()
 mcon.execute("insert into memories(kind, text, created_at, updated_at) values ('self', ?, ?, ?)",
              ("She exists to understand Jordan, not to impress him.", NOW, NOW))
 mcon.close()
-ctx3 = mapp.context_view("m2", now=NOW + 4000, record=False)
+ctx3 = mapp.context_view("m2", now=NOW + 4000, record=False, limit=8000)
 t3 = ctx3["text"]
 ok("What Jordan has told you about yourself" in t3 and "She exists to understand Jordan" in t3
    and t3.index("about yourself (trust") < t3.index("What you remember about him") and ctx3["counts"]["self"] == 1,

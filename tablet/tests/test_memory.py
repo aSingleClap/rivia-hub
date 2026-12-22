@@ -333,7 +333,7 @@ ok(n_err == 0 and tool_secret not in err_tool.getvalue() and "OSError" in err_to
 
 # context_view 'Earlier today' includes kind='tool' rows
 words(message_id="m-dentist-q", text="Did you check my dentist notes?", sent_at=NOW_MS + 130_000)
-ctx_tool = mapp.context_view("m-dentist-q", now=NOW_MS / 1000.0 + 131, record=False)
+ctx_tool = mapp.context_view("m-dentist-q", now=NOW_MS / 1000.0 + 131, record=False, limit=8000)
 ok("Earlier today" in ctx_tool["text"] and "Checked hello dentist notes for Thursday." in ctx_tool["text"],
    "context_view Earlier today includes matching kind='tool' rows")
 

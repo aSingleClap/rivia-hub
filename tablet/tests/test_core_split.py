@@ -169,8 +169,8 @@ ok(set(ns["names"]) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "request_agent_job", "my_agent_jobs",
-    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
-}, "Rivia's door has her fifteen registry built-ins: %s" % ns["names"])
+    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
+}, "Rivia's door has her twenty-two registry built-ins: %s" % ns["names"])
 ok(set(ns["admin"]) == {"status", "doors", "calls", "restart"},
    "the admin door has its four new tools (piece 8): %s" % ns["admin"])
 ok(ns["cm"].get("ok") is True and "uptime_s" in ns["cm"],
@@ -216,7 +216,7 @@ EXPECTED = {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "request_agent_job", "my_agent_jobs",
-    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "test_echo",
+    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "test_echo",
 }
 
 

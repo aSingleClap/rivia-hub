@@ -913,7 +913,7 @@ def _call_gemini(req_body: dict, api_key: str, timeout: float = CALL_TIMEOUT_S) 
         raise TimeoutError("risk check timed out")
 
     tin, tout = dream._tokens(res)
-    dream._record_usage(tin, tout)
+    dream._record_usage(tin, tout, feature="risk_check")
     return res, tin, tout
 
 

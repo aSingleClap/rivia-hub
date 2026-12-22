@@ -458,6 +458,13 @@ def track_promise(text: str, due_date: str = "") -> dict:
     return followups.tool_track_promise(text, due_date=due_date)
 
 
+# Read-only (wave 1, T160): one view of what is running, scheduled, done and waiting. No outside text.
+def my_activity() -> dict:
+    """Read-only. What is running, scheduled, done and waiting on Jordan (max 10 each). No outside text."""
+    import rivia_activity
+    return rivia_activity.tool_my_activity()
+
+
 # Acting tool on her own list only (no Confirm card; refused after untrusted text).
 def close_followup(id: int, how: str = "done") -> dict:
     """Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it."""
@@ -773,13 +780,13 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_followups,
-        summary="check your follow-up list",
+        summary="",
     ),
     ToolEntry(
         name="track_promise",
         description=(
-            "Records a promise Jordan made so you can check back on it later (acts only on your own follow-up list, "
-            "no Confirm card; max 10 new a day; refused after reading outside text). text is up to 120 characters; "
+            "Records a promise Jordan made so you can check back on it later (acts only on your own follow-up list; "
+            "max 10 new a day; refused after reading outside text). text is up to 120 characters; "
             "due_date is optional YYYY-MM-DD (or YYYY-MM-DDTHH:MM in New York time). Use only when Jordan clearly "
             "says he will do something; never invent one; never nag; say plainly in your reply when you've added it."
         ),
@@ -788,13 +795,13 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=5,
         fn=track_promise,
-        summary="note a promise Jordan clearly said he will do",
+        summary="note his promise",
     ),
     ToolEntry(
         name="close_followup",
         description=(
             "Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it "
-            "(acts only on your own follow-up list, no Confirm card; refused after reading outside text). id is from "
+            "(acts only on your own follow-up list; refused after reading outside text). id is from "
             "my_followups; how is 'done' or 'drop'. Never invent or close one he didn't mention; never nag; say "
             "plainly when you've closed it."
         ),
@@ -803,7 +810,18 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=5,
         fn=close_followup,
-        summary="close a topic or promise as done or dropped",
+        summary="close one",
+    ),
+    ToolEntry(
+        name="my_activity",
+        description=("Read-only. What is running, scheduled, done (last 7 days) and waiting on Jordan, at most 10 of each, "
+                     "with plain titles and an app screen to open. It carries no message, email or action text."),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_activity,
+        summary="",
     ),
 ]
 
@@ -1012,7 +1030,7 @@ def self_facts_tools_clause() -> str:
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
     if list_acts:
-        parts.append("acting tools on your own follow-up list with no Confirm card (%s)" % _join_phrases(list_acts))
+        parts.append("follow-up tools (%s)" % _join_phrases(list_acts))
     if any(e.name == "request_agent_job" for e in entries):
         parts.append("request_agent_job (files a request that goes through the risk check and Jordan's approval when required)")
     if request_acts:

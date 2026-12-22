@@ -18,6 +18,7 @@
 # folders on sys.path first, so every `import rivia_x` below finds its module by name.
 import rivia_paths; rivia_paths.add()  # noqa: E702,I001  (must stay the first import)
 import asyncio
+import json
 import sys
 import traceback
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -190,7 +191,7 @@ def phone_routes():
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes()
-            + speak_routes() + triggers_routes() + sense_routes())
+            + speak_routes() + triggers_routes() + followups_routes() + activity_routes() + sense_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -330,6 +331,34 @@ def triggers_routes():
     except Exception as e:  # noqa: BLE001
         _LOADED_PHONE_GROUPS["triggers"] = False
         print("rivia: triggers did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def followups_routes():
+    """Wave 1 (T157): GET /phone/v1/screens/followups, POST /phone/v1/settings/followups (app only)."""
+    try:
+        import rivia_followups_app
+        out = [_logged_route(r, "app_followups", "route.followups") for r in rivia_followups_app.routes()]
+        _LOADED_PHONE_GROUPS["followups"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["followups"] = False
+        print("rivia: followups did not load (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+        return []
+
+
+def activity_routes():
+    """Wave 1 (T160): GET /phone/v1/screens/activity (app only, read-only)."""
+    try:
+        import rivia_activity_app
+        out = [_logged_route(r, "app_activity", "route.activity") for r in rivia_activity_app.routes()]
+        _LOADED_PHONE_GROUPS["activity"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        _LOADED_PHONE_GROUPS["activity"] = False
+        print("rivia: activity did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
 
@@ -517,19 +546,40 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
     from starlette.routing import Route
     inner = route.endpoint
 
+    async def _is_private_request(request):
+        """T156 decision (Dec 22): a private request leaves no timing line either. The flag is read from the query
+        or a small JSON body (the body is cached by Starlette, so the route still reads it) and never stored."""
+        try:
+            import rivia_turn_app as turn_app
+            if turn_app.query_private(request.query_params):
+                return True
+            if request.method == "POST" and "json" in (request.headers.get("content-type") or "").lower():
+                raw = await request.body()
+                if raw and len(raw) <= 262144:
+                    try:
+                        data = json.loads(raw)
+                    except ValueError:
+                        return False
+                    return isinstance(data, dict) and "private" in data and turn_app.is_private(data["private"])
+        except Exception:  # noqa: BLE001
+            return False
+        return False
+
     async def endpoint(request):
         t0 = time.perf_counter()
         resp = None
+        private = await _is_private_request(request)
         try:
             resp = await inner(request)
             return resp
         finally:
             try:
-                status = getattr(resp, "status_code", 500)
-                ok = status < 400
-                code = None if ok else ("internal" if status >= 500 else "http_%d" % status)
-                tools.log_call("app", tool, action, ok, code,
-                               int((time.perf_counter() - t0) * 1000))
+                if not private:
+                    status = getattr(resp, "status_code", 500)
+                    ok = status < 400
+                    code = None if ok else ("internal" if status >= 500 else "http_%d" % status)
+                    tools.log_call("app", tool, action, ok, code,
+                                   int((time.perf_counter() - t0) * 1000))
             except Exception:  # noqa: BLE001
                 pass
 

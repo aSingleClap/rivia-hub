@@ -202,6 +202,12 @@ def _publish(events, now):
             rivia_triggers.on_event(event, now)
         except Exception:
             pass
+        try:
+            import rivia_followups
+
+            rivia_followups.on_event(event, now)
+        except Exception:
+            pass
 
 
 def _number(value, field, minimum, maximum):

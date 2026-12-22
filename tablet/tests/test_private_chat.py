@@ -266,7 +266,7 @@ try:
     time.sleep(1.0)   # let the normal turn's background work settle
     SENT_BEFORE = len(SENT)
     CALLS_BEFORE = count(tools.open_db, "calls")
-    before = snapshot(skip={"core.db": ("calls",)})
+    before = snapshot()
     before_raw = whole_disk_text()
     for s in SECRETS_:
         ok(s not in before_raw, "setup: %r is nowhere on disk yet" % s.decode())
@@ -284,7 +284,8 @@ try:
     requests += 1
     ok(set(normal_ctx) - set(ctx) == set() and set(ctx) - set(normal_ctx) <= {"read", "waited_ms"},
        "private context has the normal shape")
-    before = snapshot(skip={"core.db": ("calls",)})   # the normal context just logged its own mood line: re-take
+    before = snapshot()   # the normal context just logged its own mood line: re-take
+    CALLS_BEFORE = count(tools.open_db, "calls")   # and its own timing line (a normal request still gets one)
 
     st, r = http(BASE, "/phone/v1/turn/words", APP, {"message_id": "p-msg-1", "text": PRIVATE_WORDS,
                                                      "reply_text": PRIVATE_REPLY, "chat_id": "p-chat-1",
@@ -304,27 +305,21 @@ try:
     requests += 1
     ok(st == 200 and r["stored"] is False, "private thumb: nothing kept")
     time.sleep(1.5)   # a missed background job would land by now
-    after = snapshot(skip={"core.db": ("calls",)})
+    after = snapshot()
     ok(changed(before, after) == [], "private turn: no file or database changed (%s)" % changed(before, after))
     ok(len(SENT) == SENT_BEFORE, "private turn: no Gemini call was made")
     raw_after = whole_disk_text()
     ok(all(s not in raw_after for s in SECRETS_), "private turn: none of its words, ids or photo bytes are on disk")
-    # The call log (core.db calls) is the server's own per-route timing line: route name, ok, ms. No text, no ids.
-    con = tools.open_db()
-    try:
-        rows = con.execute("select door, tool, action, ok, code, ms from calls order by rowid desc limit ?",
-                           (requests,)).fetchall()
-    finally:
-        con.close()
-    ok(len(rows) == requests and all(r_[0] == "app" and r_[3] == 1 for r_ in rows),
-       "the only trace is the route timing line (door, route, ok, ms): %d lines" % len(rows))
+    # No timing line either (decision Dec 22): the server's call log (core.db calls) gains nothing for a private request.
+    ok(count(tools.open_db, "calls") == CALLS_BEFORE,
+       "private turn: no route timing line in the call log (%d requests)" % requests)
 
     # the private usage count
     st, r = http(BASE, "/phone/v1/turn/usage", APP, {"private": True, "feature": "text", "calls": [
         {"id": "p-msg-1-call", "at": time.time() - 3, "model": "gemini-3.8-flash", "in": 40, "out": 9,
          "kind": "rivia_text"}]})
     ok(st == 200 and r["added"] == 1 and r["private"] is True, "private usage: one count stored")
-    after_usage = snapshot(skip={"core.db": ("calls",)})
+    after_usage = snapshot()
     ok(changed(after, after_usage) == ["rivia/body.db"], "private usage changes only body.db: %s" % changed(after, after_usage))
     con = body_db()
     row = con.execute("select call_id, feature, input_tokens, output_tokens, model from phone_calls "
@@ -340,7 +335,7 @@ try:
     # =========================================================================
     print("3. Fail toward privacy; only false is a normal chat")
     # =========================================================================
-    snap = snapshot(skip={"core.db": ("calls",)})
+    snap = snapshot()
     for junk in ("false", "no", 0, 1, None, [], {}, "yes", ""):
         st, r = http(BASE, "/phone/v1/turn/words", APP, {"message_id": "j-1", "text": PRIVATE_WORDS, "private": junk})
         ok(st == 200 and r.get("stored") is False and r.get("private") is True, "private=%r counts as private" % (junk,))
@@ -353,7 +348,7 @@ try:
         st, c = http(BASE, "/phone/v1/turn/context?private=" + q, APP)
         ok(st == 200 and c["memory"]["text"].startswith("This is a private chat"), "context ?private=%s is private" % q)
     time.sleep(0.5)
-    ok(changed(snap, snapshot(skip={"core.db": ("calls",)})) == [], "none of those stored anything")
+    ok(changed(snap, snapshot()) == [], "none of those stored anything")
     st, r = http(BASE, "/phone/v1/turn/words", APP, {"message_id": "n-msg-3", "text": NORMAL_WORDS, "private": False})
     ok(st == 200 and r.get("counted") is True and "private" not in r, "private false: a normal chat")
     wait_for(lambda: count(mem_db, "events", "message_id = 'n-msg-3'") == 1, "the false-flag copy in the day log")
@@ -369,11 +364,11 @@ try:
     n_inject = [con.execute("select count(*) from %s" % t).fetchone()[0]
                 for (t,) in con.execute("select name from sqlite_master where type = 'table' and name like '%inject%'")]
     con.close()
-    snap = snapshot(skip={"core.db": ("calls",)})
+    snap = snapshot()
     for _ in range(3):
         http(BASE, "/phone/v1/turn/context?private=1&after=n-msg-1", APP)
         http(BASE, "/phone/v1/turn/context?private=1", APP)
-    ok(changed(snap, snapshot(skip={"core.db": ("calls",)})) == [], "private context x6: nothing changed on disk")
+    ok(changed(snap, snapshot()) == [], "private context x6: nothing changed on disk")
     st, a = http(BASE, "/phone/v1/turn/context", APP)
     st, b = http(BASE, "/phone/v1/turn/context?private=1", APP)
     ok(set(a) - set(b) == set(), "private context carries every normal field")
@@ -408,7 +403,7 @@ try:
     ok(t_voice["caps_words"] > 3 and t_voice["rapid_count"] > 3, "voice words: caps and rapid-fire are off in its tune")
     for bad in ({"text": "", "channel": "voice"}, {"text": "   ", "channel": "voice"},
                 {"text": "half a sentence and", "channel": "voice", "partial": True}):
-        snap = snapshot(skip={"core.db": ("calls",)})
+        snap = snapshot(skip={"core.db": ("calls",)})   # a normal (voice) request still gets its timing line
         st, r = http(BASE, "/phone/v1/turn/words", APP, dict(bad, message_id="v-drop"))
         time.sleep(0.4)
         ok(st == 200 and r["stored"] is False and r["counted"] is False, "voice %r: dropped, stored false" % bad.get("text"))

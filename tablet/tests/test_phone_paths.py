@@ -247,10 +247,10 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 56,
-       "ROUTE_MAP has 56 unique entries (speak, triggers, sense, places and Wi-Fi, Dec 19)")
-    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 8,
-       "ROUTE_MAP includes the established phone paths and eight newer routes (speak, triggers, sense, places, Wi-Fi)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 59,
+       "ROUTE_MAP has 59 unique entries (speak, triggers, sense, places and Wi-Fi, Dec 19; follow-ups x2 and activity, wave 1)")
+    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 11,
+       "ROUTE_MAP includes the established phone paths and eleven newer routes (speak, triggers, sense, places, Wi-Fi, follow-ups x2, activity)")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -783,7 +783,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -804,6 +804,8 @@ try:
             and not (seg in ("agent_jobs", "jobs") and n == "my_agent_jobs")
             and not (seg == "talk" and n == "my_talk_queue")
             and not (seg == "triggers" and n == "my_triggers")
+            and not (seg == "followups" and n == "my_followups")
+            and not (seg == "activity" and n == "my_activity")
             for seg in phone_segments
         )
         or "phone" in n.lower()

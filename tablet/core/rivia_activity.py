@@ -26,13 +26,14 @@ from pathlib import Path
 import rivia_agent_jobs as agent_jobs
 import rivia_builder as builder
 import rivia_connectors as connectors
+import rivia_followups as followups
 import rivia_routines as rt
 import rivia_store as store
 import rivia_time as rtime
 import rivia_triggers as triggers
 
 SOURCES = ("routine", "goal", "agent_job", "trigger", "reminder", "confirm", "blueprint", "followup", "other")
-OPEN_SCREENS = ("approvals", "job_log", "triggers", "reminders", "connectors", "none")
+OPEN_SCREENS = ("approvals", "job_log", "triggers", "followups", "reminders", "connectors", "none")
 DONE_DAYS = 7
 DONE_MAX = 50
 SCHEDULED_MAX = 30
@@ -215,6 +216,46 @@ def _trigger_rows(now):
     return out
 
 
+def _followup_rows(now):
+    """Wave 1 (T157): active topics and promises are 'scheduled' (due now, or when they next come up). A muted item,
+    or one of a muted kind, is left out. Read-only (the followups tables are read through a mode=ro connection)."""
+    out = _empty()
+    path = _routines_db()
+    if not os.path.isfile(path):
+        return out
+    cols = ("id, kind, text, due_at, every_days, author, status, muted_until, last_raised, raised_count, "
+            "created_at, done_at")
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        db.row_factory = sqlite3.Row
+        if not followups._has_table(db, "followups"):
+            return out
+        _on, kind_mutes, _day = followups._read_settings_and_mutes(db, now)
+        rows = db.execute("select %s from followups where status='active' and kind in ('topic','promise') "
+                          "order by id" % cols).fetchall()
+    for row in rows:
+        if followups._row_muted(row, kind_mutes, now):
+            continue
+        if row["kind"] == "topic":
+            due_now = followups._topic_due(row, now)
+            nxt = row["due_at"] if row["due_at"] is not None else row["created_at"]
+            if row["every_days"] and row["last_raised"] is not None:
+                nxt = row["last_raised"] + row["every_days"] * 86400
+            about = "A topic you wanted Rivia to bring up."
+        else:
+            if row["raised_count"] >= followups.PROMISE_MAX_RAISES:
+                continue
+            due_now = followups._promise_due(row, now)
+            if row["raised_count"] == 0:
+                nxt = row["due_at"] if row["due_at"] is not None else (
+                    row["created_at"] + followups.PROMISE_INTERVAL_DAYS * 86400)
+            else:
+                nxt = (row["last_raised"] or row["created_at"]) + followups.PROMISE_INTERVAL_DAYS * 86400
+            about = "A promise Rivia is keeping track of."
+        at = now if due_now else nxt
+        out["scheduled"].append(_item("followup", row["id"], row["text"], about, at, "scheduled", "followups"))
+    return out
+
+
 def _tool_label(connector, tool):
     """The tool's plain label from its manifest summary (never the card's own summary or arguments)."""
     try:
@@ -246,7 +287,7 @@ def _confirm_rows(now):
 
 _SOURCE_FUNCS = (
     ("blueprints", _blueprints), ("goals", _goals), ("agent_jobs", _agent_job_rows), ("routines", _routine_rows),
-    ("triggers", _trigger_rows), ("confirms", _confirm_rows),
+    ("triggers", _trigger_rows), ("followups", _followup_rows), ("confirms", _confirm_rows),
 )
 
 
@@ -294,7 +335,7 @@ def view(now=None):
 
 
 _GENERIC_SOURCE = {"goal": "goal", "blueprint": "blueprint", "agent_job": "agent job", "trigger": "trigger",
-                   "routine": "routine", "confirm": "action"}
+                   "routine": "routine", "confirm": "action", "followup": "follow-up"}
 _GENERIC_TAIL = {"waiting": " waiting for Jordan", "running": " running", "scheduled": " scheduled", "done": " done"}
 
 
