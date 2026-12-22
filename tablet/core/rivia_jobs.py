@@ -82,9 +82,8 @@ def _steps(raw):
 
 
 def _add(body, suggested=False, handoff=None, steps=None):
-    """handoff=(batch, daily_cap): a job Jordan asked for in a call. Reading-only jobs (suggested=False) start at
-    once; a job with an acting step is made like a suggestion and waits for his approval on the phone.
-    Either way the caps are held to the defaults and he gets no looser limits from it."""
+    """handoff=(batch, daily_cap): a job Jordan asked for in a call. It starts at once (his asking is the approval);
+    an acting step in it still stops at its Confirm card. The caps are held to the defaults, never looser."""
     name = body.get("name")
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise ValueError("provide a short goal name")
@@ -207,6 +206,8 @@ def settings(body, *, door):
             if old == "paused":
                 goal = json.loads(limits)
                 goal["jordan_ok"] = goal.pop("pause_reasons", None)
+                if goal.pop("card_expired", None):  # hand-off job: he was away; the clock starts again
+                    goal["deadline"] = max(goal["deadline"], rt._now() + goal["caps"]["time_s"])
                 limits = json.dumps(goal)
             if approved is None:
                 approved = rt._now()
@@ -419,13 +420,18 @@ def _advance(db, row, now):
 
     if not pid and not progress.goal_switch_and_tries(goal["kind"])[0]:
         return finish("paused", "disabled", "Goal switch is off.")
-    if now >= goal["deadline"]:
+    if now >= goal["deadline"] and not (pid and handed):
         return finish("stopped", "time_cap", "I ran out of time.")
     if pid:
         confirmation = _confirmation(pid)
         if confirmation in ("pending", "running"):
             return finish("waiting")
         pid = None
+        if confirmation == "expired" and handed:
+            # He may have hung up. The card never ran, so keep the job: on hold until he resumes it, and the
+            # acting step then makes a fresh card. The reading steps are not redone (position stays).
+            goal["card_expired"] = True
+            return finish("paused", "waiting_ok")
         if confirmation != "confirmed":
             return finish("stopped", confirmation, "Action was not confirmed.")
         result = {"status": "confirmed"}

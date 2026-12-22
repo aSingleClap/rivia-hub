@@ -3,8 +3,9 @@
 The one opening this module makes in the goal approval rule: because Jordan asked for the job himself, a job made
 only of reading and reasoning steps starts without the phone approval. Everything else keeps its approval:
   - a job she thought of herself still goes through rivia_jobs.suggest() and waits (this module never touches it);
-  - a job with any acting step is made like a suggestion (pending, on the phone) and its acting step still shows
-    its Confirm card;
+  - a job with an acting step starts too, does its reading steps, and stops at the Confirm card: the action itself
+    never runs without his tap. An expired card puts the job on hold (he may have hung up); resuming it makes a
+    fresh card for the same step. A declined card ends the job;
   - nothing starts after outside text, while agents are paused, from a routine/goal/proactive/agent origin, in
     practice mode, or when Jordan is not here (no live call, app open or recent message).
 The jobs run in background threads on the tablet, so hanging up changes nothing; rivia_jobs.tick() (once a minute)
@@ -35,7 +36,7 @@ _THREADS = []
 _STOP = threading.Event()
 _SLEEP = time.sleep        # tests replace this
 SAY = ("Tell Jordan what you started as if you are doing it yourself. Only say a job is done once my_handoffs "
-       "shows it finished. Jobs listed under needs_his_ok wait for his approval on the phone.")
+       "shows it finished. Jobs listed under needs_his_tap will stop at a Confirm card on his phone for the action.")
 
 
 def _refuse(code, say):
@@ -117,22 +118,21 @@ def hand_off(jobs_list, *, now=None):
     made = []
     for name, steps in clean:
         acting = _acts(steps)
-        body = dict(name=name, steps=steps, speak=False,
-                    why="Jordan asked for this in a call; it has an acting step, so it waits for his OK.")
+        body = dict(name=name, steps=steps, speak=False)
         try:
-            res = jobs._add(body, suggested=acting, handoff=(batch, DAILY_CAP), steps=steps)
+            res = jobs._add(body, handoff=(batch, DAILY_CAP), steps=steps)
         except jobs.DailyCap:
             made.append(dict(name=name, state="not_started", code="daily_cap"))
             break
         except ValueError as exc:
             made.append(dict(name=name, state="not_started", error=str(exc)))
             continue
-        made.append(dict(id=res["id"], name=name, state="needs_his_ok" if acting else "started"))
+        made.append(dict(id=res["id"], name=name, state="started", needs_his_tap=acting))
     kick()
     started = [m for m in made if m["state"] == "started"]
     return {"ok": bool(made) and all(m["state"] != "not_started" for m in made), "jobs": made,
             "started": [m["name"] for m in started],
-            "needs_his_ok": [m["name"] for m in made if m["state"] == "needs_his_ok"],
+            "needs_his_tap": [m["name"] for m in started if m["needs_his_tap"]],
             "waiting_for_a_slot": max(0, len(started) - jobs.HANDOFF_PARALLEL), "say": SAY}
 
 
@@ -230,14 +230,17 @@ WHY = {
     "disabled": "goals are switched off",
     "missing_key": "I couldn't reach my thinking service",
     "after_untrusted": "outside text blocked an action",
+    "waiting_ok": "waiting for your OK",
     "declined": "the action wasn't approved on the phone",
     "expired": "the Confirm card timed out",
     "interrupted": "the tablet restarted in the middle of an action, and I never repeat an action",
 }
 
 
-def _line(name, outcome, why, answer):
+def _line(name, outcome, why, answer, outside=False):
     if outcome == "done":
+        if outside:  # outside words never go into what she says; my_handoffs carries them, marked
+            return "I finished %s. Want to hear it?" % _cut(name, NAME_MAX)
         found = _cut(answer, 200) or "done"
         return "%s: %s" % (_cut(name, NAME_MAX), found)
     from_policy = jobs.policy.WHY_WORDS.get(why)
@@ -274,7 +277,7 @@ def sweep(now=None):
             for row in rows:
                 final = row["status"] in ("done", "stopped")
                 outcome = "done" if row["status"] == "done" else ("stopped" if final else "paused")
-                line = _line(row["name"], outcome, row["why"], row["answer"])
+                line = _line(row["name"], outcome, row["why"], row["answer"], bool(row["untrusted"]))
                 item = None
                 near = db.execute(
                     "select t.id from talk_queue t where t.source='goal' and t.status='waiting' and t.ignored_at is null "
