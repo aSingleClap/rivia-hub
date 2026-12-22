@@ -222,14 +222,15 @@ c = code("good")
 r = login(c)
 body = r.json()
 ok(r.status == 200 and body["ok"] is True and isinstance(body["app_token"], str)
-   and body["expires_in"] == ra.APP_TOKEN_DAYS * 86400 and set(body) == {"ok", "app_token", "expires_in"},
+   and body["expires_in"] == ra.APP_TOKEN_DAYS * 86400 and set(body) == {"ok", "app_token", "expires_in", "kept", "checked", "missing_permissions", "missing_scopes",
+                                                  "needed_scopes", "connectors_checked"} and body["kept"] is False and body["missing_scopes"] == [],
    "a good sign-in returns ok, app_token and expires_in (%d days)" % ra.APP_TOKEN_DAYS)
 ok(r.headers.get("cache-control") == "no-store", "the reply is not cached")
 form = SEEN[-1]
 ok(form == {"grant_type": "authorization_code", "code": c, "client_id": MAIN_ID, "client_secret": MAIN_SECRET,
             "redirect_uri": ""}, "the code is exchanged with the client id/secret and an empty redirect_uri")
 saved = json.loads(token_bytes())
-ok(set(saved) == {"refresh_token", "access_token", "expiry", "scope", "token_type"} and saved["refresh_token"].startswith("1//refresh"),
+ok(set(saved) == {"refresh_token", "access_token", "expiry", "scope", "token_type", "account"} and saved["refresh_token"].startswith("1//refresh"),
    "the Google token is saved in google-login's format")
 ok(stat.S_IMODE(os.stat(TOKEN_FILE).st_mode) == 0o600, "google_token.json stays mode 600")
 ok(gcal.load_tokens()["refresh_token"] == saved["refresh_token"] and gcal.has_scopes(*gcal.SCOPES_WRITE),

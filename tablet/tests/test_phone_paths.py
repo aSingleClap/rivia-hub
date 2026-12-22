@@ -454,7 +454,9 @@ try:
     # 3b-connectors. Connector routes (GET screens/connectors, GET screens/connectors/pending, POST settings/connectors, POST settings/connectors/confirm, taint)
     st_as, r_as = http(BASE, "/phone/v1/screens/connectors", APP)
     st_ash, _ = http(BASE, "/phone/v1/screens/connectors", APP, method="HEAD")
-    ok(st_as == 200 and r_as == {"ok": True, "connectors": [], "pending_count": 0} and st_ash == 200,
+    ok(st_as == 200 and st_ash == 200 and r_as["connectors"] == [] and r_as["pending_count"] == 0
+       and set(r_as) == {"ok", "connectors", "pending_count", "missing_permissions", "missing_scopes", "needed_scopes",
+                         "connectors_checked", "google_signed_in"},
        "GET & HEAD /phone/v1/screens/connectors -> 200 empty connectors list")
     tested_new.add("/phone/v1/screens/connectors")
 

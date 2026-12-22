@@ -246,11 +246,24 @@ def handle_notifications_note(body, *, door=DOOR, now=None):
     return 200, {"ok": True, "tainted": True, "logged": logged}
 
 
+def _screen_with_permissions():
+    """screen_view plus what the saved Google token still lacks (T171), so the app asks Google for exactly those
+    permissions in one step. New fields only; nothing the app reads today changes. Never fails the screen."""
+    out = connectors.screen_view()
+    try:
+        import rivia_google as google
+        out.update(google.permissions_payload())
+        out["google_signed_in"] = bool(google.granted_scopes())
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 async def screen(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
     try:
-        return JSONResponse(await asyncio.to_thread(connectors.screen_view))
+        return JSONResponse(await asyncio.to_thread(_screen_with_permissions))
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 
