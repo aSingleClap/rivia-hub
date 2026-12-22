@@ -371,6 +371,8 @@ def seed():
         tf("m2", at(2026, 12, 10, 14, 5), None, None)
         tf("m4", at(2026, 12, 9, 9, 5), "thanks", None)
         tf("old1", at(2026, 8, 1, 9, 5), "old words", "old note")
+        tf("m6", at(2026, 12, 22, 9, 5), "fresh words from today", "fresh note")
+        rl(at(2026, 12, 22, 9, 10), "today topic", {"question": "fresh question", "size": 0.5})
         bc.execute("insert into appraisal_state values ('l1', 0.1, 0.2, 0.3, 1.0)")
         bc.execute("insert into appraisal_events(at, day, name, kind, strength, ref, message_id, counted, why) values "
                    "(?, ?, 'thanked', 'x', 2, 'ref1', 'm1', 1, 'a reason')", (at(2026, 12, 10, 10, 2), D))
@@ -1011,6 +1013,39 @@ deleted = {("expression_replies", rid) for rid in before["expression_replies"] i
 ok(len(deleted) == 1 and numbers_only(after) == numbers_only(before, deleted), "nightly: only old wording goes, every number stays")
 ok("old words" not in json.dumps(after["trust_feedback"]) and "old q" not in json.dumps(after["reading_log"]),
    "nightly: old wording is gone")
+
+# recent wording: rows younger than a day are remembered (ids only) and cleared at the first night they are a day old
+seed()
+S = SEEDED
+ok(history.get_settings()["months"] == 0, "auto-delete is off for this check")
+before = body_rows()
+pv = history.preview(day=TODAY, now=NOW)
+ok(pv["later"] == "4 recent mood notes will be cleared tomorrow" and counts_of(pv)["saved_wording"] == 0,
+   "the preview says in one line how many recent mood notes will be cleared: %r" % pv["later"])
+st, rep = history.delete(pv["token"], now=NOW)
+ok(st == 200 and rep["later"] == "4 recent mood notes will be cleared tomorrow", "the result says so too")
+mid = body_rows()
+ok(mid == before, "nothing in the mood tables changed yet (they are still in use)")
+ok("fresh words" not in json.dumps(history.get_settings()) and "fresh" not in json.dumps(dump("history.db")),
+   "only ids are remembered, never words")
+pv_again = history.preview(day=TODAY, now=NOW + 60)
+st, rep2 = history.delete(pv_again["token"], now=NOW + 60)
+ok(st == 200 and rep2["ok"], "deleting the same day again before the night breaks nothing")
+ok(len(history._pending()) == 4, "and the same rows are not remembered twice")
+r0 = history.tick(at(2026, 12, 23, 5, 0))
+ok(r0 is not None and r0["pending_cleared"] == 0, "the first night: the rows are only 20 hours old")
+ok("fresh words from today" in json.dumps(body_rows()["trust_feedback"]), "so their words are still there")
+r = history.tick(at(2026, 12, 24, 5, 0))
+ok(r is not None and r["pending_cleared"] == 4 and r["failed"] == [], "the next night clears them, with auto-delete off: %s" % (r and r.get("pending_cleared")))
+after = body_rows()
+deleted = {("expression_replies", rid) for rid in before["expression_replies"] if rid not in after["expression_replies"]}
+ok(len(deleted) == 1, "the finished reply row of today is gone")
+ok(numbers_only(after) == numbers_only(before, deleted), "every number in every mood table is identical to before")
+ok(all(w not in json.dumps(after) for w in ("fresh words from today", "fresh note", "fresh question", "today topic")),
+   "today's words are gone from the mood tables")
+ok(history._pending() == [], "nothing is left to clear")
+ok(history.tick(at(2026, 12, 25, 5, 0)) is None, "and off means off: nothing else runs")
+ok(S["m6"] not in event_ids(), "today's unsorted message was deleted at once")
 
 # ================================================================ 12. static: no mood, no model tool, no paywall
 print("\n12. static")

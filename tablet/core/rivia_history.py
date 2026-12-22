@@ -356,10 +356,12 @@ WORDS_BODY = "body"
 WORD_JSON_KEYS = ("question", "phrase")
 
 
-def _body_rows(con, w):
+def _body_rows(con, w, recent=False):
     """{'expr_delete': [rowid], 'expr_blank': [rowid], 'reading': [rowid], 'readlog': [(rowid, new_row, )], 'trust': [rowid]}"""
     tbls = _tables(con)
     p = {"lo": w.lo, "hi": min(w.hi, w.now - RECENT_S)}
+    if recent:      # the rows this selection covers that are too young to clear now
+        p = {"lo": max(w.lo, w.now - RECENT_S), "hi": w.hi if w.mode != "chat" else w.now + 1.0}
     mids = None
     if w.mode == "chat":
         mids = set()
@@ -370,12 +372,13 @@ def _body_rows(con, w):
                     mids |= memory.history_message_ids(c, w.chat_id)
             finally:
                 c.close()
-        p["lo"], p["hi"] = 0.0, w.now - RECENT_S
+        if not recent:
+            p["lo"], p["hi"] = 0.0, w.now - RECENT_S
 
     def pick(table, cols, extra=""):
         if table not in tbls:
             return []
-        rows = con.execute("select rowid, %s from %s where at >= :lo and at < :hi %s order by rowid" % (cols, table, extra), p)
+        rows = con.execute("select rowid, %s, at from %s where at >= :lo and at < :hi %s order by rowid" % (cols, table, extra), p)
         out = []
         for r in rows.fetchall():
             if mids is not None and r[1] not in mids:
@@ -384,17 +387,23 @@ def _body_rows(con, w):
         return out
 
     out = {"expr_delete": [], "expr_blank": [], "reading": [], "readlog": [], "trust": []}
+    ats = {}                                   # (kind, rowid) -> when the row was made (to know when it is a day old)
     for r in pick("expression_replies", "message_id, judged, asks, plain, reworded, changed, why",
                   "and outcome != 'waiting'"):
         if r[2] or not r[3]:
             out["expr_delete"].append(r[0])
+            ats[("expr", r[0])] = r[-1]
         elif r[4] != "" or r[5] is not None or r[6] is not None or r[7] is not None:    # not already blanked
             out["expr_blank"].append(r[0])
-    out["reading"] = [r[0] for r in pick("reading_messages", "message_id", "and said is not null")]
-    out["trust"] = [r[0] for r in pick("trust_feedback", "message_id", "and (text is not null or note is not null)")]
+            ats[("expr", r[0])] = r[-1]
+    for key, table, kind, cond in (("reading", "reading_messages", "reading", "and said is not null"),
+                                   ("trust", "trust_feedback", "trust", "and (text is not null or note is not null)")):
+        for r in pick(table, "message_id", cond):
+            out[key].append(r[0])
+            ats[(kind, r[0])] = r[-1]
     if w.mode != "chat" and "reading_log" in tbls:       # no message link: day and age only
-        for rid, topic, row in con.execute("select rowid, topic, row from reading_log where at >= :lo and at < :hi "
-                                           "order by rowid", p).fetchall():
+        for rid, topic, row, when in con.execute("select rowid, topic, row, at from reading_log where at >= :lo and "
+                                                 "at < :hi order by rowid", p).fetchall():
             try:
                 d = json.loads(row)
             except ValueError:
@@ -402,7 +411,81 @@ def _body_rows(con, w):
             if topic is not None or (isinstance(d, dict) and any(k in d for k in WORD_JSON_KEYS)):
                 out["readlog"].append((rid, json.dumps({k: v for k, v in d.items() if k not in WORD_JSON_KEYS},
                                                        sort_keys=True)))
+                ats[("readlog", rid)] = when
+    out["ats"] = sorted([k[0], k[1], v] for k, v in ats.items())
     return out
+
+
+def _pending():
+    try:
+        v = json.loads(_meta("pending_wording", "[]") or "[]")
+    except ValueError:
+        return []
+    return [x for x in v if isinstance(x, list) and len(x) == 3 and isinstance(x[0], str)] if isinstance(v, list) else []
+
+
+def _remember_pending(later):
+    """Ids only (kind, rowid, when it was made): rows too young to clear when he deleted, cleared once a day old."""
+    if later:
+        merged = {(k, i): a for k, i, a in _pending()}
+        merged.update({(k, i): a for k, i, a in later})
+        _set_meta(pending_wording=json.dumps(sorted([k, i, a] for (k, i), a in merged.items())))
+
+
+def clear_pending(now=None):
+    """Clear the wording of remembered rows that are now a day old, even when auto-delete is off. Numbers stay.
+    Returns how many rows were cleared. One transaction; rows that vanished or are still too young are kept or dropped."""
+    now = time.time() if now is None else now
+    todo = _pending()
+    ready = [x for x in todo if x[2] < now - RECENT_S]
+    if not ready:
+        return 0
+    n = 0
+    con = _rw(WORDS_BODY)
+    if con is not None:
+        try:
+            tbls = _tables(con)
+            con.execute("begin immediate")
+            try:
+                for kind, rid, _when in ready:
+                    if kind == "expr" and "expression_replies" in tbls:
+                        r = con.execute("select outcome, judged, asks from expression_replies where rowid = ?", (rid,)).fetchone()
+                        if r is None or r[0] == "waiting":
+                            continue
+                        if r[1] or not r[2]:
+                            n += con.execute("delete from expression_replies where rowid = ?", (rid,)).rowcount
+                        else:
+                            n += con.execute("update expression_replies set plain = '', reworded = null, changed = null, "
+                                             "why = null where rowid = ?", (rid,)).rowcount
+                    elif kind == "reading" and "reading_messages" in tbls:
+                        n += con.execute("update reading_messages set said = null where rowid = ?", (rid,)).rowcount
+                    elif kind == "trust" and "trust_feedback" in tbls:
+                        n += con.execute("update trust_feedback set text = null, note = null where rowid = ?", (rid,)).rowcount
+                    elif kind == "readlog" and "reading_log" in tbls:
+                        r = con.execute("select row from reading_log where rowid = ?", (rid,)).fetchone()
+                        if r:
+                            try:
+                                d = json.loads(r[0])
+                            except ValueError:
+                                d = {}
+                            d = {k: v for k, v in d.items() if k not in WORD_JSON_KEYS} if isinstance(d, dict) else {}
+                            n += con.execute("update reading_log set topic = null, row = ? where rowid = ?",
+                                             (json.dumps(d, sort_keys=True), rid)).rowcount
+                if _TEST_HOOK:
+                    _TEST_HOOK("pending_wording")
+                con.execute("commit")
+            except Exception:
+                con.execute("rollback")
+                raise
+        finally:
+            con.close()
+    left = [x for x in todo if x not in ready]
+    _set_meta(pending_wording=json.dumps(sorted(left)))
+    return n
+
+
+def later_line(n):
+    return "%d recent mood note%s will be cleared tomorrow" % (n, "" if n == 1 else "s") if n else None
 
 
 def _wording_plan(w, **_):
@@ -411,9 +494,11 @@ def _wording_plan(w, **_):
         return {"count": 0, "fp": _fp([])}
     try:
         rows = _body_rows(con, w)
+        later = _body_rows(con, w, recent=True)["ats"]
     finally:
         con.close()
-    return {"count": sum(len(v) for v in rows.values()), "fp": _fp(sorted(rows.items()))}
+    rows.pop("ats")
+    return {"count": sum(len(v) for v in rows.values()), "fp": _fp(sorted(rows.items())), "later": later}
 
 
 def _wording_apply(w, sid, **_):
@@ -424,6 +509,7 @@ def _wording_apply(w, sid, **_):
         con.execute("begin immediate")
         try:
             rows = _body_rows(con, w)
+            rows.pop("ats")
             n = 0
             for key, sql in (("expr_delete", "delete from expression_replies where rowid = ?"),
                              ("expr_blank", "update expression_replies set plain = '', reworded = null, changed = null, "
@@ -698,8 +784,11 @@ def preview(*, day=None, chat_id=None, also_forget=False, now=None):
              "Her mood, her settings, rules, places and sign-in are not touched."]
     if w.mode == "day" and day == w.today:
         notes.append("Today's counters and check-in marks stay, so her daily limits are not reset.")
+    later = later_line(len(plans["saved_wording"].get("later", [])))
+    if later:
+        notes.append(later + " (their numbers stay).")
     return {"ok": True, "kind": w.mode, "day": day, "chat_id": chat_id, "token": token, "expires_at": now + TOKEN_TTL_S,
-            "stores": stores, "total": sum(s["count"] for s in stores),
+            "later": later, "stores": stores, "total": sum(s["count"] for s in stores),
             "memories": {"from_it": len(forget_ids), "forget": also_forget}, "notes": notes, "backup_note": BACKUP_NOTE}
 
 
@@ -729,6 +818,15 @@ def delete(token, now=None):
         return 409, _err("changed", "something changed since the preview; nothing was deleted. Check the new counts.",
                          preview=fresh)
     report, failed = _apply_all(w, plans)
+    later = plans["saved_wording"].get("later", [])
+    if "saved_wording" not in failed:
+        try:
+            _remember_pending(later)           # ids only; cleared by the first nightly pass after they are a day old
+        except Exception as e:  # noqa: BLE001
+            _log("could not remember recent rows (%s)" % type(e).__name__)
+            later = []
+    else:
+        later = []
     forgotten = 0
     if also_forget and forget_ids:
         try:
@@ -739,7 +837,7 @@ def delete(token, now=None):
             failed.append("memories")
     return 200, {"ok": not failed, "failed": failed, "stores": report,
                  "total_deleted": sum(v.get("deleted", 0) for v in report.values()),
-                 "memories": {"forgotten": forgotten}, "backup_note": BACKUP_NOTE}
+                 "memories": {"forgotten": forgotten}, "later": later_line(len(later)), "backup_note": BACKUP_NOTE}
 
 
 # ---------------------------------------------------------------- the nightly run
@@ -759,25 +857,35 @@ def prune(now=None):
 
 
 def tick(now=None):
-    """Once a night after the dream (05:00 New York): prune. A night with a failed store is tried again an hour later and
-    is not marked done. Returns the report, or None when it did nothing."""
+    """Once a night after the dream (05:00 New York): prune (when a length is chosen), and clear the wording of rows
+    that were too young when he deleted them (always, even with auto-delete off). A night with a failed store is tried
+    again an hour later and is not marked done. Returns the report, or None when it did nothing."""
     now = time.time() if now is None else now
     try:
-        if not get_settings()["months"]:
-            return None
+        months = get_settings()["months"]
         t = local(now)
-        if (t.hour, t.minute) < NIGHTLY_AFTER or _meta("last_run") == t.date().isoformat():
+        today = t.date().isoformat()
+        if (t.hour, t.minute) < NIGHTLY_AFTER:
             return None
+        out = None
         try:
-            if now - float(_meta("last_try", 0)) < RETRY_S:
-                return None
+            tried = float(_meta("last_try", 0))
         except (TypeError, ValueError):
-            pass
-        _set_meta(last_try=now)
-        out = prune(now)
-        _set_meta(last_report=json.dumps({"day": t.date().isoformat(), "failed": out["failed"],
-                                          "deleted": out["deleted"], "stores": out["stores"]}),
-                  **({} if out["failed"] else {"last_run": t.date().isoformat()}))
+            tried = 0.0
+        if months and _meta("last_run") != today and now - tried >= RETRY_S:
+            _set_meta(last_try=now)
+            out = prune(now)
+            _set_meta(last_report=json.dumps({"day": today, "failed": out["failed"], "deleted": out["deleted"],
+                                              "stores": out["stores"]}),
+                      **({} if out["failed"] else {"last_run": today}))
+        if _pending() and _meta("last_pending") != today:
+            try:
+                cleared = clear_pending(now)
+                _set_meta(last_pending=today)
+                out = dict(out or {"ran": False, "failed": [], "stores": {}, "deleted": 0}, pending_cleared=cleared)
+            except Exception as e:  # noqa: BLE001  (left in the list; tried again tomorrow)
+                _log("clearing recent wording failed (%s)" % type(e).__name__)
+                out = dict(out or {"ran": False, "stores": {}, "deleted": 0}, failed=["pending_wording"])
         return out
     except Exception as e:  # noqa: BLE001  (never raises into the timer)
         _log("the nightly run stopped (%s)" % type(e).__name__)
