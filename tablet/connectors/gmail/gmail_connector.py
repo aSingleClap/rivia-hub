@@ -482,7 +482,7 @@ def _fetch_message_metadata(message_id: str, timeout_s: float) -> tuple[dict | N
 
 # ---------- Mail watch (T161): internal helpers for core/rivia_mail_watch.py. NOT tools: nothing here is in the manifest ----------
 # Read-only, the gmail.readonly scope only. Part A reads sender, subject and the Important mark (metadata only, no body).
-# Part B reads one message in full, but only after it proves to be from the owner himself (see verify_owner_mail).
+# Part B reads only headers (never a body) of mail he sent himself (see verify_owner_mail).
 
 PROFILE_URL = "https://www.googleapis.com/gmail/v1/users/me/profile"
 LABELS_URL = "https://www.googleapis.com/gmail/v1/users/me/labels"
@@ -490,8 +490,8 @@ WATCH_LIST_MAX = 25
 WATCH_MAX_FETCH = 10
 WATCH_BUDGET_S = 8.0
 WATCH_META_HEADERS = ("From", "Subject")
-MAIL_TEXT_MAX = 2000
-GOOGLE_AUTHSERV_ID = "mx.google.com"
+MAIL_SUBJECT_MAX = 90
+B_META_HEADERS = ("From", "To", "Cc", "Subject", "Sender", "Resent-From", "Resent-Sender")
 # Gmail's own labels: never the owner's "write to Rivia" label (SENT, INBOX... would match far too much mail).
 _SYSTEM_LABEL_NAMES = frozenset({
     "inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "chat", "snoozed",
@@ -525,72 +525,6 @@ def _ordered_headers(msg):
     return out
 
 
-def _strip_comments(value):
-    """Remove RFC 5322 (comments) and return the text, or None when the parentheses are unbalanced. Quoted
-    strings are kept whole, so a comment cannot hide inside one and one cannot be faked by a comment."""
-    out = []
-    depth = 0
-    quoted = False
-    escaped = False
-    for ch in value:
-        if escaped:
-            escaped = False
-            if depth == 0:
-                out.append(ch)
-            continue
-        if ch == "\\":
-            escaped = True
-            if depth == 0:
-                out.append(ch)
-            continue
-        if quoted:
-            out.append(ch)
-            if ch == '"':
-                quoted = False
-            continue
-        if ch == '"' and depth == 0:
-            quoted = True
-            out.append(ch)
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            if depth == 0:
-                return None
-            depth -= 1
-        elif depth == 0:
-            out.append(ch)
-    if depth or quoted or escaped:
-        return None
-    return "".join(out)
-
-
-def _parse_auth_results(value):
-    """(authserv_id, [(method, result, {property: value})]) from one Authentication-Results value, or None when
-    it is malformed in any way (a doubtful header is never trusted)."""
-    clean = _strip_comments(value)
-    if clean is None:
-        return None
-    parts = [p.strip() for p in clean.split(";")]
-    head = parts[0].split()
-    if len(head) != 1:
-        return None
-    results = []
-    for part in parts[1:]:
-        if not part or part.lower() == "none":
-            continue
-        tokens = part.split()
-        method, eq, result = tokens[0].partition("=")
-        if not eq or not method or not result:
-            return None
-        props = {}
-        for tok in tokens[1:]:
-            key, eq2, val = tok.partition("=")
-            if eq2:
-                props[key.lower()] = val.strip('"').lower()
-        results.append((method.lower(), result.lower(), props))
-    return head[0].lower(), results
-
-
 def _single_address(values):
     """The one lowercase address in a list of header values, or None unless there is exactly one address."""
     if len(values) != 1:
@@ -605,90 +539,59 @@ def _single_address(values):
 
 
 def verify_owner_mail(msg, owner):
-    """Is this message really from the owner himself? Returns (True, "") or (False, reason code).
+    """Is this message really sent by the owner, to himself? Returns (True, "") or (False, reason code).
 
-    Anyone can write any name in From, so From alone proves nothing. What Google itself says about THIS message is
-    its Authentication-Results header, and Google writes exactly one, with the id mx.google.com, below the Received
-    line its own mail server added. A sender can add Authentication-Results lines of their own (even ones that name
-    mx.google.com), but never in a way that leaves just one, so: more or fewer than one Authentication-Results header
-    means the message is not trusted. All of these must hold:
-      1. exactly one top-level Authentication-Results header (headers inside MIME parts are never looked at);
-      2. its id is exactly mx.google.com, it is well formed, and it sits below a Received line added by
-         mx.google.com (so the message really came through Google's mail server, not an import or POP fetch);
-      3. it holds exactly one dmarc result, dmarc=pass, for the same domain as the From address;
-      4. exactly one From, whose address is the owner's; exactly one To, whose address is the owner's; no Cc;
-         no Sender other than the owner, no Resent-* headers (a forwarded or re-sent message).
-    """
+    Anyone can write any name in From, so From alone proves nothing, and mail he sends to himself never crosses
+    Google's incoming servers, so it has no Authentication-Results to check. The proof is Gmail's own SENT label (its
+    system label id "SENT", compared by id, never by name): Gmail sets it only on mail sent from the signed-in account,
+    and no outside sender and no filter can. On top of that: exactly one From, his address; exactly one To, his address
+    (a +tag is allowed there); no Cc; no Resent-* headers; no Sender but his; not spam or trash. Header lines claiming
+    anything else (including any Authentication-Results) are never trusted or looked at."""
     if not isinstance(owner, str) or owner.count("@") != 1:
         return False, "no_owner"
     owner = owner.strip().lower()
+    labels = _labels_set(msg) if isinstance(msg, dict) else set()
+    if "SENT" not in labels:
+        return False, "not_sent_by_him"
+    if labels & {"SPAM", "TRASH"}:
+        return False, "spam_or_trash"
     headers = _ordered_headers(msg)
     names = [n for n, _ in headers]
-    auth_idx = [i for i, n in enumerate(names) if n == "authentication-results"]
-    if not auth_idx:
-        return False, "no_auth"
-    if len(auth_idx) != 1:
-        return False, "dup_auth"
-    parsed = _parse_auth_results(headers[auth_idx[0]][1])
-    if parsed is None:
-        return False, "bad_auth"
-    authserv, results = parsed
-    if authserv != GOOGLE_AUTHSERV_ID:
-        return False, "not_google"
-    google_hop = [i for i, (n, v) in enumerate(headers)
-                  if n == "received" and re.search(r"\bby\s+mx\.google\.com\b", v, re.IGNORECASE)]
-    if not google_hop or google_hop[0] > auth_idx[0]:
-        return False, "no_google_hop"
-    dmarc = [r for r in results if r[0] == "dmarc"]
-    if len(dmarc) != 1 or dmarc[0][1] != "pass":
-        return False, "dmarc_not_pass"
     if any(n.startswith("resent-") for n in names):
         return False, "resent"
     if "cc" in names:
         return False, "has_cc"
-    from_addr = _single_address([v for n, v in headers if n == "from"])
-    if from_addr is None or from_addr != owner:
+    if _single_address([v for n, v in headers if n == "from"]) != owner:
         return False, "from_not_owner"
-    if dmarc[0][2].get("header.from") != from_addr.rsplit("@", 1)[1]:
-        return False, "dmarc_domain"
-    if _single_address([v for n, v in headers if n == "to"]) != owner:
+    to_addr = _single_address([v for n, v in headers if n == "to"])
+    if to_addr is None or _strip_tag(to_addr) != owner:
         return False, "to_not_owner"
     senders = [v for n, v in headers if n == "sender"]
     if senders and _single_address(senders) != owner:
         return False, "other_sender"
-    labels = _labels_set(msg)
-    if labels & {"SPAM", "TRASH"}:
-        return False, "spam_or_trash"
     return True, ""
 
 
-_QUOTE_INTRO = r"^on\b.{3,200}\bwrote:?\s*$"
-_ORIGINAL_MARK = r"^-{2,}\s*(original|forwarded) message\s*-{2,}$"
+def _strip_tag(addr):
+    """name+tag@domain -> name@domain."""
+    local, _, domain = addr.partition("@")
+    return local.split("+", 1)[0] + "@" + domain
 
 
-def clean_mail_text(body):
-    """The owner's own words from a message body: quoted replies and the signature removed, control and
-    invisible characters dropped, white space collapsed, first MAIL_TEXT_MAX characters."""
-    if not isinstance(body, str):
-        return ""
-    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    kept = []
-    for i, line in enumerate(lines):
-        s = line.strip()
-        if s == "--" or re.match(_ORIGINAL_MARK, s, re.IGNORECASE):
-            break
-        if s.lower().startswith("sent from my "):
-            break
-        pair = (s + " " + lines[i + 1].strip()).strip() if i + 1 < len(lines) else s
-        if (re.match(_QUOTE_INTRO, s, re.IGNORECASE | re.DOTALL)
-                or re.match(_QUOTE_INTRO, pair, re.IGNORECASE | re.DOTALL)):
-            break
-        if s.startswith(">"):
-            continue
-        kept.append(line)
-    text = "\n".join(kept)
-    text = "".join(ch if (ch in "\n\t" or unicodedata.category(ch)[0] != "C") else " " for ch in text)
-    return re.sub(r"\s+", " ", text).strip()[:MAIL_TEXT_MAX]
+def is_for_rivia(msg, owner, label_id):
+    """Meant for her: it has his label (by id), or it was sent to his address with the +rivia tag."""
+    if label_id and label_id in _labels_set(msg):
+        return True
+    to_addr = _single_address([v for n, v in _ordered_headers(msg) if n == "to"]) or ""
+    local = to_addr.partition("@")[0]
+    return "+" in local and local.split("+", 1)[1] == "rivia" and _strip_tag(to_addr) == owner
+
+
+def mail_subject(msg):
+    """The subject, tidied for a talk topic: control and invisible characters dropped, digit runs masked, 90 characters."""
+    raw = _header_first(_headers_map(msg), "subject")
+    text = "".join(ch if unicodedata.category(ch)[0] != "C" else " " for ch in raw)
+    return mask_secrets(re.sub(r"\s+", " ", text).strip())[:MAIL_SUBJECT_MAX]
 
 
 def _watch_get(url, params, timeout_s):
@@ -761,9 +664,9 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
     seed: only list the ids, fetch nothing. seen_a / done_b: ids already handled (sets). after_ts: only mail since then.
     want_a: some email trigger exists. label_name: the owner's label for part B, or None. b_since_s: B ignores mail
     that arrived before this. keep_going() / b_allowed(): the connector switch and the label feature are still on.
-    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id","text"}], "ignored",
+    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id","subject"}], "ignored",
     "stopped", "error"}. ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not
-    reached (budget, the 10 a poll cap, a switch turned off) is left for the next poll. No text is logged here."""
+    reached (budget, the 10 a poll cap, a switch turned off) is left for the next poll. Nothing about a message is logged here."""
     deadline = time.monotonic() + budget_s
 
     def left():
@@ -781,8 +684,9 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
         if ids is None:
             return {**out, "ok": False, "error": "list_failed"}
         out["listed_a"] = ids
-    if label_id:
-        ids = _list_ids({**list_params, "labelIds": label_id}, max(1.0, min(LIST_TIMEOUT_S, left())))
+    if owner:   # part B: only mail he SENT, to himself (Gmail's SENT label), then checked again on each message
+        ids = _list_ids({"q": "after:%d to:me" % int(after_ts), "labelIds": "SENT", "maxResults": str(WATCH_LIST_MAX)},
+                        max(1.0, min(LIST_TIMEOUT_S, left())))
         if ids is None:
             return {**out, "ok": False, "error": "list_failed"}
         out["listed_b"] = ids
@@ -799,7 +703,8 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
             out["stopped"] = True
             break
         fetches += 1
-        status, msg, err = _watch_get(_message_url(mid), {"format": "full"}, max(1.0, min(READ_TIMEOUT_S, left())))
+        status, msg, err = _watch_get(_message_url(mid), {"format": "metadata", "metadataHeaders": list(B_META_HEADERS)},
+                                      max(1.0, min(META_TIMEOUT_S, left())))
         if status == 404:
             out["ids_b"].append(mid)
             continue
@@ -807,20 +712,15 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
             out["error"] = "fetch_failed"
             break
         out["ids_b"].append(mid)
+        rec = _a_record(msg)
         if mid in todo_a:
             out["ids_a"].append(mid)
-            out["a"].append(_a_record(msg))
+            out["a"].append(rec)
         verified, _why = verify_owner_mail(msg, owner)
-        arrived = _a_record(msg)["at"]
-        if not verified or label_id not in _labels_set(msg) or arrived < b_since_s:
+        if not verified or not is_for_rivia(msg, owner, label_id) or rec["at"] < b_since_s:
             out["ignored"] += 1
             continue
-        body, _names = _extract_body_and_attachments(msg.get("payload"))
-        text = clean_mail_text(body)
-        if not text:
-            out["ignored"] += 1
-            continue
-        out["b"].append({"id": mid, "text": text})
+        out["b"].append({"id": mid, "subject": mail_subject(msg)})
     if out["error"] is None and not out["stopped"]:
         for mid in todo_a:
             if mid in out["ids_a"]:

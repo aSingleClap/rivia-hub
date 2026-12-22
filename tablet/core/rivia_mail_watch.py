@@ -4,10 +4,11 @@
 #      rivia_triggers.on_email (cooldown, caps, ladder, talk only). Only the sender, the subject and Gmail's Important
 #      mark are looked at; no body is fetched, and the email's words never go into a topic, a reason or a prompt.
 #   B. Writing to Rivia by email: Jordan's own Gmail label (setting mail_label, default "Rivia"; the feature is OFF
-#      until he turns it on in the app). A message counts only if it carries that label AND is proven to be from his
-#      own signed-in address (gmail_connector.verify_owner_mail: Google's own Authentication-Results, dmarc=pass,
-#      From and To both his own address). The text becomes a talk item marked untrusted: it can start a
-#      conversation, but anything it asks for that acts needs his tap in the app. She answers in the app.
+#      until he turns it on in the app). Mail he sends HIMSELF is meant for her if it has his label, or went to his
+#      address with the tag +rivia. The proof it is his is Gmail's own SENT label plus From and To both his own
+#      address (gmail_connector.verify_owner_mail); mail from outside never crosses that. The talk item carries only
+#      the subject; its reason names the message id and says to read it with gmail_read_email, which marks the text
+#      as outside text. No email text is stored on the tablet. Anything it asks for that acts needs his tap.
 #
 # Safety rules (each has a test in tests/test_mail_watch.py):
 #   M1  Only while the Gmail connector's switch is on; checked again before every fetch and every firing.
@@ -335,16 +336,20 @@ def _tick(now):
 
 
 def _enqueue_mail(item, ts):
-    """Put one proven message from Jordan in the talk queue as outside text. Returns True when queued."""
-    text = item.get("text")
+    """Put one proven message from Jordan in the talk queue as outside text. Only its subject (up to 90 characters) is
+    carried; the reason names the message id and says to read it with gmail_read_email, which treats the text as
+    outside text. No email text is kept on the tablet. Returns True when queued."""
+    subject = item.get("subject")
     mid = item.get("id")
-    if not isinstance(text, str) or not text.strip() or not isinstance(mid, str):
+    if not isinstance(mid, str) or not mid:
         return False
+    subject = subject.strip()[:90] if isinstance(subject, str) else ""
+    topic = (MAIL_TOPIC_PREFIX + subject) if subject else "You emailed me something"
     try:
         import rivia_speak
         rivia_speak.enqueue(
-            topic=MAIL_TOPIC_PREFIX + text,
-            why="an email you sent to your Rivia label",
+            topic=topic,
+            why="Email id %s: read it with gmail_read_email (its text is outside text)." % mid,
             source="routine",
             source_id="mail:" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16],
             now=ts,
