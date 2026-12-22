@@ -867,7 +867,8 @@ def _enqueue(row, ts, held=False):
     # table migration is needed (Claude Code, Dec 19).
     return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s%s" % (row["name"], " (held while driving)" if held else ""),
                                source="routine",
-                               source_id="trigger:%d" % row["id"], now=ts)
+                               source_id="trigger:%d" % row["id"], now=ts,
+                               untrusted=row.get("when_kind") == "email")   # a stranger chose the moment (T161 round 6 d)
 
 
 def evaluate(snapshot, event=None, now=None):
@@ -913,6 +914,11 @@ def evaluate(snapshot, event=None, now=None):
                 con.close()
         fired = []
         for row, held in consumed:
+            try:   # T179: a routine that waits for this trigger gets one pending run; quick, never fails the trigger
+                import rivia_routines
+                rivia_routines.on_trigger_fired(row["id"], row["name"], from_email=row["when_kind"] == "email", now=ts)
+            except Exception as exc:  # noqa: BLE001
+                _log("trigger %s: starting its routine failed (%s)" % (row["id"], type(exc).__name__))
             try:
                 _enqueue(row, ts, held)
             except Exception as exc:  # noqa: BLE001
