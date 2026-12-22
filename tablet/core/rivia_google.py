@@ -7,14 +7,18 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import http.client
 import json
 import os
 import posixpath
+import re
 import secrets
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -59,6 +63,32 @@ FIX_RELOGIN = (
     "Google sign-in is missing the Drive backup scope. "
     "Run: rivia sched google-login"
 )
+
+
+# What may appear in a reply, a log or a notice (T171 round 2, h): Google scope URLs and the known short names, and
+# short plain labels. Anything else is left out, never echoed.
+SCOPE_RE = re.compile(r"^(?:https://www\.googleapis\.com/auth/[A-Za-z0-9._-]{1,100}|openid|email|profile)$")
+LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
+NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
+ERROR_CODE_RE = re.compile(r"^[a-z_]{1,40}\Z")
+
+
+# Google refusing this client or this grant: the saved token can't be used (like invalid_grant).
+CLIENT_REFUSED = frozenset({"invalid_client", "unauthorized_client"})
+
+
+def clean_scopes(scopes):
+    """The scope strings that match SCOPE_RE, in order, without repeats."""
+    out = []
+    for x in scopes or ():
+        if isinstance(x, str) and SCOPE_RE.match(x) and x not in out:
+            out.append(x)
+    return out
+
+
+def safe_error_code(value, default="error"):
+    """Provider error text is reduced to its error code (letters and underscores) or `default`."""
+    return value if isinstance(value, str) and ERROR_CODE_RE.match(value) else default
 
 
 class GcalError(Exception):
@@ -227,14 +257,145 @@ def missing_scopes(*needed, tokens=None):
 
 def scopes_payload(tokens=None):
     """Granted OAuth scopes on the saved token. Safe if no token is present.
-    scopes_complete checks REQUIRED_SCOPES only, so extra per-connector scopes never break the 05:30 check."""
+    scopes_complete is True only when the token has REQUIRED_SCOPES, every permission a switched-on connector needs,
+    and the connector list could be read (T171: a sign-in that quietly lost Gmail or calendar-change permission used
+    to read as complete). It also carries missing_permissions (by connector, full scope strings), missing_scopes,
+    needed_scopes, connectors_checked and needs_relogin (something is really missing, as opposed to unknown)."""
     if tokens is None:
         try:
             tokens = load_tokens()
         except GcalError:
-            return {"scopes": [], "scopes_complete": False}
-    scopes = sorted(granted_scopes(tokens))
-    return {"scopes": scopes, "scopes_complete": has_scopes(*REQUIRED_SCOPES, tokens=tokens)}
+            tokens = {}
+    out = {"scopes": clean_scopes(sorted(granted_scopes(tokens)))}
+    out.update(permissions_payload(tokens=tokens))
+    base = has_scopes(*REQUIRED_SCOPES, tokens=tokens)
+    out["scopes_complete"] = bool(base and not out["missing_scopes"] and out["connectors_checked"])
+    out["needs_relogin"] = bool(not base or out["missing_scopes"])
+    return out
+
+
+# ---------- What a sign-in must grant (T171) ----------
+
+BASE_GROUP = "rivia"
+BASE_LABEL = "Calendar and backup"
+
+
+def _connector_scope_ok(scope):
+    """The scopes a connector may ask for: the server's own rule (never Drive) plus the strict pattern."""
+    return isinstance(scope, str) and bool(SCOPE_RE.match(scope)) and "/auth/drive" not in scope.lower()
+
+
+def _connector_manifests():
+    """[(name, label, [scopes])] for every connector the server would load. The loaded list when the server has
+    loaded connectors; otherwise the manifests on disk (so `rivia sched ...` in its own process sees them too). A
+    manifest the server would reject (bad name, a Drive or odd scope) is skipped, as the server skips it. A manifest
+    that can't be read raises when its switch is on, so the caller says it couldn't check."""
+    import rivia_connectors as connectors
+    if connectors._CONNECTORS:
+        for rec in connectors._CONNECTORS:
+            if not rec.get("ok") and NAME_RE.match(str(rec.get("name"))) and _connector_switched_on(rec["name"]):
+                raise RuntimeError("a switched-on connector failed to load")
+        return [(rec["name"], rec.get("label") or rec["name"], list(rec.get("google_scopes") or ()))
+                for rec in connectors._CONNECTORS if rec.get("ok")]
+    if not connectors.connectors_enabled():
+        return []
+    root = connectors.connectors_dir()
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for entry in sorted(os.listdir(root)):
+        mpath = os.path.join(root, entry, "manifest.json")
+        if entry.startswith(".") or not os.path.isfile(mpath):
+            continue
+        try:
+            with open(mpath) as f:
+                m = json.load(f)
+            if not isinstance(m, dict):
+                raise ValueError("shape")
+        except (OSError, ValueError):
+            if NAME_RE.match(entry) and _connector_switched_on(entry):
+                raise RuntimeError("manifest unreadable")
+            continue
+        name, raw = m.get("name"), m.get("google_scopes")
+        scopes = [x.strip() for x in raw] if isinstance(raw, list) and all(isinstance(x, str) and x.strip() for x in raw) else None
+        if not isinstance(name, str) or not NAME_RE.match(name) or name != entry or scopes is None \
+                or not all(_connector_scope_ok(x) for x in scopes):
+            if NAME_RE.match(entry) and _connector_switched_on(entry):   # the server won't load it: can't say what it needs
+                raise RuntimeError("a switched-on connector's manifest is not valid")
+            continue
+        label = m.get("label")
+        out.append((name, label if isinstance(label, str) and LABEL_RE.match(label) else name, scopes))
+    return out
+
+
+def _connector_switched_on(name):
+    """True when Jordan's switch connector.<name> is on. Works in the server (registered switches) and in a separate
+    process (the saved choice in the switches file). Raises when the switches file can't be read."""
+    import rivia_toggles as toggles
+    pid = "connector.%s" % name
+    if pid in toggles.BY_ID:
+        return bool(toggles.runs(pid))
+    known, unknown, _problem, broken = toggles._read_file_parts()
+    if broken:
+        raise RuntimeError("switches unreadable")
+    choice = known.get(pid, unknown.get(pid, False))
+    return choice is True and toggles.env_allows("RIVIA_CONNECTORS")
+
+
+def needed_permissions():
+    """What the saved Google token must grant: REQUIRED_SCOPES plus the scopes of every connector switched on.
+    Returns {"groups": [{"connector", "label", "scopes"}], "needed": [scope, ...], "checked": bool}. The first group
+    is always the base set. A scope two connectors share is listed under both. If the connector list, a switched-on
+    connector's manifest or the switches can't be read, only the base set is returned and checked is False.
+    Never raises."""
+    groups = [{"connector": BASE_GROUP, "label": BASE_LABEL, "scopes": list(REQUIRED_SCOPES)}]
+    checked = True
+    try:
+        for name, label, scopes in _connector_manifests():
+            extra = [x for x in scopes if x not in REQUIRED_SCOPES]
+            if not extra or not all(_connector_scope_ok(x) for x in extra):
+                continue
+            if _connector_switched_on(name):
+                groups.append({"connector": name, "label": label if LABEL_RE.match(str(label)) else name,
+                               "scopes": extra})
+    except Exception:  # noqa: BLE001
+        groups = groups[:1]
+        checked = False
+    needed = []
+    for g in groups:
+        for x in g["scopes"]:
+            if x not in needed:
+                needed.append(x)
+    return {"groups": groups, "needed": needed, "checked": checked}
+
+
+def missing_permissions_for(granted, need=None):
+    """The groups of `need` (default needed_permissions()) with the scopes `granted` (a set) lacks:
+    [{"connector", "label", "scopes"}]. Empty when nothing is missing."""
+    need = need or needed_permissions()
+    out = []
+    for g in need["groups"]:
+        lacking = [x for x in g["scopes"] if x not in granted]
+        if lacking:
+            out.append({"connector": g["connector"], "label": g["label"], "scopes": lacking})
+    return out
+
+
+def permissions_payload(tokens=None, *, granted=None, need=None):
+    """{"missing_permissions": [by connector], "missing_scopes": [flat full strings], "needed_scopes": [...],
+    "connectors_checked": bool}. Scope names only, never token values. Never raises."""
+    if granted is None:
+        granted = granted_scopes(tokens)
+    need = need or needed_permissions()
+    missing = missing_permissions_for(set(granted), need)
+    flat = []
+    for g in missing:
+        flat.extend(x for x in g["scopes"] if x not in flat)
+    out = {"missing_permissions": missing, "missing_scopes": flat, "needed_scopes": list(need["needed"]),
+           "connectors_checked": bool(need["checked"])}
+    if not need["checked"]:
+        out["note"] = "couldn't check connectors"
+    return out
 
 
 def allowed_scopes() -> set[str]:
@@ -247,6 +408,7 @@ def allowed_scopes() -> set[str]:
                 out.add(s.strip())
     except Exception:  # noqa: BLE001
         pass
+    out.update(needed_permissions()["needed"])  # a separate process (rivia sched google-login) has no loaded list
     return out
 
 
@@ -259,8 +421,9 @@ def unexpected_scopes(tokens=None) -> list[str]:
 
 
 def login_scope():
-    """Scopes requested by rivia sched google-login: calendar read and Drive file backup."""
-    return SCOPE_ALL
+    """Scopes requested by rivia sched google-login: calendar read and Drive file backup, plus those of every
+    connector that is switched on (the same set the app is told to ask for). With no connector on, SCOPE_ALL."""
+    return " ".join(needed_permissions()["needed"])
 
 
 def require_scopes(*needed, tokens=None):
@@ -332,8 +495,8 @@ def _token_error(body):
     err = data.get("error")
     if err == "invalid_grant":
         raise GcalError("calendar_login_expired", FIX_LOGIN)
-    msg = data.get("error_description") or err or (body[:200] if body else "token request failed")
-    raise GcalError("calendar_token", "Google token request failed: %s" % msg)
+    code = safe_error_code(err)
+    raise GcalError("calendar_token", "Google token request failed: %s" % code, provider=code)
 
 
 def exchange_code(code, verifier, redirect_uri):
@@ -361,7 +524,9 @@ def exchange_code(code, verifier, redirect_uri):
     return data
 
 
-def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
+def _refresh_tokens(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
+    """Ask Google for a new access token; returns the updated token dict without saving it. Google's id_token, if it
+    sends one, is kept under "_id_token" (never saved)."""
     cid, sec = creds_for(tokens)
     refresh = tokens.get("refresh_token")
     if not refresh:
@@ -386,8 +551,134 @@ def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
         tokens["refresh_token"] = data["refresh_token"]
     if data.get("scope"):
         tokens["scope"] = data["scope"]
-    save_tokens(tokens)
+    if data.get("id_token"):
+        tokens["_id_token"] = data["id_token"]
     return tokens
+
+
+RECORD_KEYS = ("refresh_token", "access_token", "expiry", "scope", "token_type", "account", "client")
+
+
+def _record(t):
+    return tuple((t or {}).get(k) or None for k in RECORD_KEYS)
+
+
+def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
+    """Refresh and save, but only if the whole record on disk is still the one this started from, and never when the
+    file is missing or can't be read. If something else saved first (a sign-in, another refresh), use its token, and
+    try once more from it if it has expired. Returns the tokens to use."""
+    started = tokens
+    new = tokens
+    for attempt in (1, 2):
+        new = _refresh_tokens(started, timeout=timeout, retries=retries)
+        if save_locked(new, expect=started):
+            return new
+        try:
+            started = load_tokens()
+        except GcalError:
+            return new
+        if int(started.get("expiry") or 0) > time.time() + TOKEN_SKEW_S and started.get("access_token"):
+            return started
+    return started
+
+
+def claims_sub(id_token):
+    """Google's opaque account id (`sub`) from an id_token that came straight from Google's token endpoint; None if
+    there is none. Not signature-checked, for the same reason as in rivia_applogin."""
+    if not id_token or not isinstance(id_token, str):
+        return None
+    try:
+        import jwt
+        sub = jwt.decode(id_token, options={"verify_signature": False}).get("sub")
+    except Exception:  # noqa: BLE001
+        return None
+    return sub if isinstance(sub, str) and 0 < len(sub) <= 255 else None
+
+
+def same_account(saved, new_sub, probed_sub=None):
+    """Is the saved token the same Google account as a new sign-in whose `sub` is new_sub? True: proven (the stored
+    account id, the id_token a test refresh returned, or the saved token came from the phone path, which checks the
+    account). False: it is a different account. None: no proof. Never the address."""
+    if not new_sub:
+        return None
+    known = (saved or {}).get("account") or probed_sub
+    if known:
+        return known == new_sub
+    if (saved or {}).get("client") == "web":
+        return True
+    return None
+
+
+def refresh_probe(tokens, *, total=5.0):
+    """Does this saved token still refresh? Nothing is saved. Returns {"state", "tokens", "sub"}: state "alive" (tokens
+    is Google's updated copy: new scopes, maybe a new refresh token) or "dead" (Google refused it, or its client setup
+    is missing or wrong: it can't be used) or "unknown" (network, timeout, a server error). `total` seconds by the
+    clock, not per socket call."""
+    if not (tokens or {}).get("refresh_token"):
+        return {"state": "dead", "tokens": None, "sub": None}
+    box = {}
+
+    def run():
+        try:
+            creds_for(tokens)
+        except GcalError:
+            box["state"] = "dead"
+            return
+        try:
+            box["tokens"] = _refresh_tokens(tokens, timeout=min(total, HTTP_TIMEOUT), retries=0)
+            box["state"] = "alive"
+        except GcalError as e:
+            refused = e.code == "calendar_login_expired" or e.extra.get("provider") in CLIENT_REFUSED
+            box["state"] = "dead" if refused else "unknown"
+        except Exception:  # noqa: BLE001
+            box["state"] = "unknown"
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(total)
+    state = box.get("state", "unknown")
+    new = box.get("tokens") if state == "alive" else None
+    sub = claims_sub((new or {}).get("_id_token"))
+    return {"state": state, "tokens": new, "sub": sub}
+
+
+@contextlib.contextmanager
+def token_lock(name=""):
+    """One lock across processes, a lock file next to the token. Hold it for read, decide and save; never across a
+    network call."""
+    path = token_path() + (".%s.lock" % name if name else ".lock")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def read_disk_tokens():
+    """The token file as it is now (a dict) or None if there is none or it can't be read."""
+    try:
+        with open(token_path()) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_locked(tokens, *, expect=None):
+    """Save under the lock. expect: the whole record the new tokens were made from; if the file is missing, can't be
+    read, or now holds something else, nothing is written (returns False)."""
+    with token_lock():
+        if expect is not None:
+            cur = read_disk_tokens()
+            if not cur or _record(cur) != _record(expect):
+                return False
+        save_tokens(tokens)
+        return True
 
 
 def load_tokens():
@@ -409,7 +700,7 @@ def save_tokens(tokens):
     path = token_path()
     os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
     os.chmod(os.path.dirname(os.path.abspath(path)), 0o700)
-    tmp = path + ".tmp"
+    tmp = "%s.tmp-%d-%s" % (path, os.getpid(), secrets.token_hex(4))
     payload = {
         "refresh_token": tokens["refresh_token"],
         "access_token": tokens.get("access_token") or "",
@@ -419,6 +710,8 @@ def save_tokens(tokens):
     }
     if tokens.get("client") == "web":  # issued to the Web client by the app's sign-in
         payload["client"] = "web"
+    if isinstance(tokens.get("account"), str) and tokens["account"]:  # Google's opaque id (sub), never the address
+        payload["account"] = tokens["account"]
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w") as f:

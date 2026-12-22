@@ -68,6 +68,7 @@ from rivia_google import (  # noqa: F401  Google credentials and tokens (core); 
     has_scopes,
     missing_scopes,
     scopes_payload,
+    BASE_GROUP,
     allowed_scopes,
     login_scope,
     require_scopes,
@@ -75,6 +76,11 @@ from rivia_google import (  # noqa: F401  Google credentials and tokens (core); 
     http_request,
     exchange_code,
     refresh_access,
+    token_lock,
+    save_locked,
+    same_account,
+    clean_scopes,
+    safe_error_code,
     load_tokens,
     save_tokens,
     access_token,
@@ -288,6 +294,30 @@ def wait_for_redirect(queue, timeout=300, stdin=None):
     return payload
 
 
+def _app_login_email():
+    return (os.environ.get("RIVIA_LOGIN_EMAIL") or "").strip()
+
+
+def _check_desktop_account(id_token):
+    """The desktop sign-in must be the app's Google account (RIVIA_LOGIN_EMAIL), the same check the phone sign-in
+    does, and the same one as the saved token's account when that is known. Returns Google's account id (`sub`)."""
+    import rivia_applogin as applogin
+    cid, _ = client_creds()
+    try:
+        claims = applogin.check_id_token(id_token, cid, _app_login_email())
+    except applogin.Refused as e:
+        raise GcalError("wrong_account", "This Google account is not the one Rivia signs in with (%s)." % e.reason,
+                        step="auth")
+    sub = claims.get("sub") if isinstance(claims.get("sub"), str) else None
+    try:
+        saved = load_tokens()
+    except GcalError:
+        saved = None
+    if saved and same_account(saved, sub) is False:
+        raise GcalError("wrong_account", "This Google account is not the one already saved.", step="auth")
+    return sub
+
+
 def google_login(*, open_browser=True, timeout=300, stdin=None, scope=None):
     if scope is None:
         scope = login_scope()
@@ -311,7 +341,8 @@ def google_login(*, open_browser=True, timeout=300, stdin=None, scope=None):
     queue: Queue = Queue()
     server, redirect_uri = start_loopback(queue)
     try:
-        url = authorize_url(redirect_uri, state, challenge, scope=scope)
+        url = authorize_url(redirect_uri, state, challenge,
+                            scope=scope + (" openid email" if _app_login_email() else ""))
         print("Sign in with Google in the tablet's browser.", file=sys.stderr)
         print(url, file=sys.stderr)
         print(file=sys.stderr)
@@ -331,7 +362,7 @@ def google_login(*, open_browser=True, timeout=300, stdin=None, scope=None):
         print("Waiting for the browser or a pasted address...", file=sys.stderr)
         parsed = wait_for_redirect(queue, timeout=timeout, stdin=stdin)
         if parsed.get("error"):
-            raise GcalError("login_denied", "Google returned %s. Sign-in was not completed." % parsed["error"],
+            raise GcalError("login_denied", "Google returned %s. Sign-in was not completed." % safe_error_code(parsed["error"]),
                             step="input")
         if not parsed.get("code"):
             raise GcalError("bad_redirect", "That address had no code. Paste the full address from the bar.",
@@ -342,15 +373,20 @@ def google_login(*, open_browser=True, timeout=300, stdin=None, scope=None):
         tokens = exchange_code(parsed["code"], verifier, redirect_uri)
         expiry = int(time.time()) + int(tokens.get("expires_in") or 3600)
         tokens["expiry"] = expiry
-        granted_str = tokens.get("scope") or scope
+        granted_str = tokens.get("scope") or ""
         if scope_set(granted_str) - (allowed_scopes() | OIDC_SCOPES):
             raise GcalError(
                 "bad_scope",
                 "Unknown Google scope.",
                 step="auth",
             )
+        if missing_scopes(*REQUIRED_SCOPES, tokens={"scope": granted_str}):   # what was granted, not what was asked
+            raise GcalError("missing_scopes", FIX_RELOGIN, step="auth")
         tokens["scope"] = granted_str
-        path = save_tokens(tokens)
+        if _app_login_email():
+            tokens["account"] = _check_desktop_account(tokens.get("id_token"))
+        save_locked(tokens)
+        path = token_path()
         status = clock_status()
         status.update(scopes_payload(tokens))
         return {"ok": True, "saved": path, "scope": tokens["scope"],
@@ -397,6 +433,7 @@ NOTIFY_TITLE = "Rivia"
 NOTIFY_CONTENT = "Google sign-in expired. Run rivia sched google-login"
 NOTIFY_SCOPE_CONTENT = "Google sign-in needs the Drive backup scope. Run rivia sched google-login"
 SCOPE_NOTICE_DAY_KEY = "gcal_scope_notice_day"
+PERM_NOTICE_KEY = "gcal_permission_announced"   # JSON list: the missing scopes already announced (T171)
 NOTIFY_TIMEOUT_S = 8
 DEFAULT_CHECK_HOUR = 5
 DEFAULT_CHECK_MINUTE = 30
@@ -503,6 +540,95 @@ def maybe_notify_missing_scopes(now=None):
         sent = post_termux_notification(NOTIFY_SCOPE_CONTENT)
         return {"first_today": True, "reason": "no_db", "notified": bool(sent.get("ok")),
                 "notify": sent, "fix": FIX_RELOGIN}
+
+
+def _plain_names(groups):
+    labels = [g["label"] for g in groups]
+    if len(labels) <= 1:
+        return "".join(labels)
+    return ", ".join(labels[:-1]) + " and " + labels[-1]
+
+
+def permission_notice_text(groups):
+    """One plain sentence naming the connectors that need permission again. No tokens, no addresses."""
+    return "%s need your permission again: Connectors, then %s" % (_plain_names(groups), groups[0]["label"])
+
+
+def _marker():
+    try:
+        raw = _meta_get(PERM_NOTICE_KEY)
+        return set(json.loads(raw)) if raw else set()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _set_marker(scopes):
+    try:
+        _meta_set(PERM_NOTICE_KEY, json.dumps(sorted(scopes)))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def sync_permission_marker():
+    """A sign-in brings the marker in line with what is still missing, from a fresh read of the token: anything that
+    came back is forgotten, so losing it again is announced. Never adds to it (only a delivered notice does), and
+    leaves it alone if the connectors couldn't be checked. Never raises."""
+    try:
+        with token_lock("notice"):
+            fresh = scopes_payload()
+            if not fresh["connectors_checked"]:
+                return
+            announced = _marker()
+            now_missing = announced & set(fresh["missing_scopes"])
+            if now_missing != announced:
+                _set_marker(now_missing)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _announce_talk(text, source_id):
+    """Put one talk item in Rivia's queue. True if it went in. Never raises."""
+    try:
+        import rivia_routines as routines
+        import rivia_speak as speak
+        con = routines._open_rw()
+        try:
+            speak.enqueue(text[:120], "google permissions", "reminder", source_id, con=con)
+        finally:
+            con.close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def maybe_announce_missing_permissions(missing_groups, now=None):
+    """Once per loss, not every night: a talk item and a notification naming the connectors that lost permission.
+    missing_groups is rivia_google.missing_permissions_for(...) (connector groups; the base set has its own daily
+    notice); an empty list means everything is granted. Announces again only when the missing set grows (compared with
+    the last set seen, so a partial restore followed by a new loss counts as growth), or after it was fully restored and
+    lost again. The marker is written only after the talk item or the notification really went out, and the lock makes
+    two checks at once announce once. Never raises."""
+    groups = [g for g in (missing_groups or []) if g.get("connector") != BASE_GROUP]
+    missing = {x for g in groups for x in g["scopes"]}
+    try:
+        with token_lock("notice"):
+            announced = _marker()
+            if missing <= announced:
+                if missing != announced:   # part of it (or all of it) came back: remember the smaller set
+                    _set_marker(missing)
+                return {"announced": False, "reason": "already_announced" if missing else "nothing_missing"}
+            text = permission_notice_text(groups)
+            talk = _announce_talk(text, "perm:%d" % int((now or datetime.now(TZ)).timestamp()))
+            sent = post_termux_notification(text)
+            delivered = bool(talk or sent.get("ok"))
+            fresh = scopes_payload()      # delivery can be slow: write the marker from a fresh read, not the old one
+            if delivered and fresh["connectors_checked"]:
+                _set_marker(missing & set(fresh["missing_scopes"]))
+            return {"announced": delivered, "reason": "recorded" if delivered else "not_delivered", "text": text,
+                    "talk": talk, "notified": bool(sent.get("ok"))}
+    except Exception:  # noqa: BLE001
+        return {"announced": False, "reason": "error"}
 
 
 def _store():
@@ -615,6 +741,15 @@ def plan_window(first_day, last_day, *, before=2, after=2):
     return tmin, tmax
 
 
+def _fill_permissions(out, scopes):
+    out["scopes"] = scopes["scopes"]
+    out["scopes_complete"] = scopes["scopes_complete"]
+    for k in ("missing_permissions", "missing_scopes", "needed_scopes", "connectors_checked"):
+        out[k] = scopes[k]
+    if "note" in scopes:
+        out["note"] = scopes["note"]
+
+
 def run_signin_check(now=None, *, mark_ran=True):
     """Read the calendar just enough to refresh the token. Never writes.
 
@@ -636,19 +771,31 @@ def run_signin_check(now=None, *, mark_ran=True):
         status = clock_status()
         status.update(scopes)
         out["status"] = status
-        out["scopes"] = scopes["scopes"]
-        out["scopes_complete"] = scopes["scopes_complete"]
+        _fill_permissions(out, scopes)
+        base_missing = [g for g in scopes["missing_permissions"] if g["connector"] == BASE_GROUP]
+        other_missing = [g for g in scopes["missing_permissions"] if g["connector"] != BASE_GROUP]
         if scopes["scopes_complete"]:
             out["message"] = "Google sign-in is valid."
             out["needs_relogin"] = False
+            maybe_announce_missing_permissions([], now=now)   # restored: the next loss is announced afresh
+        elif not scopes["connectors_checked"] and not scopes["needs_relogin"]:
+            out["needs_relogin"] = False
+            out["message"] = "Google sign-in is valid, but I couldn't check connectors."
         else:
             out["needs_relogin"] = True
-            out["message"] = (
-                "Google sign-in is valid for calendar reads, but is missing "
-                "the Drive backup scope. Run: rivia sched google-login"
-            )
-            rec = maybe_notify_missing_scopes(now=now)
-            out["notified"] = bool(rec.get("notified"))
+            if base_missing:
+                out["message"] = (
+                    "Google sign-in is valid for calendar reads, but is missing "
+                    "the Drive backup scope. Run: rivia sched google-login"
+                )
+                rec = maybe_notify_missing_scopes(now=now)
+                out["notified"] = bool(rec.get("notified"))
+            else:
+                out["message"] = "Google sign-in is valid, but " + permission_notice_text(other_missing)
+        if other_missing and scopes["connectors_checked"]:
+            ann = maybe_announce_missing_permissions(other_missing, now=now)
+            out["permission_notice"] = bool(ann.get("announced"))
+            out["notified"] = bool(out["notified"] or ann.get("notified"))
         checked = True
     except GcalError as e:
         rec = maybe_notify_signin_expired(e, now=now)
@@ -656,8 +803,15 @@ def run_signin_check(now=None, *, mark_ran=True):
         out["error"] = {"code": e.code, "msg": str(e), "step": e.step}
         out["notified"] = bool(rec.get("notified"))
         status = clock_status()
-        status.update(scopes_payload())
+        scopes = scopes_payload()
+        status.update(scopes)
         out["status"] = status
+        _fill_permissions(out, scopes)   # a failed calendar request or a missing token doesn't hide what is missing
+        if not is_auth_failure(e) and scopes["scopes"] and scopes["connectors_checked"]:
+            other = [g for g in scopes["missing_permissions"] if g["connector"] != BASE_GROUP]
+            if other:
+                ann = maybe_announce_missing_permissions(other, now=now)
+                out["permission_notice"] = bool(ann.get("announced"))
         checked = True
     except Exception as e:  # noqa: BLE001
         print("rivia: sign-in check failed (%s); continuing." % type(e).__name__, file=sys.stderr)
@@ -683,7 +837,7 @@ async def signin_check_loop(*, get_now=None, sleep=None, interval_s=None):
             # runs on its own
             if signin_check_due(now):
                 try:
-                    run_signin_check(now=now, mark_ran=True)
+                    await asyncio.to_thread(run_signin_check, now=now, mark_ran=True)  # network and notices off the loop
                 except Exception as e:  # noqa: BLE001
                     print("rivia: sign-in check failed (%s); continuing." % type(e).__name__,
                           file=sys.stderr)

@@ -126,7 +126,7 @@ class FakeGoogle:
             return 200, {
                 "access_token": rec["access"], "refresh_token": rec["refresh"],
                 "expires_in": 3600, "token_type": "Bearer",
-                "scope": g.SCOPE_READ,
+                "scope": g.SCOPE_ALL,
             }
         if form.get("grant_type") == "refresh_token":
             rec = self.refresh_tokens.get(form.get("refresh_token"))
