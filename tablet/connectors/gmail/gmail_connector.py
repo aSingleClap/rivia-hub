@@ -6,6 +6,7 @@ import html
 from html.parser import HTMLParser
 import re
 import time
+import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -477,6 +478,370 @@ def _fetch_message_metadata(message_id: str, timeout_s: float) -> tuple[dict | N
     if not isinstance(data, dict):
         return None, _fail("gmail_http", "Unexpected Gmail message response."), False
     return data, None, False
+
+
+# ---------- Mail watch (T161): internal helpers for core/rivia_mail_watch.py. NOT tools: nothing here is in the manifest ----------
+# Read-only, the gmail.readonly scope only. Part A reads sender, subject and the Important mark (metadata only, no body).
+# Part B reads one message in full, but only after it proves to be from the owner himself (see verify_owner_mail).
+
+PROFILE_URL = "https://www.googleapis.com/gmail/v1/users/me/profile"
+LABELS_URL = "https://www.googleapis.com/gmail/v1/users/me/labels"
+WATCH_LIST_MAX = 25
+WATCH_MAX_FETCH = 10
+WATCH_BUDGET_S = 8.0
+WATCH_META_HEADERS = ("From", "Subject")
+MAIL_TEXT_MAX = 2000
+GOOGLE_AUTHSERV_ID = "mx.google.com"
+# Gmail's own labels: never the owner's "write to Rivia" label (SENT, INBOX... would match far too much mail).
+_SYSTEM_LABEL_NAMES = frozenset({
+    "inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "chat", "snoozed",
+    "scheduled", "all mail", "category_personal", "category_social", "category_promotions",
+    "category_updates", "category_forums",
+})
+
+
+def valid_mail_label(name):
+    """A label name the owner may pick: 1-60 printable characters, not one of Gmail's own system labels."""
+    if not isinstance(name, str):
+        return False
+    clean = name.strip()
+    if not clean or len(clean) > 60 or clean != name:
+        return False
+    if any(unicodedata.category(ch)[0] == "C" for ch in clean):
+        return False
+    return clean.lower() not in _SYSTEM_LABEL_NAMES and not clean.lower().startswith("category_")
+
+
+def _ordered_headers(msg):
+    """Top-level message headers in the order Gmail returned them: [(lowercase name, value)]. Headers inside
+    MIME parts (payload.parts) are never read: a sender controls those."""
+    payload = msg.get("payload") if isinstance(msg, dict) else None
+    headers = payload.get("headers") if isinstance(payload, dict) else None
+    out = []
+    if isinstance(headers, list):
+        for item in headers:
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("value"), str):
+                out.append((item["name"].strip().lower(), item["value"]))
+    return out
+
+
+def _strip_comments(value):
+    """Remove RFC 5322 (comments) and return the text, or None when the parentheses are unbalanced. Quoted
+    strings are kept whole, so a comment cannot hide inside one and one cannot be faked by a comment."""
+    out = []
+    depth = 0
+    quoted = False
+    escaped = False
+    for ch in value:
+        if escaped:
+            escaped = False
+            if depth == 0:
+                out.append(ch)
+            continue
+        if ch == "\\":
+            escaped = True
+            if depth == 0:
+                out.append(ch)
+            continue
+        if quoted:
+            out.append(ch)
+            if ch == '"':
+                quoted = False
+            continue
+        if ch == '"' and depth == 0:
+            quoted = True
+            out.append(ch)
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                return None
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    if depth or quoted or escaped:
+        return None
+    return "".join(out)
+
+
+def _parse_auth_results(value):
+    """(authserv_id, [(method, result, {property: value})]) from one Authentication-Results value, or None when
+    it is malformed in any way (a doubtful header is never trusted)."""
+    clean = _strip_comments(value)
+    if clean is None:
+        return None
+    parts = [p.strip() for p in clean.split(";")]
+    head = parts[0].split()
+    if len(head) != 1:
+        return None
+    results = []
+    for part in parts[1:]:
+        if not part or part.lower() == "none":
+            continue
+        tokens = part.split()
+        method, eq, result = tokens[0].partition("=")
+        if not eq or not method or not result:
+            return None
+        props = {}
+        for tok in tokens[1:]:
+            key, eq2, val = tok.partition("=")
+            if eq2:
+                props[key.lower()] = val.strip('"').lower()
+        results.append((method.lower(), result.lower(), props))
+    return head[0].lower(), results
+
+
+def _single_address(values):
+    """The one lowercase address in a list of header values, or None unless there is exactly one address."""
+    if len(values) != 1:
+        return None
+    pairs = email.utils.getaddresses(values)
+    if len(pairs) != 1:
+        return None
+    addr = pairs[0][1].strip().lower()
+    if not addr or addr.count("@") != 1 or any(c.isspace() or ord(c) < 32 for c in addr):
+        return None
+    return addr
+
+
+def verify_owner_mail(msg, owner):
+    """Is this message really from the owner himself? Returns (True, "") or (False, reason code).
+
+    Anyone can write any name in From, so From alone proves nothing. What Google itself says about THIS message is
+    its Authentication-Results header, and Google writes exactly one, with the id mx.google.com, below the Received
+    line its own mail server added. A sender can add Authentication-Results lines of their own (even ones that name
+    mx.google.com), but never in a way that leaves just one, so: more or fewer than one Authentication-Results header
+    means the message is not trusted. All of these must hold:
+      1. exactly one top-level Authentication-Results header (headers inside MIME parts are never looked at);
+      2. its id is exactly mx.google.com, it is well formed, and it sits below a Received line added by
+         mx.google.com (so the message really came through Google's mail server, not an import or POP fetch);
+      3. it holds exactly one dmarc result, dmarc=pass, for the same domain as the From address;
+      4. exactly one From, whose address is the owner's; exactly one To, whose address is the owner's; no Cc;
+         no Sender other than the owner, no Resent-* headers (a forwarded or re-sent message).
+    """
+    if not isinstance(owner, str) or owner.count("@") != 1:
+        return False, "no_owner"
+    owner = owner.strip().lower()
+    headers = _ordered_headers(msg)
+    names = [n for n, _ in headers]
+    auth_idx = [i for i, n in enumerate(names) if n == "authentication-results"]
+    if not auth_idx:
+        return False, "no_auth"
+    if len(auth_idx) != 1:
+        return False, "dup_auth"
+    parsed = _parse_auth_results(headers[auth_idx[0]][1])
+    if parsed is None:
+        return False, "bad_auth"
+    authserv, results = parsed
+    if authserv != GOOGLE_AUTHSERV_ID:
+        return False, "not_google"
+    google_hop = [i for i, (n, v) in enumerate(headers)
+                  if n == "received" and re.search(r"\bby\s+mx\.google\.com\b", v, re.IGNORECASE)]
+    if not google_hop or google_hop[0] > auth_idx[0]:
+        return False, "no_google_hop"
+    dmarc = [r for r in results if r[0] == "dmarc"]
+    if len(dmarc) != 1 or dmarc[0][1] != "pass":
+        return False, "dmarc_not_pass"
+    if any(n.startswith("resent-") for n in names):
+        return False, "resent"
+    if "cc" in names:
+        return False, "has_cc"
+    from_addr = _single_address([v for n, v in headers if n == "from"])
+    if from_addr is None or from_addr != owner:
+        return False, "from_not_owner"
+    if dmarc[0][2].get("header.from") != from_addr.rsplit("@", 1)[1]:
+        return False, "dmarc_domain"
+    if _single_address([v for n, v in headers if n == "to"]) != owner:
+        return False, "to_not_owner"
+    senders = [v for n, v in headers if n == "sender"]
+    if senders and _single_address(senders) != owner:
+        return False, "other_sender"
+    labels = _labels_set(msg)
+    if labels & {"SPAM", "TRASH"}:
+        return False, "spam_or_trash"
+    return True, ""
+
+
+_QUOTE_INTRO = r"^on\b.{3,200}\bwrote:?\s*$"
+_ORIGINAL_MARK = r"^-{2,}\s*(original|forwarded) message\s*-{2,}$"
+
+
+def clean_mail_text(body):
+    """The owner's own words from a message body: quoted replies and the signature removed, control and
+    invisible characters dropped, white space collapsed, first MAIL_TEXT_MAX characters."""
+    if not isinstance(body, str):
+        return ""
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    kept = []
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s == "--" or re.match(_ORIGINAL_MARK, s, re.IGNORECASE):
+            break
+        if s.lower().startswith("sent from my "):
+            break
+        pair = (s + " " + lines[i + 1].strip()).strip() if i + 1 < len(lines) else s
+        if (re.match(_QUOTE_INTRO, s, re.IGNORECASE | re.DOTALL)
+                or re.match(_QUOTE_INTRO, pair, re.IGNORECASE | re.DOTALL)):
+            break
+        if s.startswith(">"):
+            continue
+        kept.append(line)
+    text = "\n".join(kept)
+    text = "".join(ch if (ch in "\n\t" or unicodedata.category(ch)[0] != "C") else " " for ch in text)
+    return re.sub(r"\s+", " ", text).strip()[:MAIL_TEXT_MAX]
+
+
+def _watch_get(url, params, timeout_s):
+    status, data = kit.google_request(CONNECTOR_NAME, "GET", url, params=params, scopes=[SCOPE_READ], timeout_s=timeout_s)
+    return status, data, _check_google_response(status, data)
+
+
+def owner_address(timeout_s=6.0):
+    """The signed-in Google account's own address, asked of Google at run time. None when it can't be established."""
+    status, data, err = _watch_get(PROFILE_URL, None, timeout_s)
+    if err is not None or not isinstance(data, dict):
+        return None
+    addr = data.get("emailAddress")
+    if not isinstance(addr, str):
+        return None
+    addr = addr.strip().lower()
+    if addr.count("@") != 1 or len(addr) > 254 or any(c.isspace() or ord(c) < 32 for c in addr):
+        return None
+    return addr
+
+
+def _find_label_id(name, timeout_s):
+    """The id of the owner's own (user-made) label called name, or None. Gmail's system labels never count."""
+    status, data, err = _watch_get(LABELS_URL, None, timeout_s)
+    if err is not None or not isinstance(data, dict) or not isinstance(data.get("labels"), list):
+        return None
+    wanted = name.strip().lower()
+    for item in data["labels"]:
+        if (isinstance(item, dict) and item.get("type") == "user" and isinstance(item.get("name"), str)
+                and item["name"].strip().lower() == wanted and isinstance(item.get("id"), str)):
+            return item["id"]
+    return None
+
+
+def _list_ids(params, timeout_s):
+    status, data, err = _watch_get(MESSAGES_URL, params, timeout_s)
+    if err is not None:
+        return None
+    raw = data.get("messages") if isinstance(data, dict) else []
+    out = []
+    for entry in raw if isinstance(raw, list) else []:
+        mid = _clean_message_id(entry.get("id")) if isinstance(entry, dict) else None
+        if mid and mid not in out:
+            out.append(mid)
+    return out[:WATCH_LIST_MAX]
+
+
+def _a_record(msg):
+    hmap = _headers_map(msg)
+    from_raw = _decode_header_value((hmap.get("from") or [""])[0])
+    addr = email.utils.parseaddr(from_raw)[1].strip().lower()
+    try:
+        internal_s = int(str(msg.get("internalDate"))) / 1000.0
+    except (TypeError, ValueError):
+        internal_s = 0.0
+    return {
+        "id": str(msg.get("id") or ""),
+        "from_addr": addr,
+        "from_domain": addr.rsplit("@", 1)[1] if "@" in addr else "",
+        "subject": _header_first(hmap, "subject"),
+        "important": "IMPORTANT" in _labels_set(msg),
+        "at": internal_s,
+    }
+
+
+def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s, keep_going, b_allowed,
+               max_fetch=WATCH_MAX_FETCH, budget_s=WATCH_BUDGET_S):
+    """One poll of Gmail for core/rivia_mail_watch.py. Must run inside the connector context (the caller sets it).
+
+    seed: only list the ids, fetch nothing. seen_a / done_b: ids already handled (sets). after_ts: only mail since then.
+    want_a: some email trigger exists. label_name: the owner's label for part B, or None. b_since_s: B ignores mail
+    that arrived before this. keep_going() / b_allowed(): the connector switch and the label feature are still on.
+    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id","text"}], "ignored",
+    "stopped", "error"}. ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not
+    reached (budget, the 10 a poll cap, a switch turned off) is left for the next poll. No text is logged here."""
+    deadline = time.monotonic() + budget_s
+
+    def left():
+        return deadline - time.monotonic()
+
+    out = {"ok": True, "listed_a": [], "listed_b": [], "ids_a": [], "ids_b": [], "a": [], "b": [], "ignored": 0,
+           "stopped": False, "error": None}
+    owner = label_id = None
+    if label_name and keep_going() and b_allowed():
+        owner = owner_address(max(1.0, min(META_TIMEOUT_S, left())))
+        label_id = _find_label_id(label_name, max(1.0, min(META_TIMEOUT_S, left()))) if owner else None
+    list_params = {"q": "after:%d" % int(after_ts), "maxResults": str(WATCH_LIST_MAX)}
+    if want_a or seed:
+        ids = _list_ids(list_params, max(1.0, min(LIST_TIMEOUT_S, left())))
+        if ids is None:
+            return {**out, "ok": False, "error": "list_failed"}
+        out["listed_a"] = ids
+    if label_id:
+        ids = _list_ids({**list_params, "labelIds": label_id}, max(1.0, min(LIST_TIMEOUT_S, left())))
+        if ids is None:
+            return {**out, "ok": False, "error": "list_failed"}
+        out["listed_b"] = ids
+    if seed:
+        return out
+
+    todo_b = [m for m in reversed(out["listed_b"]) if m not in done_b]
+    todo_a = [m for m in reversed(out["listed_a"]) if m not in seen_a] if want_a else []
+    fetches = 0
+    for mid in todo_b:
+        if fetches >= max_fetch or left() < 1.0:
+            break
+        if not keep_going() or not b_allowed():
+            out["stopped"] = True
+            break
+        fetches += 1
+        status, msg, err = _watch_get(_message_url(mid), {"format": "full"}, max(1.0, min(READ_TIMEOUT_S, left())))
+        if status == 404:
+            out["ids_b"].append(mid)
+            continue
+        if err is not None or not isinstance(msg, dict):
+            out["error"] = "fetch_failed"
+            break
+        out["ids_b"].append(mid)
+        if mid in todo_a:
+            out["ids_a"].append(mid)
+            out["a"].append(_a_record(msg))
+        verified, _why = verify_owner_mail(msg, owner)
+        arrived = _a_record(msg)["at"]
+        if not verified or label_id not in _labels_set(msg) or arrived < b_since_s:
+            out["ignored"] += 1
+            continue
+        body, _names = _extract_body_and_attachments(msg.get("payload"))
+        text = clean_mail_text(body)
+        if not text:
+            out["ignored"] += 1
+            continue
+        out["b"].append({"id": mid, "text": text})
+    if out["error"] is None and not out["stopped"]:
+        for mid in todo_a:
+            if mid in out["ids_a"]:
+                continue
+            if fetches >= max_fetch or left() < 1.0:
+                break
+            if not keep_going():
+                out["stopped"] = True
+                break
+            fetches += 1
+            status, msg, err = _watch_get(_message_url(mid), {"format": "metadata", "metadataHeaders": list(WATCH_META_HEADERS)},
+                                          max(1.0, min(META_TIMEOUT_S, left())))
+            if status == 404:
+                out["ids_a"].append(mid)
+                continue
+            if err is not None or not isinstance(msg, dict):
+                out["error"] = "fetch_failed"
+                break
+            out["ids_a"].append(mid)
+            out["a"].append(_a_record(msg))
+    return out
 
 
 # ---------- Tools ----------
