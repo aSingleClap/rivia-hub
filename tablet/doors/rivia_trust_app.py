@@ -207,6 +207,9 @@ def handle_words(body, con=None, now=None):
         return 400, {"ok": False, "code": "bad_value", "error": "text must be up to %d characters" % sat.WORDS_MAX}
     if reply is not None and (not isinstance(reply, str) or len(reply) > REPLY_MAX):
         return 400, {"ok": False, "code": "bad_value", "error": "reply_text must be up to %d characters" % REPLY_MAX}
+    from adaptive import bridge
+    bridge.prepare(body)
+    text, reply = body["text"], body.get("reply_text")
     import rivia_toggles as toggles
     if not toggles.runs("l6.words"):
         # 6.3's praise/correction check is switched off: still a valid copy, answered 200, so Step 7 can read it.

@@ -1,0 +1,168 @@
+"""Opt-in server integration for the adaptive memory engine. No test paths or fixtures."""
+from collections import OrderedDict
+from contextlib import closing
+from pathlib import Path
+from threading import Lock
+import re
+import sqlite3
+import time
+
+import rivia_store
+from . import growth, semantics
+from .screen import Memory, digest
+from .continuity import stamp, units
+
+COMMAND="[memory control]"
+PRIVATE="[private turn]"
+_PENDING=OrderedDict()
+_LOCK=Lock()
+
+def enabled():
+    try:
+        import rivia_toggles as toggles
+        return toggles.runs("l9.adaptive")
+    except Exception:
+        return False
+
+def folder(create=False):
+    root=Path(rivia_store.rivia_dir())
+    path=root/".adaptive"
+    if path.is_symlink(): raise ValueError("invalid memory directory")
+    if create: path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if not path.exists(): return None
+    if not path.is_dir() or path.stat().st_mode & 0o077: raise ValueError("memory directory must be private")
+    for name in ("state.sqlite","mask.sqlite"):
+        target=path/name
+        if target.is_symlink() or (target.exists() and target.stat().st_nlink!=1):
+            raise ValueError("unexpected database link")
+    return path
+
+def _markers(ids,write=False):
+    """Keep hashed IDs only. Explicitly masked conversations survive restarts and opt-out."""
+    path=folder(create=write)
+    if not path or (not write and not (path/"mask.sqlite").exists()): return set()
+    with closing(sqlite3.connect(path/"mask.sqlite",timeout=8)) as db, db:
+        db.execute("create table if not exists masks(id text primary key) without rowid")
+        values=[(kind,digest(kind,value)) for kind,value in ids.items() if isinstance(value,str) and value]
+        if write:
+            db.executemany("insert or ignore into masks values(?)",[(v,) for _,v in values])
+        return {k for k,v in values if db.execute("select 1 from masks where id=?",(v,)).fetchone()}
+
+def private(mid,chat=None):
+    return bool(_markers(dict(private=mid,thread=chat)))
+
+def _command(mid,text=None):
+    # The native day log receives a placeholder, never the instruction. Hold the
+    # instruction only between the two phone calls, in this single server process.
+    now=time.monotonic()
+    token=(rivia_store.rivia_dir(),mid)
+    with _LOCK:
+        while _PENDING and next(iter(_PENDING.values()))[0]<now-90:
+            _PENDING.popitem(last=False)
+        if text is not None:
+            _PENDING[token]=(now,text)
+            _PENDING.move_to_end(token)
+            if len(_PENDING)>256: _PENDING.popitem(last=False)
+        return _PENDING.get(token,(None,None))[1]
+
+def prepare(body,reply=False):
+    if not isinstance(body,dict) or not isinstance(body.get("text"),str): return
+    mid=body.get("message_id")
+    chat=body.get("chat_id")
+    if not isinstance(mid,str) or not mid or len(mid)>80: return
+    masks=_markers(dict(private=mid,thread=chat,protected=mid,backfill=chat))
+    if "private" in masks or "thread" in masks:
+        _markers(dict(private=mid,thread=chat),True)
+        body["text"]=PRIVATE
+        body.pop("reply_text",None)
+        return
+    if reply:
+        if "protected" in masks: body["text"]=COMMAND
+        return
+    if "backfill" in masks or (enabled() and not chat):
+        body.pop("reply_text",None)
+    if not enabled(): return
+    from rivia_memory_app import recall_on
+    text=body["text"]
+    if semantics.interpret(text,growth.METHODS).command:
+        _markers(dict(protected=mid,backfill=chat),True)
+        if recall_on(): _command(mid,text)
+        body["text"]=COMMAND
+
+def context(his,mid,chat,now,room,record,delivery):
+    if not enabled() or not his: return "",False
+    from rivia_memory_app import recall_on
+    if not recall_on(): return "",False
+    if his==COMMAND:
+        his=_command(mid)
+        if not his: return "Memory command unavailable. Do not claim a saved change.",True
+    from rivia_memory import logging_on
+    if not logging_on(): return "",False
+    import rivia_speak, rivia_emotion_app, rivia_routines
+    parsed=semantics.interpret(his,growth.METHODS,today=stamp(now))
+    dated=parsed.day is not None
+    path=folder(create=record)
+    if not path or (not record and not (path/"state.sqlite").exists()): return "",dated
+    presence=rivia_routines.get_presence(now=now) or {}
+    quiet=rivia_emotion_app._delivery_quiet_now(now)
+    busy=not presence or rivia_speak.may_speak(now,preview=True)["mode"]=="wait" or any(
+        presence.get(k) for k in ("dnd","in_call","quiet_place"))
+    stress=((rivia_emotion_app._delivery_style_row(now) or {}).get("him") or {})
+    budget=max(0,min(room,1250))
+    direct=not parsed.command and bool(re.search(r"\b(?:what|which|who|whose|where|when|remind|recall)\b",his,re.I))
+    with Memory(path/"state.sqlite") as lab:
+        text=lab.context(his,turn=mid if record else None,now=now,limit=max(0,budget-160) if budget>=450 else budget,delivery=delivery,
+                         quiet=quiet,busy=busy,driving=rivia_speak._driving(now),
+                         stressed=stress.get("stressed") or stress.get("worked_up"),channel="unknown")
+    isolate=dated
+    guide=""
+    if "disputed" in delivery:
+        isolate=True
+        guide="Do not guess or name a disputed value. "
+        guide+=("Ask the clarification above in a single sentence." if "clarify" in delivery
+                else "Say the records disagree. Skip further questions.")
+    elif dated and parsed.day and parsed.day!="9999-12-31" and not delivery.intersection({"user","reported","evidence"}):
+        guide="There is no saved record for that date. Say so briefly. Do not invent history or substitute public events."
+    elif "user" in delivery and direct:
+        isolate=True
+        guide="The user is the speaker. Address them as you. Copy the saved value verbatim, including all digits. Never take credit for their choice."
+    elif "overload" in delivery:
+        guide="Offer one practical step in plain words. Skip jokes and laughter. No string of tags."
+    if guide and units(text)+units(guide)+1<=budget:
+        text=(text+"\n"+guide).strip()
+    if text and record:
+        _markers(dict(protected=mid,backfill=chat),True)
+    return text,isolate
+
+def review(body,now):
+    if not enabled() or not isinstance(body,dict): return
+    from rivia_memory_app import recall_on
+    from rivia_memory import logging_on
+    if not recall_on() or not logging_on(): return
+    mid=body.get("message_id")
+    text=body.get("text")
+    if not isinstance(text,str) or text in (PRIVATE,COMMAND) or not mid: return
+    if private(mid,body.get("chat_id")): return
+    path=folder()
+    if not path or not (path/"state.sqlite").exists(): return
+    with Memory(path/"state.sqlite") as lab:
+        urgent=lab.db.execute("select 1 from serious_events where event=? and at between ? and ?",
+                              (mid,now-86400,now)).fetchone()
+        # No channel on this wire format. Never infer a written tag leak.
+        lab.reflect(mid,text,channel="unknown",serious=bool(urgent),at=now)
+
+def items(now):
+    if not enabled(): return [],[]
+    path=folder()
+    if not path or not (path/"state.sqlite").exists(): return [],[]
+    with Memory(path/"state.sqlite") as lab: return lab.screen(now)
+
+def change(body,now):
+    path=folder() if enabled() else None
+    status=404
+    if path and (path/"state.sqlite").is_file():
+        with Memory(path/"state.sqlite") as lab:
+            status=lab.change(body["id"],body["action"],body.get("text"),now)
+    if status==200: return 200,dict(ok=True,id=body["id"],action=body["action"])
+    if status==400: return 400,dict(ok=False,code="bad_value",error="Unsafe or invalid memory value")
+    return 404,dict(ok=False,code="unknown",error="Refresh the memory screen")

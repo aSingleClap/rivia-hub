@@ -100,6 +100,9 @@ def handle_reply(body, con=None, now=None):
     if "after_notifications" in body and not isinstance(body["after_notifications"], bool):
         return 400, {"ok": False, "code": "bad_value", "error": "after_notifications must be true or false"}
     import rivia_memory as memory
+    from adaptive import bridge
+    original = dict(body)
+    bridge.prepare(body, reply=True)
     note_only = memory.reply_is_note_only(body, now=now)
     try:
         row = expression.take_reply(body, con=con, now=now, note_only=note_only)
@@ -108,7 +111,13 @@ def handle_reply(body, con=None, now=None):
                                                                    "true or false"}
         # Memory M2 (Jordan, Dec 3): her finished reply also goes to the day log (today.db) when Layer 9 is on. Never
         # raises and never changes this route's answer.
-        memory.log_reply(body, now=now, note_only=note_only)
+        if memory.log_reply(body, now=now, note_only=note_only) and not note_only:
+            try:
+                import rivia_taint
+                if rivia_taint.since(now) is None:
+                    bridge.review(original, time.time() if now is None else now)
+            except Exception:  # noqa: BLE001
+                pass  # A skipped delivery review must never duplicate a completed reply.
         if not note_only:
             rivia_turn_app.tag_channel("reply", body.get("message_id"), channel)
     finally:

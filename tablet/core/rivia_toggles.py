@@ -174,6 +174,10 @@ _p("l9.dream_live", 9, "9.4", "Dream saves memories and clears the day", "switch
 # model finds memories by meaning, not only by shared words. Off: word matching only.
 _p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch", needs=[("l9.recall", H)],
    default=True)
+# T186 (Dec 22): Codex's adaptive memory and personality layer. Off by default; app-only switch;
+# RIVIA_ADAPTIVE_MEMORY=0 forces it off.
+_p("l9.adaptive", 9, "9.6", "Adaptive memory", "switch", needs=[("l9.recall", H)],
+   default=False, env="RIVIA_ADAPTIVE_MEMORY")
 
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
 _p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)

@@ -652,9 +652,10 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
     with _LOCK:
         con = _open()
         try:
+            # Surface a full queue first when both caps apply.
+            _check_room(con, status)
             if author == "rivia" and _rivia_adds_today(con, ts) >= MAX_RIVIA_ADDS_PER_DAY:
                 raise TriggerError("daily_limit", "she has already filed %d triggers today" % MAX_RIVIA_ADDS_PER_DAY)
-            _check_room(con, status)
             tid = _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts)
             return _public(_get(con, tid))
         finally:

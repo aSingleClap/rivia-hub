@@ -257,6 +257,13 @@ async def context(request: Request):
             out = dict(line_res)
             out["ok"] = True
         out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
+        tone = out["memory"].pop("_adaptive_delivery", None)
+        if tone:
+            delivery = dict(out.get("delivery") or {})
+            delivery["voice"] = "Speak calmly in plain words. Skip laughter, jokes and playful tags."
+            if tone == "overload":
+                delivery["voice"] += " Give one practical step. At most one soft tag in the whole reply."
+            out["delivery"] = delivery
         out["actions"] = await _run_actions(record)
         out["routine_notes_waiting"] = await _run_routine_notes_waiting()
         try:
