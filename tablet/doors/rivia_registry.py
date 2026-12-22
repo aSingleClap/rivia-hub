@@ -438,6 +438,34 @@ def my_talk_queue() -> list[dict]:
     return rivia_speak.read_waiting()
 
 
+# ---- Wishlist 5+29: follow-ups (topics, promises, morning check-in, mutes) ----
+
+# Carries only Jordan's and Rivia's own follow-up list (no outside text), so this does not start the 10-minute rule.
+def my_followups() -> dict:
+    """Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning check-in
+    setting, and muted kinds."""
+    import rivia_followups as followups
+
+    return followups.tool_my_followups()
+
+
+# Acting tool on her own list only (no Confirm card; refused after untrusted text; author 'rivia'; max 10 new/day).
+def track_promise(text: str, due_date: str = "") -> dict:
+    """Records a promise Jordan made so you can check back on it later. Use only when Jordan clearly says he will do
+    something; never invent one; never nag; say plainly when you've added it."""
+    import rivia_followups as followups
+
+    return followups.tool_track_promise(text, due_date=due_date)
+
+
+# Acting tool on her own list only (no Confirm card; refused after untrusted text).
+def close_followup(id: int, how: str = "done") -> dict:
+    """Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it."""
+    import rivia_followups as followups
+
+    return followups.tool_close_followup(id, how=how)
+
+
 def my_routine_notes() -> list[dict]:
     """Read-only. Returns waiting notes left by your routines (newest first, max 10) and marks them seen.
     A note from an untrusted outside-text tool starts the 10-minute safety rule when read."""
@@ -733,6 +761,50 @@ REGISTRY: list[ToolEntry] = [
         summary="add a trigger Jordan asked for (or a simple one of your own at level 3)",
         gate=_triggers_gate,
     ),
+    ToolEntry(
+        name="my_followups",
+        description=(
+            "Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning "
+            "check-in setting, and muted kinds. Never invent a promise or nag Jordan; use track_promise only when "
+            "he clearly says he will do something, and close_followup when he says it is done or to drop it."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_followups,
+        summary="check your follow-up list",
+    ),
+    ToolEntry(
+        name="track_promise",
+        description=(
+            "Records a promise Jordan made so you can check back on it later (acts only on your own follow-up list, "
+            "no Confirm card; max 10 new a day; refused after reading outside text). text is up to 120 characters; "
+            "due_date is optional YYYY-MM-DD (or YYYY-MM-DDTHH:MM in New York time). Use only when Jordan clearly "
+            "says he will do something; never invent one; never nag; say plainly in your reply when you've added it."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=5,
+        fn=track_promise,
+        summary="note a promise Jordan clearly said he will do",
+    ),
+    ToolEntry(
+        name="close_followup",
+        description=(
+            "Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it "
+            "(acts only on your own follow-up list, no Confirm card; refused after reading outside text). id is from "
+            "my_followups; how is 'done' or 'drop'. Never invent or close one he didn't mention; never nag; say "
+            "plainly when you've closed it."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=5,
+        fn=close_followup,
+        summary="close a topic or promise as done or dropped",
+    ),
 ]
 
 
@@ -912,6 +984,7 @@ def _join_phrases(items: list[str]) -> str:
 
 
 _REQUEST_ONLY_ACTS = frozenset({"suggest_goal", "suggest_rule", "request_blueprint"})
+_LIST_ONLY_ACTS = frozenset({"track_promise", "close_followup"})
 
 
 def self_facts_tools_clause() -> str:
@@ -928,7 +1001,9 @@ def self_facts_tools_clause() -> str:
     reads = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name for e in entries if e.kind == "reads"]
     acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
             for e in entries if e.kind == "acts" and e.name not in _REQUEST_ONLY_ACTS
-            and e.name != "request_agent_job"]
+            and e.name not in _LIST_ONLY_ACTS and e.name != "request_agent_job"]
+    list_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
+                 for e in entries if e.kind == "acts" and e.name in _LIST_ONLY_ACTS]
     request_acts = [("%s (%s)" % (e.name, e.summary)) if e.summary else e.name
                     for e in entries if e.kind == "acts" and e.name in _REQUEST_ONLY_ACTS]
     parts = []
@@ -936,6 +1011,8 @@ def self_facts_tools_clause() -> str:
         parts.append("reading tools (%s)" % _join_phrases(reads))
     if acts:
         parts.append("acting tools that ask first unless Jordan stepped them up (%s)" % _join_phrases(acts))
+    if list_acts:
+        parts.append("acting tools on your own follow-up list with no Confirm card (%s)" % _join_phrases(list_acts))
     if any(e.name == "request_agent_job" for e in entries):
         parts.append("request_agent_job (files a request that goes through the risk check and Jordan's approval when required)")
     if request_acts:

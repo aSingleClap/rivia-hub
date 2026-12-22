@@ -183,4 +183,16 @@ with patch.object(routines, "_local_completion", return_value="news"), \
 with speak.rules.origin_context("routine"):
     assert registry.my_talk_queue() == []
 assert registry.my_talk_queue()[0]["source"] == "routine"
+
+# drop_waiting and has_waiting (used when muting or closing follow-ups)
+f1 = speak.enqueue("Follow-up one", "followup topic", "reminder", "followup:1", now=now)
+f2 = speak.enqueue("Follow-up two", "followup topic", "reminder", "followup:2", now=now)
+other = speak.enqueue("Other reminder", "other", "reminder", "other:1", now=now)
+assert speak.has_waiting(source="reminder", source_id="followup:1")
+assert speak.drop_waiting(source="reminder", source_id="followup:1") == 1
+assert not speak.has_waiting(source="reminder", source_id="followup:1")
+assert speak.drop_waiting(source="reminder", source_id="followup:1") == 0
+speak.acknowledge("ignored", [f2], now=now)
+assert speak.drop_waiting(source="reminder", source_ids=["followup:2", "followup:3"]) == 1
+assert [row["id"] for row in registry.my_talk_queue()] == [other]
 print("PASS Phase 2a talk queue and proactive speech gate")
