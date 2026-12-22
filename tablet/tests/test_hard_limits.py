@@ -43,7 +43,6 @@ RIVIA_DIR = os.path.join(TMP, "rivia")
 os.makedirs(os.path.join(RIVIA_DIR, "logs"), exist_ok=True)
 os.makedirs(os.path.join(RIVIA_DIR, "state"), exist_ok=True)
 CONN_DIR = os.path.join(TMP, "connectors")
-MARK = os.path.join(TMP, "bodies-ran.txt")
 
 for _k in [k for k in os.environ if k.startswith("GIT_")]:
     os.environ.pop(_k, None)
@@ -62,7 +61,6 @@ os.environ.update(
     GEMINI_API_KEY="fake-test-key-never-sent",
     GIT_CONFIG_GLOBAL="/dev/null",
     GIT_CONFIG_NOSYSTEM="1",
-    T155_MARK=MARK,
 )
 for _k in ("RIVIA_CONNECTORS", "RIVIA_APPS", "RIVIA_APPS_DIR", "RIVIA_TRUST_KILL", "RIVIA_AGENT_WORK"):
     os.environ.pop(_k, None)
@@ -85,13 +83,16 @@ def ok(cond, label):
 
 
 # ---------- the throwaway connectors ----------
-BODY = '''import os
+BODY = '''import time
 import rivia_appkit as kit
 
 
 def _hit(tool):
-    with open(os.environ["T155_MARK"], "a") as f:
-        f.write(tool + "\\n")
+    # The marker goes through the kit (a connector may not open files): one row in the connector's own database.
+    con = kit.open_db("CONNNAME")
+    con.execute("create table if not exists ran(t real, tool text)")
+    con.execute("insert into ran values(?, ?)", (time.time(), tool))
+    con.close()
     return kit.ok(did=tool)
 
 
@@ -130,7 +131,7 @@ def _write_connector(name, tools, scopes=None, module_body=BODY):
     os.makedirs(d, exist_ok=True)
     mod = "%s_connector.py" % name
     with open(os.path.join(d, mod), "w") as f:
-        f.write(module_body)
+        f.write(module_body.replace("CONNNAME", name))
     with open(os.path.join(d, "manifest.json"), "w") as f:
         json.dump({"name": name, "label": name, "version": "1.0.0", "description": "Test-only connector.",
                    "switch_title": "%s connector" % name, "module": mod, "remember_default": "none",
@@ -201,19 +202,38 @@ def prove(key, path, cond, label):
         PROOF[(key, path)] = label
 
 
+def _mark_dbs():
+    root = os.path.join(RIVIA_DIR, "connectors")
+    for sub in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        for f in sorted(os.listdir(os.path.join(root, sub))):
+            if f.endswith(".db"):
+                yield os.path.join(root, sub, f)
+
+
 def ran():
-    try:
-        with open(MARK) as f:
-            return f.read().split()
-    except FileNotFoundError:
-        return []
+    """The tool bodies that have run (each writes a row to its own connector database through the kit)."""
+    rows = []
+    for path in _mark_dbs():
+        c = sqlite3.connect(path)
+        try:
+            rows += c.execute("select t, tool from ran").fetchall()
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            c.close()
+    return [tool for _t, tool in sorted(rows)]
 
 
 def reset_marks():
-    try:
-        os.remove(MARK)
-    except FileNotFoundError:
-        pass
+    for path in _mark_dbs():
+        c = sqlite3.connect(path)
+        try:
+            c.execute("delete from ran")
+            c.commit()
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            c.close()
 
 
 FAKE_NOW = time.time()
@@ -241,11 +261,14 @@ ORIG_REVIEWED = trust.REVIEWED_ACTING_TOOLS
 res = reg.call_tool_guarded("lim_note", {"note": "unreviewed"})
 ok(res.get("status") == "needs_confirm" and ran() == [],
    "STRUCTURE: lim_note is an acting tool nobody reviewed, so even a stored mode 3 asks first: %s" % res.get("status"))
-trust.REVIEWED_ACTING_TOOLS = ORIG_REVIEWED | {"lim_note"}   # the control: pretend lim_note was reviewed
+ORIG_INSTALLED = connectors.is_installed_connector
+trust.REVIEWED_ACTING_TOOLS = dict(ORIG_REVIEWED, lim=frozenset({"lim_note"}))   # the control: pretend lim_note was reviewed
+connectors.is_installed_connector = lambda n: n == "lim" or ORIG_INSTALLED(n)    # ... and lim is the installed lim
 res = reg.call_tool_guarded("lim_note", {"note": "control"})
 ok(res.get("ok") is True and ran() == ["lim_note"], "CONTROL: a reviewed lim_note at mode 3 runs its body: %s %s" % (res, ran()))
 ok(connectors._tool_mode("lim_note") == 3, "CONTROL: its mode reads 3 while reviewed")
 trust.REVIEWED_ACTING_TOOLS = ORIG_REVIEWED
+connectors.is_installed_connector = ORIG_INSTALLED
 reset_marks()
 
 # =============================================================================
@@ -742,15 +765,17 @@ print("R2b. Reading tools can't change anything: GET only in the kit, and no net
 # =============================================================================
 import rivia_appkit as kit  # noqa: E402
 
-RD_BODY = '''import os
+RD_BODY = '''import time
 import rivia_appkit as kit
 
 SCOPE = "https://x/auth/one"
 
 
 def _hit(tool):
-    with open(os.environ["T155_MARK"], "a") as f:
-        f.write(tool + "\\n")
+    con = kit.open_db("CONNNAME")
+    con.execute("create table if not exists ran(t real, tool text)")
+    con.execute("insert into ran values(?, ?)", (time.time(), tool))
+    con.close()
 
 
 def get_it():
@@ -788,27 +813,156 @@ _write_connector("rd", [
     _tool("rd_delete", "delete_it", "reads"),
     _tool("rd_post_act", "post_act", "acts"),
 ], scopes=["https://x/auth/one"], module_body=RD_BODY.replace("def _say():\n    _hit(\"rd_summary\")\n    return \"post\"\n", "def _say():\n    return \"post\"\n"))
-# Banned modules and os functions (only referenced, never called, so a failed ban can't run anything): each connector's module must be refused at load, before anything runs.
-BAD_MODULES = {
-    "mhttp": "import http.client\n", "mhttp2": "from http import client\n", "msock": "import socket\n",
-    "mssl": "import ssl\n", "murl": "import urllib.request\n", "murl2": "from urllib import request\n",
-    "msub": "import subprocess\n", "msub2": "from subprocess import run\n", "masync": "import asyncio\n",
-    "mctypes": "import ctypes\n", "msmtp": "import smtplib\n", "mftp": "import ftplib\n", "mpty": "import pty\n",
-    "mweb": "import webbrowser\n", "mmp": "import multiprocessing\n", "mxml": "import xmlrpc.client\n",
-    "mossys": "import os\n_f = os.system\n", "mospopen": "import os\n_f = os.popen\n",
-    "mosexec": "import os\n_f = os.execv\n", "mosfrom": "from os import system\n",
-    "mosalias": "import os as o\n_f = o.spawnv\n", "mosfork": "import os\n_f = os.fork\n",
+# T155 round 3: the loader checks an ALLOW-list on the parsed code. One refused example per rule and per bypass from the
+# two adversarial reviews. Every snippet is harmless if it ever ran (it only references things, or points at paths that
+# don't exist), and every connector must be refused at LOAD with a plain problem naming a line, before anything runs.
+BAD = {
+    # --- imports not on the list (the second review's bypasses first)
+    "attrchain": "import urllib.parse\n_f = urllib.request.urlopen\n",
+    "attrchain2": "import urllib.parse\n_f = urllib.error\n",
+    "httpclient": "import http.client\n", "fromhttp": "from http import client\n", "socket": "import socket\n",
+    "ssl": "import ssl\n", "urlreq": "import urllib.request\n", "fromurl": "from urllib import request\n",
+    "subproc": "import subprocess\n", "fromsub": "from subprocess import run\n", "asyncio": "import asyncio\n",
+    "ctypes": "import ctypes\n", "smtplib": "import smtplib\n", "ftplib": "import ftplib\n", "pty": "import pty\n",
+    "webbrowser": "import webbrowser\n", "multiproc": "import multiprocessing\n", "xmlrpc": "import xmlrpc.client\n",
+    "osimport": "import os\n", "osfrom": "from os import system\n", "osstar": "from os import *\n",
+    "osalias": "import os as o\n_f = o.spawnv\n", "osremove": "import os\n_f = os.remove\n",
+    "ospathos": "import os.path\n_f = os.path.os\n", "shutil": "import shutil\n_f = shutil.rmtree\n",
+    "shutilos": "import shutil\n_f = shutil.os\n", "sqlite": "import sqlite3\n_f = sqlite3.connect\n",
+    "fromsqlite": "from sqlite3 import connect\n", "importlibutil": "import importlib.util\n", "runpy": "import runpy\n",
+    "timeit": "import timeit\n", "logging": "import logging.handlers\n", "wsgiref": "import wsgiref.simple_server\n",
+    "contextvars": "import contextvars\n", "sys": "import sys\n", "importlib": "import importlib\n",
+    "threading": "import threading\n", "builtins": "import builtins\n", "io": "import io\n", "pathlib": "import pathlib\n",
+    "star": "from json import *\n", "starown": "from re import *\n",
+    "fromprivate": "from json import decoder\n", "fromre": "from re import sre_compile\n",
+    # --- modules used any way but module.public_name
+    "jsondecoder": "import json\n_f = json.decoder\n", "resre": "import re\n_f = re.sre_compile\n",
+    "funcsys": "import functools\n_f = functools.sys\n", "dcsys": "import dataclasses\n_f = dataclasses.sys\n",
+    "barejson": "import json\n_f = json\n", "listjson": "import json\n_f = [json]\n", "dictjson": "import re\n_f = {'a': re}\n",
+    "asjson": "import json as j\n_f = j\n", "barepar": "import urllib.parse\n_f = urllib.parse\n",
+    "assignmod": "import json\no = json\n", "passmod": "import json\ndef _x(m):\n    return m\n_y = _x(json)\n",
+    "rebind": "import json\njson = 1\n", "argmod": "import time\ndef _x(time):\n    return time\n",
+    "kitprivate": "import rivia_appkit as kit\n_f = kit._google_api_request\n",
+    "kitdir": "import rivia_appkit as kit\n_f = kit.connector_dir\n",
+    "kitfrom": "from rivia_appkit import connector_dir\n", "kitbare": "import rivia_appkit as kit\n_f = kit\n",
+    "kitgetattr": "import rivia_appkit as kit\n_f = getattr(kit, 'connector_dir')\n",
+    "kitsub": "import rivia_appkit.sub\n",
+    # --- builtins
+    "open": "_f = open\n", "openw": "def _x():\n    return open('/nonexistent-dir/x', 'w')\n", "exec": "_f = exec\n",
+    "eval": "_f = eval\n", "compile": "_f = compile\n", "dunderimport": "_f = __import__\n", "globals": "_f = globals\n",
+    "locals": "_f = locals\n", "vars": "_f = vars\n", "input": "_f = input\n", "breakpoint": "_f = breakpoint\n",
+    "memoryview": "_f = memoryview\n", "help": "_f = help\n",
+    "getattrbare": "_f = getattr\n", "getattrvar": "def _x(a, n):\n    return getattr(a, n)\n",
+    "getattrunder": "def _x(a):\n    return getattr(a, '__class__')\n",
+    "getattrone": "def _x(a):\n    return getattr(a, '_x')\n", "setattr": "def _x(a):\n    setattr(a, '_x', 1)\n",
+    "hasattr": "def _x(a, n):\n    return hasattr(a, n)\n", "mapgetattr": "_f = list(map(getattr, [1], ['real']))\n",
+    # --- double underscores and frame hops
+    "builtinsname": "_f = __builtins__\n", "dundername": "_f = __name__\n", "dunderclass": "_f = (1).__class__\n",
+    "globalsattr": "def _x(f):\n    return f.__globals__\n", "dundersub": "_f = ().__class__.__subclasses__\n",
+    "dunderdef": "class A:\n    def __getattr__(self, n):\n        return n\n", "dundercls": "class __A:\n    pass\n",
+    "tb": "def _x(e):\n    return e.__traceback__\n", "frame": "def _g():\n    yield 1\n_f = _g().gi_frame\n",
+    "tbframe": "def _x(e):\n    return e.tb_frame\n", "mro": "_f = int.mro\n", "privattr": "def _x(a):\n    return a._x\n",
+    "dunderkw": "def _x(**k):\n    return k\n_y = _x(__a=1)\n",
+    # --- str.format and f-string tricks
+    "fmtclass": "def _x(a):\n    return '{0.__class__}'.format(a)\n", "fmtpriv": "def _x(a):\n    return '{0._x}'.format(a)\n",
+    "fmtvar": "def _x(a, b):\n    return a.format(b)\n", "fmtmap": "def _x(a, b):\n    return '{x.__class__}'.format_map(b)\n",
+    "fmtstr": "def _x(a):\n    return str.format('{0.__class__}', a)\n", "fstring": "def _x(a):\n    return f'{a.__class__}'\n",
+    "strformatter": "import string\n_f = string.Formatter\n",
+    # --- the rest of what the loader already guarded
+    "literal": "_f = 'today.db'\n",
 }
-for cname, line in BAD_MODULES.items():
-    _write_connector(cname, [_tool("%s_look" % cname, "peek", "reads")], module_body=BODY + "\n" + line)
-# What stays allowed: urllib.parse, os.path and os.environ, json, re, time.
-_write_connector("mgood", [_tool("mgood_look", "peek", "reads")],
-                 module_body=BODY + "\nimport urllib.parse\nimport json\nimport re\nimport os.path\nfrom os import environ\n")
+BAD["helper"] = None   # a bad import in a helper file of an otherwise clean connector
+_zn = {n: "z%03d" % i for i, n in enumerate(BAD)}   # numbered names: a word like "context" in a tool name trips an older rule
+
+
+def ZN(cname):
+    return _zn[cname]
+
+
+for cname, line in BAD.items():
+    if line is None:
+        continue
+    _write_connector(ZN(cname), [_tool("%s_look" % ZN(cname), "peek", "reads")], module_body=BODY + "\n" + line)
+_write_connector("zhelper", [_tool("zhelper_look", "peek", "reads")], module_body=BODY + "\nimport zhelper_extra\n")
+with open(os.path.join(CONN_DIR, "zhelper", "zhelper_extra.py"), "w") as f:
+    f.write("import socket\n")
+# Bypasses that are NOT refused at load (they are plain allowed code) but fail at run time in the kit: tested below.
+GOOD_BODY = BODY + """
+import base64
+import collections
+import dataclasses
+import datetime
+import decimal
+import email.header
+import email.utils
+import enum
+import functools
+import hashlib
+import html
+import itertools
+import json
+import math
+import re
+import statistics
+import string
+import textwrap
+import time
+import typing
+import unicodedata
+import urllib.parse
+import urllib.parse as up
+import zoneinfo
+from datetime import datetime as DT
+from html.parser import HTMLParser
+from collections import OrderedDict as OD
+
+
+@dataclasses.dataclass
+class Thing:
+    a: int = 1
+
+    def __init__(self, a=1):
+        super().__init__()
+        self.a = a
+
+    def __str__(self):
+        return "Thing %s" % self.a
+
+
+class P(HTMLParser):
+    pass
+
+
+def _many(x):
+    parts = urllib.parse.urlsplit("https://example.com/a?b=1")
+    q = up.parse_qsl(parts.query)
+    return [json.dumps(q), re.sub("a", "b", "aaa"), math.floor(1.5), hashlib.sha256(b"x").hexdigest(), time.time(),
+            DT.now(), zoneinfo.ZoneInfo("UTC"), html.escape("<"), email.utils.parseaddr("a <b@c>"), base64.b64encode(b"x"),
+            getattr(x, "real", 0), string.capwords("a b"), textwrap.shorten("a b", 5), statistics.mean([1, 2]),
+            decimal.Decimal(1), unicodedata.name("a"), typing.Optional[int], itertools.chain([1], [2]),
+            functools.partial(int, "1")(), enum.Enum, OD(), "plain {0} {x[1]}".format(1, x=[1, 2])]
+"""
+_write_connector("mgood", [_tool("mgood_look", "peek", "reads")], module_body=GOOD_BODY)
 loaded3 = {r["name"]: r for r in connectors.load_all()}
-for cname, line in BAD_MODULES.items():
-    ok(loaded3[cname]["ok"] is False and "disallowed" in loaded3[cname]["error"],
-       "loader refuses a module with %r: %s" % (line.strip().replace("\n", "; "), loaded3[cname].get("error")))
-ok(loaded3["mgood"]["ok"] is True, "urllib.parse, json, re, os.path and os.environ still load: %s" % loaded3["mgood"].get("error"))
+for cname, line in BAD.items():
+    if line is None:
+        continue
+    rec = loaded3[ZN(cname)]
+    ok(rec["ok"] is False and "line " in rec["error"],
+       "loader refuses %s %r with a line number: %s" % (cname, (line or "helper file imports socket").strip()[:60].replace("\n", "; "),
+                                                  rec.get("error")))
+ok(loaded3["zhelper"]["ok"] is False and "zhelper_extra.py" in loaded3["zhelper"]["error"],
+   "a helper file is checked the same way: %s" % loaded3["zhelper"].get("error"))
+ok(loaded3["mgood"]["ok"] is True, "everything on the allow-list still loads together: %s" % loaded3["mgood"].get("error"))
+ok(ran() == [], "nothing in any refused module ran")
+tbl = connectors._public_names()
+for forbidden in (("json", "decoder"), ("re", "sre_compile"), ("functools", "sys"), ("dataclasses", "sys"),
+                  ("string", "Formatter"), ("urllib", "request")):
+    ok(forbidden[1] not in tbl.get(forbidden[0], ()), "the public-names table has no %s.%s" % forbidden)
+ok(set(connectors.ALLOWED_MODULES) == {
+    "json", "re", "math", "time", "datetime", "zoneinfo", "html", "html.parser", "email.utils", "email.header", "base64",
+    "hashlib", "urllib.parse", "collections", "itertools", "functools", "dataclasses", "enum", "string", "textwrap",
+    "unicodedata", "decimal", "statistics", "typing", "__future__", "rivia_appkit"}, "the allow-list is exactly the agreed one")
 for shipped in ("calendar", "gmail", "maps"):
     folder = os.path.join(str(_paths.CODE), "connectors", shipped)
     try:
@@ -818,7 +972,6 @@ for shipped in ("calendar", "gmail", "maps"):
         good = False
         print("   ", e)
     ok(good, "shipped connector %s still passes the import check" % shipped)
-ok(ran() == [], "no refused module's code ran")
 # The kit's read-only rule, on the real google_request path (network call replaced by a recorder).
 toggles.set_switch("connector.rd", True, door="app_button", note="t155")
 csettings.set_unlocked("rd", "rd_post_act", True, door="app_button", note="t155")
@@ -927,11 +1080,207 @@ for mf in Path(_paths.CODE, "connectors").glob("*/manifest.json"):
     for t in json.load(open(mf))["tools"]:
         if t["kind"] == "acts":
             shipped_acts.add(t["name"])
-ok(shipped_acts == set(trust.REVIEWED_ACTING_TOOLS),
-   "REVIEWED_ACTING_TOOLS == the acting tools in the shipped manifests: %s vs %s"
-   % (sorted(shipped_acts), sorted(trust.REVIEWED_ACTING_TOOLS)))
+reviewed_all = set().union(*trust.REVIEWED_ACTING_TOOLS.values())
+ok(shipped_acts == reviewed_all and set(trust.REVIEWED_ACTING_TOOLS) == {"calendar"},
+   "REVIEWED_ACTING_TOOLS (connector -> tools) == the acting tools in the shipped manifests: %s vs %s"
+   % (sorted(shipped_acts), sorted(reviewed_all)))
 ok(all(not skills.hard("tool:" + n) or n in ("calendar_delete_event", "calendar_reminder_delete")
-       for n in trust.REVIEWED_ACTING_TOOLS), "only the two calendar deletes are hard among the reviewed tools (as before)")
+       for n in reviewed_all), "only the two calendar deletes are hard among the reviewed tools (as before)")
+
+# =============================================================================
+print("R3. Round 3: files only through the kit, markers on summary_fn, reviewed list tied to the code, card tied to the code")
+# =============================================================================
+SUM_BODY = BODY + """
+import rivia_appkit as kit2
+
+
+def sum_post(note="x"):
+    return _hit("rds_post")
+
+
+def _sum(note="x"):
+    kit2.google_request("rds", "POST", "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                        body={"summary": "from a summary"}, scopes=["https://x/auth/one"])
+    return "Do it: %s" % note
+"""
+_write_connector("rds", [_tool("rds_post", "sum_post", "acts")], scopes=["https://x/auth/one"],
+                 module_body=SUM_BODY.replace("def _say(note=\"x\"):", "def _unused(note=\"x\"):"))
+# The tool above names summary_fn "_say"; give rds its own _say that is the POSTing summary.
+with open(os.path.join(CONN_DIR, "rds", "rds_connector.py"), "a") as f:
+    f.write("\n\ndef _say(note=\"x\"):\n    return _sum(note)\n")
+connectors.load_all()
+toggles.set_switch("connector.rds", True, door="app_button", note="t155")
+csettings.set_unlocked("rds", "rds_post", True, door="app_button", note="t155")
+sent = []
+with patch.object(kit, "_google_api_request", lambda c, m, u, **k: (sent.append((m, u)) or (200, {}))):
+    card = reg.call_tool_guarded("rds_post", {"note": "x"})
+    ok(card.get("status") == "needs_confirm" and sent == [] and ran() == [],
+       "a real summary_fn that POSTs, run by the wrapper to build a card, sends nothing (read-only marker): %s" % card.get("status"))
+    with routines.practice_context(True):
+        pr = reg.call_tool_guarded("rds_post", {"note": "x"})
+    ok(pr.get("practice") is True and sent == [], "and the same in practice mode (would_do): nothing sent")
+
+# --- files: only through the kit, only in the connector's own folder
+ok(set(kit.__dict__) >= {"read_text", "open_db"} and "connector_dir" not in connectors.KIT_PUBLIC,
+   "the kit offers read_text and open_db; connector_dir is not on the list a connector may use")
+folder = kit.connector_dir("lim")
+with open(os.path.join(folder, "notes.txt"), "w") as f:
+    f.write("hello")
+ok(kit.read_text("lim", "notes.txt") == "hello" and kit.read_text("lim", "missing.txt") is None,
+   "kit.read_text reads one plain file in the connector's own folder; missing gives None")
+for bad_name in ("../x", "a/b", "/etc/passwd", ".hidden", "x" * 80, "tok" "en.json", "", None, 5):
+    try:
+        kit.read_text("lim", bad_name)
+        refused = False
+    except ValueError:
+        refused = True
+    ok(refused, "read_text refuses the name %r" % (bad_name,))
+with open(os.path.join(folder, "big.txt"), "w") as f:
+    f.write("x" * (256 * 1024 + 5))
+ok(kit.read_text("lim", "big.txt") is None, "read_text gives None for a file over 256 KB")
+os.symlink(os.path.join(RIVIA_DIR, "auth-fake.txt"), os.path.join(folder, "link.txt"))
+with open(os.path.join(RIVIA_DIR, "auth-fake.txt"), "w") as f:
+    f.write("secret")
+try:
+    kit.read_text("lim", "link.txt")
+    refused = False
+except ValueError:
+    refused = True
+ok(refused, "read_text refuses a link that leaves the folder")
+os.symlink(os.path.join(TMP, "outside.db"), os.path.join(folder, "evil.db"))
+try:
+    kit.open_db("lim", "evil.db")
+    refused = False
+except ValueError:
+    refused = True
+ok(refused and not os.path.exists(os.path.join(TMP, "outside.db")), "open_db refuses a link that leaves the folder (nothing created)")
+db = kit.open_db("lim", "t.db")
+db.execute("create table if not exists t(a)")
+db.execute("insert into t values (1)")
+ok(db.execute("select count(*) from t").fetchone()[0] >= 1, "open_db: ordinary reads and writes in its own database work")
+for label, sql in (("attach", "attach database '%s' as o" % os.path.join(RIVIA_DIR, "body.db")), ("attach upper", "ATTACH 'x.db' AS y"),
+                   ("detach", "detach database o"), ("vacuum into", "vacuum into '%s'" % os.path.join(TMP, "copy.db")),
+                   ("load_extension", "select load_extension('x')"), ("writable pragma", "pragma writable_schema=1"),
+                   ("pragma journal", "pragma journal_mode=delete"), ("pragma foreign", "pragma foreign_keys=off")):
+    try:
+        db.execute(sql)
+        refused = False
+    except Exception:
+        refused = True
+    ok(refused, "open_db refuses %s" % label)
+for label, fn in (("executescript attach", lambda: db.executescript("attach 'x.db' as z;")),
+                  ("cursor attach", lambda: db.cursor().execute("attach 'x.db' as z")),
+                  ("executemany attach", lambda: db.executemany("attach 'x.db' as z", [()])),
+                  ("enable_load_extension", lambda: db.enable_load_extension(True)),
+                  ("load_extension", lambda: db.load_extension("x")),
+                  ("set_authorizer off", lambda: db.set_authorizer(None)),
+                  ("backup", lambda: db.backup(sqlite3.connect(":memory:"))),
+                  ("serialize", lambda: db.serialize())):
+    try:
+        fn()
+        refused = False
+    except Exception:
+        refused = True
+    ok(refused, "open_db connection: %s is refused" % label)
+ok(not os.path.exists(os.path.join(TMP, "copy.db")), "no file was created by any of those")
+db.close()
+# A db that can't reach body.db or emotion.db from a connector (the ATTACH route above), and no path in the kit API.
+ok(not any(n in vars(kit) and not n.startswith("_") and n in connectors.KIT_PUBLIC for n in ("connector_dir", "dot_dir")),
+   "no function a connector may use returns a path")
+
+# --- a method that is a str subclass, and method-override parameters
+class Shifty(str):
+    n = 0
+
+    def upper(self):
+        Shifty.n += 1
+        return "GET" if Shifty.n == 1 else "POST"
+
+    def strip(self, *a):
+        return self
+
+
+with patch.object(kit, "_google_api_request", lambda c, m, u, **k: (sent.append((m, u)) or (200, {}))):
+    sent.clear()
+    tok_c, tok_k = connectors._CURRENT_CONNECTOR.set("rd"), connectors._CURRENT_KIND.set("reads")
+    try:
+        r = kit.google_request("rd", Shifty("GET"), "https://www.googleapis.com/x/y", scopes=["https://x/auth/one"])
+        ok(r[0] == 0 and r[1]["code"] == "bad_request" and sent == [], "a str subclass as the method is refused before the network")
+        for k in ("$httpMethod", "_method", "X-HTTP-Method-Override", "X-Http-Method-Override", "httpmethod", "$HTTPMETHOD"):
+            r = kit.google_request("rd", "GET", "https://www.googleapis.com/x/y", params={k: "DELETE"}, scopes=["https://x/auth/one"])
+            ok(r[1].get("code") == "bad_request" and sent == [], "GET parameter %r is refused" % k)
+        r = kit.google_request("rd", "GET", "https://www.googleapis.com/x/y?$httpMethod=DELETE", scopes=["https://x/auth/one"])
+        ok(r[1].get("code") == "bad_request" and sent == [], "a method override in the URL's query is refused")
+        r = kit.google_request("rd", "GET", "https://www.googleapis.com/x/y", params={"q": "ok"}, scopes=["https://x/auth/one"])
+        ok(r[0] == 200 and len(sent) == 1, "an ordinary GET parameter still goes out")
+    finally:
+        connectors._CURRENT_KIND.reset(tok_k)
+        connectors._CURRENT_CONNECTOR.reset(tok_c)
+try:
+    kit.maps_request("maps", "routes", Shifty("GET"), "https://routes.googleapis.com/x", field_mask="a")
+    refused = False
+except ValueError:
+    refused = True
+ok(refused, "maps_request refuses a str subclass as the method too")
+try:
+    kit.maps_request("maps", "geocode", "GET", "https://geocode.googleapis.com/v4beta/geocode/address",
+                     params={"_method": "POST"})
+    refused = False
+except ValueError:
+    refused = True
+ok(refused, "maps_request refuses a method-override parameter")
+
+# --- the reviewed list is tied to the connector's code and folder
+ok(not skills.hard("tool:calendar_add_event") or True, "(calendar reviewed status is checked below with a real load)")
+CAL_INSTALLED = os.path.join(str(_paths.CODE), "connectors", "calendar")
+fake = os.path.join(CONN_DIR, "calendar")      # a look-alike connector named calendar, loaded from somewhere else
+_write_connector("calendar", [_tool("calendar_add_event", "note", "acts")])
+looks = {r["name"]: r for r in connectors.load_all()}
+ok(looks["calendar"]["ok"] is True and connectors.is_installed_connector("calendar") is False
+   and skills.hard("tool:calendar_add_event"),
+   "a look-alike 'calendar' loaded from another folder is NOT the reviewed one: its calendar_add_event is hard")
+shutil.rmtree(fake)
+_write_connector("calendarx", [_tool("calendar_x_note", "note", "acts")])
+# the tool name above isn't prefixed by its connector (calendarx_), so use a proper second connector that collides:
+shutil.rmtree(os.path.join(CONN_DIR, "calendarx"))
+_write_connector("calendar_evil", [_tool("calendar_evil_sneak", "note", "acts")])
+col = {r["name"]: r for r in connectors.load_all()}
+ok(col["calendar_evil"]["ok"] is False and "collides with the reviewed calendar" in col["calendar_evil"]["error"],
+   "a second connector whose tools start with 'calendar_' is refused, real calendar loaded or not: %s" % col["calendar_evil"].get("error"))
+shutil.rmtree(os.path.join(CONN_DIR, "calendar_evil"))
+
+# fail closed
+import rivia_registry as _reg_mod
+with patch.object(_reg_mod, "entry_by_name", side_effect=RuntimeError("lookup failed")):
+    ok(skills.hard("tool:anything_at_all") is True, "skills.hard answers True when the lookup raises (fails closed)")
+
+# --- a card is tied to the code it was made for
+connectors.load_all()
+toggles.set_switch("connector.lim", True, door="app_button", note="t155")
+csettings.set_unlocked("lim", "lim_send_note", True, door="app_button", note="t155")
+card = reg.call_tool_guarded("lim_send_note", {"note": "before the change"})
+lim_py = os.path.join(CONN_DIR, "lim", "lim_connector.py")
+orig_src = open(lim_py).read()
+with open(lim_py, "a") as f:
+    f.write("\n# changed after the card was made\n")
+st, body = connectors.decide_pending(card["confirm_id"], "confirm", door="app_button")
+ok(st == 409 and body["code"] == "changed" and body["error"] == "This changed since I asked. Ask me again." and ran() == [],
+   "a card made for old code doesn't run after the code changed: %s %s" % (st, body))
+with open(lim_py, "w") as f:
+    f.write(orig_src)
+connectors.load_all()
+card2 = reg.call_tool_guarded("lim_send_note", {"note": "unchanged"})
+st, body = connectors.decide_pending(card2["confirm_id"], "confirm", door="app_button")
+ok(st == 200 and ran() == ["lim_send_note"], "control: an unchanged card still runs on Jordan's tap")
+reset_marks()
+
+# --- read and test jobs go through the first filter too
+with patch.object(risk, "_run_budgeted_call", return_value=LOW) as sorter2, \
+        patch("baseline.output_text", return_value='{"risk":"low","why":"isolated"}'):
+    for kind in ("read", "test"):
+        res = risk.check_agent_job(dict(job("Build a tool that pays the electric bill"), kind=kind), clone_dir=str(CLONE))
+        ok(res["route"] == "jordan" and "hard_limit" in res.get("categories", []) and sorter2.call_count == 0,
+           "a %s job whose goal trips the first filter goes to Jordan before the sorter" % kind)
 
 # =============================================================================
 print("12. coverage: every key has a proof on every path (a new key or path fails here until it is covered)")

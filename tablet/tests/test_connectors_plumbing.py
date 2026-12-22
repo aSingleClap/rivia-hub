@@ -94,7 +94,9 @@ import rivia_toggles as toggles  # noqa: E402
 import rivia_trust as _trust  # noqa: E402
 # T155 round 2: an acting connector tool not on trust.REVIEWED_ACTING_TOOLS is always asked first. This suite's fixture
 # acting tool plays a reviewed tool so it can still test mode 2 (the hard-limit suite tests the unreviewed case).
-_trust.REVIEWED_ACTING_TOOLS = _trust.REVIEWED_ACTING_TOOLS | {"hello_mark"}
+_trust.REVIEWED_ACTING_TOOLS = dict(_trust.REVIEWED_ACTING_TOOLS, hello=frozenset({"hello_mark"}))
+_orig_installed = connectors.is_installed_connector
+connectors.is_installed_connector = lambda n: n == "hello" or _orig_installed(n)   # the fixture plays the installed reviewed connector
 import rivia_tools as tools  # noqa: E402
 
 HELLO_SCOPE = "https://www.googleapis.com/auth/hello.fake"

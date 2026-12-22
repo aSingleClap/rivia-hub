@@ -1164,6 +1164,9 @@ def check_agent_job(
             }
 
         snapshot = copy.deepcopy(validated)
+        # The goal of EVERY job kind (code, test and read) goes through the same first filter below; a goal that trips it
+        # goes to Jordan. The filter is a word list and is not the proof. The real limit on read and test jobs is the
+        # worker's guard, which blocks edits in those jobs; the real limit on code jobs is that they never route auto.
         hard = _hard_gate(copy.deepcopy(snapshot), clone_dir=clone_dir)
         if hard is not None:
             return {

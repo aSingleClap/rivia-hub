@@ -498,6 +498,9 @@ entry = reg.ToolEntry(name=cal, description="test", label="Calendar", switch=Non
                       time_budget_s=5, fn=lambda: None, source="connector:calendar",
                       gate=lambda: settings.is_unlocked("calendar", cal))
 reg.REGISTRY.append(entry)
+# The real installed calendar connector isn't loaded in this suite; say where it is installed (T155 round 3 ties the
+# reviewed list to the installed folder).
+connectors._CONNECTOR_FOLDERS["calendar"] = os.path.join(str(_paths.CODE), "connectors", "calendar")
 delete_entry = reg.ToolEntry(name="calendar_delete_event", description="test", label="Delete", switch=None,
                              kind="acts", time_budget_s=5, fn=lambda: None, source="connector:calendar", gate=lambda: False)
 reg.REGISTRY.append(delete_entry)

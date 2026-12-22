@@ -527,16 +527,22 @@ def hard(skill):
 
 
 def _unreviewed_acting_connector_tool(skill, name, trust):
-    """True for an acting connector tool that is not on trust.REVIEWED_ACTING_TOOLS: hard, whatever it is called."""
-    if name in trust.REVIEWED_ACTING_TOOLS:
-        return False
+    """True for an acting connector tool that is not reviewed: hard, whatever it is called. Reviewed means: listed in
+    trust.REVIEWED_ACTING_TOOLS under the connector that owns it AND that connector is the one installed in the
+    connectors folder under that exact name. Fails closed: if the lookup raises, the answer is True."""
     try:
+        import rivia_connectors as connectors
         import rivia_registry as registry
         entry = registry.entry_by_name(name)
-        return (entry is not None and entry.kind == "acts"
-                and isinstance(entry.source, str) and entry.source.startswith("connector:"))
+        if entry is None or entry.kind != "acts":
+            return False
+        if not (isinstance(entry.source, str) and entry.source.startswith("connector:")):
+            return False
+        owner = entry.source.split(":", 1)[1]
+        reviewed = trust.REVIEWED_ACTING_TOOLS.get(owner, ())
+        return not (name in reviewed and connectors.is_installed_connector(owner))
     except Exception:  # noqa: BLE001
-        return False
+        return True
 
 
 # Refactor piece 9: one-time migration from the five old Rivia-door tool skills to the three new ones.

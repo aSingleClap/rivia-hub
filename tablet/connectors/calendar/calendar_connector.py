@@ -1,7 +1,6 @@
 """Calendar connector: read Main, Rivia, and US Holidays calendars, find free time, add, change or delete events,
 and set, list or delete reminders on a separate Rivia Reminders calendar."""
 import json
-import os
 import re
 import time
 import urllib.parse
@@ -123,11 +122,10 @@ def _valid_rivia_cal_id(raw) -> str | None:
 def _load_cal_entry(key: str, default_label: str) -> dict | None:
     """Read one calendar entry ({id, label}) from calendars.json; None when missing, broken or the id is invalid."""
     try:
-        cfg_path = os.path.join(kit.connector_dir(CONNECTOR_NAME), CALENDARS_CONFIG_FILE)
-        if not os.path.isfile(cfg_path):
+        text = kit.read_text(CONNECTOR_NAME, CALENDARS_CONFIG_FILE)
+        if text is None:
             return None
-        with open(cfg_path, encoding="utf-8") as fh:
-            raw = json.load(fh)
+        raw = json.loads(text)
     except (OSError, ValueError, TypeError):
         return None
     if not isinstance(raw, dict):
