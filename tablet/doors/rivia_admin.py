@@ -61,7 +61,7 @@ def _google_status():
     return {
         "signed_in": True,
         "scopes_complete": bool(payload.get("scopes_complete")),
-        "needs_relogin": not bool(payload.get("scopes_complete")),
+        "needs_relogin": bool(payload.get("needs_relogin")),
         "missing_permissions": payload.get("missing_permissions", []),
     }
 

@@ -152,7 +152,7 @@ def login(code, mint, now=None):
     except google.GcalError:
         raise Refused(503, "not_configured")
     data = _exchange(code, cid, sec)
-    check_id_token(data.get("id_token"), cid, email, now=now)
+    claims = check_id_token(data.get("id_token"), cid, email, now=now)
     if not data.get("refresh_token") or not data.get("access_token"):
         raise Refused(403, "no_refresh_token")
     granted_str = data.get("scope") or ""
@@ -166,23 +166,39 @@ def login(code, mint, now=None):
         "scope": data.get("scope"),
         "token_type": data.get("token_type") or "Bearer",
     }
+    sub = claims.get("sub")
+    if isinstance(sub, str) and 0 < len(sub) <= 255:
+        tokens["account"] = sub
     if client_tag:
         tokens["client"] = client_tag
     need = google.needed_permissions()
-    keep, checked, saved = _keep_saved(tokens, need)
-    effective = saved if keep else tokens
-    try:
-        if not keep:
-            _backup_token_file()
-            google.save_tokens(tokens)
-    except OSError:
-        raise Refused(500, "token_save_failed")
+    for _ in range(3):
+        saved = _saved_tokens()
+        keep, checked, update = _keep_saved(tokens, need, saved)    # may ask Google: no lock held here
+        try:
+            with google.token_lock():
+                cur = google.read_disk_tokens()
+                if (cur or {}).get("refresh_token") != (saved or {}).get("refresh_token"):
+                    continue                                          # changed meanwhile: decide again
+                if not keep:
+                    _backup_token_file()
+                    google.save_tokens(tokens)
+                elif update:
+                    google.save_tokens(dict(saved, **update))
+        except OSError:
+            raise Refused(500, "token_save_failed")
+        break
+    else:
+        raise Refused(503, "busy")
+    effective = tokens if not keep else dict(saved, **update)
     try:
         info = mint("app")
     except (Exception, SystemExit):  # noqa: BLE001
         raise Refused(500, "app_token_failed")
     if unexpected:
-        _log("unexpected_scopes=%s" % json.dumps(unexpected))
+        shown = google.clean_scopes(unexpected)
+        _log("unexpected_scopes=%s%s" % (json.dumps(shown), " (+%d odd)" % (len(unexpected) - len(shown))
+                                         if len(unexpected) > len(shown) else ""))
     reply = {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
     reply.update(google.permissions_payload(granted=google.granted_scopes(effective), need=need))
     reply["kept"] = bool(keep)
@@ -200,36 +216,59 @@ def _meaningful(scopes):
     return set(scopes) - google.OIDC_SCOPES - google.LEGACY_PHONE_SCOPES
 
 
-def _keep_saved(new_tokens, need):
-    """Decide whether the saved Google token stays instead of the new one. Returns (keep, checked, saved_tokens).
-    Only reached after the id token proved the new token is the same account as the saved sign-in is allowed to be.
-    The saved token stays when the new one lacks something it has AND does not cover more of what is needed, and the
-    saved one still refreshes. If the refresh could not be tried (network), it stays too, with checked False. Only
-    Google's definite refusal (invalid_grant) lets the new token replace it."""
+def _saved_tokens():
     try:
-        saved = google.load_tokens()
+        return google.load_tokens()
     except google.GcalError:
-        return False, False, None
-    new_have = _meaningful(google.granted_scopes(new_tokens))
-    old_have = _meaningful(google.granted_scopes(saved))
-    if old_have <= new_have:
-        return False, False, saved           # equal or broader: the new token replaces it
+        return None
+
+
+def _keep_saved(new, need, saved):
+    """Decide whether the saved Google token stays instead of the new one. Returns (keep, checked, update): update is
+    what to write into the kept token (Google's rotated refresh token, its scopes, the account id it proved).
+    The new token has passed the id_token checks. The saved one stays only when ALL hold: it is proven the same Google
+    account; it holds every REQUIRED scope (an old token without drive.file never wins over one that has it); the new
+    one lacks something it has and covers no more of `needed`; and it still refreshes (Google's own answer on scopes
+    counts). A refresh that couldn't be tried (network) keeps it with checked False, unless the account is unproven."""
+    if not saved:
+        return False, False, {}
+    new_have = _meaningful(google.granted_scopes(new))
     needed = set(need["needed"])
-    if len(new_have & needed) > len(old_have & needed):
-        return False, False, saved           # lacks some, but covers more of what is needed
-    alive = google.refresh_alive(saved)
-    if alive is False:
-        return False, True, saved            # the saved one is dead: save the new one, mark what is missing
-    return True, alive is True, saved
+    required = set(google.REQUIRED_SCOPES)
+    new_sub = new.get("account")
+    acct = google.same_account(saved, new_sub)
+    if acct is False:
+        return False, False, {}
+
+    def replaces(scope_str):
+        old_have = _meaningful(google.scope_set(scope_str))
+        return (not required <= old_have or old_have <= new_have
+                or len(new_have & needed) > len(old_have & needed))
+
+    if replaces(saved.get("scope")):
+        return False, False, {}
+    probe = google.refresh_probe(saved)
+    if probe["state"] == "dead":
+        return False, True, {}
+    update = {}
+    if probe["state"] == "alive":
+        got = probe["tokens"]
+        if got.get("scope") and replaces(got["scope"]):
+            return False, True, {}
+        acct = google.same_account(saved, new_sub, probe["sub"])
+        update = {k: got[k] for k in ("refresh_token", "access_token", "expiry", "scope") if got.get(k)}
+    if acct is not True:
+        return False, probe["state"] == "alive", {}          # no proof it is the same account: the new one is saved
+    if new_sub and not saved.get("account"):
+        update["account"] = new_sub
+    return True, probe["state"] == "alive", update
 
 
 def _note_permissions(missing_scopes):
-    """A fully restored set re-arms the once-per-loss notice. Never raises."""
-    if missing_scopes:
-        return
+    """Bring the once-per-loss marker in line with what is still missing. Never raises."""
     try:
         import rivia_gcal as gcal
-        gcal.clear_permission_notice()
+        gcal.sync_permission_marker(missing_scopes)
     except Exception:  # noqa: BLE001
         pass
 

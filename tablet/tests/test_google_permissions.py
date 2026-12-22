@@ -6,7 +6,7 @@ Fake Google and a throwaway RIVIA_DIR / HOME; never touches ~/rivia or ~/.rivia 
 """
 import asyncio, base64, contextlib, glob, hashlib, io, json, os, secrets, stat, sys, tempfile, threading, time
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as HTTPServer
 from urllib.parse import parse_qs
 
 _salt = secrets.token_bytes(16)
@@ -17,6 +17,7 @@ NOTIFY = os.path.join(TMP, "notify.log")
 os.makedirs(DOT, mode=0o700)
 os.makedirs(BIN)
 CID, CSEC = "client-" + secrets.token_hex(4) + ".apps.googleusercontent.com", "csecret-" + secrets.token_hex(8)
+SUB = "sub-" + secrets.token_hex(6)
 EMAIL = "owner-" + secrets.token_hex(3) + "@example.com"
 TOKEN_FILE = os.path.join(DOT, "google_token.json")
 os.environ.update(
@@ -44,6 +45,7 @@ import rivia_applogin as al
 import rivia_gcal as gcal
 import rivia_google as google
 import rivia_toggles as toggles
+import rivia_routines as routines
 
 GMAIL = "https://www.googleapis.com/auth/gmail.readonly"
 CALW = "https://www.googleapis.com/auth/calendar.events.owned"
@@ -58,12 +60,13 @@ def ok(cond, label):
 
 # ── fake Google: the code's first word picks the scopes; refresh obeys MODE ──
 SECRETS_SEEN = []
-MODE = {"refresh": "ok"}
+ROTATED = [None]
+MODE = {"refresh": "ok", "delay": 0, "rotate": False, "scope": None, "idsub": None}
 SEEN = []
 
 
-def id_token():
-    tok = jwt.encode({"iss": "https://accounts.google.com", "aud": CID, "sub": "1", "email": EMAIL,
+def id_token(sub=None):
+    tok = jwt.encode({"iss": "https://accounts.google.com", "aud": CID, "sub": sub or SUB, "email": EMAIL,
                       "email_verified": True, "iat": int(time.time()), "exp": int(time.time()) + 3600},
                      "not-google", algorithm="HS256")
     SECRETS_SEEN.append(tok)
@@ -84,6 +87,16 @@ class Google(BaseHTTPRequestHandler):
                 access = "ya29.refreshed-" + secrets.token_hex(6)
                 SECRETS_SEEN.append(access)
                 status, obj = 200, {"access_token": access, "expires_in": 3599, "token_type": "Bearer"}
+                time.sleep(MODE["delay"])
+                if MODE["rotate"]:
+                    obj["refresh_token"] = ROTATED[0] = "1//rotated-" + secrets.token_hex(6)
+                    SECRETS_SEEN.append(obj["refresh_token"])
+                if MODE["scope"]:
+                    obj["scope"] = MODE["scope"]
+                if MODE["idsub"]:
+                    obj["id_token"] = id_token(MODE["idsub"])
+            elif MODE["refresh"] == "weird":
+                status, obj = 400, {"error": "Bad<script>", "error_description": "secret detail for " + EMAIL}
             elif MODE["refresh"] == "invalid_grant":
                 status, obj = 400, {"error": "invalid_grant"}
             elif MODE["refresh"] == "server":
@@ -139,10 +152,15 @@ def switch(name, on):
         json.dump({"version": toggles.VERSION, "choices": cur}, f)
 
 
-def save(scope, refresh="1//saved-refresh-"):
+def save(scope, refresh="1//saved-refresh-", account=SUB, client=None):
     r = refresh + secrets.token_hex(4)
     SECRETS_SEEN.append(r)
-    google.save_tokens({"refresh_token": r, "access_token": "", "expiry": 0, "scope": scope, "token_type": "Bearer"})
+    t = {"refresh_token": r, "access_token": "", "expiry": 0, "scope": scope, "token_type": "Bearer"}
+    if account:
+        t["account"] = account
+    if client:
+        t["client"] = client
+    google.save_tokens(t)
     return r
 
 
@@ -151,9 +169,10 @@ def saved():
 
 
 def signin(kind):
-    SECRETS_SEEN.append("code-" + kind)
+    code = "%s-%s" % (kind, secrets.token_urlsafe(16))
+    SECRETS_SEEN.append(code)          # the very code that is submitted
     with contextlib.redirect_stderr(OUT):
-        return al.login("%s-%s" % (kind, secrets.token_urlsafe(16)), mint)
+        return al.login(code, mint)
 
 
 def notices():
@@ -191,10 +210,13 @@ n_backups = len(glob.glob(TOKEN_FILE + ".bak-*"))
 r = signin("base")
 ok(r["ok"] is True and r["kept"] is True and r["checked"] is True, "narrower sign-in, saved token alive: ok, kept, checked")
 ok(r["missing_scopes"] == [] and r["missing_permissions"] == [], "nothing is missing because the saved token was kept")
-ok(open(TOKEN_FILE, "rb").read() == before and saved()["refresh_token"] == old_refresh, "the saved token file is untouched")
+ok(saved()["refresh_token"] == old_refresh and GMAIL in saved()["scope"] and saved()["account"] == SUB,
+   "the saved token (refresh token, permissions, account) is kept; only its access token is renewed")
 ok(len(glob.glob(TOKEN_FILE + ".bak-*")) == n_backups, "nothing was replaced, so no backup was needed")
 ok(google.REQUIRED_SCOPES[1] in saved()["scope"], "the backup's permission (drive.file) is still there")
-ok({"ok", "app_token", "expires_in"} <= set(r) and r["expires_in"] == 365 * 86400, "every field the app has today is still there")
+REPLY_KEYS = {"ok", "app_token", "expires_in", "kept", "checked", "missing_permissions", "missing_scopes",
+              "needed_scopes", "connectors_checked"}
+ok(set(r) == REPLY_KEYS and r["expires_in"] == 365 * 86400, "the reply has exactly the old fields plus the new ones, nothing else")
 
 # ── equal and broader sign-ins replace it ──
 r = signin("full")
@@ -277,6 +299,157 @@ r = signin("base")
 ok(r["ok"] is True and r["kept"] is False and set(r["missing_scopes"]) == {GMAIL, CALW},
    "first sign-in with no saved token: saved, missing listed")
 
+# ═══ Round 2 ═══
+FULL = BASE + " " + GMAIL + " " + CALW
+MODE.update(refresh="ok", delay=0, rotate=False, scope=None, idsub=None)
+
+# a. another Google account's saved token is never kept
+save(FULL, account="other-" + secrets.token_hex(4))
+r = signin("base")
+ok(r["kept"] is False and saved()["account"] == SUB and GMAIL not in saved()["scope"],
+   "a saved token of another Google account is replaced, not kept")
+# a. no stored account and no proof: the new token is saved
+save(FULL, account=None)
+r = signin("base")
+ok(r["kept"] is False and saved()["account"] == SUB, "no proof it is the same account: the new token is saved")
+# a. the test refresh's id_token proves it: kept, and the account id is learned
+save(FULL, account=None)
+MODE["idsub"] = SUB
+r = signin("base")
+ok(r["kept"] is True and r["checked"] is True and saved()["account"] == SUB and GMAIL in saved()["scope"],
+   "the refresh's id_token proves the account: kept, and the account id is stored")
+MODE["idsub"] = "someone-" + secrets.token_hex(3)
+save(FULL, account=None)
+r = signin("base")
+ok(r["kept"] is False, "the refresh's id_token names another account: the new token is saved")
+MODE["idsub"] = None
+# a. saved by the phone path (client web) counts as proven
+os.environ.update(RIVIA_GOOGLE_WEB_CLIENT_ID=CID, RIVIA_GOOGLE_WEB_CLIENT_SECRET=CSEC)
+save(FULL, account=None, client="web")
+r = signin("base")
+ok(r["kept"] is True and saved().get("client") == "web", "a token saved by the phone path is proven")
+# d. a missing client setup counts as 'can't be used', not unknown
+save(FULL, account=SUB, client="web")
+os.environ.pop("RIVIA_GOOGLE_WEB_CLIENT_ID")
+os.environ.pop("RIVIA_GOOGLE_WEB_CLIENT_SECRET")
+r = signin("base")
+ok(r["kept"] is False and r["checked"] is True, "saved web token whose client setup is gone: dead, the new one is saved")
+
+# b. a legacy token without drive.file is never kept over one that has it
+save(GMAIL + " " + google.SCOPE_READ)
+r = signin("base")
+ok(r["kept"] is False and google.SCOPE_DRIVE_FILE in saved()["scope"], "a legacy token without drive.file is not kept")
+save(BASE + " " + GMAIL + " " + CALW)
+r = signin("base")
+ok(r["kept"] is True and google.SCOPE_DRIVE_FILE in saved()["scope"], "(a kept token always holds every base permission)")
+
+# d. rotation: the new refresh token is saved with the kept token; Google's scopes decide
+save(FULL)
+MODE["rotate"] = True
+r = signin("base")
+ok(r["kept"] is True and saved()["refresh_token"] == ROTATED[0], "Google rotated the refresh token: the new one is saved with the kept token")
+MODE["rotate"] = False
+save(FULL)
+MODE["scope"] = BASE   # Google says the saved token now holds only the base set
+r = signin("base")
+ok(r["kept"] is False and saved()["refresh_token"].startswith("1//new-refresh"),
+   "Google's own scopes decide: the saved token no longer grants more, so the new one is saved")
+MODE["scope"] = None
+# d. five seconds in total by the clock
+save(FULL)
+MODE["delay"] = 8
+t0 = time.time()
+r = signin("base")
+took = time.time() - t0
+ok(5 <= took < 7.5 and r["kept"] is True and r["checked"] is False, "a slow refresh gives up after 5 s in total: kept, checked false (%.1f s)" % took)
+MODE["delay"] = 0
+time.sleep(3.2)
+
+# c. two sign-ins at once, a refresh that finishes after a sign-in
+for i in range(4):
+    save(BASE)
+    results = []
+    ths = [threading.Thread(target=lambda k=k: results.append(signin(k))) for k in ("base", "full")]
+    [t.start() for t in ths]
+    [t.join() for t in ths]
+    ok(GMAIL in saved()["scope"] and CALW in saved()["scope"] and len(results) == 2,
+       "two sign-ins at once (%d): the broader token is on disk, whichever finished last" % i)
+ok(not glob.glob(TOKEN_FILE + ".tmp*"), "no temporary files are left behind")
+ok(stat.S_IMODE(os.stat(TOKEN_FILE).st_mode) == 0o600, "the token file keeps mode 600")
+old = save(BASE)
+started = google.load_tokens()
+MODE["delay"] = 1.5
+res = {}
+th = threading.Thread(target=lambda: res.update(t=gcal.refresh_access(started)))
+th.start()
+time.sleep(0.4)
+signin("full")
+th.join()
+MODE["delay"] = 0
+ok(saved()["refresh_token"].startswith("1//new-refresh") and saved()["refresh_token"] != old and GMAIL in saved()["scope"],
+   "a refresh that finishes after a sign-in does not put the old token back")
+ok(res["t"]["refresh_token"] == saved()["refresh_token"], "and it hands back the token that is on disk")
+
+# h. provider error text is reduced to its code
+save(BASE)
+MODE["refresh"] = "weird"
+try:
+    gcal.refresh_access(google.load_tokens())
+    msg = ""
+except gcal.GcalError as e:
+    msg = str(e)
+MODE["refresh"] = "ok"
+ok("secret detail" not in msg and EMAIL not in msg and "script" not in msg, "provider error text never reaches a message: %r" % msg)
+
+# h. labels and scopes in replies must match the strict patterns
+import tempfile as _tf
+CDIR = _tf.mkdtemp(dir=TMP)
+
+
+def connector(name, label, scopes, raw=None):
+    d = os.path.join(CDIR, name)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "manifest.json"), "w") as f:
+        f.write(raw if raw is not None else json.dumps({"name": name, "label": label, "google_scopes": scopes}))
+
+
+os.environ["RIVIA_CONNECTORS_DIR"] = CDIR
+for k in ("gmail", "calendar"):
+    switch(k, False)
+SHARED = "https://www.googleapis.com/auth/shared.thing"
+connector("aaone", "One", [SHARED])
+connector("bbtwo", "Two <b>", [SHARED])                       # a bad label falls back to the name
+connector("ccdrive", "Drive", ["https://www.googleapis.com/auth/drive"])      # the server rejects Drive: skipped
+connector("ddodd", "Odd", ["https://www.googleapis.com/auth/x y"])            # not a scope: skipped
+for k in ("aaone", "bbtwo", "ccdrive", "ddodd"):
+    switch(k, True)
+n = google.needed_permissions()
+ok(n["checked"] is True and [g["connector"] for g in n["groups"]] == ["rivia", "aaone", "bbtwo"]
+   and n["needed"].count(SHARED) == 1, "a scope shared by two connectors is listed under both, once in needed")
+ok([g["label"] for g in n["groups"]] == [google.BASE_LABEL, "One", "bbtwo"], "a label that is not plain text falls back to the connector name")
+ok(all(google.SCOPE_RE.match(x) for x in n["needed"]) and "drive" not in " ".join(n["needed"][2:]),
+   "no Drive or odd scope from a connector (the server's validator)")
+ok(SHARED in gcal.login_scope() and "auth/drive " not in gcal.login_scope() + " ", "desktop login asks for the same connector scopes")
+# f. an unreadable manifest of a switched-on connector: couldn't check, never complete
+connector("eebroken", None, None, raw="{broken")
+switch("eebroken", True)
+n = google.needed_permissions()
+ok(n["checked"] is False and n["needed"] == list(google.REQUIRED_SCOPES), "a switched-on connector's manifest can't be read: couldn't check")
+save(BASE + " " + SHARED)
+pl = google.scopes_payload()
+ok(pl["scopes_complete"] is False and pl["needs_relogin"] is False and pl["connectors_checked"] is False,
+   "and the sign-in is never reported complete (but not called lost either)")
+switch("eebroken", False)
+ok(google.needed_permissions()["checked"] is True, "a broken manifest of a connector that is off doesn't matter")
+with open(toggles.path(), "w") as f:
+    f.write("{nope")
+ok(google.needed_permissions()["checked"] is False, "unreadable switches: couldn't check")
+for k in ("aaone", "bbtwo", "ccdrive", "ddodd", "eebroken"):
+    switch.cur.pop("connector." + k, None)
+switch("gmail", True)
+switch("calendar", True)
+os.environ.pop("RIVIA_CONNECTORS_DIR")
+
 # ── the 05:30 check ──
 NOW = datetime(2026, 12, 22, 6, 0, tzinfo=gcal.TZ)
 
@@ -340,6 +513,107 @@ ok(c["connectors_checked"] is False and c.get("note") == "couldn't check connect
    "the check reports 'couldn't check connectors' and does not fail")
 google._connector_manifests = orig
 
+# ═══ Round 2: notices ═══
+switch("gmail", True)
+switch("calendar", True)
+gcal._set_marker(set())
+save(BASE)
+real_notify, real_talk = gcal.post_termux_notification, gcal._announce_talk
+# g. nothing delivered: the marker is not written, so the next check tries again
+gcal.post_termux_notification = lambda content, title="Rivia": {"ok": False, "reason": "exit"}
+gcal._announce_talk = lambda *a, **k: False
+c = check(20)
+ok(c["permission_notice"] is False and gcal._marker() == set(), "both deliveries failed: not marked as announced")
+gcal.post_termux_notification, gcal._announce_talk = real_notify, real_talk
+clear_notices()
+c = check(21)
+ok(c["permission_notice"] is True and len(notices()) == 1 and gcal._marker() == {GMAIL, CALW}, "the next check announces and marks it")
+# g. the talk item alone going out is enough
+gcal._set_marker(set())
+gcal.post_termux_notification = lambda content, title="Rivia": {"ok": False, "reason": "missing"}
+c = check(22)
+ok(c["permission_notice"] is True and gcal._marker() == {GMAIL, CALW}, "only the talk item went out: that counts")
+gcal.post_termux_notification = real_notify
+# g. two checks at once announce once
+gcal._set_marker(set())
+clear_notices()
+ths = [threading.Thread(target=lambda: check(23)) for _ in range(2)]
+[t.start() for t in ths]
+[t.join() for t in ths]
+ok(len(notices()) == 1, "two checks at once announce once")
+# g. a sign-in updates the marker: what came back is forgotten, so losing it again is announced
+save(BASE)
+r = signin("gmailonly")
+ok(r["missing_scopes"] == [CALW] and gcal._marker() == {CALW}, "a sign-in that restores Gmail shrinks the marker")
+save(BASE)
+clear_notices()
+c = check(24)
+ok(c["permission_notice"] is True and len(notices()) == 1, "Gmail lost again before the next check: announced")
+# f. couldn't check: never complete, and the marker stays as it was
+marker_before = gcal._marker()
+orig_manifests = google._connector_manifests
+google._connector_manifests = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+save(FULL)
+c = check(25)
+ok(c["scopes_complete"] is False and c["needs_relogin"] is False and c["connectors_checked"] is False
+   and c["message"].endswith("couldn't check connectors."), "couldn't check: not complete, not lost")
+ok(gcal._marker() == marker_before, "and the loss marker stays as it was")
+google._connector_manifests = orig_manifests
+# f. a failed calendar request and a missing token don't hide what is missing
+save(BASE)
+gcal._set_marker(set())
+os.environ["RIVIA_GOOGLE_EVENTS_URL"] = "http://127.0.0.1:9/none"
+c = check(26)
+ok(c["ok"] is False and set(c["missing_scopes"]) == {GMAIL, CALW} and [g["connector"] for g in c["missing_permissions"]] == ["calendar", "gmail"],
+   "a failed calendar request still reports the missing permissions")
+os.environ["RIVIA_GOOGLE_EVENTS_URL"] = "http://127.0.0.1:%d/events" % httpd.server_address[1]
+os.remove(TOKEN_FILE)
+c = check(27)
+ok(c["ok"] is False and {GMAIL, CALW} <= set(c["missing_scopes"]) and c["scopes_complete"] is False,
+   "no token at all: everything is listed as missing")
+
+# the talk items: exactly one per announcement, none duplicated
+con = routines._open_rw()
+talk = [t for (t,) in con.execute("select topic from talk_queue")]
+con.close()
+ok(all("need your permission again" in t for t in talk) and len(talk) >= 4, "talk items are plain notices")
+
+# a. desktop login: the same account check as the phone path
+os.environ["RIVIA_LOGIN_EMAIL"] = EMAIL
+good_id = id_token()
+save(BASE, account=SUB)
+ok(gcal._check_desktop_account(good_id) == SUB, "desktop login: the app's account passes and its id is kept")
+for bad, why in ((None, "no id_token"),
+                 (jwt.encode({"iss": "https://accounts.google.com", "aud": CID, "sub": SUB, "email": "x-" + EMAIL,
+                              "email_verified": True, "exp": int(time.time()) + 600}, "k", algorithm="HS256"), "another address"),
+                 (id_token("other-" + secrets.token_hex(3)), "another account id than the saved token")):
+    try:
+        gcal._check_desktop_account(bad)
+        code_ = None
+    except gcal.GcalError as e:
+        code_ = e.code
+        SECRETS_SEEN.append(str(e))
+    ok(code_ == "wrong_account", "desktop login refuses %s" % why)
+
+# b. desktop login checks what was granted, not what was asked for
+seen_state = {}
+real_auth, real_wait, real_exch = gcal.authorize_url, gcal.wait_for_redirect, gcal.exchange_code
+gcal.authorize_url = lambda redirect, state, challenge, scope=None: seen_state.update(state=state, scope=scope) or "http://x"
+gcal.wait_for_redirect = lambda q, timeout=None, stdin=None: {"code": "c", "state": seen_state["state"]}
+gcal.exchange_code = lambda *a, **k: {"refresh_token": "1//d", "access_token": "a", "expires_in": 3600,
+                                     "scope": ID + google.SCOPE_READ}
+save(FULL)
+try:
+    gcal.google_login(open_browser=False, timeout=1)
+    code_ = None
+except gcal.GcalError as e:
+    code_ = e.code
+ok(code_ == "missing_scopes" and GMAIL in saved()["scope"], "a partial grant without drive.file never replaces a working token")
+ok("openid" in seen_state["scope"] and "email" in seen_state["scope"].split(), "with an app account set, the desktop sign-in asks for the identity too")
+gcal.authorize_url, gcal.wait_for_redirect, gcal.exchange_code = real_auth, real_wait, real_exch
+os.environ.pop("RIVIA_LOGIN_EMAIL")
+os.environ["RIVIA_LOGIN_EMAIL"] = EMAIL
+
 # ── the base set missing keeps the old daily notice ──
 google.save_tokens({"refresh_token": "1//x", "access_token": "", "expiry": 0, "scope": google.SCOPE_READ})
 c = check(11)
@@ -351,13 +625,14 @@ import rivia_routines as routines
 con = routines._open_rw()
 rows = con.execute("select topic, source from talk_queue").fetchall()
 con.close()
-ok(len(rows) >= 3 and all(s == "reminder" and "Connectors, then" in t for t, s in rows[:3]), "each announcement put one talk item in the queue")
+ok(len(rows) >= 3 and all(s == "reminder" and "Connectors, then" in t for t, s in rows), "each announcement put one talk item in the queue")
 
 # ── the connectors screen and check_myself name the missing permissions ──
 save(BASE)
 import rivia_connectors_app as capp
 payload = capp._screen_with_permissions()
-ok(payload["ok"] is True and "connectors" in payload and "pending_count" in payload, "the connectors screen keeps its fields")
+ok(set(payload) == {"ok", "connectors", "pending_count", "missing_permissions", "missing_scopes", "needed_scopes",
+                   "connectors_checked", "google_signed_in"}, "the connectors screen has exactly its old fields plus the new ones")
 ok(set(payload["missing_scopes"]) == {GMAIL, CALW} and payload["needed_scopes"] and payload["connectors_checked"] is True,
    "and names every missing scope in full")
 ok([g["connector"] for g in payload["missing_permissions"]] == ["calendar", "gmail"], "by connector")
@@ -369,7 +644,7 @@ ok(gs["signed_in"] is True and gs["needs_relogin"] is True and len(gs["missing_p
 # ── the POST /phone/v1/login reply is JSON-safe and holds no secret ──
 reply = signin("base")
 text = json.dumps(reply)
-allout = OUT.getvalue() + text + "".join(json.dumps(x) for x in notices()) + json.dumps(c) + json.dumps(payload) + json.dumps(gs)
+allout = OUT.getvalue() + text + "".join(json.dumps(x) for x in notices()) + json.dumps(c) + json.dumps(payload) + json.dumps(gs) + json.dumps(talk) + " ".join(c.get("message", "") for c in (c,))
 leaks = [s for s in SECRETS_SEEN + [EMAIL, CID, CSEC] if s and s != reply.get("app_token") and s in allout]
 ok(not leaks, "no code, token, client id, secret or email in any reply, log or notice")
 ok(reply["app_token"] not in OUT.getvalue(), "the app token is not in the log")
