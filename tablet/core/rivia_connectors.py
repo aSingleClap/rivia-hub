@@ -11,6 +11,12 @@
 #      dry-runs FastMCP registration before touching the registry or toggles.
 #   5. Registers the connector's off-by-default switch ("connector.<name>", layer 10) and each tool in rivia_registry.
 #
+# HONEST WORDING (T155 round 3): connector code is checked when it loads and runs inside Rivia. The check stops accidents
+# and careless code. It is not a sandbox: a hostile author who also gets past Jordan's review could still find a way.
+# Limits the reviewers found and that remain: allowed functions can still do what they do at run time; a connector may
+# start threads or timers with allowed modules; the check is on the parsed code, so code built at run time from allowed
+# parts is not seen; the kit itself is trusted code; reading tools can still send GETs that have effects on the far side.
+#
 # Isolation rule: any broken connector is skipped, cleaned up, logged once to stderr, and reported in loaded()
 # for the Server Hub. Nothing a connector does can stop the server.
 import ast
@@ -82,11 +88,68 @@ create index if not exists connector_pending_created on connector_pending(create
 # Tracks which connector is currently executing inside the loader wrapper or a confirmed run.
 _CURRENT_CONNECTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("rivia_current_connector", default=None)
 
+# The kind ("reads" or "acts") of the tool now running. The kit reads it: while a reads tool (or any summary_fn) runs,
+# every kit request is GET-only (T155 round 2: reading tools can't change anything).
+_CURRENT_KIND: contextvars.ContextVar[str | None] = contextvars.ContextVar("rivia_current_tool_kind", default=None)
+
 # Testable clock hook (tests may replace connectors.NOW or pass now=... explicitly).
 NOW = time.time
 
-# Review tripwire for connectors that arrive through reviewed PRs, not a security sandbox.
-_TRIPWIRE_CALLS = frozenset({"__import__", "exec", "eval", "compile"})
+# ---- The connector allow-list (T155 round 3). Ban lists lost twice; the loader now checks what a connector MAY use. ----
+# Connector code is checked when it loads and runs inside Rivia. The check stops accidents and careless code. It is not
+# a sandbox: a hostile author who also gets past Jordan's review could still find a way.
+ALLOWED_MODULES = frozenset({
+    "json", "re", "math", "time", "datetime", "zoneinfo", "html", "html.parser", "email.utils", "email.header", "base64",
+    "hashlib", "urllib.parse", "collections", "itertools", "functools", "dataclasses", "enum", "string", "textwrap",
+    "unicodedata", "decimal", "statistics", "typing", "__future__", "rivia_appkit",
+})
+_ALLOWED_PACKAGES = frozenset({"email", "urllib"})   # only as the front of an allowed module (email.utils, urllib.parse)
+# The kit names a connector may use. Anything else on the kit (connector_dir, _private names, new helpers) is refused
+# until a person reviews it and adds it here.
+KIT_PUBLIC = frozenset({
+    "ok", "fail", "now", "today", "switch_on", "google_request", "google_next_page", "maps_request",
+    "quiet_hours_end", "open_db", "read_text",
+})
+# Builtins refused anywhere, even as a bare name.
+REFUSED_BUILTINS = frozenset({
+    "open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "input", "breakpoint", "memoryview",
+    "help", "exit", "quit", "copyright", "credits", "license",
+})
+GUARDED_BUILTINS = frozenset({"getattr", "setattr", "delattr", "hasattr"})   # only getattr(x, "plain_name"...)
+FRAME_ATTRS = frozenset({
+    "f_globals", "f_locals", "f_builtins", "f_back", "f_code", "gi_frame", "gi_code", "cr_frame", "cr_code",
+    "ag_frame", "ag_code", "tb_frame", "tb_next", "co_code", "func_globals", "mro",
+})
+_ALLOWED_DUNDER_DEFS = frozenset({
+    "__init__", "__str__", "__repr__", "__eq__", "__hash__", "__enter__", "__exit__", "__iter__", "__next__", "__len__",
+})
+# Names that are not public API of an allowed module even though dir() lists them.
+_NOT_PUBLIC = {"string": {"Formatter"}}
+_PUBLIC_CACHE: dict[str, frozenset[str]] = {}
+
+
+def _public_names() -> dict[str, frozenset[str]]:
+    """The one table: for each allowed module, the public documented names (its __all__, else its non-underscore names
+    that are not themselves modules). Built once from the real modules, so a module's own imports (re.sre_compile,
+    functools.sys, dataclasses.sys, json.decoder) are never on it."""
+    if not _PUBLIC_CACHE:
+        import types
+        for name in sorted(ALLOWED_MODULES):
+            if name == "rivia_appkit":
+                _PUBLIC_CACHE[name] = KIT_PUBLIC
+                continue
+            mod = importlib.import_module(name)
+            names = getattr(mod, "__all__", None)
+            if names is None:
+                names = [n for n in dir(mod)]
+            keep = {n for n in names
+                    if not n.startswith("_") and not isinstance(getattr(mod, n, None), types.ModuleType)}
+            if name == "__future__":
+                keep = {n for n in dir(mod) if not n.startswith("_") and n[0].islower()}
+            _PUBLIC_CACHE[name] = frozenset(keep - _NOT_PUBLIC.get(name, set()))
+    return _PUBLIC_CACHE
+
+
 _TRIPWIRE_LITERALS = (".rivia", "today.db", "dream_archive", "token", "backup-state", "maps.key")
 
 MANIFEST_KEYS = frozenset({
@@ -161,6 +224,9 @@ def connectors_dir() -> str:
 
 def _rivia_data_root() -> str:
     return os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
+
+
+_WAVE2_WORD_SEGMENTS = frozenset({"import", "projects", "notebooks", "plugins", "health", "email", "research"})
 
 
 def _phone_segments() -> frozenset[str]:
@@ -279,6 +345,14 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
             raise ValueError("tool #%d name must be a non-empty string" % idx)
         if registry._is_forbidden_name(tname):
             raise ValueError("tool name %r is forbidden on Rivia's door" % (tname,))
+        import rivia_trust as trust
+        for reviewed_conn in trust.REVIEWED_ACTING_TOOLS:
+            if name != reviewed_conn and tname.startswith(reviewed_conn + "_"):
+                raise ValueError("tool name %r collides with the reviewed %s connector's tools" % (tname, reviewed_conn))
+        banned = trust.banned_tool(tname)
+        if banned is not None:
+            raise ValueError("tool name %r is a hard limit (%s) and can never be a tool: %s"
+                             % (tname, banned, trust.HARD_LIMITS[banned]))
         if not tname.startswith(prefix) or len(tname) <= len(prefix):
             raise ValueError("tool name %r must start with %r" % (tname, prefix))
         if not TOOL_NAME_RE.match(tname):
@@ -286,7 +360,10 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
         lower = tname.lower()
         if "phone" in lower:
             raise ValueError("tool name %r must not contain 'phone'" % (tname,))
-        hit_segs = sorted(seg for seg in phone_segs if seg in lower)
+        # Wave 2 added plain-word routes (import, email, health, research...). Those only count when the tool's whole
+        # name after its prefix is that word, so gmail_read_email and gmail_check_important stay fine.
+        hit_segs = sorted(seg for seg in phone_segs
+                          if (lower[len(prefix):] == seg if seg in _WAVE2_WORD_SEGMENTS else seg in lower))
         if hit_segs:
             raise ValueError("tool name %r contains forbidden phone path segment(s): %s" % (tname, ", ".join(hit_segs)))
         if tname in seen_tools:
@@ -420,88 +497,170 @@ def _own_module_names(connector_folder: str) -> set[str]:
 
 
 def scan_py_imports(py_path: str, connector_folder: str, *, allow_own: set[str] | None = None) -> list[str]:
-    """Return disallowed import and tripwire violations for one connector module .py file using ast.
+    """Return every violation of the connector allow-list in one module .py file, each naming its line.
 
-    This is a review tripwire for connectors that arrive through reviewed PRs, not a security sandbox.
+    HONEST WORDING (T155 round 3): connector code is checked when it loads and runs inside Rivia. The check stops
+    accidents and careless code. It is not a sandbox: a hostile author who also gets past Jordan's review could still
+    find a way. What it does: only the imports in ALLOWED_MODULES (and the connector's own files), a module name used
+    only as module.public_name (PUBLIC_NAMES), no bare modules, no builtin that opens files or runs code, no
+    double-underscore names, and from the kit only KIT_PUBLIC. What it can't see: what an allowed function does with
+    values at run time, other threads or timers the connector starts with an allowed module, and anything a kit
+    function itself does (the kit is reviewed code).
     """
     with open(py_path, encoding="utf-8") as fh:
         source = fh.read()
     tree = ast.parse(source, filename=py_path)
-
-    stdlib = sys.stdlib_module_names
     rivia_mods = _rivia_code_module_names()
     folder_names = set(rivia_paths.FOLDERS)
     own = _own_module_names(connector_folder) if allow_own is None else allow_own
+    public = _public_names()
 
     violations: list[str] = []
-    sys_aliases: set[str] = {"sys"}
-    importlib_aliases: set[str] = {"importlib"}
 
-    def _check(mod_name: str) -> None:
-        top = mod_name.split(".")[0]
-        if top == "rivia_appkit":
-            if mod_name != "rivia_appkit":
-                violations.append("disallowed import %r" % mod_name)
-            return
-        if top in folder_names:
-            violations.append("disallowed import from Rivia folder %r" % mod_name)
-            return
-        if top.startswith("rivia_") or top == "rivia" or top in rivia_mods:
-            violations.append("disallowed Rivia module import %r" % mod_name)
-            return
-        if top in stdlib:
-            return
-        if top in own:
-            return
-        violations.append("disallowed non-stdlib import %r" % mod_name)
+    def bad(node, msg):
+        violations.append("line %s: %s" % (getattr(node, "lineno", "?"), msg))
+
+    parents: dict[ast.AST, ast.AST] = {}
+    for p in ast.walk(tree):
+        for c in ast.iter_child_nodes(p):
+            parents[c] = p
+
+    imported: set[str] = set()          # every dotted module path imported in this file (and its parents)
+    bindings: dict[str, str] = {}       # local name -> dotted module path it stands for
+    own_bindings: set[str] = set()
+    ok_import_froms: set[str] = set()
+
+    def mod_ok(name: str) -> bool:
+        return name in ALLOWED_MODULES or name in _ALLOWED_PACKAGES
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                _check(alias.name)
-                if alias.name == "sys" and alias.asname:
-                    sys_aliases.add(alias.asname)
-                if alias.name == "importlib" and alias.asname:
-                    importlib_aliases.add(alias.asname)
+                name = alias.name
+                top = name.split(".")[0]
+                if top in own and top not in ALLOWED_MODULES:
+                    own_bindings.add(alias.asname or top)
+                    continue
+                if name not in ALLOWED_MODULES:
+                    bad(node, "import %s is not on the allowed list" % name)
+                    continue
+                parts = name.split(".")
+                for i in range(1, len(parts) + 1):
+                    imported.add(".".join(parts[:i]))
+                if alias.asname:
+                    bindings[alias.asname] = name
+                else:
+                    bindings[parts[0]] = parts[0]
         elif isinstance(node, ast.ImportFrom):
             if node.level and node.level > 0:
                 if node.module:
                     top = node.module.split(".")[0]
-                    if top != "rivia_appkit" and (top.startswith("rivia_") or top in rivia_mods or top in folder_names):
-                        violations.append("disallowed relative import %r" % node.module)
+                    if top.startswith("rivia_") or top in rivia_mods or top in folder_names:
+                        bad(node, "relative import of Rivia module %s" % node.module)
+                for alias in node.names:
+                    own_bindings.add(alias.asname or alias.name)
                 continue
-            if node.module:
-                _check(node.module)
-                if node.module == "sys":
-                    for alias in node.names:
-                        if alias.name == "modules":
-                            violations.append("disallowed access to sys.modules")
-                if node.module == "importlib":
-                    for alias in node.names:
-                        if alias.name == "import_module":
-                            violations.append("disallowed call/import importlib.import_module")
-        elif isinstance(node, ast.Call):
-            fn = node.func
-            if isinstance(fn, ast.Name):
-                if fn.id in _TRIPWIRE_CALLS:
-                    violations.append("disallowed call %s()" % fn.id)
-                elif fn.id == "import_module":
-                    violations.append("disallowed call importlib.import_module()")
-            elif isinstance(fn, ast.Attribute):
-                if fn.attr in _TRIPWIRE_CALLS:
-                    violations.append("disallowed call %s()" % fn.attr)
-                elif fn.attr == "import_module" and (
-                    not isinstance(fn.value, ast.Name) or fn.value.id in importlib_aliases
-                ):
-                    violations.append("disallowed call importlib.import_module()")
+            mod = node.module or ""
+            top = mod.split(".")[0]
+            if top in own and top not in ALLOWED_MODULES:
+                for alias in node.names:
+                    own_bindings.add(alias.asname or alias.name)
+                continue
+            if mod not in ALLOWED_MODULES and mod not in _ALLOWED_PACKAGES:
+                bad(node, "import from %s is not on the allowed list" % mod)
+                continue
+            for alias in node.names:
+                if alias.name == "*":
+                    bad(node, "import * is not allowed")
+                    continue
+                sub = "%s.%s" % (mod, alias.name)
+                if sub in ALLOWED_MODULES:
+                    parts = sub.split(".")
+                    for i in range(1, len(parts) + 1):
+                        imported.add(".".join(parts[:i]))
+                    bindings[alias.asname or alias.name] = sub
+                elif alias.name in public.get(mod, ()):
+                    ok_import_froms.add(alias.asname or alias.name)
+                else:
+                    bad(node, "%s.%s is not a public name on the allowed list" % (mod, alias.name))
+
+    for name in list(bindings):
+        if name in own_bindings:
+            bad(tree, "name %s is used for both an allowed module and the connector's own file" % name)
+
+    allowed_dunder_defs = _ALLOWED_DUNDER_DEFS
+    for node in ast.walk(tree):
+        # ---- names ----
+        if isinstance(node, ast.Name):
+            if node.id.startswith("__"):
+                bad(node, "the name %s is not allowed" % node.id)
+            elif node.id in REFUSED_BUILTINS:
+                bad(node, "%s is not allowed in a connector" % node.id)
+            elif node.id in GUARDED_BUILTINS:
+                par = parents.get(node)
+                good = (isinstance(par, ast.Call) and par.func is node and len(par.args) >= 2
+                        and isinstance(par.args[1], ast.Constant) and isinstance(par.args[1].value, str)
+                        and not par.args[1].value.startswith("_")
+                        and not (isinstance(par.args[0], ast.Name) and par.args[0].id in bindings))
+                if not good:
+                    bad(node, "%s is only allowed with a plain name that doesn't start with _ on a plain value" % node.id)
+            if node.id in bindings:
+                if not isinstance(node.ctx, ast.Load):
+                    bad(node, "the module name %s can't be reassigned" % node.id)
+                    continue
+                path, cur, ended_on_module = bindings[node.id], node, True
+                while True:
+                    par = parents.get(cur)
+                    if not (isinstance(par, ast.Attribute) and par.value is cur):
+                        break
+                    cand = "%s.%s" % (path, par.attr)
+                    if cand in imported:
+                        path, cur = cand, par
+                        continue
+                    if par.attr in public.get(path, ()):
+                        ended_on_module = False
+                        break
+                    bad(par, "%s.%s is not a public name of %s" % (path, par.attr, path))
+                    ended_on_module = False
+                    break
+                else:
+                    pass
+                if ended_on_module:
+                    bad(node, "the module %s is used bare (only module.name is allowed)" % path)
+        elif isinstance(node, ast.arg):
+            if node.arg in bindings or node.arg in REFUSED_BUILTINS or node.arg.startswith("__"):
+                bad(node, "the argument name %s is not allowed" % node.arg)
+        elif isinstance(node, ast.keyword):
+            if node.arg and node.arg.startswith("__"):
+                bad(node, "the keyword %s is not allowed" % node.arg)
+        # ---- attributes ----
         elif isinstance(node, ast.Attribute):
-            if node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
-                violations.append("disallowed access to sys.modules")
+            a = node.attr
+            if a.startswith("__"):
+                par = parents.get(node)
+                is_super_init = (a == "__init__" and isinstance(node.value, ast.Call)
+                                 and isinstance(node.value.func, ast.Name) and node.value.func.id == "super")
+                if not is_super_init:
+                    bad(node, "the attribute %s is not allowed" % a)
+            elif a in FRAME_ATTRS:
+                bad(node, "the attribute %s is not allowed" % a)
+            elif a.startswith("_") and not (isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")):
+                bad(node, "the private attribute %s is not allowed" % a)
+            if a in ("format", "format_map"):
+                recv = node.value
+                if not (isinstance(recv, ast.Constant) and isinstance(recv.value, str)
+                        and not re.search(r"\{[^{}]*[.\[]\s*_", recv.value)):
+                    bad(node, ".%s is only allowed on a plain string with no private fields" % a)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name.startswith("__") and node.name not in allowed_dunder_defs:
+                bad(node, "defining %s is not allowed" % node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            pass
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             lower = node.value.lower()
             for lit in _TRIPWIRE_LITERALS:
                 if lit in lower:
-                    violations.append("disallowed string literal %r" % lit)
+                    bad(node, "string literal %r is not allowed" % lit)
     return violations
 
 
@@ -535,6 +694,7 @@ def _cleanup_connector(name: str) -> None:
     for tname in [k for k, v in list(_TOOL_RUNNERS.items()) if v.get("connector") == name]:
         _TOOL_RUNNERS.pop(tname, None)
     toggles.remove_connector_switch(name)
+    _CONNECTOR_FOLDERS.pop(name, None)
     sys.modules.pop("rivia_connector_%s" % name, None)
 
 
@@ -682,6 +842,45 @@ def _connector_record(name: str) -> dict | None:
 def is_loaded(name: str) -> bool:
     rec = _connector_record(name)
     return bool(rec and rec["ok"])
+
+
+_CONNECTOR_FOLDERS: dict[str, str] = {}   # connector name -> the folder it was loaded from (this run)
+
+
+def is_installed_connector(name: str) -> bool:
+    """True when the loaded connector `name` was loaded from the installed connectors folder (CODE_ROOT/connectors/<name>)
+    under exactly that folder name. A look-alike elsewhere is not the reviewed one."""
+    folder = _CONNECTOR_FOLDERS.get(name)
+    if not folder:
+        return False
+    installed = os.path.join(rivia_paths.CODE_ROOT, "connectors", name)
+    return os.path.basename(folder) == name and os.path.realpath(folder) == os.path.realpath(installed)
+
+
+def code_hash(connector_name: str) -> str | None:
+    """A hash of the connector's code files (every file in its folder except tests/ and __pycache__), or None when the
+    connector isn't loaded. A Confirm card remembers it, so a card made for old code can't run new code."""
+    import hashlib as _hashlib
+    folder = _CONNECTOR_FOLDERS.get(connector_name)
+    if not folder or not os.path.isdir(folder):
+        return None
+    h = _hashlib.sha256()
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "tests"))
+        for f in sorted(files):
+            full = os.path.join(root, f)
+            h.update(os.path.relpath(full, folder).encode())
+            try:
+                with open(full, "rb") as fh:
+                    h.update(fh.read())
+            except OSError:
+                h.update(b"?")
+    return h.hexdigest()
+
+
+def current_tool_kind() -> str | None:
+    """'reads' or 'acts' for the tool executing now; 'reads' while a summary_fn runs; else None."""
+    return _CURRENT_KIND.get()
 
 
 def current_connector() -> str | None:
@@ -1017,6 +1216,7 @@ def _pending_open() -> sqlite3.Connection:
             ("reported_at", "real"),
             ("started_at", "real"),
             ("origin", "text default 'chat'"),
+            ("code_hash", "text"),
         ):
             if name not in cols:
                 con.execute(f"alter table connector_pending add column {name} {definition}")
@@ -1156,9 +1356,9 @@ def create_pending(connector_name: str, tool_name: str, args_dict: dict, summary
         try:
             con.execute(
                 "insert into connector_pending(id, connector, tool, args_json, summary, created_at, expires_at, state, "
-                "result_json, decided_at, reported_at, started_at, origin) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "result_json, decided_at, reported_at, started_at, origin, code_hash) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (pid, connector_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending",
-                 None, None, None, None, rules.current_origin()),
+                 None, None, None, None, rules.current_origin(), code_hash(connector_name)),
             )
             _prune_pending(con, ts)
             con.execute("commit")
@@ -1294,9 +1494,11 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
         return miss_reply, None
 
     cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+    kind_tok = _CURRENT_KIND.set(runner.get("kind"))
     try:
         result = fn(*args, **kwargs)
     finally:
+        _CURRENT_KIND.reset(kind_tok)
         _CURRENT_CONNECTOR.reset(cv_tok)
     if not isinstance(result, dict):
         if fallback_note:
@@ -1422,9 +1624,11 @@ def _make_tool_wrapper(runner: dict):
                 bound.apply_defaults()
                 summary_fn = live["summary_fn"]
                 cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+                kind_tok = _CURRENT_KIND.set("reads")
                 try:
                     would_do = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
                 finally:
+                    _CURRENT_KIND.reset(kind_tok)
                     _CURRENT_CONNECTOR.reset(cv_tok)
             except Exception:  # noqa: BLE001
                 would_do = ""
@@ -1453,12 +1657,14 @@ def _make_tool_wrapper(runner: dict):
             bound.apply_defaults()
             summary_fn = live["summary_fn"]
             cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+            kind_tok = _CURRENT_KIND.set("reads")
             try:
                 summary_text = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
             except Exception:  # noqa: BLE001
                 return {"ok": False, "code": "summary_failed",
                         "error": {"code": "summary_failed", "msg": "Could not build confirmation summary."}}
             finally:
+                _CURRENT_KIND.reset(kind_tok)
                 _CURRENT_CONNECTOR.reset(cv_tok)
             if not summary_text:
                 summary_text = live.get("summary") or fallback_summary or tool_name
@@ -1506,7 +1712,8 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
         try:
             n_stuck = _fail_stuck_running_locked(con, ts)
             row = con.execute(
-                "select connector, tool, args_json, summary, expires_at, state, origin from connector_pending where id = ?",
+                "select connector, tool, args_json, summary, expires_at, state, origin, code_hash from connector_pending "
+                "where id = ?",
                 (pid,),
             ).fetchone()
             if row is None:
@@ -1516,7 +1723,7 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
                 else:
                     con.execute("rollback")
                 return 404, {"ok": False, "code": "not_found", "error": "no such pending action"}
-            connector_name, tool_name, args_json, summary, expires_at, state, origin = row
+            connector_name, tool_name, args_json, summary, expires_at, state, origin, card_hash = row
             if state == "expired":
                 if n_stuck:
                     _prune_pending(con, ts)
@@ -1588,6 +1795,11 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             _finalize_pending(pid, "failed", fail_res, ts)
             finalized = True
             return 409, {"ok": False, "code": "switched_off", "error": "connector is switched off or not loaded"}
+        if card_hash is None or card_hash != code_hash(connector_name):
+            # The card remembers the code it was made for (T155 round 3). New code gets a new card.
+            _finalize_pending(pid, "failed", {"ok": False, "code": "changed"}, ts)
+            finalized = True
+            return 409, {"ok": False, "code": "changed", "error": "This changed since I asked. Ask me again."}
         unmet = unmet_reply(connector_name)
         if unmet is not None:
             _finalize_pending(pid, "failed", {"ok": False, "code": "needs"}, ts)
@@ -1761,6 +1973,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
 
         _dry_run_fastmcp([(t, wrapped) for t, wrapped, _r in resolved])
 
+        _CONNECTOR_FOLDERS[connector_name] = folder
         toggles.add_connector_switch(connector_name, manifest["switch_title"])
         switch_id = "connector.%s" % connector_name
         source_tag = "connector:%s" % connector_name
@@ -1984,6 +2197,15 @@ def _reload_routines() -> None:
         )
 
 
+def _reload_plugins() -> None:
+    """Load plugins AFTER connectors, skillbook and routines (it checks the names they define). Never raises."""
+    try:
+        import rivia_plugins
+        rivia_plugins.load_plugins()
+    except Exception as e:  # noqa: BLE001
+        print("rivia: plugins did not load (%s); everything else keeps running." % type(e).__name__, file=sys.stderr)
+
+
 def load_all() -> list[dict]:
     """Discover, validate and load every connector under connectors_dir(). Never raises."""
     _cleanup_all_connectors()
@@ -2031,12 +2253,14 @@ def load_all() -> list[dict]:
 
         _reload_skillbook()
         _reload_routines()
+        _reload_plugins()
         reloaded_extras = True
         return loaded()
     finally:
         if not reloaded_extras:
             _reload_skillbook()
             _reload_routines()
+            _reload_plugins()
 
 
 def loaded() -> list[dict]:

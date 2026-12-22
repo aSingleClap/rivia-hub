@@ -63,6 +63,11 @@ def view():
     except Exception as e:  # noqa: BLE001
         out["counts"] = None
         out["problem"] = "couldn't count the memory databases (%s)" % type(e).__name__
+    from adaptive import bridge
+    if out["counts"] is not None and bridge.enabled():
+        extra, pending = bridge.items(time.time())
+        out["counts"]["memories"] += len(extra)
+        out["counts"]["open_questions"] += len(pending)
     # M3: the newest dream report (her model's plain lines and counts; checked to copy none of his words).
     try:
         import rivia_dream as dream
@@ -255,6 +260,20 @@ def _situation_line(now=None):
     return " ".join(line.split())[:240]
 
 
+def _health_line(now=None, *, private=False, record=True):
+    """Wave 2 (T173): one plain line from his daily health totals, or "" (switch off, nothing notable, private chat)."""
+    if type(private) is not bool or private:
+        return ""
+    try:
+        import rivia_health_data as health_data
+        line = health_data.context_line(now, private=private, record=record)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(line, str) or "fear" in line.lower() or "scared" in line.lower():
+        return ""
+    return " ".join(line.split())
+
+
 def _cut(t, n=LINE_CHARS):
     t = " ".join((t or "").split())
     return t if len(t) <= n else t[:n - 1] + "\u2026"
@@ -291,22 +310,31 @@ def earlier_today_lines(hits):
     return "\n".join(out)
 
 
-def context_view(after=None, now=None, record=True, limit=None):
+def context_view(after=None, now=None, record=True, limit=None, private=False):
     """M5: the memory block for one reply. Never raises; {"ok", "on", "text", "counts"}; text "" when there's nothing
     (or recall is off). record=False (a preview) changes nothing."""
+    if private:
+        return {"ok": True, "on": True,
+                "text": "This is a private chat: you have no memories here and nothing is saved.",
+                "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}}
     import rivia_memory as memory
     now = time.time() if now is None else now
     out = {"ok": True, "on": recall_on(), "text": "", "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}}
+    from adaptive import bridge
+    if bridge.private(after):
+        out["on"] = False
     if not out["on"]:
         return out
     try:
         his = ""
+        chat_id = None
         tcon = memory.today_open()
         try:
             if after:
-                r = tcon.execute("select text, at from events where kind = 'message' and message_id = ?",
+                r = tcon.execute("select text, at, chat_id from events where kind = 'message' and message_id = ?",
                                  (after,)).fetchone()
                 his = r[0] if r else ""
+                chat_id = r[2] if r else None
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
                      if h["kind"] in ("message", "reply", "tool")] if his else []
             for h in today:
@@ -336,8 +364,9 @@ def context_view(after=None, now=None, record=True, limit=None):
                 lines.append(line)
                 used.append(mid)
                 size += len(line)
-            hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX)
-                    if h["id"] not in used][:HITS_MAX] if his else []
+            raw_hits = memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX) if his else []
+            hits = [h for h in raw_hits if h["id"] not in used][:HITS_MAX]
+            proj_hits = list(raw_hits)
             # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
             if his:
                 try:
@@ -345,13 +374,23 @@ def context_view(after=None, now=None, record=True, limit=None):
                     if embed.available():
                         embed.index(mcon, limit=5)   # a few new or edited ones; the dream indexes the rest nightly
                         seen = set(used) | {h["id"] for h in hits}
+                        proj_seen = {h["id"] for h in proj_hits}
                         for h in embed.search(mcon, his, limit=HITS_MAX):
+                            if h["id"] not in proj_seen:
+                                proj_hits.append(h)
+                                proj_seen.add(h["id"])
                             if h["id"] not in seen and len(hits) < HITS_MAX:
                                 hits.append(h)
                                 seen.add(h["id"])
                                 h["by_meaning"] = True   # counted after fitting (only the ones she sees)
                 except Exception:  # noqa: BLE001
                     pass
+            proj_line, proj_count = "", 0
+            try:
+                import rivia_projects as projects
+                proj_line, proj_count = projects.context_line(mcon, proj_hits)
+            except Exception:  # noqa: BLE001
+                proj_line, proj_count = "", 0
             q = None
             if record:
                 mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
@@ -403,6 +442,22 @@ def context_view(after=None, now=None, record=True, limit=None):
         situation = _situation_line(now)
         if situation and not fits(situation):
             situation = ""
+        health = _health_line(now, private=False, record=record)
+        if health and not fits(health):
+            health = ""
+        delivery = set()
+        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery)
+        if "calm" in delivery:
+            out["_adaptive_delivery"] = "overload" if "overload" in delivery else "calm"
+        if isolated:
+            out["text"] = extra
+            return out
+        if extra and not fits(extra):
+            extra = ""
+        if "?" in extra:
+            q = None
+        if bridge.enabled():
+            t = [item for item in t if item["text"] not in (bridge.PRIVATE, bridge.COMMAND)]
         hit_line = lambda h: "- " + _cut(h["text"])  # noqa: E731
         kept_hits = fit_lines(hit_head, hits, hit_line)
         hit_lines = [hit_line(h) for h in kept_hits]
@@ -423,6 +478,9 @@ def context_view(after=None, now=None, record=True, limit=None):
         lines = [p[1] for p in prof_pairs]
         if lines:
             fits(prof_part := prof_head + "\n".join(lines))
+        # T168: projects line goes after self-facts and situation, but is dropped BEFORE memories when space is short.
+        if proj_line and not fits(proj_line):
+            proj_line = ""
         if record:
             ids = [p[0] for p in self_pairs + prof_pairs] + [h["id"] for h in kept_hits]
             if ids or q_part:
@@ -444,10 +502,13 @@ def context_view(after=None, now=None, record=True, limit=None):
                         mcon.execute("commit")
                 finally:
                     mcon.close()
-        parts = [p for p in (self_facts_text, situation, sel_part, prof_part, hit_part, today_part, q_part) if p]
+        parts = [p for p in (self_facts_text, situation, health, proj_line, extra, sel_part, prof_part, hit_part,
+                             today_part, q_part) if p]
         out["text"] = "\n\n".join(parts)
         if t:
             out["counts"]["today"] = len(t)
+        if proj_line:
+            out["counts"]["projects"] = proj_count
         out["counts"].update(profile=len(lines), hits=len(hit_lines), question=1 if q_part else 0, self=len(selves))
         return out
     except Exception as e:  # noqa: BLE001
@@ -504,7 +565,9 @@ def items_view(now=None):
                                       "order by id desc limit 7")]
     finally:
         mcon.close()
-    return {"ok": True, "memories": mems, "questions": qs, "reports": reps}
+    from adaptive import bridge
+    extra, pending = bridge.items(time.time() if now is None else now)
+    return {"ok": True, "memories": mems + extra, "questions": qs + pending, "reports": reps}
 
 
 def handle_item(body, now=None):
@@ -516,6 +579,10 @@ def handle_item(body, now=None):
     text = body.get("text")
     if body["action"] == "edit" and (not isinstance(text, str) or not text.strip() or len(text) > 300):
         return 400, {"ok": False, "code": "bad_value", "error": "edit needs text, up to 300 characters"}
+    if body["id"] < 0:
+        from adaptive import bridge
+        if bridge.enabled():
+            return bridge.change(body, now)
     con = memory.memory_open()
     try:
         con.execute("begin immediate")
@@ -543,6 +610,10 @@ def handle_question(body, now=None):
     if not isinstance(body, dict) or set(body) - {"id", "action"} or not isinstance(body.get("id"), int) \
             or body.get("action") != "drop":
         return 400, {"ok": False, "code": "bad_request", "error": "send id and action drop"}
+    if body["id"] < 0:
+        from adaptive import bridge
+        if bridge.enabled():
+            return bridge.change(body, now)
     con = memory.memory_open()
     try:
         n = con.execute("update questions set status = 'dropped', closed_at = ? where id = ? and status = 'open'",
@@ -593,7 +664,7 @@ async def image(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
-        if request.state.is_private:
+        if getattr(request.state, "is_private", False):
             from rivia_turn_app import PRIVATE_ANSWER
             return JSONResponse(PRIVATE_ANSWER)
         q = request.query_params
@@ -601,7 +672,17 @@ async def image(request: Request):
             at_ms = int(q["at"]) if "at" in q else None
         except ValueError:
             at_ms = None
-        status, reply = memory.save_image(request.state.image_body, q.get("message_id"), q.get("chat_id"), at_ms)
+        raw = getattr(request.state, "image_body", None)
+        if raw is None:
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > memory.IMAGE_MAX:
+                    return _err(413, "too_big", "a photo is at most %d bytes" % memory.IMAGE_MAX)
+        from adaptive import bridge
+        if bridge.private(q.get("message_id"), q.get("chat_id")):
+            return _err(403, "private", "No image archive for a private chat")
+        status, reply = memory.save_image(raw, q.get("message_id"), q.get("chat_id"), at_ms)
         return JSONResponse(reply, status_code=status)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

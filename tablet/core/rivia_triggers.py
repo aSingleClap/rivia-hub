@@ -36,9 +36,10 @@ PRESENCE_FLAGS = (
 )
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 PLACE_KINDS = ("arrive", "leave")
-WHEN_KINDS = ("time", "change", "arrive", "leave", "wifi", "motion")
+WHEN_KINDS = ("time", "change", "arrive", "leave", "wifi", "motion", "email")
 # New in Phase C: each is valid only while its own switch is on (ctx.location, ctx.wifi, ctx.motion).
-KIND_SWITCH = {"arrive": "ctx.location", "leave": "ctx.location", "wifi": "ctx.wifi", "motion": "ctx.motion"}
+KIND_SWITCH = {"arrive": "ctx.location", "leave": "ctx.location", "wifi": "ctx.wifi", "motion": "ctx.motion",
+               "email": "connector.gmail"}   # email (T161): fed by core/rivia_mail_watch.py, never by the tick
 MOTION_TYPES = ("still", "walking", "running", "cycling", "in_vehicle")
 WIFI_NAME_MAX = 64
 STATUSES = ("active", "suggested", "off", "declined")
@@ -69,7 +70,7 @@ _TRIGGERS_DDL = """
 create table if not exists triggers(
     id integer primary key,
     name text not null check(length(name) between 1 and 60),
-    when_kind text not null check(when_kind in ('time','change','arrive','leave','wifi','motion')),
+    when_kind text not null check(when_kind in ('time','change','arrive','leave','wifi','motion','email')),
     "when" text not null,
     then_kind text not null default 'talk' check(then_kind in ('talk')),
     then_text text not null check(length(then_text) between 1 and 200),
@@ -132,15 +133,15 @@ def db_path():
 
 
 def _migrate(con):
-    """A triggers.db made before Phase C has a CHECK that only allows time and change. SQLite can't alter a CHECK,
-    so rebuild the table once, keeping every row."""
+    """A triggers.db made before Phase C (or before the email kind, T161) has a CHECK that lacks a kind. SQLite
+    can't alter a CHECK, so rebuild the table once, keeping every row."""
     row = con.execute("select sql from sqlite_master where type='table' and name='triggers'").fetchone()
-    if not row or "'arrive'" in (row[0] or ""):
+    if not row or "'email'" in (row[0] or ""):
         return
     con.execute("begin immediate")
     try:
         row = con.execute("select sql from sqlite_master where type='table' and name='triggers'").fetchone()
-        if not row or "'arrive'" in (row[0] or ""):
+        if not row or "'email'" in (row[0] or ""):
             con.execute("commit")   # another connection already rebuilt it
             return
         con.execute("alter table triggers rename to triggers_pre_c")
@@ -250,12 +251,14 @@ def _clean_text(value, field, maximum):
 def normalize_when(when_kind, when):
     """The checked, tidy form of a trigger's "when". Raises TriggerError."""
     if not isinstance(when_kind, str) or when_kind not in WHEN_KINDS:
-        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi or motion")
+        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi, motion or email")
     if not isinstance(when, dict):
         raise TriggerError("bad_request", "when must be an object")
     if when_kind in KIND_SWITCH:
         if not _runs(KIND_SWITCH[when_kind]):
             raise TriggerError("switch_off", "a %s trigger needs the %s switch on" % (when_kind, KIND_SWITCH[when_kind]))
+        if when_kind == "email":
+            return _normalize_email(when)
         return _normalize_sensed(when_kind, when)
     if when_kind == "time":
         if when.keys() - {"days", "at"} or "days" not in when or "at" not in when:
@@ -279,6 +282,38 @@ def normalize_when(when_kind, when):
     if type(for_min) is not int or not 0 <= for_min <= FOR_MIN_MAX:
         raise TriggerError("bad_request", "for_min must be a whole number from 0 to %d" % FOR_MIN_MAX)
     return {"signal": when["signal"], "to": when["to"], "for_min": for_min}
+
+
+EMAIL_FROM_MAX = 100
+EMAIL_SUBJECT_MAX = 80
+_ADDR_RE = re.compile(r"[a-z0-9._%+\-]{1,64}@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,24}")
+_DOMAIN_RE = re.compile(r"[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,24}")
+
+
+def _normalize_email(when):
+    """An email trigger (T161): from (an address or a domain), subject_has (words), important (true). At least one.
+    Matching uses only the sender, the subject and Gmail's own Important mark; no body is ever read for it."""
+    if when.keys() - {"from", "subject_has", "important"}:
+        raise TriggerError("bad_request", "an email trigger takes from, subject_has and important only")
+    out = {}
+    if "from" in when:
+        raw = when["from"]
+        if not isinstance(raw, str):
+            raise TriggerError("bad_request", "from must be an email address or a domain")
+        value = raw.strip().lower().lstrip("@")
+        if len(value) > EMAIL_FROM_MAX or not (_ADDR_RE.fullmatch(value) or _DOMAIN_RE.fullmatch(value)):
+            raise TriggerError("bad_request", "from must be an email address or a domain")
+        out["from"] = value
+    if "subject_has" in when:
+        out["subject_has"] = _clean_text(when["subject_has"], "subject_has", EMAIL_SUBJECT_MAX).lower()
+    if "important" in when:
+        if type(when["important"]) is not bool:
+            raise TriggerError("bad_request", "important must be true or false")
+        if when["important"]:
+            out["important"] = True
+    if not out:
+        raise TriggerError("bad_request", "an email trigger needs from, subject_has or important: true")
+    return out
 
 
 def _normalize_sensed(when_kind, when):
@@ -340,6 +375,15 @@ def describe(trigger):
     kind = trigger.get("when_kind")
     if kind in PLACE_KINDS:
         return "when you %s a saved place (#%s)" % (kind, when.get("place_id"))
+    if kind == "email":
+        bits = []
+        if when.get("from"):
+            bits.append("from %s" % when["from"])
+        if when.get("subject_has"):
+            bits.append("with \"%s\" in the subject" % when["subject_has"])
+        if when.get("important"):
+            bits.append("marked important")
+        return "when a new email arrives " + " and ".join(bits)
     if kind == "wifi":
         return "when you %s %s Wi-Fi" % ("connect to" if when.get("on") else "leave", when.get("name"))
     if kind == "motion":
@@ -592,12 +636,12 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
     name = _clean_text(name, "name", NAME_MAX)
     then_text = _clean_text(then_text, "then_text", THEN_TEXT_MAX)
     if not isinstance(when_kind, str) or when_kind not in WHEN_KINDS:
-        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi or motion")
+        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi, motion or email")
     if not isinstance(when, dict):
         raise TriggerError("bad_request", "when must be an object")
     if author == "rivia" and status == "active" and when_kind in KIND_SWITCH:
-        raise TriggerError("not_allowed", "at level 3 I may add only time and change triggers, not place, Wi-Fi or "
-                           "motion ones; I can suggest one for Jordan's approval")
+        raise TriggerError("not_allowed", "at level 3 I may add only time and change triggers, not place, Wi-Fi, "
+                           "motion or email ones; I can suggest one for Jordan's approval")
     when = normalize_when(when_kind, when)
     cooldown_s = _cooldown(_minutes_to_s(cooldown_min))
     if author == "rivia" and status == "active":
@@ -608,9 +652,10 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
     with _LOCK:
         con = _open()
         try:
+            # Surface a full queue first when both caps apply.
+            _check_room(con, status)
             if author == "rivia" and _rivia_adds_today(con, ts) >= MAX_RIVIA_ADDS_PER_DAY:
                 raise TriggerError("daily_limit", "she has already filed %d triggers today" % MAX_RIVIA_ADDS_PER_DAY)
-            _check_room(con, status)
             tid = _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts)
             return _public(_get(con, tid))
         finally:
@@ -777,6 +822,11 @@ def _due_sensed(row, snapshot, event, ts):
 
 def _due(row, snapshot, event, ts):
     when = row["when"]
+    if row["when_kind"] == "email":
+        # Fired only by core/rivia_mail_watch.py through on_email(); the minute tick never fires one.
+        ids = event.get("ids") if isinstance(event, dict) and event.get("signal") == "email" else None
+        return (isinstance(ids, (list, tuple)) and row["id"] in ids and _runs(KIND_SWITCH["email"])
+                and ts >= row["armed_at"])
     if row["when_kind"] in KIND_SWITCH:
         return _due_sensed(row, snapshot, event, ts)
     if row["when_kind"] == "time":
@@ -877,12 +927,48 @@ def evaluate(snapshot, event=None, now=None):
 
 def tick(now=None):
     """Called every minute from the server's routine tick. Never raises."""
+    fired = []
     try:
-        if not is_on():
-            return []
-        return evaluate(_snapshot(now), None, now)
+        if is_on():
+            fired = evaluate(_snapshot(now), None, now)
     except Exception as exc:  # noqa: BLE001
         _log("tick failed (%s)" % type(exc).__name__)
+        fired = []
+    try:   # T161: the mail poll runs itself every 5 minutes (and only while the Gmail connector is on)
+        import rivia_mail_watch
+        rivia_mail_watch.tick(now)
+    except Exception as exc:  # noqa: BLE001
+        _log("mail watch failed (%s)" % type(exc).__name__)
+    return fired
+
+
+def email_triggers():
+    """The active email triggers, as stored rows (id, name, when, armed_at ...), for core/rivia_mail_watch.py.
+    Empty while the ctx or triggers switch is off. Never raises."""
+    try:
+        if not is_on() or not os.path.exists(db_path()):
+            return []
+        with _LOCK:
+            con = _open()
+            try:
+                return _rows(con, "where status='active' and when_kind='email'")
+            finally:
+                con.close()
+    except Exception as exc:  # noqa: BLE001
+        _log("email triggers unreadable (%s)" % type(exc).__name__)
+        return []
+
+
+def on_email(ids, now=None):
+    """core/rivia_mail_watch.py reports which email triggers matched a new email (ids only, never any email text).
+    They fire through the same path as every trigger: cooldown, daily caps, talk only. Never raises."""
+    try:
+        if not is_on() or not isinstance(ids, (list, tuple)) or not ids:
+            return []
+        clean = [i for i in ids if type(i) is int]
+        return evaluate(_snapshot(now), {"signal": "email", "ids": clean}, now)
+    except Exception as exc:  # noqa: BLE001
+        _log("on_email failed (%s)" % type(exc).__name__)
         return []
 
 

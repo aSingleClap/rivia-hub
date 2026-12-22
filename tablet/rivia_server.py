@@ -191,7 +191,7 @@ def phone_routes():
     import rivia_phone_paths as phone_paths
     base = (ping_routes() + turn_routes() + emotion_routes() + progress_routes() + trust_routes() + style_routes()
             + appraisal_routes() + toggles_routes() + memory_routes() + connectors_routes() + reading_routes()
-            + speak_routes() + triggers_routes() + followups_routes() + activity_routes() + sense_routes())
+            + speak_routes() + triggers_routes() + followups_routes() + activity_routes() + sense_routes() + wave2_routes())
     routes = phone_paths.only_registered(base)
     _PHONE_ROUTES_CACHE[:] = routes
     return routes
@@ -319,6 +319,34 @@ def speak_routes():
         print("rivia: speaking-up settings did not load (%s); everything else keeps running." % type(e).__name__,
               file=sys.stderr)
         return []
+
+
+# Wave 2: (group, module, call-log tool, call-log action). Each group loads on its own; a failure drops only that group.
+_WAVE2_GROUPS = (
+    ("import", "rivia_import_app", "app_import", "route.import"),
+    ("projects", "rivia_projects_app", "app_projects", "route.projects"),
+    ("notebooks", "rivia_notebooks_app", "app_notebooks", "route.notebooks"),
+    ("plugins", "rivia_plugins_app", "app_plugins", "route.plugins"),
+    ("health_data", "rivia_health_data_app", "app_health_data", "route.health"),
+    ("mail", "rivia_mail_app", "app_mail", "route.mail"),
+    ("research", "rivia_research_app", "app_research", "route.research"),
+)
+
+
+def wave2_routes():
+    """Wave 2 app routes (screens and settings, app door only): import, projects, notebooks, plugins, health data,
+    email, research. Never MCP tools."""
+    out = []
+    for group, module, tool, action in _WAVE2_GROUPS:
+        try:
+            mod = __import__(module)
+            out.extend(_logged_route(r, tool, action) for r in mod.routes())
+            _LOADED_PHONE_GROUPS[group] = True
+        except Exception as e:  # noqa: BLE001
+            _LOADED_PHONE_GROUPS[group] = False
+            print("rivia: %s routes did not load (%s); everything else keeps running." % (group, type(e).__name__),
+                  file=sys.stderr)
+    return out
 
 
 def triggers_routes():

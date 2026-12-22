@@ -53,6 +53,13 @@ ROUTE_MAP = (
     ("/phone/v1/screens/followups", ("GET",), "rivia_followups_app.screen"),
     ("/phone/v1/screens/activity", ("GET",), "rivia_activity_app.screen"),
     ("/phone/v1/screens/places", ("GET",), "rivia_sense_app.screen"),
+    ("/phone/v1/screens/import", ("GET",), "rivia_import_app.screen"),
+    ("/phone/v1/screens/projects", ("GET",), "rivia_projects_app.screen"),
+    ("/phone/v1/screens/notebooks", ("GET",), "rivia_notebooks_app.screen"),
+    ("/phone/v1/screens/plugins", ("GET",), "rivia_plugins_app.screen"),
+    ("/phone/v1/screens/health", ("GET",), "rivia_health_data_app.screen"),
+    ("/phone/v1/screens/email", ("GET",), "rivia_mail_app.screen"),
+    ("/phone/v1/screens/research", ("GET",), "rivia_research_app.screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
     ("/phone/v1/settings/progress", ("POST",), "rivia_progress_app.settings"),
@@ -81,6 +88,13 @@ ROUTE_MAP = (
     ("/phone/v1/settings/followups", ("POST",), "rivia_followups_app.settings"),
     ("/phone/v1/settings/places", ("POST",), "rivia_sense_app.places"),
     ("/phone/v1/settings/wifi", ("POST",), "rivia_sense_app.wifi"),
+    ("/phone/v1/settings/import", ("POST",), "rivia_import_app.settings"),
+    ("/phone/v1/settings/projects", ("POST",), "rivia_projects_app.settings"),
+    ("/phone/v1/settings/notebooks", ("POST",), "rivia_notebooks_app.settings"),
+    ("/phone/v1/settings/plugins", ("POST",), "rivia_plugins_app.settings"),
+    ("/phone/v1/settings/health", ("POST",), "rivia_health_data_app.settings"),
+    ("/phone/v1/settings/email", ("POST",), "rivia_mail_app.settings"),
+    ("/phone/v1/settings/research", ("POST",), "rivia_research_app.settings"),
 )
 
 PATHS = frozenset(path for path, _, _ in ROUTE_MAP)

@@ -91,6 +91,12 @@ import rivia_server as rs  # noqa: E402
 import rivia_skills as skills  # noqa: E402
 import rivia_taint as taint  # noqa: E402
 import rivia_toggles as toggles  # noqa: E402
+import rivia_trust as _trust  # noqa: E402
+# T155 round 2: an acting connector tool not on trust.REVIEWED_ACTING_TOOLS is always asked first. This suite's fixture
+# acting tool plays a reviewed tool so it can still test mode 2 (the hard-limit suite tests the unreviewed case).
+_trust.REVIEWED_ACTING_TOOLS = dict(_trust.REVIEWED_ACTING_TOOLS, hello=frozenset({"hello_mark"}))
+_orig_installed = connectors.is_installed_connector
+connectors.is_installed_connector = lambda n: n == "hello" or _orig_installed(n)   # the fixture plays the installed reviewed connector
 import rivia_tools as tools  # noqa: E402
 
 HELLO_SCOPE = "https://www.googleapis.com/auth/hello.fake"
@@ -371,7 +377,7 @@ try:
     mt_fresh_names = {t["name"] for t in mt_fresh.get("tools") or []}
     ok(listed_fresh == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-                        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hello_greet", "hello_peek", "hello_cloud"}
+                        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "my_projects", "hello_greet", "hello_peek", "hello_cloud"}
        and "hello_mark" not in listed_fresh and "hello_mark" not in mt_fresh_names,
        "fresh install lists only reads tools in tools/list and my_tools (hello_mark hidden): %s" % sorted(listed_fresh))
 

@@ -169,8 +169,8 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
-    }, "with connector.calendar OFF (default), Rivia's door still lists only the 22 built-ins")
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+    }, "with connector.calendar OFF (default), Rivia's door still lists only the 28 built-ins")
 
     # =========================================================================
     print("2. calendar_list_events: single day, range, normalization, log, no raw JSON/descriptions")
@@ -530,7 +530,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "calendar_list_events", "calendar_find_free_time", "calendar_reminder_list",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "calendar_list_events", "calendar_find_free_time", "calendar_reminder_list",
     }, "turning connector.calendar ON on fresh install lists only built-ins + calendar reads tools: %s" % reg.listed_names())
 
     # Direct calls to locked acting tools return code 'locked' and make NO Google call
@@ -566,8 +566,8 @@ try:
     for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event",
                      "calendar_reminder_add", "calendar_reminder_delete"):
         connector_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
-    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 30,
-       "unlocking calendar acting tools lists all 8 calendar tools alongside the 22 built-ins")
+    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 36,
+       "unlocking calendar acting tools lists all 8 calendar tools alongside the 28 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
     add_wrapped = add_entry.fn

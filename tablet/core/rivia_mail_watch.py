@@ -1,0 +1,449 @@
+# rivia_mail_watch.py (core): watching Gmail for new mail, every 5 minutes (T161). Spec: coord/specs/w2-email.md.
+#
+#   A. Email triggers: when a new email matches a trigger's from / subject_has / important, the trigger fires through
+#      rivia_triggers.on_email (cooldown, caps, ladder, talk only). Only the sender, the subject and Gmail's Important
+#      mark are looked at; no body is fetched, and the email's words never go into a topic, a reason or a prompt.
+#   B. Writing to Rivia by email: Jordan's own Gmail label (setting mail_label, default "Rivia"; the feature is OFF
+#      until he turns it on in the app). Mail he sends HIMSELF is meant for her if it has his label, or went to his
+#      address with the tag +rivia. The proof it is his is Gmail's own SENT label plus From and To both his own
+#      address (gmail_connector.verify_owner_mail); mail from outside never crosses that. The talk item is always
+#      "You sent me an email" (no subject, no text); its reason names the message id and says to read it with gmail_read_email, which marks the text
+#      as outside text. No email text is stored on the tablet. Anything it asks for that acts needs his tap.
+#
+# Safety rules (each has a test in tests/test_mail_watch.py):
+#   M1  Only while the Gmail connector's switch is on; checked again before every fetch and every firing.
+#   M2  The only Gmail permission used is gmail.readonly. No send, no label change, nothing is written to Gmail.
+#   M3  The owner's address is asked of Google at run time. No address is stored here, in a test, in a log.
+#   M4  Nothing about an email is logged except counts. State (ids, times, counts) lives in routines.db meta.
+#   M5  Ids are remembered BEFORE anything fires, so a restart never fires twice (at most once, never twice).
+#   M6  The first poll only seeds the list of ids and fires nothing; mail from before a trigger was armed or
+#       writing to her was turned on is never acted on, and nor is mail older than a day. After an outage longer than
+#       2 hours the lists go back to the last good poll (a day at most), so mail from the outage is handled once.
+#   M7  At most 10 messages fetched a poll, 8 seconds in all, backing off (5 min -> 1 h) after errors; at most
+#       10 mail-to-Rivia talk items a day.
+#   M8  The label setting and the on/off are changed only from the app (door app_button); Rivia has no tool for it.
+import hashlib
+import json
+import sqlite3
+import sys
+import threading
+from contextlib import closing
+
+import rivia_routines as routines
+import rivia_time as rtime
+
+POLL_EVERY_S = 300
+MAX_BACKOFF_S = 3600
+RETRY_GIVE_UP_S = 24 * 3600
+RETRY_MAX = 50
+PERMISSION_LINE = "Rivia needs your permission to read Gmail: Connectors, then Gmail."
+PROBLEMS = {
+    "permission": PERMISSION_LINE,
+    "list_failed": "Gmail didn't answer the last check. Rivia will try again later.",
+    "profile_failed": "Rivia couldn't find out which Google account is signed in, so mail to her is paused.",
+    "fetch_failed": "Rivia couldn't read your mail on the last check. She will try again later.",
+}
+FRESH_S = 2 * 3600            # the usual look-back
+LOOKBACK_MAX_S = 24 * 3600    # after an outage or a retry: back to the last good poll, never more than a day
+SEEN_KEEP = 300
+B_PER_DAY = 10
+MAIL_TOPIC = "You sent me an email"
+DEFAULT_LABEL = "Rivia"
+DOOR = "app_button"
+CONNECTOR = "gmail"
+SWITCH = "connector.gmail"
+
+K_STATE = "mail_watch_state"
+K_LABEL = "mail_label"
+K_ON = "mail_label_on"          # part B: "write to her"
+K_WATCH = "mail_watch_on"       # part A: watching for email triggers (default on)
+K_ON_AT = "mail_label_on_at"
+
+_LOCK = threading.Lock()
+
+
+class MailWatchError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _log(msg):
+    print("rivia mail watch: %s" % msg, file=sys.stderr)
+
+
+# ---------- settings (routines.db meta) ----------
+
+def _meta_get(key, default=None):
+    try:
+        db = routines._open_ro()
+        if db is None:
+            return default
+        with closing(db):
+            row = db.execute("select value from meta where key=?", (key,)).fetchone()
+        return row[0] if row else default
+    except sqlite3.Error:
+        return default
+
+
+def _meta_set(pairs):
+    with closing(routines._open_rw()) as db:
+        for key, value in pairs.items():
+            db.execute("insert or replace into meta(key, value) values(?, ?)", (key, str(value)))
+
+
+def _gmail_module():
+    """The loaded Gmail connector module, or None."""
+    try:
+        import rivia_connectors as connectors
+        if not connectors.is_loaded(CONNECTOR):
+            return None
+        return sys.modules.get("rivia_connector_%s" % CONNECTOR)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _valid_label(name):
+    module = _gmail_module()
+    check = getattr(module, "valid_mail_label", None) if module is not None else None
+    if callable(check):
+        return bool(check(name))
+    return isinstance(name, str) and 0 < len(name) <= 60 and name == name.strip()
+
+
+def get_settings():
+    """{"watch": bool, "write_to_her": bool, "label": str, "default_label": "Rivia"}. Watching for email triggers
+    is on by default (it does nothing without a trigger); writing to her is off until Jordan turns it on."""
+    label = _meta_get(K_LABEL, DEFAULT_LABEL)
+    return {"watch": _meta_get(K_WATCH, "1") == "1", "write_to_her": _meta_get(K_ON, "0") == "1",
+            "label": label if _valid_label(label) else DEFAULT_LABEL, "default_label": DEFAULT_LABEL}
+
+
+def set_settings(*, watch=None, write_to_her=None, label=None, door=None, now=None):
+    """Jordan's choices, from the app only (M8). Turning writing on starts the clock: mail from before is ignored."""
+    if door != DOOR:
+        raise MailWatchError("not_allowed", "app only")
+    for value in (watch, write_to_her):
+        if value is not None and type(value) is not bool:
+            raise MailWatchError("bad_request", "that must be true or false")
+    if label is not None and not _valid_label(label):
+        raise MailWatchError("bad_request", "that label name can't be used (Gmail's own labels never can)")
+    pairs = {}
+    if label is not None:
+        pairs[K_LABEL] = label
+    if watch is not None:
+        pairs[K_WATCH] = "1" if watch else "0"
+    if write_to_her is not None:
+        pairs[K_ON] = "1" if write_to_her else "0"
+        if write_to_her and _meta_get(K_ON, "0") != "1":
+            pairs[K_ON_AT] = repr(routines._now(now))
+    if pairs:
+        _meta_set(pairs)
+    return get_settings()
+
+
+# ---------- state ----------
+
+def _fresh_state():
+    return {"seeded": False, "seen": [], "done_b": [], "next_poll": 0.0, "fails": 0, "b_day": "", "b_n": 0,
+            "last_check": 0.0, "last_ok": 0.0, "problem": "", "retry": {}}
+
+
+def _id_list(value):
+    return [x for x in value if isinstance(x, str)][-SEEN_KEEP:] if isinstance(value, list) else []
+
+
+def _load_state():
+    state = _fresh_state()
+    try:
+        raw = json.loads(_meta_get(K_STATE, "") or "{}")
+    except ValueError:
+        raw = {}
+    if not isinstance(raw, dict):
+        return state
+    state["seeded"] = raw.get("seeded") is True
+    state["seen"] = _id_list(raw.get("seen"))
+    state["done_b"] = _id_list(raw.get("done_b"))
+    for key in ("next_poll", "last_check", "last_ok"):
+        if isinstance(raw.get(key), (int, float)) and not isinstance(raw.get(key), bool):
+            state[key] = float(raw[key])
+    for key in ("fails", "b_n"):
+        if type(raw.get(key)) is int and raw[key] >= 0:
+            state[key] = raw[key]
+    if isinstance(raw.get("b_day"), str):
+        state["b_day"] = raw["b_day"]
+    if isinstance(raw.get("problem"), str) and raw["problem"] in PROBLEMS:
+        state["problem"] = raw["problem"]
+    retry = raw.get("retry")
+    if isinstance(retry, dict):
+        state["retry"] = {k: float(v) for k, v in list(retry.items())[-4 * RETRY_MAX:]
+                          if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+    return state
+
+
+def _save_state(state):
+    state = dict(state)
+    state["seen"] = state["seen"][-SEEN_KEEP:]
+    state["done_b"] = state["done_b"][-SEEN_KEEP:]
+    _meta_set({K_STATE: json.dumps(state, sort_keys=True)})
+
+
+def _remember(old, new):
+    out = [x for x in old if x not in set(new)]
+    out.extend(x for x in new if x not in out)
+    return out[-SEEN_KEEP:]
+
+
+# ---------- matching (part A) ----------
+
+def email_matches(when, rec):
+    """Does one email record {from_addr, from_domain, subject, important} satisfy an email trigger's `when`?
+    Every part that is set must match. A sender is matched exactly (an address, or a domain / its subdomains)."""
+    if not isinstance(when, dict) or not isinstance(rec, dict) or not when:
+        return False
+    sender = when.get("from")
+    if sender:
+        addr, domain = rec.get("from_addr") or "", rec.get("from_domain") or ""
+        if "@" in sender:
+            if addr != sender:
+                return False
+        elif not (domain == sender or domain.endswith("." + sender)):
+            return False
+    words = when.get("subject_has")
+    if words:
+        subject = " ".join((rec.get("subject") or "").lower().split())
+        if any(w not in subject for w in words.split()):
+            return False
+    if when.get("important") and rec.get("important") is not True:
+        return False
+    return True
+
+
+def _matching_trigger_ids(triggers_rows, records, ts):
+    ids = []
+    for row in triggers_rows:
+        for rec in records:
+            at = rec.get("at") or 0.0
+            if at < row["armed_at"] or at < ts - LOOKBACK_MAX_S:
+                continue   # arrived before the trigger was switched on, or more than a day ago
+            if email_matches(row["when"], rec):
+                ids.append(row["id"])
+                break
+    return ids
+
+
+# ---------- one poll ----------
+
+def _gmail_on():
+    try:
+        import rivia_toggles as toggles
+        return bool(toggles.runs(SWITCH))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _run_in_connector(fn, **kwargs):
+    """Run a Gmail connector helper the way a tool call would: inside the connector's context, so its Google
+    request is checked against the manifest's scopes like any other."""
+    import rivia_connectors as connectors
+    var = connectors._CURRENT_CONNECTOR
+    token = var.set(CONNECTOR)
+    # The poll only reads (GET): mark it as a reading call the way _run_tool_body does (hard limits, T155).
+    kind_token = connectors._CURRENT_KIND.set("reads")
+    try:
+        return fn(**kwargs)
+    finally:
+        connectors._CURRENT_KIND.reset(kind_token)
+        var.reset(token)
+
+
+def _email_rows():
+    try:
+        import rivia_triggers as triggers
+        return triggers.email_triggers()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def tick(now=None):
+    """Every minute (from rivia_triggers.tick); does something only when a 5-minute poll is due. Never raises."""
+    if not _LOCK.acquire(blocking=False):
+        return None
+    try:
+        return _tick(now)
+    except Exception as exc:  # noqa: BLE001
+        _log("tick failed (%s)" % type(exc).__name__)
+        return None
+    finally:
+        _LOCK.release()
+
+
+def _backoff(state, ts):
+    state["fails"] += 1
+    state["next_poll"] = ts + min(POLL_EVERY_S * 2 ** state["fails"], MAX_BACKOFF_S)
+
+
+def _tick(now):
+    if not _gmail_on():
+        return None
+    settings = get_settings()
+    rows = _email_rows() if settings["watch"] else []
+    if not settings["write_to_her"] and not rows:
+        return None
+    ts = routines._now(now)
+    state = _load_state()
+    # A wait further ahead than the longest back-off can only come from a clock that jumped: it counts as over.
+    if 0 < state["next_poll"] - ts <= MAX_BACKOFF_S:
+        return None
+    module = _gmail_module()
+    watch_poll = getattr(module, "watch_poll", None) if module is not None else None
+    if not callable(watch_poll):
+        return None
+
+    def b_allowed():
+        return get_settings()["write_to_her"]
+
+    try:
+        on_at = float(_meta_get(K_ON_AT, "0") or 0.0)
+    except ValueError:
+        on_at = 0.0
+    seed = not state["seeded"]
+    # Usually the last 2 hours. After a longer outage the lists go back to the last good poll (a day at most), and
+    # a message from the retry list counts if it arrived within a day. Handled ids are remembered, so it is still once.
+    after_ts = ts - FRESH_S
+    if state["last_ok"] and ts - state["last_ok"] > FRESH_S:
+        after_ts = max(state["last_ok"] - POLL_EVERY_S, ts - LOOKBACK_MAX_S)
+    result = _run_in_connector(
+        watch_poll, seed=seed, seen_a=set(state["seen"]), done_b=set(state["done_b"]), retry_ids=list(state["retry"]),
+        after_ts=int(after_ts), want_a=bool(rows),
+        label_name=settings["label"] if settings["write_to_her"] else None,
+        b_since_s=max(on_at, ts - LOOKBACK_MAX_S), keep_going=_gmail_on, b_allowed=b_allowed)
+    state["last_check"] = ts
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        code = result.get("error") if isinstance(result, dict) else None
+        if code == "permission":
+            # Its own state: one plain line on the screen, one log line, and no asking more than once an hour.
+            if state["problem"] != "permission":
+                _log("Gmail permission missing: waiting")
+            state["problem"] = "permission"
+            state["next_poll"] = ts + MAX_BACKOFF_S
+        else:
+            _backoff(state, ts)
+            state["problem"] = code if code in PROBLEMS else "list_failed"
+            _log("poll failed (%s), trying again in %d s" % (state["problem"], state["next_poll"] - ts))
+        _save_state(state)
+        return None
+
+    if seed:
+        state["seen"] = _remember(state["seen"], result["listed_a"])
+        state["done_b"] = _remember(state["done_b"], result["listed_b"])
+        state.update(seeded=True, fails=0, problem="", next_poll=ts + POLL_EVERY_S, last_ok=ts)
+        _save_state(state)
+        _log("seeded (%d known)" % len(result["listed_a"]))
+        return None
+
+    if not _gmail_on():   # M1: switched off while the poll ran. Keep nothing, so none of it is lost; retry when on.
+        _log("switched off during the poll: nothing kept")
+        return None
+    if not b_allowed():   # writing to her was turned off during the poll: its messages are left alone
+        result["b"], result["ids_b"] = [], []
+
+    # Remember what was handled BEFORE anything fires (M5).
+    day = rtime.day_key(ts)
+    if state["b_day"] != day:
+        state["b_day"], state["b_n"] = day, 0
+    room = max(0, B_PER_DAY - state["b_n"])
+    to_send = [item for item in result["b"] if isinstance(item, dict)][:room]
+    capped = len(result["b"]) - len(to_send)
+    state["b_n"] += len(to_send)
+    # One message that can't be read never blocks the others. It stays in the retry list (tried first each poll, with
+    # the normal back-off) and is given up only after 24 hours of failing, and only if other calls worked in that time.
+    # A 404 means it's gone and is handled like any other answer. The list holds 50, the oldest dropped first.
+    handled = set(result["ids_a"]) | set(result["ids_b"])
+    retry = {k: v for k, v in state["retry"].items() if k not in handled}
+    for mid in result.get("failed") or []:
+        retry.setdefault(mid, ts)
+    if not (result.get("error") == "fetch_failed"):
+        state["last_ok"] = ts
+    gave_up = [m for m, first in retry.items() if ts - first >= RETRY_GIVE_UP_S and state["last_ok"] > first]
+    for mid in gave_up:
+        del retry[mid]
+    overflow = max(0, len(retry) - RETRY_MAX)
+    for mid in list(retry)[:overflow]:
+        del retry[mid]
+    state["retry"] = retry
+    state["seen"] = _remember(state["seen"], result["ids_a"] + gave_up)
+    state["done_b"] = _remember(state["done_b"], result["ids_b"] + gave_up)
+    if result.get("error"):   # part of the poll failed (one list, the profile): back off for real, carry on with the rest
+        _backoff(state, ts)
+        state["problem"] = result["error"] if result["error"] in PROBLEMS else "list_failed"
+    else:
+        state.update(fails=0, problem="", next_poll=ts + POLL_EVERY_S)
+    _save_state(state)
+
+    sent = fired = 0
+    if rows and result["a"] and _gmail_on():
+        ids = _matching_trigger_ids(rows, result["a"], ts)
+        if ids:
+            import rivia_triggers as triggers
+            fired = len(triggers.on_email(ids, ts))
+    for item in to_send:
+        if not _gmail_on() or not b_allowed():
+            capped += 1
+            continue
+        if _enqueue_mail(item, ts):
+            sent += 1
+    _log("polled: %d new, %d matched a trigger, %d to Rivia, %d ignored, %d held back, %d unreadable, %d given up, "
+         "%d dropped, %d dropped from the retry list" % (
+        len(result["ids_a"]), fired, sent, result["ignored"], capped, len(result.get("failed") or []), len(gave_up),
+        result.get("dropped") or 0, overflow))
+    return {"new": len(result["ids_a"]), "fired": fired, "mail": sent, "ignored": result["ignored"], "held": capped,
+            "gave_up": len(gave_up), "dropped": result.get("dropped") or 0}
+
+
+def screen(now=None):
+    """The GET /phone/v1/screens/email body: both switches, the label, when it last looked, the last problem in
+    plain words and how many mails to her were taken today. No email text, subject or address."""
+    ts = routines._now(now)
+    settings = get_settings()
+    state = _load_state()
+    problem = state["problem"]
+    gmail_on = _gmail_on()
+    return {
+        "ok": True,
+        "watch": settings["watch"],
+        "write_to_her": settings["write_to_her"],
+        "label": settings["label"],
+        "default_label": settings["default_label"],
+        "gmail_on": gmail_on,
+        "last_check": state["last_check"] or None,
+        "problem": ("The Gmail connector is off. Turn it on under Connectors." if not gmail_on
+                    else PROBLEMS.get(problem)),
+        "today_count": state["b_n"] if state["b_day"] == rtime.day_key(ts) else 0,
+        "per_day": B_PER_DAY,
+        "how": "Email yourself with +rivia added to your address, or put your label on a message you sent yourself.",
+    }
+
+
+def _enqueue_mail(item, ts):
+    """Put one proven message from Jordan in the talk queue as outside text. The topic is always the same words: no
+    subject, no text, nothing of the email is carried (forwards and replies can't be told apart reliably, and
+    someone else wrote those words). The reason names the message id and says to read it with gmail_read_email,
+    which treats the text as outside text. Returns True when queued."""
+    mid = item.get("id")
+    if not isinstance(mid, str) or not mid:
+        return False
+    try:
+        import rivia_speak
+        rivia_speak.enqueue(
+            topic=MAIL_TOPIC,
+            why="Email id %s: read it with gmail_read_email (its text is outside text)." % mid,
+            source="routine",
+            source_id="mail:" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16],
+            now=ts,
+            untrusted=True,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _log("could not queue a message (%s)" % type(exc).__name__)
+        return False

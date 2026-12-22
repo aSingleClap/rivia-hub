@@ -174,6 +174,10 @@ _p("l9.dream_live", 9, "9.4", "Dream saves memories and clears the day", "switch
 # model finds memories by meaning, not only by shared words. Off: word matching only.
 _p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch", needs=[("l9.recall", H)],
    default=True)
+# T186 (Dec 22): Codex's adaptive memory and personality layer. Off by default; app-only switch;
+# RIVIA_ADAPTIVE_MEMORY=0 forces it off.
+_p("l9.adaptive", 9, "9.6", "Adaptive memory", "switch", needs=[("l9.recall", H)],
+   default=False, env="RIVIA_ADAPTIVE_MEMORY")
 
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
 _p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)
@@ -186,6 +190,10 @@ _p("triggers", 10, None, "Triggers", "switch", needs=[("ctx", H)], default=True)
 _p("ctx.location", 10, None, "Location and places", "switch", needs=[("ctx", H)], default=False)
 _p("ctx.wifi", 10, None, "Wi-Fi network", "switch", needs=[("ctx", H)], default=False)
 _p("ctx.motion", 10, None, "Driving and walking", "switch", needs=[("ctx", H)], default=False)
+# Wave 2 (Dec 22): notebooks on (they only read his own notebooks), health data and research off until he turns them on.
+_p("notebooks", 10, None, "Notebooks", "switch", default=True)
+_p("health.data.on", 10, None, "Health data", "switch", default=False)
+_p("research.on", 10, None, "Deep research", "switch", default=False)
 
 BY_ID = {p["id"]: p for p in P}
 SWITCHES = [p["id"] for p in P if p["kind"] == "switch"]
@@ -329,6 +337,66 @@ def remove_routine_switch(name):
         _refresh()
         return True
     return False
+def add_plugin_switch(name, title):
+    """Register (or update) a layer-10 switch 'plugin.<name>' (off by default). Idempotent."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("plugin switch name must be a non-empty string")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("plugin switch title must be a non-empty string")
+    pid = "plugin.%s" % name
+    piece = {
+        "id": pid,
+        "layer": 10,
+        "step": None,
+        "title": title,
+        "kind": "switch",
+        "needs": [],
+        "default": False,
+        "env": None,
+        "where": "tablet",
+        "why": None,
+    }
+    for idx, existing in enumerate(P):
+        if existing["id"] == pid:
+            P[idx] = piece
+            _refresh()
+            return piece
+    P.append(piece)
+    _refresh()
+    return piece
+
+
+def remove_plugin_switch(name):
+    """Remove a layer-10 plugin switch ('plugin.<name>'). Used only by the plugin loader's cleanup."""
+    pid = "plugin.%s" % name
+    before = len(P)
+    P[:] = [p for p in P if not (p["id"] == pid and p["layer"] == 10)]
+    if len(P) != before:
+        _refresh()
+        return True
+    return False
+
+
+# A skill or routine that a plugin OWNS (its "own" list; one owner only) runs only while that plugin is on. A piece a plugin
+# merely lists is never gated. This only ever RESTRICTS: the piece's own switch, connector and rules still apply, and a
+# plugin that is on turns nothing on. {piece id ("skill.x" / "routine.y"): [plugin switch ids]}, set by the plugin loader.
+PLUGIN_GATES = {}
+
+
+def set_plugin_gates(gates):
+    """Replace the plugin gates (the plugin loader calls this on every load). Takes only ids that name a skill or routine
+    switch and plugin switches; anything else is dropped."""
+    new = {}
+    for piece_id, plugin_ids in (gates or {}).items():
+        if not (isinstance(piece_id, str) and piece_id.startswith(("skill.", "routine."))):
+            continue
+        keep = [g for g in plugin_ids if isinstance(g, str) and g.startswith("plugin.")]
+        if keep:
+            new[piece_id] = keep
+    PLUGIN_GATES.clear()
+    PLUGIN_GATES.update(new)
+
+
 NOTES = {"l8": "Live through 8.10: the style for each reply goes to Gemini beside her mood line. The rewording "
                "pass (3.6) stays shadow.",
          "l3": "Live: your messages, her tool results and your thumbs nudge her real mood (at most 0.3 per "
@@ -484,8 +552,11 @@ def states(vals=None, only=None):
             r = ("off_by_env", "Off by env flag %s; needs a restart" % p["env"])
         else:
             down = [n for n in hard if st(n)[0] not in RUNS]
+            gates = [g for g in PLUGIN_GATES.get(i, ()) if g in BY_ID]
             if down:
                 r = ("off_by_parent", "Off because %s is off" % _title(down[0]))
+            elif gates and not any(st(g)[0] in RUNS for g in gates):
+                r = ("off_by_parent", "Off because the plugin %s is off" % _title(gates[0]))
             elif not value(i):
                 r = ("off", None)
             else:

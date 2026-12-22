@@ -14,6 +14,14 @@
 #       palette) and touches nothing: no mood-line log, no last_used, no question shown, no Confirm result consumed, no
 #       wait for a Flash read, no database or file opened. Any query key beginning with "priv" counts as private.
 #
+# T170: GET /phone/v1/turn/context?use=day[,errands] (also repeated use=) is an @ mention of one or two plugins. The reply
+#       then also holds "plugins" (a list, one item per name, at most 2) and, when exactly one name was asked for, "plugin"
+#       (that same item): {"ok": true, "name", "label", "text",
+#       "needs": [...]}, text being the bundle's instructions and tool list for this reply only, at most 1,800 characters
+#       each, or {"ok": false, "name", "reason"} when the name is unknown, the plugin is switched off or refused, or the
+#       chat is private (a private chat has no plugins and reads nothing). A third name is dropped with "plugin_note".
+#       Without ?use= the reply has neither key. A plugin grants nothing; it is text for her, nothing more.
+#
 # Plain HTTP behind the app token, read-only (never changes Rivia's mood), never an MCP tool.
 import asyncio
 import json
@@ -212,8 +220,13 @@ async def context(request: Request):
         return _err(405, "method_not_allowed", "use GET")
     try:
         after = request.query_params.get("after")
+        use = request.query_params.getlist("use")
         if getattr(request.state, "is_private", False):
-            return JSONResponse(private_context(after))
+            out = private_context(after)
+            if use:
+                import rivia_plugins
+                out.update(rivia_plugins.private_for_turn(use))
+            return JSONResponse(out)
         record = request.query_params.get("preview") != "1"
         line_res, mem_res = await asyncio.gather(
             _run_line(after),
@@ -244,6 +257,13 @@ async def context(request: Request):
             out = dict(line_res)
             out["ok"] = True
         out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
+        tone = out["memory"].pop("_adaptive_delivery", None)
+        if tone:
+            delivery = dict(out.get("delivery") or {})
+            delivery["voice"] = "Speak calmly in plain words. Skip laughter, jokes and playful tags."
+            if tone == "overload":
+                delivery["voice"] += " Give one practical step. At most one soft tag in the whole reply."
+            out["delivery"] = delivery
         out["actions"] = await _run_actions(record)
         out["routine_notes_waiting"] = await _run_routine_notes_waiting()
         try:
@@ -256,6 +276,13 @@ async def context(request: Request):
             out["talk"] = await asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD")
         except Exception:
             out["talk"] = {"waiting": 0, "held": 0, "mode": "wait"}
+        if use:
+            try:
+                import rivia_plugins
+                out.update(await asyncio.to_thread(rivia_plugins.for_turn, use))
+            except Exception:  # noqa: BLE001
+                res = {"ok": False, "name": None, "reason": "Plugins couldn't be read right now."}
+                out.update({"plugin": res, "plugins": [res]})
         return JSONResponse(out)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)

@@ -62,7 +62,7 @@ _real_runs = toggles.runs
 
 
 def fake_runs(piece_id):
-    if piece_id in ("ctx", "triggers") or piece_id.startswith("ctx."):
+    if piece_id in ("ctx", "triggers", "connector.gmail") or piece_id.startswith("ctx."):
         return SWITCHES.get(piece_id, False)
     return _real_runs(piece_id)
 
@@ -568,7 +568,7 @@ new_reset()
 import sqlite3
 os.remove(trg.db_path()) if os.path.exists(trg.db_path()) else None
 con = sqlite3.connect(trg.db_path())
-con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion'", "'time','change'"))
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email'", "'time','change'"))
 con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
             "values('Old','time','{\"at\": \"07:00\", \"days\": [\"mon\"]}','Hi','jordan','active',600,1,1)")
 con.commit()
@@ -578,7 +578,7 @@ ok(raises(trg.add, "N", "motion", {"to": "still"}, "Hi", now=CREATED) is None, "
 ok([t["name"] for t in trg.list_triggers()] == ["Old", "N"], "both rows are there")
 os.remove(trg.db_path())
 con = sqlite3.connect(trg.db_path())
-con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion'", "'time','change'"))
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email'", "'time','change'"))
 con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
             "values('Old','time','{}','Hi','jordan','active',600,1,1)")
 con.commit()
@@ -924,8 +924,9 @@ ok(not any(w in src for w in ("shutil", "copyfile", "copy2", "rivia_gcal", "back
                               "rivia_appraisal", "rivia_skills", "rivia_memory", "edit_mood", "set_mood")),
    "rivia_triggers.py copies nothing and imports no mood, skills or memory code")
 imports = sorted(set(re.findall(r"^\s*import (rivia_\w+)", src, re.M)))
-ok(set(imports) <= {"rivia_store", "rivia_time", "rivia_routines", "rivia_toggles", "rivia_context", "rivia_speak"},
-   "rivia_triggers only imports store, time, routines, toggles, context and speak: %s" % imports)
+ok(set(imports) <= {"rivia_store", "rivia_time", "rivia_routines", "rivia_toggles", "rivia_context", "rivia_speak",
+                    "rivia_mail_watch"},
+   "rivia_triggers only imports store, time, routines, toggles, context, speak and the mail watch: %s" % imports)
 app_src = open(app.__file__, encoding="utf-8").read()
 ok("rivia_emotion" not in app_src and "mood" not in app_src.lower(), "the phone door has no mood code")
 reg_src = open(registry.__file__, encoding="utf-8").read()
@@ -933,6 +934,77 @@ ok("trigger_level" not in reg_src and "set_level" not in reg_src and "update_set
    "rivia_registry never names the ladder setter")
 ok(not hasattr(registry, "set_level") and not hasattr(registry, "set_trigger_level"), "no ladder-changing tool exists")
 ok(trg.DOOR == "app_button" and app.DOOR == "app_button", "the ladder moves only through door app_button")
+
+
+# =============================================================================
+print("14. Email triggers (T161): the kind, its validation, the ladder, firing only from the mail watch")
+# =============================================================================
+reset()
+SWITCHES["connector.gmail"] = True
+n = trg.normalize_when
+ok(n("email", {"from": " Boss@Example.COM "}) == {"from": "boss@example.com"}, "email trigger: an address is lowered")
+ok(n("email", {"from": "@example.com"}) == {"from": "example.com"}, "email trigger: a domain, a leading @ dropped")
+ok(n("email", {"subject_has": "  Invoice   DUE "}) == {"subject_has": "invoice due"}, "email trigger: words tidied and lowered")
+ok(n("email", {"important": True}) == {"important": True}, "email trigger: important alone is enough")
+for bad in ({}, {"important": False}, {"from": ""}, {"from": "no spaces@x.com"}, {"from": "a@b"}, {"from": 5},
+            {"subject_has": "  "}, {"subject_has": "x" * 81}, {"important": "yes"}, {"from": "a@b.com", "body_has": "x"},
+            {"from": "a@b.com@c.com"}, {"from": "x" * 101 + ".com"}):
+    ok(raises(trg.normalize_when, "email", bad) == "bad_request", "email trigger refused: %r" % (bad,))
+SWITCHES["connector.gmail"] = False
+ok(raises(trg.add, "Mail", "email", {"from": "example.com"}, "Ask about it", now=CREATED) == "switch_off",
+   "an email trigger needs the Gmail connector on")
+SWITCHES["connector.gmail"] = True
+et = trg.add("Boss mail", "email", {"from": "boss@example.com"}, "Ask what the boss wants", now=CREATED, cooldown_s=600)
+ok(et["when_kind"] == "email" and et["summary"] == "when a new email arrives from boss@example.com", "email trigger stored: " + et["summary"])
+ok(trg.describe({"when_kind": "email", "when": {"from": "x.com", "subject_has": "late", "important": True}})
+   == 'when a new email arrives from x.com and with "late" in the subject and marked important', "describe: all three")
+ok(trg.evaluate({}, None, CREATED + 100) == [] and QUEUE == [], "the minute tick never fires an email trigger")
+ok(trg.tick(CREATED + 100) == [] and QUEUE == [], "tick() neither")
+ok(trg.email_triggers() and trg.email_triggers()[0]["id"] == et["id"], "email_triggers() lists the active ones")
+fired = trg.on_email([et["id"]], CREATED + 200)
+ok(len(fired) == 1 and QUEUE[-1]["topic"] == "Ask what the boss wants" and QUEUE[-1]["source"] == "routine"
+   and QUEUE[-1]["source_id"] == "trigger:%d" % et["id"], "a reported match fires through the normal path: its own topic, source routine")
+ok(trg.on_email([et["id"]], CREATED + 300) == [], "the cooldown applies to email triggers too")
+ok(trg.on_email([et["id"] + 99], CREATED + 9000) == [], "an id that is not a trigger fires nothing")
+ok(trg.on_email(["1"], CREATED + 9000) == [] and trg.on_email([], CREATED + 9000) == [], "bad ids fire nothing")
+for k in range(6):
+    trg.on_email([et["id"]], CREATED + 20000 + k * 700)
+ok(trg.list_triggers()[-1]["fired_today"] <= trg.PER_TRIGGER_DAILY_CAP, "the 3-a-day cap holds for email triggers")
+SWITCHES["connector.gmail"] = False
+QUEUE.clear()
+ok(trg.on_email([et["id"]], CREATED + 60000) == [] and QUEUE == [], "Gmail connector off: an email trigger stays quiet")
+SWITCHES["connector.gmail"] = True
+trg.set_status(et["id"], "off")
+ok(trg.email_triggers() == [] and trg.on_email([et["id"]], CREATED + 70000) == [], "a switched-off email trigger doesn't fire")
+trg.set_status(et["id"], "on", now=CREATED + 80000)
+SWITCHES["triggers"] = False
+ok(trg.email_triggers() == [] and trg.on_email([et["id"]], CREATED + 90000) == [], "triggers switch off: nothing listed, nothing fired")
+SWITCHES["triggers"] = True
+# armed_at: a trigger switched on later does not fire for a report made before
+ok(trg.on_email([et["id"]], CREATED + 79000) == [], "a trigger doesn't fire for anything reported before it was armed")
+# ladder: Rivia never adds an email trigger herself
+reset(level=3)
+SWITCHES["connector.gmail"] = True
+r = trg.tool_add("Mail", "email", {"from": "x.com"}, "Hi", author="rivia")
+ok(r.get("ok") is False and r.get("code") == "not_allowed", "level 3: she may not add an email trigger herself")
+r = trg.tool_add("Mail", "email", {"from": "x.com"}, "Hi", author="jordan")
+ok(r.get("ok") and r["status"] == "suggested", "but she may file one for his approval")
+reset(level=2)
+SWITCHES["connector.gmail"] = True
+r = trg.tool_suggest("Mail", "email", {"from": "x.com"}, "Hi")
+ok(r.get("ok") and r["status"] == "suggested", "level 2: she may suggest one")
+# migration: a Phase C database (kinds up to motion) is rebuilt to take email
+reset()
+SWITCHES["connector.gmail"] = True
+con = sqlite3.connect(trg.db_path())
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email'", "'time','change','arrive','leave','wifi','motion'"))
+con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
+            "values('PhaseC','wifi','{\"name\": \"H\", \"on\": true}','Hi','jordan','active',600,1,1)")
+con.commit()
+con.close()
+ok([t["name"] for t in trg.list_triggers()] == ["PhaseC"], "a Phase C triggers.db keeps its row")
+ok(raises(trg.add, "E", "email", {"from": "x.com"}, "Hi", now=CREATED) is None, "and is rebuilt to accept the email kind")
+ok([t["name"] for t in trg.list_triggers()] == ["PhaseC", "E"], "both rows are there")
 
 for _label in FAIL_LABELS:
     print("FAILED:", _label)
