@@ -545,14 +545,22 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
     import time
     from starlette.routing import Route
     from starlette.responses import JSONResponse
+    import rivia_phone_paths as phone_paths
     import rivia_turn_app as turn_app
     inner = route.endpoint
     protected = turn_app.protects_request(route.path)
+    if protected:
+        allowed_methods = phone_paths.methods_for_paths()[route.path]
+        if "GET" in allowed_methods:
+            allowed_methods += ("HEAD",)
 
     async def endpoint(request):
         t0 = time.perf_counter()
         resp = None
         if protected:
+            if request.method not in allowed_methods:
+                # The handler supplies its existing 405 before the wrapper reads or logs the request.
+                return await inner(request)
             try:
                 request.state.is_private = await turn_app.request_is_private(request)
             except turn_app.InvalidRequestBody as exc:

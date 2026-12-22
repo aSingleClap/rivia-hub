@@ -95,7 +95,9 @@ baseline.HTTP = fake_http
 
 def serve(app):
     port = unused_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    # Server lifespan starts periodic writers that would race the disk snapshots.
+    # Request-triggered work still runs, including the normal turn's Flash read and rewording.
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
     threading.Thread(target=server.run, daemon=True).start()
     for _ in range(200):
         if server.started:
@@ -249,6 +251,15 @@ def check_private_variants():
         image = route.startswith("turn/image")
         path = "/phone/v1/" + route
         sep = "&" if "?" in route else "?"
+        before, model_calls = snapshot(), len(SENT)
+        for query in ("", sep + "private=1"):
+            status, reply = http(BASE, path + query, APP, method="PUT", raw=b'{"private":',
+                                 content_type="application/json")
+            ok(status == 405 and reply == {"ok": False, "code": "method_not_allowed", "error": "use " + method},
+               "%s / PUT%s returned the existing 405" % (route, query))
+        edits = changed(before, snapshot())
+        ok(not edits and len(SENT) == model_calls, "%s / PUT left files, databases and model calls alone (%s)" %
+           (route, edits))
         normal = JPEG if image else (None if context else json.dumps(payload).encode())
         tagged = json.dumps(dict(payload, private=True)).encode()
         duplicate = b'{"private":true,"private":false,' + json.dumps(payload).encode()[1:]
