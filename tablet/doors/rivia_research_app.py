@@ -2,7 +2,9 @@
 
   GET  /phone/v1/screens/research
   POST /phone/v1/settings/research  {"action": "approve_card"|"decline_card"|"edit_plan"|"ask_changes"|"start"|
-                                     "cancel"|"delete"|"limits", ...}
+                                     "cancel"|"delete"|"check_again"|"limits", ...}
+  approve_card, ask_changes, edit_plan and start must send back the item's "version" from the screen; an old or
+  missing one answers 409 {"code": "changed", "error": "This changed. Look again."} and does nothing.
 
 A tap only records itself; the worker (rivia_research.tick) sends, and only what a tap allowed.
 """
@@ -17,7 +19,8 @@ import rivia_research as research
 from rivia_phone_paths import ALL_METHODS
 
 STATUS = {"not_allowed": 403, "not_found": 404, "bad_request": 400, "disabled": 409, "wrong_state": 409, "busy": 409,
-          "limit": 409, "sending_now": 409, "not_finished": 409, "too_many_changes": 409}
+          "limit": 409, "sending_now": 409, "not_finished": 409, "too_many_changes": 409, "changed": 409,
+          "expired": 409, "plan_too_long": 409, "clock": 409, "cancel_pending": 409, "too_soon": 409}
 
 
 def _error(status, code, message):
