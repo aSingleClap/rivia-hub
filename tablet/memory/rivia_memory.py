@@ -588,6 +588,86 @@ def search_memories(con, text, limit=SEARCH_MAX):
     return [{"id": r[0], "kind": r[1], "text": r[2], "about": r[3], "happened": r[4]} for r in rows]
 
 
+# ---------- history: what Jordan may delete for good (wave 3, T162) ----------
+# Only core/rivia_history.py calls these, only for Jordan, only from the app, after a preview and a confirm token. They
+# work on a connection to an EXISTING day log (today.db) or one sealed copy of it (dream_archive/<night>.db), never
+# create a file, never copy one, and leave the delete's transaction to the caller. Rivia has no tool for any of it.
+
+def history_select(con, *, before=None, day=None, chat_id=None):
+    """The day-log rows one history selection covers, as [(id, day, kind, photo file or None)], newest last.
+    before: rows said before this time. day: rows of that New York day. chat_id: every row of that chat, with the
+    mood/style 'line' rows made for its messages. Exactly one of the three. Never returns text."""
+    if (before is not None) + (day is not None) + (chat_id is not None) != 1:
+        raise ValueError("pick one of before, day or chat_id")
+    if before is not None:
+        rows = con.execute("select id, day, kind, meta from events where at < ? order by id", (float(before),))
+    elif day is not None:
+        rows = con.execute("select id, day, kind, meta from events where day = ? order by id", (day,))
+    else:
+        rows = con.execute("select id, day, kind, meta from events where chat_id = ? order by id", (chat_id,)).fetchall()
+        lines = {"line:" + m[:70] for (m,) in con.execute(
+            "select message_id from events where chat_id = ? and message_id is not null and kind != 'line'", (chat_id,))}
+        extra = [r for r in con.execute("select id, day, kind, meta, message_id from events where kind = 'line'")
+                 if r[4] in lines]
+        rows = list(rows) + [r[:4] for r in extra]
+    out = []
+    for rid, d, kind, meta in rows:
+        file = None
+        if kind == "image":
+            try:
+                f = json.loads(meta or "{}").get("file")
+                file = f if isinstance(f, str) else None
+            except ValueError:
+                file = None
+        out.append((rid, d, kind, file))
+    return sorted(out)
+
+
+def history_delete(con, ids):
+    """Delete exactly these day-log rows (their search-index entries go with them) inside the caller's open
+    transaction. Returns how many rows went."""
+    ids = [int(i) for i in ids]
+    n = 0
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        n += con.execute("delete from events where id in (%s)" % ",".join("?" * len(part)), part).rowcount
+    return n
+
+
+def _history_open():
+    path = store.db_path(TODAY)
+    if not os.path.exists(path):
+        return None
+    return sqlite3.connect(path, timeout=10, isolation_level=None)
+
+
+def _history_run(**sel):
+    con = _history_open()
+    if con is None:
+        return 0
+    try:
+        con.execute("begin immediate")
+        try:
+            n = history_delete(con, [r[0] for r in history_select(con, **sel)])
+            con.execute("commit")
+            return n
+        except Exception:
+            con.execute("rollback")
+            raise
+    finally:
+        con.close()
+
+
+def prune_history(before):
+    """Delete day-log rows said before `before` (a time). One transaction; a missing day log is a no-op."""
+    return _history_run(before=before)
+
+
+def delete_history(day=None, chat_id=None):
+    """Delete one New York day's day-log rows, or one chat's. One transaction; a missing day log is a no-op."""
+    return _history_run(day=day) if day is not None else _history_run(chat_id=chat_id)
+
+
 def counts():
     """Numbers only, for status pages and logs: never any text."""
     out = {"today_events": 0, "today_days": 0, "memories": 0, "open_questions": 0, "archives": 0}

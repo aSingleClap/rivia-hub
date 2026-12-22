@@ -241,7 +241,9 @@ def seed():
                                        ("imp-done", "accepted", at(2026, 8, 1, 9), "item accepted long ago")):
             mc.execute("insert into import_items(import_id, text, kind, state, created_at, decided_at) values "
                        "(?, ?, 'fact', ?, ?, ?)", (iid, text, state, when, when if state != "pending" else None))
-        mc.execute("insert into memory_vectors values (1, 'm', 'h', x'00')")
+        mc.execute("create table memory_vectors(memory_id integer primary key, text_hash text not null, model text not null, "
+                   "vec blob not null)")
+        mc.execute("insert into memory_vectors values (1, 'h', 'm', x'00')")
     finally:
         mc.close()
     # routines.db: notes, runs, goals, hand-offs, talk items, follow-ups, agent jobs
@@ -445,7 +447,7 @@ ok(pv["ok"] and pv["kind"] == "day" and pv["day"] == D and isinstance(pv["token"
 ok(pv["expires_at"] == NOW + 300, "the token ends 5 minutes after the preview")
 c = counts_of(pv)
 ok(c == {"photos": 2, "day_log": 9, "day_log_copies": 3, "dream_reports": 1, "memory_changes": 2, "talk_items": 2,
-         "notes": 1, "routine_runs": 0, "goals": 3, "followups": 4, "agent_jobs": 1, "research": 3,
+         "notes": 1, "routine_runs": 1, "goals": 3, "followups": 4, "agent_jobs": 1, "research": 3,
          "import_items": 2}, "exact counts for a day: %s" % c)
 ok(pv["total"] == sum(c.values()), "the total is the sum")
 ok(pv["memories"]["from_it"] == 1 and pv["memories"]["forget"] is False,
@@ -506,8 +508,8 @@ ok(ids("memory.db", "imports", "id") == {"imp-open", "imp-done"}, "imports that 
 ok(ids("routines.db", "talk_queue") == {3, 4, 5, 6}, "told and dropped talk items of D are gone; waiting stays")
 ok(ids("routines.db", "notes", "text") == {"note waiting D", "note seen day before", "note seen old"},
    "only the seen note of D is gone")
-ok(len(ids("routines.db", "runs")) == 5,
-   "scheduler run marks of the last 8 days stay (they stop a routine running twice): %s" % ids("routines.db", "runs", "due_at"))
+ok(ids("routines.db", "runs", "due_at") == {"2026-12-09T08:00", "2026-08-01T08:00", "2026-12-21T08:00", "2026-12-10T09:00"},
+   "the run mark of D (older than 8 days) is gone; a still-running one stays: %s" % ids("routines.db", "runs", "due_at"))
 ok(ids("routines.db", "jobs") == {2, 3, 4, 5}, "the finished goal of D is gone; open goals, routines stay")
 ok(ids("routines.db", "job_runs") == {2, 3, 4, 5, 6}, "run rows of the deleted goal go; today's stay (budget)")
 ok(ids("routines.db", "handoffs", "job_id") == {3, 4}, "its hand-off goes with it")
@@ -528,6 +530,11 @@ ok(ids("routines.db", "practice_runs") == {1} and ids("routines.db", "note_queue
    "practice runs, queued notes and the daily counters (but D's) stay")
 ok(ids("routines.db", "meta", "key") == {"speak_quiet_start", "checkin_on"}, "settings stay")
 ok(preview_day()["total"] == 0, "a second preview of that day finds nothing left")
+
+# run marks newer than 8 days are what keeps a routine from running twice: never deleted, even for their own day
+seed()
+pv = history.preview(day="2026-12-21", now=NOW)
+ok(counts_of(pv)["routine_runs"] == 0, "a run mark from the last 8 days is never counted or deleted")
 
 # also forget: memories from the day become 'forgotten', never deleted
 seed()
@@ -676,7 +683,7 @@ pv_b = history.preview(chat_id="chatB", now=NOW)
 history.delete(pv_b["token"], now=NOW + 1)
 ok(S["m1"] in event_ids() and S["m2"] not in event_ids(), "the chat token deleted only that chat")
 st, rep = history.delete(pv_a["token"], now=NOW + 2)
-ok(st in (200, 409), "the day token is still its own")
+ok(st == 409 and rep["code"] == "changed", "the day token notices that a chat of that day went, and refuses")
 seed()
 pv = preview_day(also_forget=False)
 st, rep = history.delete(pv["token"], now=NOW + 1)
@@ -713,7 +720,7 @@ ok(S["m1"] not in event_ids() and ids("routines.db", "talk_queue") == {3, 4, 5, 
 ok(rep["stores"]["goals"]["failed"] == "RuntimeError" and "disk full" not in json.dumps(rep), "only the error type is shown")
 ok(kept_files() == files_before, "protected files unchanged")
 pv2 = preview_day()
-ok(counts_of(pv2)["goals"] == 1 and pv2["total"] == 1, "a new preview shows only what is left")
+ok(counts_of(pv2)["goals"] == 3 and pv2["total"] == 3, "a new preview shows only what is left")
 st, rep = history.delete(pv2["token"], now=NOW + 9)
 ok(st == 200 and rep["ok"] and ids("routines.db", "jobs") == {2, 3, 4, 5}, "retrying finishes the job")
 
