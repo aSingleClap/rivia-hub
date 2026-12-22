@@ -11,6 +11,10 @@
 #                              at once; the shadow rewording runs in the background. Kept on the tablet (Jordan:
 #                              "Keep it all"), except replies after reading notifications, which are stored as a short
 #                              note only (no text, no shadow rewording).
+#                              T156: optional "channel" ("text", the default, or "voice": her reply was spoken; same switches
+#                              and day log, kept with channel "voice" in the day log) and "private": true (any value but
+#                              false): 200 {"ok": true, "stored": false, "private": true} before anything is stored,
+#                              reworded or logged.
 #                              Memory M2 (Dec 3): optional "chat_id"; when Layer 9 is on, the reply also goes to the
 #                              day log (rivia_memory, today.db) until the nightly dream.
 #
@@ -82,11 +86,24 @@ def handle_settings(body):
     return 200, {"ok": True, **asettings.view(), "edited": r["changes"]}
 
 
+def _private(body):
+    import rivia_turn_app
+    return isinstance(body, dict) and "private" in body and rivia_turn_app.is_private(body["private"])
+
+
 def handle_reply(body, con=None, now=None):
+    if _private(body):   # T156 (C): before ANY read, write, model call or log line
+        return 200, {"ok": True, "stored": False, "private": True}
     if not isinstance(body, dict) or set(body) - {"message_id", "text", "at", "tool_only", "chat_id",
-                                                  "after_notifications"}:
-        return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at, tool_only, chat_id "
-                                                                  "and after_notifications only"}
+                                                  "after_notifications", "channel", "private"}:
+        return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at, tool_only, chat_id, "
+                                                                  "after_notifications and channel only"}
+    import rivia_turn_app
+    channel = rivia_turn_app.channel_of(body)
+    if channel is None:
+        return 400, {"ok": False, "code": "bad_value", "error": "channel must be text or voice"}
+    if channel == "voice" and (not isinstance(body.get("text"), str) or not body["text"].strip()):
+        return 200, {"ok": True, "kept": False, "stored": False}   # an empty spoken reply is dropped
     if "after_notifications" in body and not isinstance(body["after_notifications"], bool):
         return 400, {"ok": False, "code": "bad_value", "error": "after_notifications must be true or false"}
     import rivia_memory as memory
@@ -99,6 +116,8 @@ def handle_reply(body, con=None, now=None):
         # Memory M2 (Jordan, Dec 3): her finished reply also goes to the day log (today.db) when Layer 9 is on. Never
         # raises and never changes this route's answer.
         memory.log_reply(body, now=now, note_only=note_only)
+        if not note_only:
+            rivia_turn_app.tag_channel("reply", body.get("message_id"), channel)
     finally:
         if note_only:
             body.clear()
@@ -108,7 +127,9 @@ def handle_reply(body, con=None, now=None):
 
 
 def reword_after(body, status, outcome=None, now=None):
-    if status != 200 or not isinstance(body, dict):
+    if status != 200 or not isinstance(body, dict) or _private(body):
+        return None
+    if outcome is None and body.get("channel") == "voice" and not str(body.get("text") or "").strip():
         return None
     import rivia_memory as memory
     if memory.reply_is_note_only(body, now=now):

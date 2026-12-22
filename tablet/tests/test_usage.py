@@ -211,7 +211,8 @@ ok(con.execute("select count(*) from phone_calls").fetchone()[0] == 3, "11 a ref
 raises(lambda: us.record_phone_calls(con, [], NOW), "bad_value", "11 empty batch refused")
 raises(lambda: us.record_phone_calls(con, [pc(i, NOW - i) for i in range(201)], NOW), "bad_value", "11 over 200 refused")
 cols = [r[1] for r in con.execute("pragma table_info(phone_calls)")]
-ok(cols == ["call_id", "at", "model", "input_tokens", "output_tokens", "kind"], "11 phone_calls holds no words")
+ok(cols == ["call_id", "at", "model", "input_tokens", "output_tokens", "kind", "feature"],
+   "11 phone_calls holds no words (T156: plus the feature name)")
 
 # 10. Source: reads only, no network, no sleep, no sign-in, no fear words.
 for f in ("rivia_usage.py", "rivia_model_limits.py"):

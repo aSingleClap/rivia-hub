@@ -8,6 +8,8 @@
 #   POST /phone/v1/settings/memory/question  M6: {"id", "action": "drop"}  Jordan only
 #   POST /phone/v1/turn/image?message_id=<his id>&chat_id=<id>&at=<ms>   Dec 6: a photo he sent (the JPEG is the body,
 #                     at most 4 MB), kept in ~/rivia/images/<day>/ with a line in the day log. Never returns the photo.
+#                     T156: with &private=1 (any value but 0 or false) nothing is read or kept: 200
+#                     {"ok": true, "stored": false, "private": true}.
 #   context_view() / context_after()      M5 recall half of GET /phone/v1/turn/context (rivia_turn_app).
 #
 # Same pattern as /phone/v1/screens/toggles: plain routes behind the app token, never MCP tools, so Gemini can't see or
@@ -591,6 +593,10 @@ async def image(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
+        # T156 (C): a photo in a private chat is not read, kept or described. Answered before the body is touched.
+        import rivia_turn_app
+        if rivia_turn_app.query_private(request.query_params):
+            return JSONResponse({"ok": True, "stored": False, "private": True})
         raw = b""
         async for chunk in request.stream():
             raw += chunk
