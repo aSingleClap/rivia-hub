@@ -38,6 +38,7 @@ from rivia_connector_settings import CONNECTOR_NAME_RE
 import rivia_paths
 import rivia_store as store
 import rivia_taint as taint
+import rivia_action_gate as gate
 
 TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{3,64}$")
 DEPEND_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -173,7 +174,7 @@ TOOL_KEYS = frozenset({
     "description",
     "summary",
 })
-OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes", "untrusted_output"})
+OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes", "untrusted_output", "action_kind"})
 
 # Cached per-connector load results and tool runner records from the most recent load_all() run.
 _CONNECTORS: list[dict] = []
@@ -423,6 +424,12 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
         else:
             untrusted_output = False
 
+        # T159: what kind of action an acting tool is (the gate's policy per kind). Missing or unknown = "other".
+        raw_akind = t.get("action_kind")
+        if raw_akind is not None and not isinstance(raw_akind, str):
+            raise ValueError("tool %r action_kind must be a string" % (tname,))
+        action_kind = raw_akind if raw_akind in gate.KINDS else "other"
+
         norm_tools.append({
             "name": tname,
             "fn": fn_name,
@@ -433,6 +440,7 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
             "summary_fn": sfn_name,
             "needs_scopes": norm_needs,
             "untrusted_output": untrusted_output,
+            "action_kind": action_kind,
         })
 
     norm_depends: list[dict[str, str]] = []
@@ -932,6 +940,13 @@ def connector_tool_kind(connector_name: str, tool_name: str) -> str | None:
         if t.get("name") == tool_name:
             return t.get("kind")
     return None
+
+
+def tool_action_kind(tool_name: str) -> str:
+    """The gate's kind for a loaded connector tool (add_own ... other). Anything unknown is 'other'."""
+    runner = _TOOL_RUNNERS.get(tool_name)
+    kind = runner.get("action_kind") if isinstance(runner, dict) else None
+    return kind if isinstance(kind, str) and kind else "other"
 
 
 def connector_depends(name: str) -> list[dict[str, str]]:
@@ -1577,6 +1592,10 @@ def _make_tool_wrapper(runner: dict):
     def wrapper(*args, **kwargs):
         live = _TOOL_RUNNERS.get(tool_name) or runner
         in_practice = _in_practice_mode()
+        if gate.is_blocked(tool_name):
+            # T159: Jordan blocked this tool (reads too), or the gate's settings can't be read. Nothing is written.
+            gate.log_decision(tool_name, "blocked", gate.BLOCKED_SAY)
+            return gate.blocked_reply()
         if not in_practice:
             unmet = unmet_reply(connector_name)
             if unmet is not None:
@@ -1651,28 +1670,60 @@ def _make_tool_wrapper(runner: dict):
         if miss_reply is not None:
             return miss_reply
         taint_state = taint.since(now=_taint_now()) if kind == "acts" else None
-        if kind == "acts" and (taint_state or agent_pause.is_paused() or needs_confirm_rule
-                               or _tool_mode(tool_name) == 1):
-            bound = live["fn_sig"].bind(*args, **kwargs)
-            bound.apply_defaults()
-            summary_fn = live["summary_fn"]
-            cv_tok = _CURRENT_CONNECTOR.set(connector_name)
-            kind_tok = _CURRENT_KIND.set("reads")
+        decision = None
+        if kind == "acts":
             try:
-                summary_text = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
+                import rivia_rules as _rules_mod
+                origin_now = _rules_mod.current_origin()
             except Exception:  # noqa: BLE001
+                origin_now = "goal"   # can't tell where the call came from: treat it as the strictest origin
+            decision = gate.decide(tool_name, live.get("action_kind"), rule_args, {
+                "acts": True, "mode": _tool_mode(tool_name), "tainted": bool(taint_state),
+                "paused": bool(agent_pause.is_paused()), "origin": origin_now, "rule_ask": needs_confirm_rule})
+        if kind == "acts" and decision["do"] != "run":
+            if decision["do"] == "blocked":
+                gate.log_decision(tool_name, "blocked", decision["why"])
+                return gate.blocked_reply()
+            try:
+                bound = live["fn_sig"].bind(*args, **kwargs)
+                bound.apply_defaults()
+                summary_fn = live["summary_fn"]
+                cv_tok = _CURRENT_CONNECTOR.set(connector_name)
+                kind_tok = _CURRENT_KIND.set("reads")
+                try:
+                    summary_text = str(summary_fn(*bound.args, **bound.kwargs) or "").strip()
+                finally:
+                    _CURRENT_KIND.reset(kind_tok)
+                    _CURRENT_CONNECTOR.reset(cv_tok)
+            except Exception:  # noqa: BLE001
+                gate.log_decision(tool_name, "refused", "the summary could not be built")
                 return {"ok": False, "code": "summary_failed",
                         "error": {"code": "summary_failed", "msg": "Could not build confirmation summary."}}
-            finally:
-                _CURRENT_KIND.reset(kind_tok)
-                _CURRENT_CONNECTOR.reset(cv_tok)
             if not summary_text:
                 summary_text = live.get("summary") or fallback_summary or tool_name
+            if decision["do"] == "hand_off":
+                gate.log_decision(tool_name, "hand_off", decision["why"])
+                return gate.hand_off_reply(summary_text)
+            reason_note = None
+            if decision["do"] == "review":
+                verdict = gate.review(tool_name, live.get("action_kind"), rule_args, summary_text)
+                if verdict["run"]:
+                    gate.log_decision(tool_name, "ran_after_check", verdict["why"])
+                    reply, _note = _run_tool_body(live, args, kwargs)
+                    if isinstance(reply, dict) and reply.get("ok") is not False:
+                        reply["second_check"] = "A second check said low risk (%s). Tell Jordan what you did." % verdict["why"]
+                    return reply
+                reason_note = verdict["why"]
+                gate.log_decision(tool_name, "asked_after_check", reason_note)
+            else:
+                gate.log_decision(tool_name, "asked", decision["why"])
             if taint_state and not summary_text.startswith(tuple(TAINT_SUMMARY_PREFIXES.values())):
                 prefix = TAINT_SUMMARY_PREFIXES.get(
                     taint_state["source"], TAINT_SUMMARY_PREFIXES[taint.DEFAULT_SOURCE]
                 )
                 summary_text = prefix + summary_text
+            if reason_note:
+                summary_text = "%s (second check: %s)" % (summary_text, reason_note)
             try:
                 args_dict = dict(bound.arguments)
                 pid = create_pending(connector_name, tool_name, args_dict, summary_text)
@@ -1800,6 +1851,12 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
             _finalize_pending(pid, "failed", {"ok": False, "code": "changed"}, ts)
             finalized = True
             return 409, {"ok": False, "code": "changed", "error": "This changed since I asked. Ask me again."}
+        tap = gate.tap_check(tool_name, runner.get("action_kind"))   # the stricter of card time and tap time wins
+        if tap is not None:
+            _finalize_pending(pid, "failed", {"ok": False, "code": tap["code"]}, ts)
+            finalized = True
+            gate.log_decision(tool_name, "refused_at_tap", tap["code"])
+            return 409, {"ok": False, "code": tap["code"], "error": tap["error"]}
         unmet = unmet_reply(connector_name)
         if unmet is not None:
             _finalize_pending(pid, "failed", {"ok": False, "code": "needs"}, ts)
@@ -1967,6 +2024,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 "summary_fn": sfn,
                 "needs_scopes": list(t.get("needs_scopes") or ()),
                 "untrusted_output": bool(t.get("untrusted_output", False)),
+                "action_kind": t.get("action_kind") or "other",
             }
             wrapped = _make_tool_wrapper(runner)
             resolved.append((t, wrapped, runner))
