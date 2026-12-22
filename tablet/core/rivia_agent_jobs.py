@@ -1,4 +1,5 @@
 """Server-owned agent jobs and the routines.db worker interface."""
+import hashlib
 import json
 import re
 import sqlite3
@@ -33,6 +34,59 @@ create table if not exists agent_jobs(
 """
 
 
+# Code jobs get a plan Jordan approves first (item 22, decision 69). Columns added to older databases in place.
+PLAN_MAX = 1500
+PLAN_MINUTES = 10
+PLAN_TRIES = 2
+EDIT_LIMIT = 1
+PLAN_COLUMNS = (("plan", "text"), ("plan_hash", "text"), ("plan_claimed_by", "text"), ("plan_started_at", "real"),
+                ("plan_attempts", "integer not null default 0"), ("plan_ready_at", "real"),
+                ("approved_plan", "text"), ("approved_hash", "text"), ("approved_at", "real"),
+                ("approved_door", "text"), ("goal_edits", "integer not null default 0"))
+# The database itself refuses a code job that is queued or running without the approved plan, and refuses any change
+# to the plan or goal after approval, so a bug elsewhere (or an old worker) cannot skip the step.
+PLAN_TRIGGERS = """
+create trigger if not exists agent_code_plan_insert before insert on agent_jobs
+when new.kind='code' and new.status in ('queued','running','done')
+begin select raise(abort,'a code job needs an approved plan'); end;
+create trigger if not exists agent_code_plan_status before update of status on agent_jobs
+when new.kind='code' and new.status in ('queued','running') and (new.approved_plan is null or new.plan is null
+    or new.approved_plan is not new.plan or new.approved_hash is null or new.approved_door is not 'app_button')
+begin select raise(abort,'a code job needs an approved plan'); end;
+create trigger if not exists agent_plan_frozen before update of plan, plan_hash, approved_plan, approved_hash, goal on agent_jobs
+when old.approved_plan is not null and (new.plan is not old.plan or new.plan_hash is not old.plan_hash
+    or new.approved_plan is not old.approved_plan or new.approved_hash is not old.approved_hash
+    or new.goal is not old.goal)
+begin select raise(abort,'the approved plan and goal are fixed'); end;
+create trigger if not exists agent_plan_once before update of approved_plan on agent_jobs
+when old.approved_plan is not null and new.approved_plan is not old.approved_plan
+begin select raise(abort,'the approved plan is fixed'); end;
+"""
+_SCHEMA_DONE = set()
+
+
+def plan_hash(job_id, text):
+    """What Jordan approves: this job and this exact plan text."""
+    return hashlib.sha256(("job:%d\n%s" % (job_id, text)).encode("utf-8")).hexdigest()
+
+
+def _ensure_schema():
+    path = rt.db_path()
+    if path in _SCHEMA_DONE:
+        return
+    with closing(rt._open_rw()) as db:
+        db.execute(SCHEMA)
+        have = {r[1] for r in db.execute("pragma table_info(agent_jobs)")}
+        for name, decl in PLAN_COLUMNS:
+            if name not in have:
+                db.execute("alter table agent_jobs add column %s %s" % (name, decl))
+        # Code jobs queued or waiting before plans existed go back to the plan step; none runs without one.
+        db.execute("update agent_jobs set status='planning' where kind='code' and approved_plan is null "
+                   "and status in ('queued','approved','waiting_jordan')")
+        db.executescript(PLAN_TRIGGERS)
+    _SCHEMA_DONE.add(path)
+
+
 def _rows(query, args=()):
     db = rt._open_ro()
     if db is None:
@@ -40,6 +94,12 @@ def _rows(query, args=()):
     with closing(db):
         if not db.execute("select 1 from sqlite_master where type='table' and name='agent_jobs'").fetchone():
             return []
+    try:
+        _ensure_schema()
+    except sqlite3.Error:
+        pass
+    db = rt._open_ro()
+    with closing(db):
         db.row_factory = sqlite3.Row
         return [dict(row) for row in db.execute(query, args)]
 
@@ -114,6 +174,23 @@ def _job_write_up(job, risk):
         return _plain_write_up(None)
 
 
+_MAIL_HEADER = re.compile(r"(?im)^\s*(?:from|to|cc|bcc|subject|date|reply-to|message-id)\s*:.+$")
+
+
+def _looks_like_email(text):
+    """Pasted email (headers or a forwarded-message marker) never goes into a code job's goal."""
+    return (len(_MAIL_HEADER.findall(text)) >= 2
+            or bool(re.search(r"(?i)-{3,}\s*(?:original|forwarded) message|^>+\s*on .+ wrote:", text, re.M)))
+
+
+def _clean_plan(text):
+    if not isinstance(text, str):
+        return None
+    text = "".join(c for c in text.replace("\r\n", "\n") if c == "\n" or c == "\t" or ord(c) >= 32).strip()
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text if 1 <= len(text) <= PLAN_MAX and not _looks_like_email(text) else None
+
+
 def _relative_path(target):
     return (bool(target) and target == target.strip() and not target.startswith(("~", "/"))
             and not any(char in target for char in "\n\r\x00\\")
@@ -134,6 +211,9 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
         return {"ok": False, "code": "bad_job"}
 
     goal = goal.strip()
+    if kind == "code" and (_looks_like_email(goal) or any("mail" in c.lower() for c in capabilities)):
+        return {"ok": False, "code": "bad_job"}  # a coding agent never gets raw email text
+    _ensure_schema()
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
         if not _enabled(db):
@@ -141,7 +221,6 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
         now = time.time()
         start = datetime.fromtimestamp(now, ZoneInfo("America/New_York")).replace(
             hour=0, minute=0, second=0, microsecond=0)
-        db.execute(SCHEMA)
         count = db.execute("select count(*) from agent_jobs where by='rivia' and created>=? and created<?",
                            (start.timestamp(), (start + timedelta(days=1)).timestamp())).fetchone()[0]
         if count >= 5:
@@ -162,6 +241,8 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
         risk = {"why": [f"risk check failed: {type(exc).__name__}"]}
         refusal = "risk_failed"
     route = risk.get("route")
+    if kind == "code":
+        route = "jordan"  # a code job never routes auto: it gets a plan, and Jordan approves the plan
     risk_json = json.dumps(dict(risk, write_up=_job_write_up(job, risk)))
 
     with closing(rt._open_rw()) as db, db:
@@ -172,6 +253,8 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
             elif rivia_taint.is_tainted():
                 refusal = "after_untrusted"
         status = "queued" if route == "auto" else "waiting_jordan"
+        if kind == "code":
+            status = "planning"
         if refusal:
             status = "cancelled"
         updated = db.execute(
@@ -189,24 +272,57 @@ def settings(body, *, door):
         raise ValueError("use Jordan's app button")
     job_id, action, verdict = body.get("id"), body.get("action"), body.get("verdict")
     if (type(job_id) is not int or not 0 < job_id < 2**63
-            or action not in ("approve", "decline", "verdict")
+            or action not in ("approve", "decline", "verdict", "edit_goal")
             or (action == "verdict" and verdict not in ("approved", "rejected"))
             or (action != "verdict" and "verdict" in body)
-            or set(body) - {"id", "action", "verdict"}):
+            or ("plan_hash" in body and (action != "approve" or not isinstance(body["plan_hash"], str)))
+            or ("goal" in body and (action != "edit_goal" or not isinstance(body["goal"], str)))
+            or (action == "edit_goal" and "goal" not in body)
+            or set(body) - {"id", "action", "verdict", "plan_hash", "goal"}):
         raise ValueError("invalid agent job decision")
     if not _rows("select id from agent_jobs where id=?", (job_id,)):
         raise ValueError("unknown agent job")
 
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
-        row = db.execute("select status from agent_jobs where id=?", (job_id,)).fetchone()
+        row = db.execute("select status,kind,plan,plan_hash,goal_edits from agent_jobs where id=?",
+                         (job_id,)).fetchone()
         if row is None:
             raise ValueError("unknown agent job")
-        status = row[0]
+        status, kind, plan, stored_hash, edits = row
         if action == "verdict" and status == "done":
             db.execute("update agent_jobs set jordan_verdict=?, verdict_at=? where id=?",
                        (verdict, time.time(), job_id))
-        elif status == "waiting_jordan" and action in ("approve", "decline"):
+        elif kind == "code" and action == "approve" and status == "plan_ready":
+            # One approval, for this job and exactly this plan text; anything else asks again.
+            if not _enabled(db):
+                raise ValueError("agent jobs are switched off")
+            if body.get("plan_hash") != stored_hash or not plan or stored_hash != plan_hash(job_id, plan):
+                raise ValueError("the plan changed; look at it again")
+            now = time.time()
+            changed = db.execute(
+                "update agent_jobs set approved_plan=plan, approved_hash=plan_hash, approved_at=?, "
+                "approved_door='app_button', status='queued' where id=? and status='plan_ready' and plan_hash=?",
+                (now, job_id, stored_hash)).rowcount
+            if changed != 1:
+                raise ValueError("the plan changed; look at it again")
+            status = "queued"
+        elif kind == "code" and action == "decline" and status in ("planning", "plan_ready"):
+            db.execute("update agent_jobs set status='declined',finished_at=? where id=?", (time.time(), job_id))
+            status = "declined"
+        elif kind == "code" and action == "edit_goal" and status == "plan_ready":
+            if edits >= EDIT_LIMIT:
+                raise ValueError("the goal can be edited once")
+            goal = body["goal"].strip()
+            if not 1 <= len(goal) <= 1000 or _looks_like_email(goal):
+                raise ValueError("invalid goal")
+            db.execute("update agent_jobs set goal=?, goal_edits=goal_edits+1, status='planning', plan=null, "
+                       "plan_hash=null, plan_claimed_by=null, plan_started_at=null, plan_attempts=0, "
+                       "plan_ready_at=null where id=? and status='plan_ready'", (goal, job_id))
+            status = "planning"
+        elif kind != "code" and status == "waiting_jordan" and action in ("approve", "decline"):
+            if "plan_hash" in body:
+                raise ValueError("invalid agent job decision")
             if action == "approve":
                 if not _enabled(db):
                     raise ValueError("agent jobs are switched off")
@@ -218,6 +334,51 @@ def settings(body, *, door):
     return {"ok": True, "id": job_id, "status": status}
 
 
+def plan_claim(job_id, worker_id, now=None):
+    """The worker takes a job in `planning` to write its plan. False means no claim."""
+    if not _rows("select id from agent_jobs where id=?", (job_id,)):
+        return False
+    with closing(rt._open_rw()) as db, db:
+        db.execute("begin immediate")
+        if not _enabled(db):
+            return False
+        return db.execute(
+            "update agent_jobs set plan_claimed_by=?, plan_started_at=?, plan_attempts=plan_attempts+1 "
+            "where id=? and kind='code' and status='planning' and plan_claimed_by is null",
+            (worker_id, time.time() if now is None else now, job_id)).rowcount == 1
+
+
+def plan_submit(job_id, worker_id, text, now=None):
+    """The worker hands in the plan: planning -> plan_ready. Only the claiming worker, only once."""
+    plan = _clean_plan(text)
+    if plan is None:
+        return {"ok": False, "code": "bad_plan"}
+    with closing(rt._open_rw()) as db, db:
+        db.execute("begin immediate")
+        changed = db.execute(
+            "update agent_jobs set status='plan_ready', plan=?, plan_hash=?, plan_ready_at=?, plan_claimed_by=null "
+            "where id=? and kind='code' and status='planning' and plan_claimed_by=?",
+            (plan, plan_hash(job_id, plan), time.time() if now is None else now, job_id, worker_id)).rowcount
+    if changed != 1:
+        return {"ok": False, "code": "not_yours"}
+    _announce_quietly()
+    return {"ok": True, "id": job_id, "status": "plan_ready"}
+
+
+def plan_fail(job_id, worker_id, reason, now=None):
+    """The worker could not make a plan: planning -> failed, with a short plain reason."""
+    reason = " ".join(str(reason or "no plan").split())[:200]
+    with closing(rt._open_rw()) as db, db:
+        db.execute("begin immediate")
+        changed = db.execute(
+            "update agent_jobs set status='failed', finished_at=?, answer=? "
+            "where id=? and kind='code' and status='planning' and plan_claimed_by=?",
+            (time.time() if now is None else now, reason, job_id, worker_id)).rowcount
+    if changed == 1:
+        _announce_quietly()
+    return changed == 1
+
+
 def claim(job_id, worker_id, now=None):
     """Mirror the worker's conditional update. A false result means no claim."""
     if not _rows("select id from agent_jobs where id=?", (job_id,)):
@@ -226,22 +387,95 @@ def claim(job_id, worker_id, now=None):
         db.execute("begin immediate")
         if not _enabled(db):
             return False
-        updated = db.execute(
-            "update agent_jobs set status='running',claimed_by=?,started_at=? where id=? and status='queued'",
-            (worker_id, time.time() if now is None else now, job_id))
+        row = db.execute("select kind,approved_plan,approved_hash,plan from agent_jobs where id=?",
+                         (job_id,)).fetchone()
+        if row and row[0] == "code" and not (row[1] and row[1] == row[3] and row[2] == plan_hash(job_id, row[1])):
+            return False
+        try:
+            updated = db.execute(
+                "update agent_jobs set status='running',claimed_by=?,started_at=? where id=? and status='queued'",
+                (worker_id, time.time() if now is None else now, job_id))
+        except sqlite3.IntegrityError:
+            return False
         return updated.rowcount == 1
 
 
 def sweep(now=None):
-    """Fail overdue claims while preserving completed jobs."""
+    """Fail overdue claims while preserving completed jobs; release or fail stuck plan claims; speak up."""
+    now = time.time() if now is None else now
+    if _rows("select 1 from agent_jobs where status='planning' and plan_claimed_by is not null limit 1"):
+        with closing(rt._open_rw()) as db, db:
+            late = now - PLAN_MINUTES * 60 - 120
+            db.execute("update agent_jobs set status='failed',finished_at=?,answer='The plan was not finished.' "
+                       "where status='planning' and plan_claimed_by is not null and plan_started_at < ? "
+                       "and plan_attempts>=?", (now, late, PLAN_TRIES))
+            db.execute("update agent_jobs set plan_claimed_by=null,plan_started_at=null "
+                       "where status='planning' and plan_claimed_by is not null and plan_started_at < ?", (late,))
+    _announce_quietly()
     if not _rows("select 1 from agent_jobs where status='running' limit 1"):
         return 0
-    now = time.time() if now is None else now
     with closing(rt._open_rw()) as db, db:
         return db.execute(
             "update agent_jobs set status='failed',finished_at=? where status='running' "
             "and started_at < ? - 600 - case kind when 'code' then ? when 'test' then ? else ? end",
             (now, now, LIMITS["code"], LIMITS["test"], LIMITS["read"])).rowcount
+
+
+_TELL = {
+    "plan_ready": ("plan", "I worked out a plan for the change you asked for. It's waiting for your okay.",
+                   "A plan is ready for Jordan to approve."),
+    "done": ("done", "The change you asked for is built and tested. It's ready for you to look at.",
+             "A code change finished with passing tests."),
+    "failed": ("failed", "I couldn't finish the change you asked for.", "A code job failed."),
+    "timed_out": ("failed", "I couldn't finish the change you asked for.", "A code job ran out of time."),
+}
+
+
+def _announce_quietly():
+    try:
+        announce()
+    except Exception:
+        pass
+
+
+def announce():
+    """Rivia tells Jordan, once per event, in her own words (talk queue): plan ready, done, or failed."""
+    rows = _rows("select id,status from agent_jobs where kind='code' and status in ('plan_ready','done','failed',"
+                 "'timed_out') order by id")
+    if not rows:
+        return 0
+    import rivia_speak
+    told = 0
+    for item in rows:
+        event, topic, why = _TELL[item["status"]]
+        key = "agent_job_told:%s:%s" % (item["id"], event)
+        with closing(rt._open_rw()) as db, db:
+            db.execute("begin immediate")
+            if db.execute("insert or ignore into meta(key,value) values(?,?)", (key, str(time.time()))).rowcount:
+                rivia_speak.enqueue(topic, why, "checkin", "agent_job:%s:%s" % (item["id"], event), con=db)
+                told += 1
+    return told
+
+
+_NOTES = {
+    "planning": "I'm getting a plan ready. Nothing gets built until you approve it.",
+    "plan_ready": "The plan is ready for your okay. Nothing gets built until you approve it.",
+    "queued": "You approved the plan. I'll start building soon.",
+    "running": "I'm working on it now.",
+    "done": "Finished. Nothing is merged or installed until you and I say so.",
+    "failed": "I couldn't finish this one.",
+    "timed_out": "This one took too long and I stopped it.",
+    "declined": "You said no, so I won't do it.",
+}
+PLAN_COLS = "plan,plan_hash,approved_plan,approved_at,goal_edits,plan_claimed_by"
+
+
+def status_note(row):
+    if row.get("kind") == "code":
+        if row.get("status") == "planning" and not row.get("plan_claimed_by"):
+            return "I'm waiting to start the plan. Nothing gets built until you approve one."
+        return _NOTES.get(row.get("status"), "")
+    return ""
 
 
 def _add_scope_and_risk(rows):
@@ -251,16 +485,20 @@ def _add_scope_and_risk(rows):
         risk = json.loads(row.pop("risk_json") or "{}")
         risk["write_up"] = _plain_write_up(risk.get("write_up"))
         row["risk"] = risk
+        row["status_note"] = status_note(row)
+        row["plan_started"] = bool(row.pop("plan_claimed_by", None))
+        row["can_edit_goal"] = (row.get("kind") == "code" and row.get("status") == "plan_ready"
+                                and (row.get("goal_edits") or 0) < EDIT_LIMIT)
     return rows
 
 
 def waiting(count_only=False):
-    query = " from agent_jobs where status='waiting_jordan'"
+    query = " from agent_jobs where status in ('waiting_jordan','plan_ready')"
     if count_only:
         rows = _rows("select count(*) as total" + query)
         return rows[0]["total"] if rows else 0
     return _add_scope_and_risk(_rows(
-        "select id,created,agent,kind,goal,targets_json,capabilities_json,risk_json,status"
+        "select id,created,agent,kind,goal,targets_json,capabilities_json,risk_json,status," + PLAN_COLS
         + query + " order by id desc"))
 
 
@@ -268,7 +506,7 @@ def screen():
     return {"ok": True, "jobs": _add_scope_and_risk(_rows(
         "select id,created,by,agent,kind,goal,targets_json,capabilities_json,risk_json,"
         "status,started_at,finished_at,branch,pr_url,exit_code,substr(answer,1,4000) as answer,"
-        "jordan_verdict,verdict_at from agent_jobs order by id desc"))}
+        "jordan_verdict,verdict_at," + PLAN_COLS + " from agent_jobs order by id desc"))}
 
 
 def agent_scores():
@@ -302,10 +540,12 @@ def _answer_first_read(job_id, now):
 
 
 def my_agent_jobs():
-    rows = _rows("select id,agent,kind,goal,status,pr_url,substr(answer,1,4000) as answer "
+    rows = _rows("select id,agent,kind,goal,status,pr_url,plan_claimed_by,substr(answer,1,4000) as answer "
                  "from agent_jobs where by='rivia' order by id desc limit 20")
     now = time.time()
     for row in rows:
+        row["note"] = status_note(row)
+        row.pop("plan_claimed_by", None)
         answer = row["answer"]
         row["answer"] = None
         if row["status"] == "done" and answer:
