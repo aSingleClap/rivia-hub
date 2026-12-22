@@ -138,15 +138,8 @@ def handle_settings(body):
     return 200, {"ok": True, **tsettings.view(), "edited": r["changes"]}
 
 
-def _private(body):
-    import rivia_turn_app
-    return isinstance(body, dict) and "private" in body and rivia_turn_app.is_private(body["private"])
-
-
 def handle_feedback(body, con=None, now=None):
     now = time.time() if now is None else now
-    if _private(body):   # a thumb in a private chat is not kept (it would store her words)
-        return 200, {"ok": True, "stored": False, "private": True}
     if not isinstance(body, dict) or set(body) - {"value", "message_id", "text", "day", "note"}:
         return 400, {"ok": False, "code": "bad_request",
                      "error": "send value (1 or -1), message_id, text, and optionally day and note"}
@@ -189,8 +182,6 @@ def is_late_copy(body, now=None):
 
 def handle_words(body, con=None, now=None):
     now = time.time() if now is None else now
-    if _private(body):   # T156 (C): before ANY read, write, model call or log line
-        return 200, {"ok": True, "stored": False, "private": True}
     if not isinstance(body, dict) or set(body) - {"message_id", "text", "reply_text", "day", "sent_at", "reply_at",
                                                   "chat_id", "reply_after_notifications", "channel", "partial",
                                                   "private"}:
@@ -216,6 +207,9 @@ def handle_words(body, con=None, now=None):
         return 400, {"ok": False, "code": "bad_value", "error": "text must be up to %d characters" % sat.WORDS_MAX}
     if reply is not None and (not isinstance(reply, str) or len(reply) > REPLY_MAX):
         return 400, {"ok": False, "code": "bad_value", "error": "reply_text must be up to %d characters" % REPLY_MAX}
+    from adaptive import bridge
+    bridge.prepare(body)
+    text, reply = body["text"], body.get("reply_text")
     import rivia_toggles as toggles
     if not toggles.runs("l6.words"):
         # 6.3's praise/correction check is switched off: still a valid copy, answered 200, so Step 7 can read it.
@@ -260,7 +254,7 @@ def handle_words(body, con=None, now=None):
 def reading_after(body, status, now=None):
     """Step 7: once Step 6 has answered the phone, read the same copy for Step 7 (it may read the calendar), then the
     Flash read, all in the background so the phone never waits. Errors stay there: Step 6's answer is already sent."""
-    if not isinstance(body, dict) or _private(body):
+    if not isinstance(body, dict):
         return None
     if body.get("channel") == "voice" and (body.get("partial") is True or not isinstance(body.get("text"), str)
                                            or not body["text"].strip()):
@@ -372,6 +366,9 @@ def _post_only(fn, after=None):
         if request.method != "POST":
             return _err(405, "method_not_allowed", "use POST")
         try:
+            if getattr(request.state, "is_private", False):
+                from rivia_turn_app import PRIVATE_ANSWER
+                return JSONResponse(PRIVATE_ANSWER)
             body, bad = await _body(request)
             if bad is not None:
                 return bad

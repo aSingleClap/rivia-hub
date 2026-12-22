@@ -86,14 +86,7 @@ def handle_settings(body):
     return 200, {"ok": True, **asettings.view(), "edited": r["changes"]}
 
 
-def _private(body):
-    import rivia_turn_app
-    return isinstance(body, dict) and "private" in body and rivia_turn_app.is_private(body["private"])
-
-
 def handle_reply(body, con=None, now=None):
-    if _private(body):   # T156 (C): before ANY read, write, model call or log line
-        return 200, {"ok": True, "stored": False, "private": True}
     if not isinstance(body, dict) or set(body) - {"message_id", "text", "at", "tool_only", "chat_id",
                                                   "after_notifications", "channel", "private"}:
         return 400, {"ok": False, "code": "bad_request", "error": "send message_id, text, at, tool_only, chat_id, "
@@ -107,6 +100,9 @@ def handle_reply(body, con=None, now=None):
     if "after_notifications" in body and not isinstance(body["after_notifications"], bool):
         return 400, {"ok": False, "code": "bad_value", "error": "after_notifications must be true or false"}
     import rivia_memory as memory
+    from adaptive import bridge
+    original = dict(body)
+    bridge.prepare(body, reply=True)
     note_only = memory.reply_is_note_only(body, now=now)
     try:
         row = expression.take_reply(body, con=con, now=now, note_only=note_only)
@@ -115,7 +111,13 @@ def handle_reply(body, con=None, now=None):
                                                                    "true or false"}
         # Memory M2 (Jordan, Dec 3): her finished reply also goes to the day log (today.db) when Layer 9 is on. Never
         # raises and never changes this route's answer.
-        memory.log_reply(body, now=now, note_only=note_only)
+        if memory.log_reply(body, now=now, note_only=note_only) and not note_only:
+            try:
+                import rivia_taint
+                if rivia_taint.since(now) is None:
+                    bridge.review(original, time.time() if now is None else now)
+            except Exception:  # noqa: BLE001
+                pass  # A skipped delivery review must never duplicate a completed reply.
         if not note_only:
             rivia_turn_app.tag_channel("reply", body.get("message_id"), channel)
     finally:
@@ -127,7 +129,7 @@ def handle_reply(body, con=None, now=None):
 
 
 def reword_after(body, status, outcome=None, now=None):
-    if status != 200 or not isinstance(body, dict) or _private(body):
+    if status != 200 or not isinstance(body, dict):
         return None
     if outcome is None and body.get("channel") == "voice" and not str(body.get("text") or "").strip():
         return None
@@ -174,6 +176,9 @@ async def settings(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
+        if getattr(request.state, "is_private", False):
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         body, bad = await _body(request)
         if bad is not None:
             return bad
@@ -189,6 +194,9 @@ async def reply_copy(request: Request):
     body = None
     later = None
     try:
+        if getattr(request.state, "is_private", False):
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         body, bad = await _body(request, REPLY_MAX_BODY)
         if bad is not None:
             return bad
