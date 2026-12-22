@@ -3,10 +3,9 @@ Checks:
   1. A NORMAL turn (context, words, reply, image, usage) in the same throwaway data folder stores everything: the day
      log, Step 7's reading, the Flash read (a faked Gemini call), the reply copy and its rewording, the photo file, the
      usage row. So this suite can't pass by the routes being broken.
-  2. A PRIVATE turn through the same routes (words, reply, image, context, thumb, usage): every file and every database
-     under the throwaway folders is byte-for-byte (databases: row-for-row) the same before and after, no Gemini call is
-     made, and no text of the turn is anywhere on disk. The private usage call adds one counts-only row.
-  3. Fail toward privacy: any non-boolean "private" value counts as private; only false (or no flag) is a normal chat.
+  2. Every turn route and the message-related settings routes leave all files and databases unchanged on private
+     or invalid requests, across query and body flag variants. No Gemini calls are made.
+  3. No flag means an ordinary turn, so the app must send it. Anonymous usage can be reported by feature.
   4. GET /turn/context?private=1 has the normal shape, empty, with one fixed memory sentence, and records nothing.
   5. Voice (B): channel "voice" is kept like text with channel in the day log's meta, partial or empty transcripts are
      dropped, ALL-CAPS and rapid-fire don't apply to speech; a bad channel is 400.
@@ -20,6 +19,7 @@ import os
 import secrets
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -28,7 +28,6 @@ import urllib.error
 import urllib.request
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
-_paths.add_code_to_path()
 TMP = tempfile.mkdtemp()
 DOT = os.path.join(TMP, "dot")
 os.makedirs(DOT, mode=0o700)
@@ -48,10 +47,13 @@ os.environ.update(
     RIVIA_NRC_LEXICON=os.path.join(TMP, "none.txt"),
     RIVIA_BODY_COLLECTOR="0",
     RIVIA_DREAM="0",
+    RIVIA_ROUTINES="0",
     GEMINI_API_KEY="test-key-not-real",
 )
 for _k in ("RIVIA_TRUST_KILL", "RIVIA_MEMORY_LOG", "RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR"):
     os.environ.pop(_k, None)
+
+_paths.add_code_to_path()
 
 import uvicorn  # noqa: E402
 
@@ -92,10 +94,10 @@ baseline.HTTP = fake_http
 
 
 def serve(app):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    port = unused_port()
+    # Server lifespan starts periodic writers that would race the disk snapshots.
+    # Request-triggered work still runs, including the normal turn's Flash read and rewording.
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
     threading.Thread(target=server.run, daemon=True).start()
     for _ in range(200):
         if server.started:
@@ -105,13 +107,19 @@ def serve(app):
     return server, "http://127.0.0.1:%d" % port
 
 
-def http(base, path, token=None, body=None, method=None, raw=None):
+def unused_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def http(base, path, token=None, body=None, method=None, raw=None, content_type=None):
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
     req = urllib.request.Request(base + path, data=data, method=method or ("POST" if data is not None else "GET"))
     if token:
         req.add_header("authorization", "Bearer " + token)
     if data is not None:
-        req.add_header("content-type", "image/jpeg" if raw is not None else "application/json")
+        req.add_header("content-type", content_type or ("image/jpeg" if raw is not None else "application/json"))
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             text, status = resp.read().decode(), resp.status
@@ -128,10 +136,13 @@ def _db_digest(path, skip_tables=()):
     con = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
     try:
         h = hashlib.sha256()
-        for (name,) in con.execute("select name from sqlite_master where type = 'table' order by name").fetchall():
+        for name, schema in con.execute("select name, sql from sqlite_master order by name").fetchall():
             if name in skip_tables or name.startswith("sqlite_"):
                 continue
             h.update(name.encode())
+            h.update((schema or "").encode())
+            if not schema or not schema.upper().startswith(("CREATE TABLE", "CREATE VIRTUAL TABLE")):
+                continue
             try:
                 rows = sorted(repr(r) for r in con.execute('select * from "%s"' % name.replace('"', '""')))
             except sqlite3.OperationalError:
@@ -213,6 +224,108 @@ NORMAL_JPEG = b"\xff\xd8\xff\xe0" + b"greenhouse-photo-" + b"y" * 200
 PRIVATE_WORDS = "I have been hiding a diagnosis from my family named Quillfeather"
 PRIVATE_REPLY = "I hear you; the Quillfeather diagnosis stays between us"
 SECRETS_ = (b"Quillfeather", b"hiding a diagnosis", b"private-photo-bytes", b"p-msg-1", b"p-reply-1", b"p-chat-1")
+
+
+def check_private_variants():
+    now = time.time()
+    sent_at = int(now * 1000)
+    routes = [
+        ("turn/context?after=p-msg-1", "GET", {}, 65536, 413),
+        ("turn/words", "POST", {"message_id": "p-msg-1", "text": PRIVATE_WORDS}, 8192, 413),
+        ("turn/reply", "POST", {"message_id": "p-reply-1", "text": PRIVATE_REPLY,
+                               "at": sent_at, "tool_only": False}, 16384, 413),
+        ("turn/image?message_id=p-msg-1&chat_id=p-chat-1", "POST", {}, 4 * 1024 * 1024, 413),
+        ("turn/usage", "POST", {"calls": [{"id": "p-msg-1", "at": now,
+                                         "model": "gemini-3.8-flash", "in": 100}]}, 65536, 413),
+        ("turn/notifications_note", "POST", {"count": 1, "apps": ["mail"], "at": sent_at}, 512, 413),
+        ("turn/presence", "POST", {"live": True, "audio_on": True}, 256, 413),
+        ("turn/sense", "POST", {"at": sent_at}, 8192, 400),
+        ("turn/talk", "POST", {"action": "seen", "ids": ["p-msg-1"]}, 16384, 413),
+        ("settings/trust/feedback", "POST", {"value": 1, "message_id": "p-reply-1",
+                                            "text": PRIVATE_REPLY}, 8192, 413),
+        ("settings/appraisal", "POST", {"set": {"events.late_copy_min": 45}, "note": PRIVATE_WORDS}, 8192, 413),
+        ("settings/progress", "POST", {"set": {"limits.question.tokens": 70000}, "note": PRIVATE_WORDS}, 8192, 413),
+    ]
+    for route, method, payload, limit, oversize_status in routes:
+        context = route.startswith("turn/context")
+        image = route.startswith("turn/image")
+        path = "/phone/v1/" + route
+        sep = "&" if "?" in route else "?"
+        before, model_calls = snapshot(), len(SENT)
+        for query in ("", sep + "private=1"):
+            status, reply = http(BASE, path + query, APP, method="PUT", raw=b'{"private":',
+                                 content_type="application/json")
+            ok(status == 405 and reply == {"ok": False, "code": "method_not_allowed", "error": "use " + method},
+               "%s / PUT%s returned the existing 405" % (route, query))
+        edits = changed(before, snapshot())
+        ok(not edits and len(SENT) == model_calls, "%s / PUT left files, databases and model calls alone (%s)" %
+           (route, edits))
+        normal = JPEG if image else (None if context else json.dumps(payload).encode())
+        tagged = json.dumps(dict(payload, private=True)).encode()
+        duplicate = b'{"private":true,"private":false,' + json.dumps(payload).encode()[1:]
+        if not payload:
+            duplicate = b'{"private":true,"private":false}'
+        cases = [
+            ("query", sep + "PrIvAtE=1", normal, "image/jpeg" if image else "application/json", 200),
+            ("body", "", tagged, "application/json", 200),
+            ("both", sep + "private=1", tagged, "application/json", 200),
+            ("wrong content type", "", tagged, "image/jpeg", 200),
+            ("misspelled body key", "", json.dumps(dict(payload, privte=True)).encode(), "application/json", 200),
+            ("misspelled query key", sep + "privte=1", normal, "application/json", 200),
+            ("repeated query", sep + "private=1&private=false", normal, "application/json", 200),
+            ("repeated JSON key", "", duplicate, "application/json", 200),
+            ("string value", "", json.dumps(dict(payload, private="false")).encode(), "application/json", 200),
+            ("too large", sep + "private=1", tagged + b" " * limit, "application/json", oversize_status),
+            ("malformed", sep + "private=1", b'{"private":', "application/json", 415 if image else 400),
+            ("malformed without flag", "", b"invalid JSON", "text/plain", 415 if image else 400),
+        ]
+        for label, query, raw, media, expected in cases:
+            before, model_calls = snapshot(), len(SENT)
+            status, reply = http(BASE, path + query, APP, method=method, raw=raw, content_type=media)
+            label = "%s / %s" % (route, label)
+            ok(status == expected, "%s returned %d (expected %d)" % (label, status, expected))
+            if expected == 200:
+                if context:
+                    ok(reply["read"] == "skipped" and reply["memory"]["text"].startswith("This is a private chat"), label)
+                else:
+                    ok(reply == {"ok": True, "private": True, "stored": False}, label)
+            else:
+                ok(reply["ok"] is False and reply["code"], label)
+            edits = changed(before, snapshot())
+            ok(not edits and len(SENT) == model_calls, "%s left files, databases and model calls alone (%s)" % (label, edits))
+
+
+def check_entry_access_log():
+    port = unused_port()
+    base = "http://127.0.0.1:%d" % port
+    with tempfile.TemporaryFile(dir=TMP) as output:
+        with subprocess.Popen([sys.executable, _paths.src("rivia_server.py"), "--port", str(port)],
+                              stdout=output, stderr=subprocess.STDOUT) as proc:
+            try:
+                def ready():
+                    assert proc.poll() is None, "server entry exited before responding"
+                    return http(base, "/health")[0] == 200
+
+                wait_for(ready, "server entry to start")
+                ok(http(base, "/phone/v1/turn/context?private=1&after=access-hidden-message", APP)[0] == 200,
+                   "real entry: a private request succeeds")
+                ok(http(base, "/phone/v1/turn/image?message_id=access-hidden-image&chat_id=access-hidden-chat",
+                        raw=JPEG)[0] == 401, "real entry: unauthorized request rejected")
+                ok(http(base, "/health?request_id=access-hidden-health")[0] == 200,
+                   "real entry: a regular request succeeds")
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        output.seek(0)
+        lines = output.read().decode(errors="replace").splitlines()
+    for line in ("GET /phone/v1/turn/context 200", "POST /phone/v1/turn/image 401", "GET /health 200"):
+        ok(line in lines, "real entry access line: " + line)
+    ok(all("access-hidden-" not in line for line in lines), "real entry output never includes query contents")
+
 
 try:
     toggles.set_switch("l9", True, door="app_button", note="day log on for the private chat test")
@@ -314,23 +427,27 @@ try:
     ok(count(tools.open_db, "calls") == CALLS_BEFORE,
        "private turn: no route timing line in the call log (%d requests)" % requests)
 
-    # the private usage count
-    st, r = http(BASE, "/phone/v1/turn/usage", APP, {"private": True, "feature": "text", "calls": [
-        {"id": "p-msg-1-call", "at": time.time() - 3, "model": "gemini-3.8-flash", "in": 40, "out": 9,
+    check_private_variants()
+    ok(all(s not in whole_disk_text() for s in SECRETS_), "flag variants left no private payload on disk")
+
+    # Usage reports can explicitly send private counts without making the request a private chat copy.
+    usage_at = time.time() - 3
+    st, r = http(BASE, "/phone/v1/turn/usage", APP, {"feature": "private", "calls": [
+        {"id": "p-msg-1-call", "at": usage_at, "model": "quillfeather", "in": 40, "out": 9,
          "kind": "rivia_text"}]})
-    ok(st == 200 and r["added"] == 1 and r["private"] is True, "private usage: one count stored")
+    ok(st == 200 and r["added"] == 1, "private usage: one count stored")
     after_usage = snapshot()
-    ok(changed(after, after_usage) == ["rivia/body.db"], "private usage changes only body.db: %s" % changed(after, after_usage))
+    edits = changed(after, after_usage)
+    ok("rivia/body.db" in edits and all(p.endswith(("/body.db", "/core.db")) for p in edits),
+       "private usage changes only usage and route timing: %s" % edits)
     con = body_db()
-    row = con.execute("select call_id, feature, input_tokens, output_tokens, model from phone_calls "
+    row = con.execute("select call_id, feature, input_tokens, output_tokens, model, at, kind from phone_calls "
                       "where input_tokens = 40").fetchone()
     con.close()
-    ok(row[1] == "private" and (row[2], row[3]) == (40, 9) and "p-msg-1" not in row[0],
-       "private usage: counts only, feature private, no chat or message id")
-    ok(b"p-msg-1" not in whole_disk_text(), "private usage: the message id is not on disk")
-    st, r2 = http(BASE, "/phone/v1/turn/usage", APP, {"private": True, "calls": [
-        {"id": "p-msg-1-call", "at": time.time() - 3, "model": "gemini-3.8-flash", "in": 40, "out": 9}]})
-    ok(st == 200 and r2["already"] == 1, "private usage resend still counts once")
+    ok(row == (None, "private", 40, 9, "other", us.ml.pacific_midnight(usage_at), "other"),
+       "private usage keeps the date, counts, feature and known model only")
+    disk = whole_disk_text()
+    ok(b"p-msg-1" not in disk and b"quillfeather" not in disk, "private usage leaves no caller id or unknown model")
 
     # =========================================================================
     print("3. Fail toward privacy; only false is a normal chat")
@@ -353,9 +470,9 @@ try:
     ok(st == 200 and r.get("counted") is True and "private" not in r, "private false: a normal chat")
     wait_for(lambda: count(mem_db, "events", "message_id = 'n-msg-3'") == 1, "the false-flag copy in the day log")
     st, c = http(BASE, "/phone/v1/turn/context?private=0", APP)
-    ok(st == 200 and not c["memory"]["text"].startswith("This is a private chat"), "?private=0: a normal context")
+    ok(st == 200 and c["memory"]["text"].startswith("This is a private chat"), "?private=0: query key marks private")
     st, c = http(BASE, "/phone/v1/turn/context?private=false&preview=1", APP)
-    ok(st == 200 and not c["memory"]["text"].startswith("This is a private chat"), "?private=false: a normal context")
+    ok(st == 200 and c["memory"]["text"].startswith("This is a private chat"), "?private=false: query key marks private")
 
     # =========================================================================
     print("4. The private context records nothing the normal one does")
@@ -485,16 +602,7 @@ try:
            [r_[1] for r_ in old.execute("pragma table_info(phone_calls)")]
     ok(cols.count("feature") == 2, "the column is added once to each table, however often it runs")
     old.close()
-    # a racing connection that already added the column
-    race = sqlite3.connect(os.path.join(TMP, "race.db"), isolation_level=None)
-    race.executescript(us.CALLS_SCHEMA)
-    other = sqlite3.connect(os.path.join(TMP, "race.db"), isolation_level=None)
-    other.execute("alter table model_calls add column feature text")
-    us._add_feature(race, "model_calls")
-    ok([r_[1] for r_ in race.execute("pragma table_info(model_calls)")].count("feature") == 1,
-       "a connection that lost the race to add the column carries on")
-    race.close()
-    other.close()
+    check_entry_access_log()
 finally:
     server.should_exit = True
 

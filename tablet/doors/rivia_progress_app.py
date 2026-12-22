@@ -12,8 +12,8 @@
 #                        (Nov 25, Jordan: "I want the flash usage tracked"). Same id twice counts once. Writes
 #                        phone_calls only. T156: optional "feature" (text, live, read_aloud, emotion, private, research,
 #                        image, other; anything else counts as other, never a 400) for the batch or on each call, and
-#                        optional "private": a private chat's counts are stored as feature "private" with no chat or
-#                        message id (the call id is kept only as a one-way hash).
+#                        feature "private" stores anonymous daily counts. A request marked "private" returns
+#                        stored=false before recording usage.
 #   GET  /phone/v1/screens/progress/usage?days=14   what section 5.5's graphs and gauges draw. 5.5's usage_view()
 #                        (tokens per goal per day, requests and peaks per model per day), plus each model's
 #                        RPM/TPM/RPD right now against Jordan's numbers (5.5's rivia_model_limits.usage()), when
@@ -123,27 +123,28 @@ def phone_reply(body, now=None, con=None):
     if not isinstance(body, dict) or "calls" not in body or set(body) - {"calls", "feature", "private"}:
         return 400, {"ok": False, "code": "bad_request",
                      "error": "send {\"calls\": [...]}, and optionally feature and private"}
-    import rivia_turn_app
-    private = rivia_turn_app.is_private(body["private"]) if "private" in body else False
     now = time.time() if now is None else now
     own = con is None
     if own:
         import rivia_normal as normal
         con = normal.db_open()
     try:
-        r = us.record_phone_calls(con, body["calls"], now, feature=body.get("feature"), private=private)
+        r = us.record_phone_calls(con, body["calls"], now, feature=body.get("feature"))
     except us.UsageError as e:
         return 400, {"ok": False, "code": e.code, "error": str(e)}
     finally:
         if own:
             con.close()
-    return 200, {"ok": True, **r, **({"private": True} if private else {})}
+    return 200, {"ok": True, **r}
 
 
 async def usage_post(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
+        if getattr(request.state, "is_private", False):
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         raw = await request.body()
         if len(raw) > MAX_USAGE_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_USAGE_BODY)
@@ -185,6 +186,9 @@ async def settings(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
+        if getattr(request.state, "is_private", False):
+            from rivia_turn_app import PRIVATE_ANSWER
+            return JSONResponse(PRIVATE_ANSWER)
         raw = await request.body()
         if len(raw) > MAX_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_BODY)
