@@ -963,7 +963,7 @@ ok(set(connectors.ALLOWED_MODULES) == {
     "json", "re", "math", "time", "datetime", "zoneinfo", "html", "html.parser", "email.utils", "email.header", "base64",
     "hashlib", "urllib.parse", "collections", "itertools", "functools", "dataclasses", "enum", "string", "textwrap",
     "unicodedata", "decimal", "statistics", "typing", "__future__", "rivia_appkit"}, "the allow-list is exactly the agreed one")
-for shipped in ("calendar", "gmail", "maps"):
+for shipped in ("calendar", "files", "gmail", "maps"):
     folder = os.path.join(str(_paths.CODE), "connectors", shipped)
     try:
         connectors.check_connector_imports(folder)
@@ -1081,7 +1081,7 @@ for mf in Path(_paths.CODE, "connectors").glob("*/manifest.json"):
         if t["kind"] == "acts":
             shipped_acts.add(t["name"])
 reviewed_all = set().union(*trust.REVIEWED_ACTING_TOOLS.values())
-ok(shipped_acts == reviewed_all and set(trust.REVIEWED_ACTING_TOOLS) == {"calendar"},
+ok(shipped_acts == reviewed_all and set(trust.REVIEWED_ACTING_TOOLS) == {"calendar", "files"},
    "REVIEWED_ACTING_TOOLS (connector -> tools) == the acting tools in the shipped manifests: %s vs %s"
    % (sorted(shipped_acts), sorted(reviewed_all)))
 ok(all(not skills.hard("tool:" + n) or n in ("calendar_delete_event", "calendar_reminder_delete")
