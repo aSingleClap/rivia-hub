@@ -11,8 +11,16 @@
 #
 # Reads body.db only (5.6's goal_log, model_calls and phone_calls). Writes only model_calls (record_call()) and
 # phone_calls (record_phone_calls()).
+#
+# T156 (A): both tables carry a nullable `feature` text column (added in place; older rows stay null and read as
+# "other"). The phone says which feature a call served; the tablet's own calls name theirs (flash_read, dream, reword,
+# risk_check, embed, other). features_view() adds the split to the usage screen. A private chat stores counts only:
+# feature "private", and its call id is kept only as a one-way hash so nothing links back to a chat or message.
 # Never emotion.db, a sign-in file or the network.
+import hashlib
 import json
+import sqlite3
+import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -33,6 +41,13 @@ create table if not exists phone_calls(
     call_id text primary key, at real not null, model text not null, input_tokens integer not null,
     output_tokens integer not null, kind text not null);
 """
+
+PHONE_FEATURES = ("text", "live", "read_aloud", "emotion", "private", "research", "image", "other")
+TABLET_FEATURES = ("flash_read", "dream", "reword", "risk_check", "embed", "other")
+FEATURES = PHONE_FEATURES + tuple(f for f in TABLET_FEATURES if f not in PHONE_FEATURES)
+# The module a tablet call comes from -> its feature, used when the caller doesn't name one.
+_MODULE_FEATURE = {"rivia_reading_flash": "flash_read", "rivia_dream": "dream", "rivia_expression": "reword",
+                   "rivia_agent_risk": "risk_check", "rivia_embeddings": "embed"}
 
 SEEN = ["tablet", "phone"]
 SEEN_NOTE = ("Counts the Gemini calls the tablet makes and the calls the phone app reports after each chat or Live "
@@ -59,20 +74,76 @@ def _guard(con):
             raise UsageError("wrong_db", "usage rows never go in emotion.db")
 
 
-def record_call(con, model, at, *, input_tokens, output_tokens=0):
-    """Store one Gemini call the tablet made (thinking tokens count as output). Keeps a month."""
+def _has_feature(con, table):
+    return any(r[1] == "feature" for r in con.execute("pragma table_info(%s)" % table))
+
+
+def _add_feature(con, table):
+    """Adds the nullable `feature` column in place. Safe to run twice and from two connections at once: the check is
+    repeated inside the write lock, and a "duplicate column" answer from a racing connection is fine."""
+    if _has_feature(con, table):
+        return
+    began = False
+    try:
+        if not con.in_transaction:
+            con.execute("begin immediate")
+            began = True
+        if not _has_feature(con, table):
+            con.execute("alter table %s add column feature text" % table)
+        if began:
+            con.execute("commit")
+    except sqlite3.OperationalError as e:
+        if began:
+            try:
+                con.execute("rollback")
+            except sqlite3.Error:
+                pass
+        if "duplicate column" not in str(e) and not _has_feature(con, table):
+            raise
+
+
+def prepare(con):
+    """Both tables, with the feature column."""
+    _guard(con)
+    con.executescript(CALLS_SCHEMA)
+    con.executescript(PHONE_SCHEMA)
+    _add_feature(con, "model_calls")
+    _add_feature(con, "phone_calls")
+
+
+def clean_feature(value, allowed=PHONE_FEATURES):
+    """A feature name from outside: one of `allowed`, else "other". Never raises."""
+    return value if isinstance(value, str) and value in allowed else "other"
+
+
+def _caller_feature():
+    try:
+        name = sys._getframe(2).f_globals.get("__name__", "")
+    except Exception:  # noqa: BLE001
+        return "other"
+    return _MODULE_FEATURE.get(name, "other")
+
+
+def record_call(con, model, at, *, input_tokens, output_tokens=0, feature=None):
+    """Store one Gemini call the tablet made (thinking tokens count as output). Keeps a month. `feature` is one of
+    TABLET_FEATURES; left out, it follows the calling module (the Flash read, the dream, rewording) or is "other"."""
     _guard(con)
     c = ml.call(model, at, input_tokens=input_tokens, output_tokens=output_tokens)
+    feat = clean_feature(feature, TABLET_FEATURES) if feature is not None else _caller_feature()
     con.executescript(CALLS_SCHEMA)
-    con.execute("insert into model_calls values(?,?,?,?)", (c["at"], c["model"], c["in"], c["out"]))
+    _add_feature(con, "model_calls")
+    con.execute("insert into model_calls(at, model, input_tokens, output_tokens, feature) values(?,?,?,?,?)",
+                (c["at"], c["model"], c["in"], c["out"], feat))
     con.execute("delete from model_calls where at < ?", (c["at"] - KEEP_S,))
     return c
 
 
-def _phone_call(raw, now):
-    """One call from the app's POST, checked. Returns the row or raises UsageError. Numbers only, never words."""
-    if not isinstance(raw, dict) or set(raw) - {"id", "at", "model", "in", "out", "kind"}:
-        raise UsageError("bad_value", "each call is {id, at, model, in, out, kind}")
+def _phone_call(raw, now, feature=None, private=False):
+    """One call from the app's POST, checked. Returns the row or raises UsageError. Numbers only, never words.
+    `feature` is the batch's feature (a call's own "feature" wins); unknown names become "other", never an error.
+    A private call is stored as feature "private" with its id hashed one way, so nothing links to a chat or message."""
+    if not isinstance(raw, dict) or set(raw) - {"id", "at", "model", "in", "out", "kind", "feature"}:
+        raise UsageError("bad_value", "each call is {id, at, model, in, out, kind, feature?}")
     cid, model, kind = raw.get("id"), raw.get("model"), raw.get("kind", "other")
     if not isinstance(cid, str) or not 1 <= len(cid) <= 80 or set(cid) - _ID_OK:
         raise UsageError("bad_value", "id must be 1 to 80 plain characters")
@@ -90,24 +161,30 @@ def _phone_call(raw, now):
     if at > now + PHONE_FUTURE_S:
         raise UsageError("bad_value", "at is in the future")
     c = ml.call(model, at, input_tokens=raw.get("in", 0), output_tokens=raw.get("out", 0))
-    return (cid, c["at"], c["model"], c["in"], c["out"], kind)
+    feat = clean_feature(raw["feature"] if "feature" in raw else feature)
+    if private:
+        feat = "private"
+        cid = "p:" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:40]
+    return (cid, c["at"], c["model"], c["in"], c["out"], kind, feat)
 
 
-def record_phone_calls(con, calls, now):
+def record_phone_calls(con, calls, now, feature=None, private=False):
     """Store the calls the phone app reports (POST /phone/v1/turn/usage). All or nothing: one bad call saves none.
     A call id already stored is skipped, so the app can resend safely. Calls older than KEEP_DAYS are skipped and
     old rows pruned. Returns {"added": n, "already": n, "too_old": n}."""
     _guard(con)
     if not isinstance(calls, list) or not 1 <= len(calls) <= PHONE_MAX_BATCH:
         raise UsageError("bad_value", "calls must be a list of 1 to %d" % PHONE_MAX_BATCH)
-    rows = [_phone_call(c, now) for c in calls]
+    rows = [_phone_call(c, now, feature, private) for c in calls]
     con.executescript(PHONE_SCHEMA)
+    _add_feature(con, "phone_calls")
     added = already = too_old = 0
     for r in rows:
         if r[1] <= now - KEEP_S:
             too_old += 1
             continue
-        cur = con.execute("insert or ignore into phone_calls values(?,?,?,?,?,?)", r)
+        cur = con.execute("insert or ignore into phone_calls(call_id, at, model, input_tokens, output_tokens, kind, "
+                          "feature) values(?,?,?,?,?,?,?)", r)
         if cur.rowcount:
             added += 1
         else:
@@ -120,13 +197,12 @@ def record_phone_calls(con, calls, now):
 def load_calls(con, since):
     """Every Gemini call since `since`: the tablet's own (model_calls) and the ones the phone reported (phone_calls),
     in time order. Each is {at, model, in, out, from}."""
-    con.executescript(CALLS_SCHEMA)
-    con.executescript(PHONE_SCHEMA)
-    rows = [{"at": a, "model": m, "in": i, "out": o, "from": "tablet"} for a, m, i, o in
-            con.execute("select at, model, input_tokens, output_tokens from model_calls where at >= ?",
+    prepare(con)
+    rows = [{"at": a, "model": m, "in": i, "out": o, "from": "tablet", "feature": f or "other"} for a, m, i, o, f in
+            con.execute("select at, model, input_tokens, output_tokens, feature from model_calls where at >= ?",
                         (since,)).fetchall()]
-    rows += [{"at": a, "model": m, "in": i, "out": o, "from": "phone"} for a, m, i, o in
-             con.execute("select at, model, input_tokens, output_tokens from phone_calls where at >= ?",
+    rows += [{"at": a, "model": m, "in": i, "out": o, "from": "phone", "feature": f or "other"} for a, m, i, o, f in
+             con.execute("select at, model, input_tokens, output_tokens, feature from phone_calls where at >= ?",
                          (since,)).fetchall()]
     rows.sort(key=lambda c: c["at"])
     return rows
@@ -166,6 +242,29 @@ def _peaks(calls):
         best_n = max(best_n, hi - lo + 1)
         best_t = max(best_t, tokens)
     return best_n, best_t
+
+
+def features_view(calls, now):
+    """The split by feature, phone and tablet together: one row per feature (all of them, zero rows included) with
+    its requests and tokens over the last 7 Pacific days, and the same for today under "today". Pure."""
+    days = _labels(now, 7, ml.PACIFIC)
+    today = days[-1]
+    tot = {f: {"requests": 0, "input_tokens": 0, "output_tokens": 0,
+               "today": {"requests": 0, "input_tokens": 0, "output_tokens": 0}} for f in FEATURES}
+    for c in calls:
+        if c["at"] > now:
+            continue
+        d = datetime.fromtimestamp(c["at"], ml.PACIFIC).date().isoformat()
+        if d not in days:
+            continue
+        f = c.get("feature") or "other"
+        t = tot.setdefault(f, {"requests": 0, "input_tokens": 0, "output_tokens": 0,
+                               "today": {"requests": 0, "input_tokens": 0, "output_tokens": 0}})
+        for part in ((t, t["today"]) if d == today else (t,)):
+            part["requests"] += 1
+            part["input_tokens"] += c["in"]
+            part["output_tokens"] += c["out"]
+    return [{"feature": f, **v} for f, v in tot.items()]
 
 
 def build(goal_rows, calls, now, days=14):
@@ -216,7 +315,7 @@ def build(goal_rows, calls, now, days=14):
                               "phone_requests": sum(1 for c in xs if c.get("from") == "phone")})
 
     return {"mode": gl.BUDGET_MODE, "days": days_ny, "kinds": kinds, "model_days": days_pt, "models": models,
-            "seen": list(SEEN), "seen_note": SEEN_NOTE}
+            "seen": list(SEEN), "seen_note": SEEN_NOTE, "features": features_view(calls, now)}
 
 
 def usage_view(now=None, days=14, con=None):
@@ -230,7 +329,7 @@ def usage_view(now=None, days=14, con=None):
         con = normal.db_open()
     try:
         since = now - (days + 1) * 86400
-        return build(load_goal_rows(con, since), load_calls(con, since), now, days)
+        return build(load_goal_rows(con, since), load_calls(con, now - (max(days, 7) + 1) * 86400), now, days)
     finally:
         if own:
             con.close()

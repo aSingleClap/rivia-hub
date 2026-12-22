@@ -25,6 +25,13 @@
 #                              T050 (Dec 12): optional "reply_after_notifications" (true or false). true means her reply
 #                              before it came after she read your notifications: today.db keeps only a short note
 #                              in place of reply_text, never her words.
+#                              T156: optional "channel" ("text", the default, or "voice": a copy of words he spoke; same
+#                              switches, day log and Step 7 reading as typed words, kept with channel "voice" in the
+#                              day log, except that Step 8's ALL-CAPS and rapid-fire signals don't apply to speech; an
+#                              empty or partial ("partial": true) transcript is dropped: 200, stored false).
+#                              Optional "private": true (any value but false) means a private chat: 200
+#                              {"ok": true, "stored": false, "private": true} before anything is read, stored, sent
+#                              to a model or logged. The same flag on the thumb route stores nothing.
 #   POST /phone/v1/settings/trust/skill     {"skill": "tool:<name>", "mode": 1 | 2 | 3, "note": "..."}  skill tree
 #   POST /phone/v1/settings/trust/kill      {"kill": true | false, "note": "..."}  the off switch
 #
@@ -131,8 +138,15 @@ def handle_settings(body):
     return 200, {"ok": True, **tsettings.view(), "edited": r["changes"]}
 
 
+def _private(body):
+    import rivia_turn_app
+    return isinstance(body, dict) and "private" in body and rivia_turn_app.is_private(body["private"])
+
+
 def handle_feedback(body, con=None, now=None):
     now = time.time() if now is None else now
+    if _private(body):   # a thumb in a private chat is not kept (it would store her words)
+        return 200, {"ok": True, "stored": False, "private": True}
     if not isinstance(body, dict) or set(body) - {"value", "message_id", "text", "day", "note"}:
         return 400, {"ok": False, "code": "bad_request",
                      "error": "send value (1 or -1), message_id, text, and optionally day and note"}
@@ -175,11 +189,24 @@ def is_late_copy(body, now=None):
 
 def handle_words(body, con=None, now=None):
     now = time.time() if now is None else now
+    if _private(body):   # T156 (C): before ANY read, write, model call or log line
+        return 200, {"ok": True, "stored": False, "private": True}
     if not isinstance(body, dict) or set(body) - {"message_id", "text", "reply_text", "day", "sent_at", "reply_at",
-                                                  "chat_id", "reply_after_notifications"}:
+                                                  "chat_id", "reply_after_notifications", "channel", "partial",
+                                                  "private"}:
         return 400, {"ok": False, "code": "bad_request",
-                     "error": "send message_id and text, and optionally reply_text, day, sent_at, reply_at, chat_id "
-                              "and reply_after_notifications"}
+                     "error": "send message_id and text, and optionally reply_text, day, sent_at, reply_at, chat_id, "
+                              "reply_after_notifications, channel and partial"}
+    import rivia_turn_app
+    channel = rivia_turn_app.channel_of(body)
+    if channel is None:
+        return 400, {"ok": False, "code": "bad_value", "error": "channel must be text or voice"}
+    if "partial" in body and not isinstance(body["partial"], bool):
+        return 400, {"ok": False, "code": "bad_value", "error": "partial must be true or false"}
+    if channel == "voice" and (body.get("partial") is True or not isinstance(body.get("text"), str)
+                               or not body["text"].strip()):
+        # A transcript that is empty or still being spoken is not a message: nothing is read or kept.
+        return 200, {"ok": True, "counted": False, "stored": False, "heard": None, "saved": None}
     if "reply_after_notifications" in body and not isinstance(body["reply_after_notifications"], bool):
         return 400, {"ok": False, "code": "bad_value", "error": "reply_after_notifications must be true or false"}
     mid, text, reply = body.get("message_id"), body.get("text"), body.get("reply_text")
@@ -198,6 +225,7 @@ def handle_words(body, con=None, now=None):
     # day, when Layer 9 is on. Never raises and never changes this route's answer.
     import rivia_memory as memory
     memory.log_words(body, now=now)
+    rivia_turn_app.tag_channel("message", mid, channel)
     late = is_late_copy(body, now=now)
     value, heard = sat.read_words(text, sat.right_after_reply(reply, body.get("sent_at"), body.get("reply_at")))
     con, own = _open(con)
@@ -232,7 +260,11 @@ def handle_words(body, con=None, now=None):
 def reading_after(body, status, now=None):
     """Step 7: once Step 6 has answered the phone, read the same copy for Step 7 (it may read the calendar), then the
     Flash read, all in the background so the phone never waits. Errors stay there: Step 6's answer is already sent."""
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or _private(body):
+        return None
+    if body.get("channel") == "voice" and (body.get("partial") is True or not isinstance(body.get("text"), str)
+                                           or not body["text"].strip()):
+        _line_done(body)   # a dropped voice transcript is never read
         return None
     if status != 200:
         _line_done(body)   # nothing will read it, so a mood line waiting on it needn't wait (Nov 28)
@@ -280,7 +312,11 @@ def reading_run(body):
             import rivia_toggles as toggles
             if toggles.runs("l8"):
                 import rivia_style as style   # Step 8: her style, after Step 7 has read the message
-                style.take(body.get("message_id"), body.get("text"))
+                # Speech has no ALL-CAPS and no rapid-fire typing: those two signals are switched off for voice.
+                tune = None
+                if body.get("channel") == "voice":
+                    tune = dict(style._tune(), caps_words=10 ** 9, rapid_count=10 ** 9)
+                style.take(body.get("message_id"), body.get("text"), tune=tune)
         except Exception as e:  # noqa: BLE001  (Step 8 failing never stops Steps 6 and 7)
             import sys
             print("rivia: Step 8 style skipped a message (%s)" % type(e).__name__, file=sys.stderr)
