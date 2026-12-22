@@ -109,6 +109,80 @@ def _summary():
         return db.execute("select count(*) - count(ignored_at), count(ignored_at) from talk_queue where status='waiting'").fetchone()
 
 
+def has_waiting(*, source=None, source_id=None, con=None):
+    """True when at least one waiting row in talk_queue matches the given source/source_id."""
+    if con is None:
+        db = routines._open_ro()
+        if db is None:
+            return False
+    else:
+        db = con
+    with nullcontext(con) if con is not None else closing(db):
+        if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
+            return False
+        clauses = ["status='waiting'"]
+        params = []
+        if source is not None:
+            clauses.append("source=?")
+            params.append(source)
+        if source_id is not None:
+            clauses.append("source_id=?")
+            params.append(str(source_id))
+        row = db.execute(
+            "select 1 from talk_queue where " + " and ".join(clauses) + " limit 1",
+            params,
+        ).fetchone()
+        return row is not None
+
+
+def drop_waiting(*, source=None, source_id=None, source_ids=None, con=None):
+    """Mark matching waiting talk_queue rows as 'dropped'. Returns rowcount without creating routines.db."""
+    if source is None and source_id is None and source_ids is None:
+        raise ValueError("specify source, source_id, or source_ids")
+    if source_id is not None and source_ids is not None:
+        raise ValueError("send source_id or source_ids, not both")
+    ids = None
+    if source_ids is not None:
+        ids = [str(x) for x in source_ids if str(x).strip()]
+        if not ids:
+            return 0
+    if con is None:
+        ro = routines._open_ro()
+        if ro is None:
+            return 0
+        ro.close()
+    with nullcontext(con) if con is not None else closing(routines._open_rw()) as db:
+        if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
+            return 0
+        if ids is not None:
+            total = 0
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                clauses = ["status='waiting'", f"source_id in ({placeholders})"]
+                params = list(chunk)
+                if source is not None:
+                    clauses.append("source=?")
+                    params.append(source)
+                total += db.execute(
+                    "update talk_queue set status='dropped' where " + " and ".join(clauses),
+                    params,
+                ).rowcount
+            return total
+        clauses = ["status='waiting'"]
+        params = []
+        if source is not None:
+            clauses.append("source=?")
+            params.append(source)
+        if source_id is not None:
+            clauses.append("source_id=?")
+            params.append(str(source_id))
+        return db.execute(
+            "update talk_queue set status='dropped' where " + " and ".join(clauses),
+            params,
+        ).rowcount
+
+
 def acknowledge(action, ids, *, now=None):
     if action not in ("ignored", "asked", "told") or not isinstance(ids, list) or not ids or any(
         type(i) is not int or not 0 < i < 2**63 for i in ids
