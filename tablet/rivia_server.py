@@ -18,7 +18,7 @@
 # folders on sys.path first, so every `import rivia_x` below finds its module by name.
 import rivia_paths; rivia_paths.add()  # noqa: E702,I001  (must stay the first import)
 import asyncio
-import json
+import logging
 import sys
 import traceback
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -544,42 +544,33 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
     rivia_tools.ACTIONS or tools/list. Logging never changes the reply."""
     import time
     from starlette.routing import Route
+    from starlette.responses import JSONResponse
+    import rivia_turn_app as turn_app
     inner = route.endpoint
-
-    async def _is_private_request(request):
-        """T156 decision (Dec 22): a private request leaves no timing line either. The flag is read from the query
-        or a small JSON body (the body is cached by Starlette, so the route still reads it) and never stored."""
-        try:
-            import rivia_turn_app as turn_app
-            if turn_app.query_private(request.query_params):
-                return True
-            if request.method == "POST" and "json" in (request.headers.get("content-type") or "").lower():
-                raw = await request.body()
-                if raw and len(raw) <= 262144:
-                    try:
-                        data = json.loads(raw)
-                    except ValueError:
-                        return False
-                    return isinstance(data, dict) and "private" in data and turn_app.is_private(data["private"])
-        except Exception:  # noqa: BLE001
-            return False
-        return False
+    protected = turn_app.protects_request(route.path)
 
     async def endpoint(request):
         t0 = time.perf_counter()
         resp = None
-        private = await _is_private_request(request)
+        if protected:
+            try:
+                request.state.is_private = await turn_app.request_is_private(request)
+            except turn_app.InvalidRequestBody as exc:
+                return exc.response
+            if request.state.is_private:
+                if request.method == "POST" and not turn_app.has_private_reply(route.path):
+                    return JSONResponse(turn_app.PRIVATE_ANSWER)
+                return await inner(request)
         try:
             resp = await inner(request)
             return resp
         finally:
             try:
-                if not private:
-                    status = getattr(resp, "status_code", 500)
-                    ok = status < 400
-                    code = None if ok else ("internal" if status >= 500 else "http_%d" % status)
-                    tools.log_call("app", tool, action, ok, code,
-                                   int((time.perf_counter() - t0) * 1000))
+                status = getattr(resp, "status_code", 500)
+                ok = status < 400
+                code = None if ok else ("internal" if status >= 500 else "http_%d" % status)
+                tools.log_call("app", tool, action, ok, code,
+                               int((time.perf_counter() - t0) * 1000))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -588,11 +579,25 @@ def _logged_route(route, tool="app_emotion", action="route.emotion"):
     wrapped._rivia_log_action = action
     return wrapped
 
+
+class _AccessFormatter(logging.Formatter):
+    def format(self, record):
+        # Uvicorn passes (client address, method, request target, HTTP version, status).
+        _, method, target, _, status = record.args
+        return "%s %s %d" % (method, target.partition("?")[0], status)
+
+
 if __name__ == "__main__":
+    from copy import deepcopy
+
     import uvicorn
+    from uvicorn.config import LOGGING_CONFIG
+
     port = 8787
     if "--port" in sys.argv:
         port = int(sys.argv[sys.argv.index("--port") + 1])
     print("rivia server starting (doors /rivia/v1/mcp, /phone/v1/ and /hub/v1/mcp, http 127.0.0.1:%d). Ctrl+C to stop."
           % port, file=sys.stderr)
-    uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True)
+    log_config = deepcopy(LOGGING_CONFIG)
+    log_config["formatters"]["access"] = {"()": _AccessFormatter}
+    uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True, log_config=log_config)
