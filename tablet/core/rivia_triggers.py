@@ -869,18 +869,6 @@ def _enqueue(row, ts, held=False):
                                source_id="trigger:%d" % row["id"], now=ts)
 
 
-def _tell_routines(name, ts):
-    """A routine may name a trigger as its schedule ({"on_trigger": name}, T161). rivia_routines (not this file)
-    supplies on_trigger_fired(name, now); until it does, this does nothing. Never raises."""
-    try:
-        import rivia_routines as routines
-        hook = getattr(routines, "on_trigger_fired", None)
-        if callable(hook):
-            hook(name, ts)
-    except Exception as exc:  # noqa: BLE001
-        _log("routine hook failed (%s)" % type(exc).__name__)
-
-
 def evaluate(snapshot, event=None, now=None):
     """Go through the active triggers and fire each one that is due. Returns the list of firings
     [{id, name, topic}]. Checks the cooldown and the daily caps (S4). Never raises. Does nothing while the
@@ -930,7 +918,6 @@ def evaluate(snapshot, event=None, now=None):
                 _log("trigger %s consumed, but enqueue failed (%s)" % (row["id"], type(exc).__name__))
                 continue
             fired.append({"id": row["id"], "name": row["name"], "topic": row["then_text"]})
-            _tell_routines(row["name"], ts)
         return fired
     except Exception as exc:  # noqa: BLE001
         _log("evaluate failed (%s)" % type(exc).__name__)

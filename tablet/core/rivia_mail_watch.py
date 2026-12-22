@@ -33,6 +33,14 @@ import rivia_time as rtime
 
 POLL_EVERY_S = 300
 MAX_BACKOFF_S = 3600
+MAX_TRIES = 3
+PERMISSION_LINE = "Rivia needs your permission to read Gmail: Connectors, then Gmail."
+PROBLEMS = {
+    "permission": PERMISSION_LINE,
+    "list_failed": "Gmail didn't answer the last check. Rivia will try again later.",
+    "profile_failed": "Rivia couldn't find out which Google account is signed in, so mail to her is paused.",
+    "fetch_failed": "Rivia couldn't read your mail on the last check. She will try again later.",
+}
 FRESH_S = 2 * 3600
 SEEN_KEEP = 300
 B_PER_DAY = 10
@@ -44,7 +52,8 @@ SWITCH = "connector.gmail"
 
 K_STATE = "mail_watch_state"
 K_LABEL = "mail_label"
-K_ON = "mail_label_on"
+K_ON = "mail_label_on"          # part B: "write to her"
+K_WATCH = "mail_watch_on"       # part A: watching for email triggers (default on)
 K_ON_AT = "mail_label_on_at"
 
 _LOCK = threading.Lock()
@@ -100,26 +109,30 @@ def _valid_label(name):
 
 
 def get_settings():
-    """{"on": bool, "label": str, "default_label": "Rivia"}. The feature is off until Jordan turns it on."""
+    """{"watch": bool, "write_to_her": bool, "label": str, "default_label": "Rivia"}. Watching for email triggers
+    is on by default (it does nothing without a trigger); writing to her is off until Jordan turns it on."""
     label = _meta_get(K_LABEL, DEFAULT_LABEL)
-    return {"on": _meta_get(K_ON, "0") == "1", "label": label if _valid_label(label) else DEFAULT_LABEL,
-            "default_label": DEFAULT_LABEL}
+    return {"watch": _meta_get(K_WATCH, "1") == "1", "write_to_her": _meta_get(K_ON, "0") == "1",
+            "label": label if _valid_label(label) else DEFAULT_LABEL, "default_label": DEFAULT_LABEL}
 
 
-def set_settings(*, on=None, label=None, door=None, now=None):
-    """Jordan's choices, from the app only (M8). Turning it on starts the clock: mail from before then is ignored."""
+def set_settings(*, watch=None, write_to_her=None, label=None, door=None, now=None):
+    """Jordan's choices, from the app only (M8). Turning writing on starts the clock: mail from before is ignored."""
     if door != DOOR:
         raise MailWatchError("not_allowed", "app only")
-    if on is not None and type(on) is not bool:
-        raise MailWatchError("bad_request", "on must be true or false")
+    for value in (watch, write_to_her):
+        if value is not None and type(value) is not bool:
+            raise MailWatchError("bad_request", "that must be true or false")
     if label is not None and not _valid_label(label):
         raise MailWatchError("bad_request", "that label name can't be used (Gmail's own labels never can)")
     pairs = {}
     if label is not None:
         pairs[K_LABEL] = label
-    if on is not None:
-        pairs[K_ON] = "1" if on else "0"
-        if on and _meta_get(K_ON, "0") != "1":
+    if watch is not None:
+        pairs[K_WATCH] = "1" if watch else "0"
+    if write_to_her is not None:
+        pairs[K_ON] = "1" if write_to_her else "0"
+        if write_to_her and _meta_get(K_ON, "0") != "1":
             pairs[K_ON_AT] = repr(routines._now(now))
     if pairs:
         _meta_set(pairs)
@@ -129,7 +142,8 @@ def set_settings(*, on=None, label=None, door=None, now=None):
 # ---------- state ----------
 
 def _fresh_state():
-    return {"seeded": False, "seen": [], "done_b": [], "next_poll": 0.0, "fails": 0, "b_day": "", "b_n": 0}
+    return {"seeded": False, "seen": [], "done_b": [], "next_poll": 0.0, "fails": 0, "b_day": "", "b_n": 0,
+            "last_check": 0.0, "problem": "", "tries": {}}
 
 
 def _id_list(value):
@@ -147,7 +161,7 @@ def _load_state():
     state["seeded"] = raw.get("seeded") is True
     state["seen"] = _id_list(raw.get("seen"))
     state["done_b"] = _id_list(raw.get("done_b"))
-    for key in ("next_poll",):
+    for key in ("next_poll", "last_check"):
         if isinstance(raw.get(key), (int, float)) and not isinstance(raw.get(key), bool):
             state[key] = float(raw[key])
     for key in ("fails", "b_n"):
@@ -155,6 +169,11 @@ def _load_state():
             state[key] = raw[key]
     if isinstance(raw.get("b_day"), str):
         state["b_day"] = raw["b_day"]
+    if isinstance(raw.get("problem"), str) and raw["problem"] in PROBLEMS:
+        state["problem"] = raw["problem"]
+    tries = raw.get("tries")
+    if isinstance(tries, dict):
+        state["tries"] = {k: v for k, v in list(tries.items())[:100] if isinstance(k, str) and type(v) is int}
     return state
 
 
@@ -252,16 +271,22 @@ def tick(now=None):
         _LOCK.release()
 
 
+def _backoff(state, ts):
+    state["fails"] += 1
+    state["next_poll"] = ts + min(POLL_EVERY_S * 2 ** state["fails"], MAX_BACKOFF_S)
+
+
 def _tick(now):
     if not _gmail_on():
         return None
     settings = get_settings()
-    rows = _email_rows()
-    if not settings["on"] and not rows:
+    rows = _email_rows() if settings["watch"] else []
+    if not settings["write_to_her"] and not rows:
         return None
     ts = routines._now(now)
     state = _load_state()
-    if state["next_poll"] > ts:
+    # A wait further ahead than the longest back-off can only come from a clock that jumped: it counts as over.
+    if 0 < state["next_poll"] - ts <= MAX_BACKOFF_S:
         return None
     module = _gmail_module()
     watch_poll = getattr(module, "watch_poll", None) if module is not None else None
@@ -269,7 +294,7 @@ def _tick(now):
         return None
 
     def b_allowed():
-        return get_settings()["on"]
+        return get_settings()["write_to_her"]
 
     try:
         on_at = float(_meta_get(K_ON_AT, "0") or 0.0)
@@ -279,21 +304,28 @@ def _tick(now):
     result = _run_in_connector(
         watch_poll, seed=seed, seen_a=set(state["seen"]), done_b=set(state["done_b"]),
         after_ts=int(ts - FRESH_S), want_a=bool(rows),
-        label_name=settings["label"] if settings["on"] else None,
+        label_name=settings["label"] if settings["write_to_her"] else None,
         b_since_s=max(on_at, ts - FRESH_S), keep_going=_gmail_on, b_allowed=b_allowed)
+    state["last_check"] = ts
     if not isinstance(result, dict) or result.get("ok") is not True:
-        state["fails"] += 1
-        state["next_poll"] = ts + min(POLL_EVERY_S * 2 ** state["fails"], MAX_BACKOFF_S)
+        code = result.get("error") if isinstance(result, dict) else None
+        if code == "permission":
+            # Its own state: one plain line on the screen, one log line, and no asking more than once an hour.
+            if state["problem"] != "permission":
+                _log("Gmail permission missing: waiting")
+            state["problem"] = "permission"
+            state["next_poll"] = ts + MAX_BACKOFF_S
+        else:
+            _backoff(state, ts)
+            state["problem"] = code if code in PROBLEMS else "list_failed"
+            _log("poll failed (%s), trying again in %d s" % (state["problem"], state["next_poll"] - ts))
         _save_state(state)
-        _log("poll failed (%s), trying again in %d s" % ((result or {}).get("error", "error")
-                                                         if isinstance(result, dict) else "error",
-                                                         state["next_poll"] - ts))
         return None
 
     if seed:
         state["seen"] = _remember(state["seen"], result["listed_a"])
         state["done_b"] = _remember(state["done_b"], result["listed_b"])
-        state.update(seeded=True, fails=0, next_poll=ts + POLL_EVERY_S)
+        state.update(seeded=True, fails=0, problem="", next_poll=ts + POLL_EVERY_S)
         _save_state(state)
         _log("seeded (%d known)" % len(result["listed_a"]))
         return None
@@ -301,7 +333,7 @@ def _tick(now):
     if not _gmail_on():   # M1: switched off while the poll ran. Keep nothing, so none of it is lost; retry when on.
         _log("switched off during the poll: nothing kept")
         return None
-    if not b_allowed():   # the label feature was turned off during the poll: its messages are left alone
+    if not b_allowed():   # writing to her was turned off during the poll: its messages are left alone
         result["b"], result["ids_b"] = [], []
 
     # Remember what was handled BEFORE anything fires (M5).
@@ -312,10 +344,23 @@ def _tick(now):
     to_send = [item for item in result["b"] if isinstance(item, dict)][:room]
     capped = len(result["b"]) - len(to_send)
     state["b_n"] += len(to_send)
-    state["seen"] = _remember(state["seen"], result["ids_a"])
-    state["done_b"] = _remember(state["done_b"], result["ids_b"])
-    state["fails"] = 1 if result.get("error") else 0
-    state["next_poll"] = ts + (min(POLL_EVERY_S * 2, MAX_BACKOFF_S) if result.get("error") else POLL_EVERY_S)
+    # One message that can't be read never blocks the others: it is tried again, and given up after MAX_TRIES polls.
+    tries = dict(state["tries"])
+    gave_up = []
+    for mid in result.get("failed") or []:
+        tries[mid] = tries.get(mid, 0) + 1
+        if tries[mid] >= MAX_TRIES:
+            gave_up.append(mid)
+            del tries[mid]
+    handled = set(result["ids_a"]) | set(result["ids_b"]) | set(gave_up)
+    state["tries"] = {k: v for k, v in tries.items() if k not in handled}
+    state["seen"] = _remember(state["seen"], result["ids_a"] + gave_up)
+    state["done_b"] = _remember(state["done_b"], result["ids_b"] + gave_up)
+    if result.get("error"):   # part of the poll failed (one list, the profile): back off for real, carry on with the rest
+        _backoff(state, ts)
+        state["problem"] = result["error"] if result["error"] in PROBLEMS else "list_failed"
+    else:
+        state.update(fails=0, problem="", next_poll=ts + POLL_EVERY_S)
     _save_state(state)
 
     sent = fired = 0
@@ -330,21 +375,54 @@ def _tick(now):
             continue
         if _enqueue_mail(item, ts):
             sent += 1
-    _log("polled: %d new, %d matched a trigger, %d to Rivia, %d ignored, %d held back" % (
-        len(result["ids_a"]), fired, sent, result["ignored"], capped))
-    return {"new": len(result["ids_a"]), "fired": fired, "mail": sent, "ignored": result["ignored"], "held": capped}
+    _log("polled: %d new, %d matched a trigger, %d to Rivia, %d ignored, %d held back, %d unreadable, %d given up, "
+         "%d dropped" % (len(result["ids_a"]), fired, sent, result["ignored"], capped,
+                         len(result.get("failed") or []), len(gave_up), result.get("dropped") or 0))
+    return {"new": len(result["ids_a"]), "fired": fired, "mail": sent, "ignored": result["ignored"], "held": capped,
+            "gave_up": len(gave_up), "dropped": result.get("dropped") or 0}
+
+
+def screen(now=None):
+    """The GET /phone/v1/screens/email body: both switches, the label, when it last looked, the last problem in
+    plain words and how many mails to her were taken today. No email text, subject or address."""
+    ts = routines._now(now)
+    settings = get_settings()
+    state = _load_state()
+    problem = state["problem"]
+    gmail_on = _gmail_on()
+    return {
+        "ok": True,
+        "watch": settings["watch"],
+        "write_to_her": settings["write_to_her"],
+        "label": settings["label"],
+        "default_label": settings["default_label"],
+        "gmail_on": gmail_on,
+        "last_check": state["last_check"] or None,
+        "problem": ("The Gmail connector is off. Turn it on under Connectors." if not gmail_on
+                    else PROBLEMS.get(problem)),
+        "today_count": state["b_n"] if state["b_day"] == rtime.day_key(ts) else 0,
+        "per_day": B_PER_DAY,
+        "how": "Email yourself with +rivia added to your address, or put your label on a message you sent yourself.",
+    }
 
 
 def _enqueue_mail(item, ts):
-    """Put one proven message from Jordan in the talk queue as outside text. Only its subject (up to 90 characters) is
-    carried; the reason names the message id and says to read it with gmail_read_email, which treats the text as
-    outside text. No email text is kept on the tablet. Returns True when queued."""
-    subject = item.get("subject")
+    """Put one proven message from Jordan in the talk queue as outside text. Only its subject (up to 90 characters)
+    is carried, and not even that for a forward or a reply (someone else wrote those words); the reason names the
+    message id and says to read it with gmail_read_email, which treats the text as outside text. No email text is
+    kept on the tablet. Returns True when queued."""
     mid = item.get("id")
     if not isinstance(mid, str) or not mid:
         return False
+    subject = item.get("subject")
     subject = subject.strip()[:90] if isinstance(subject, str) else ""
-    topic = (MAIL_TOPIC_PREFIX + subject) if subject else "You emailed me something"
+    kind = item.get("kind")
+    if kind == "forward":
+        topic = "You forwarded me an email"
+    elif kind == "reply":
+        topic = "You replied to an email and sent it to me"
+    else:
+        topic = (MAIL_TOPIC_PREFIX + subject) if subject else "You emailed me something"
     try:
         import rivia_speak
         rivia_speak.enqueue(

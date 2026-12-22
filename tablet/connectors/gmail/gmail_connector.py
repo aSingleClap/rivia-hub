@@ -542,11 +542,11 @@ def verify_owner_mail(msg, owner):
     """Is this message really sent by the owner, to himself? Returns (True, "") or (False, reason code).
 
     Anyone can write any name in From, so From alone proves nothing, and mail he sends to himself never crosses
-    Google's incoming servers, so it has no Authentication-Results to check. The proof is Gmail's own SENT label (its
+    Google's incoming servers, so there is no header of Google's to check. The proof is Gmail's own SENT label (its
     system label id "SENT", compared by id, never by name): Gmail sets it only on mail sent from the signed-in account,
     and no outside sender and no filter can. On top of that: exactly one From, his address; exactly one To, his address
     (a +tag is allowed there); no Cc; no Resent-* headers; no Sender but his; not spam or trash. Header lines claiming
-    anything else (including any Authentication-Results) are never trusted or looked at."""
+    anything else written in the headers or the body is never trusted."""
     if not isinstance(owner, str) or owner.count("@") != 1:
         return False, "no_owner"
     owner = owner.strip().lower()
@@ -599,44 +599,84 @@ def _watch_get(url, params, timeout_s):
     return status, data, _check_google_response(status, data)
 
 
-def owner_address(timeout_s=6.0):
-    """The signed-in Google account's own address, asked of Google at run time. None when it can't be established."""
+PERMISSION_CODES = frozenset({"needs_google_permission", "calendar_login_expired"})
+WATCH_PAGE_MAX = 100
+_SUBJECT_PREFIX = r"^(?:\s*(re|fwd?)\s*:)+"
+
+
+def _no_permission(err):
+    return isinstance(err, dict) and err.get("code") in PERMISSION_CODES
+
+
+def _owner_lookup(timeout_s):
+    """(address, error) for the signed-in Google account, asked of Google at run time."""
     status, data, err = _watch_get(PROFILE_URL, None, timeout_s)
     if err is not None or not isinstance(data, dict):
-        return None
+        return None, err or {"code": "profile_failed"}
     addr = data.get("emailAddress")
     if not isinstance(addr, str):
-        return None
+        return None, {"code": "profile_failed"}
     addr = addr.strip().lower()
     if addr.count("@") != 1 or len(addr) > 254 or any(c.isspace() or ord(c) < 32 for c in addr):
-        return None
-    return addr
+        return None, {"code": "profile_failed"}
+    return addr, None
+
+
+def owner_address(timeout_s=6.0):
+    """The signed-in Google account's own address, or None when it can't be established."""
+    return _owner_lookup(timeout_s)[0]
 
 
 def _find_label_id(name, timeout_s):
-    """The id of the owner's own (user-made) label called name, or None. Gmail's system labels never count."""
+    """(id, error): the id of the owner's own (user-made) label called name. Gmail's system labels never count."""
     status, data, err = _watch_get(LABELS_URL, None, timeout_s)
     if err is not None or not isinstance(data, dict) or not isinstance(data.get("labels"), list):
-        return None
+        return None, err
     wanted = name.strip().lower()
     for item in data["labels"]:
         if (isinstance(item, dict) and item.get("type") == "user" and isinstance(item.get("name"), str)
                 and item["name"].strip().lower() == wanted and isinstance(item.get("id"), str)):
-            return item["id"]
-    return None
+            return item["id"], None
+    return None, None
 
 
-def _list_ids(params, timeout_s):
-    status, data, err = _watch_get(MESSAGES_URL, params, timeout_s)
-    if err is not None:
-        return None
-    raw = data.get("messages") if isinstance(data, dict) else []
-    out = []
-    for entry in raw if isinstance(raw, list) else []:
-        mid = _clean_message_id(entry.get("id")) if isinstance(entry, dict) else None
-        if mid and mid not in out:
-            out.append(mid)
-    return out[:WATCH_LIST_MAX]
+def _list_ids(params, timeout_fn):
+    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err only when the first page
+    failed; dropped = how many more there were beyond the cap (an estimate, at least 1 when there are more)."""
+    ids = []
+    page = dict(params)
+    page["maxResults"] = str(WATCH_LIST_MAX)
+    dropped = 0
+    for _ in range(WATCH_PAGE_MAX // WATCH_LIST_MAX + 1):
+        status, data, err = _watch_get(MESSAGES_URL, page, timeout_fn())
+        if err is not None:
+            return {"ids": ids, "err": err if not ids else None, "dropped": dropped}
+        raw = data.get("messages") if isinstance(data, dict) else []
+        for entry in raw if isinstance(raw, list) else []:
+            mid = _clean_message_id(entry.get("id")) if isinstance(entry, dict) else None
+            if mid and mid not in ids:
+                ids.append(mid)
+        nxt = kit.google_next_page(page, data)
+        if nxt is None:
+            break
+        if len(ids) >= WATCH_PAGE_MAX:
+            est = data.get("resultSizeEstimate") if isinstance(data, dict) else None
+            dropped = max(1, est - len(ids)) if type(est) is int else 1
+            ids = ids[:WATCH_PAGE_MAX]
+            break
+        page = nxt
+        page["maxResults"] = str(WATCH_LIST_MAX)
+    return {"ids": ids[:WATCH_PAGE_MAX], "err": None, "dropped": dropped}
+
+
+def mail_kind(msg):
+    """'forward', 'reply' or 'plain', from how the subject starts (Fwd:, Fw:, Re:, any case, repeated). The words of
+    a forward or reply were written by someone else, so they are never carried; only this kind is."""
+    m = re.match(_SUBJECT_PREFIX, _header_first(_headers_map(msg), "subject"), re.IGNORECASE)
+    if not m:
+        return "plain"
+    first = re.match(r"\s*(re|fwd?)", m.group(0), re.IGNORECASE).group(1).lower()
+    return "reply" if first == "re" else "forward"
 
 
 def _a_record(msg):
@@ -662,40 +702,81 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
     """One poll of Gmail for core/rivia_mail_watch.py. Must run inside the connector context (the caller sets it).
 
     seed: only list the ids, fetch nothing. seen_a / done_b: ids already handled (sets). after_ts: only mail since then.
-    want_a: some email trigger exists. label_name: the owner's label for part B, or None. b_since_s: B ignores mail
-    that arrived before this. keep_going() / b_allowed(): the connector switch and the label feature are still on.
-    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id","subject"}], "ignored",
-    "stopped", "error"}. ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not
-    reached (budget, the 10 a poll cap, a switch turned off) is left for the next poll. Nothing about a message is logged here."""
+    want_a: some email trigger exists. label_name: the owner's label for part B, or None (B off). b_since_s: B ignores
+    mail that arrived before this. keep_going() / b_allowed(): the connector switch and part B are still on.
+    Part B lists only mail Gmail marks SENT: once with his label's id, once to his +rivia address. Each message is
+    then checked again by verify_owner_mail and is_for_rivia, whatever the list returned.
+    Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id","kind","subject"}],
+    "ignored", "failed": [ids that could not be read], "dropped", "stopped", "error", "permission"}.
+    ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not reached (budget, the 10
+    a poll cap, a switch turned off) is left for the next poll. A problem with part B never stops part A. Nothing
+    about a message is logged here."""
     deadline = time.monotonic() + budget_s
 
     def left():
         return deadline - time.monotonic()
 
+    def t(cap):
+        return max(1.0, min(cap, left()))
+
     out = {"ok": True, "listed_a": [], "listed_b": [], "ids_a": [], "ids_b": [], "a": [], "b": [], "ignored": 0,
-           "stopped": False, "error": None}
+           "failed": [], "dropped": 0, "stopped": False, "error": None, "permission": False}
+
+    def stop_permission():
+        return {**out, "ok": False, "error": "permission", "permission": True}
+
     owner = label_id = None
     if label_name and keep_going() and b_allowed():
-        owner = owner_address(max(1.0, min(META_TIMEOUT_S, left())))
-        label_id = _find_label_id(label_name, max(1.0, min(META_TIMEOUT_S, left()))) if owner else None
-    list_params = {"q": "after:%d" % int(after_ts), "maxResults": str(WATCH_LIST_MAX)}
+        owner, err = _owner_lookup(t(META_TIMEOUT_S))
+        if _no_permission(err):
+            return stop_permission()
+        if owner is None:
+            out["error"] = "profile_failed"
+        else:
+            label_id, err = _find_label_id(label_name, t(META_TIMEOUT_S))
+            if _no_permission(err):
+                return stop_permission()
+    attempted = failed_lists = 0
+    base = {"q": "after:%d" % int(after_ts)}
     if want_a or seed:
-        ids = _list_ids(list_params, max(1.0, min(LIST_TIMEOUT_S, left())))
-        if ids is None:
-            return {**out, "ok": False, "error": "list_failed"}
-        out["listed_a"] = ids
-    if owner:   # part B: only mail he SENT, to himself (Gmail's SENT label), then checked again on each message
-        ids = _list_ids({"q": "after:%d to:me" % int(after_ts), "labelIds": "SENT", "maxResults": str(WATCH_LIST_MAX)},
-                        max(1.0, min(LIST_TIMEOUT_S, left())))
-        if ids is None:
-            return {**out, "ok": False, "error": "list_failed"}
-        out["listed_b"] = ids
+        attempted += 1
+        res = _list_ids(base, lambda: t(LIST_TIMEOUT_S))
+        if _no_permission(res["err"]):
+            return stop_permission()
+        if res["err"] is not None:
+            failed_lists += 1
+        out["listed_a"] = res["ids"]
+        out["dropped"] += res["dropped"]
+    if owner:
+        local, _, domain = owner.partition("@")
+        b_lists = [{**base, "labelIds": ["SENT", label_id]}] if label_id else []
+        b_lists.append({"q": "after:%d to:%s+rivia@%s" % (int(after_ts), local.split("+", 1)[0], domain),
+                        "labelIds": "SENT"})
+        for params in b_lists:
+            attempted += 1
+            res = _list_ids(params, lambda: t(LIST_TIMEOUT_S))
+            if _no_permission(res["err"]):
+                return stop_permission()
+            if res["err"] is not None:
+                failed_lists += 1
+                continue
+            for mid in res["ids"]:
+                if mid not in out["listed_b"]:
+                    out["listed_b"].append(mid)
+            out["dropped"] += res["dropped"]
+    if attempted and failed_lists == attempted:
+        return {**out, "ok": False, "error": "list_failed"}
+    if failed_lists:
+        out["error"] = "list_failed"
+        if seed:
+            return {**out, "ok": False}
     if seed:
         return out
 
     todo_b = [m for m in reversed(out["listed_b"]) if m not in done_b]
     todo_a = [m for m in reversed(out["listed_a"]) if m not in seen_a] if want_a else []
     fetches = 0
+    bad = set()
     for mid in todo_b:
         if fetches >= max_fetch or left() < 1.0:
             break
@@ -704,13 +785,15 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
             break
         fetches += 1
         status, msg, err = _watch_get(_message_url(mid), {"format": "metadata", "metadataHeaders": list(B_META_HEADERS)},
-                                      max(1.0, min(META_TIMEOUT_S, left())))
+                                      t(META_TIMEOUT_S))
         if status == 404:
             out["ids_b"].append(mid)
             continue
+        if _no_permission(err):
+            return stop_permission()
         if err is not None or not isinstance(msg, dict):
-            out["error"] = "fetch_failed"
-            break
+            bad.add(mid)
+            continue
         out["ids_b"].append(mid)
         rec = _a_record(msg)
         if mid in todo_a:
@@ -720,10 +803,11 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
         if not verified or not is_for_rivia(msg, owner, label_id) or rec["at"] < b_since_s:
             out["ignored"] += 1
             continue
-        out["b"].append({"id": mid, "subject": mail_subject(msg)})
-    if out["error"] is None and not out["stopped"]:
+        kind = mail_kind(msg)
+        out["b"].append({"id": mid, "kind": kind, "subject": mail_subject(msg) if kind == "plain" else ""})
+    if not out["stopped"]:
         for mid in todo_a:
-            if mid in out["ids_a"]:
+            if mid in out["ids_a"] or mid in bad:
                 continue
             if fetches >= max_fetch or left() < 1.0:
                 break
@@ -732,15 +816,22 @@ def watch_poll(*, seed, seen_a, done_b, after_ts, want_a, label_name, b_since_s,
                 break
             fetches += 1
             status, msg, err = _watch_get(_message_url(mid), {"format": "metadata", "metadataHeaders": list(WATCH_META_HEADERS)},
-                                          max(1.0, min(META_TIMEOUT_S, left())))
+                                          t(META_TIMEOUT_S))
             if status == 404:
                 out["ids_a"].append(mid)
                 continue
+            if _no_permission(err):
+                return stop_permission()
             if err is not None or not isinstance(msg, dict):
-                out["error"] = "fetch_failed"
-                break
+                bad.add(mid)
+                continue
             out["ids_a"].append(mid)
             out["a"].append(_a_record(msg))
+    if bad:
+        if len(bad) >= 2 and not out["ids_a"] and not out["ids_b"]:
+            out["error"] = "fetch_failed"   # several, and nothing could be read at all: an outage, not a bad message
+        else:
+            out["failed"] = sorted(bad)
     return out
 
 

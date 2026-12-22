@@ -993,23 +993,6 @@ reset(level=2)
 SWITCHES["connector.gmail"] = True
 r = trg.tool_suggest("Mail", "email", {"from": "x.com"}, "Hi")
 ok(r.get("ok") and r["status"] == "suggested", "level 2: she may suggest one")
-# the routines hook: on_trigger_fired(name, now) is told when a trigger fires, and a broken hook can't stop the firing
-import rivia_routines as _routines
-HOOKED = []
-_routines.on_trigger_fired = lambda name, now: HOOKED.append((name, now))
-reset()
-SWITCHES["connector.gmail"] = True
-et2 = trg.add("Hooked", "email", {"important": True}, "Look at the new mail", now=CREATED)
-ok(len(trg.on_email([et2["id"]], CREATED + 100)) == 1 and HOOKED == [("Hooked", CREATED + 100)],
-   "a firing tells rivia_routines.on_trigger_fired(name, now)")
-def _boom(name, now):
-    raise RuntimeError("boom")
-_routines.on_trigger_fired = _boom
-reset()
-SWITCHES["connector.gmail"] = True
-et3 = trg.add("Hooked", "email", {"important": True}, "Look at the new mail", now=CREATED)
-ok(len(trg.on_email([et3["id"]], CREATED + 100)) == 1, "a failing hook doesn't stop the firing")
-del _routines.on_trigger_fired
 # migration: a Phase C database (kinds up to motion) is rebuilt to take email
 reset()
 SWITCHES["connector.gmail"] = True
