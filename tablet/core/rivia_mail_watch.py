@@ -248,9 +248,12 @@ def _run_in_connector(fn, **kwargs):
     import rivia_connectors as connectors
     var = connectors._CURRENT_CONNECTOR
     token = var.set(CONNECTOR)
+    # The poll only reads (GET): mark it as a reading call the way _run_tool_body does (hard limits, T155).
+    kind_token = connectors._CURRENT_KIND.set("reads")
     try:
         return fn(**kwargs)
     finally:
+        connectors._CURRENT_KIND.reset(kind_token)
         var.reset(token)
 
 
