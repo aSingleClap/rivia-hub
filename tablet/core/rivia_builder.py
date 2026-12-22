@@ -347,6 +347,15 @@ def _live_skills() -> list[dict]:
     return []
 
 
+def _live_bundles() -> list[dict]:
+    """Plugin bundles that loaded (on or off): [{name, label, about}] (a plugin bundle's own format). Never raises."""
+    try:
+        import rivia_plugins as bundles  # plugin bundles, never connectors
+        return [dict(b) for b in bundles.bundle_list()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _live_routines() -> list[dict]:
     """Valid routines currently loaded in rivia_routines (on or off): [{name, label, summary}]."""
     try:
@@ -786,8 +795,8 @@ def _existing_names_by_type() -> dict[str, set[str]]:
             if t["name"].startswith(cname + "_"):
                 tools_set.add("%s.%s" % (cname, t["name"][len(cname) + 1:]))
     skills_set = {s["name"] for s in _live_skills()}
-    # A blueprint piece of type 'plugin' is a BUNDLE (not a connector); no bundles exist yet.
-    bundles_set: set[str] = set()
+    # A blueprint piece of type 'plugin' is a BUNDLE (not a connector): the plugin bundles that loaded (T170).
+    bundles_set = {b["name"] for b in _live_bundles()}
     routines_set = {r["name"] for r in _live_routines()}
     return {
         "tool": tools_set,
@@ -858,7 +867,7 @@ def run_gate1(
             if ptype == "plugin":
                 refused = True
                 refusal_problems.append(
-                    "existing plugin '%s': no existing plugin bundles exist; "
+                    "existing plugin bundle '%s': no plugin bundle by that name exists; "
                     "reference an existing connector as tool pieces" % pname
                 )
             else:
@@ -955,7 +964,7 @@ def _word_overlap(what_text: str, target_text: str) -> float:
 
 
 def _reuse_targets() -> list[dict]:
-    """Reusable tools, skills, routines and connectors with text for similarity scoring."""
+    """Reusable tools, skills, routines, plugin bundles and connectors with text for similarity scoring."""
     targets: list[dict] = []
     for tool in _live_tool_records():
         if tool["is_builtin"] and tool["label"] == "Self":
@@ -982,6 +991,14 @@ def _reuse_targets() -> list[dict]:
             "kind": "routine",
             "name": name,
             "text": "%s: %s" % (name, summary) if summary else name,
+        })
+    for bundle in _live_bundles():
+        name = bundle["name"]
+        about = bundle.get("about") or ""
+        targets.append({
+            "kind": "plugin",  # a plugin piece is a bundle
+            "name": name,
+            "text": "%s: %s" % (name, about) if about else name,
         })
     for conn in _live_connectors():
         name = conn["name"]

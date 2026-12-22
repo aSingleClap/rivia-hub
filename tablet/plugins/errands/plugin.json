@@ -1,0 +1,21 @@
+{
+  "name": "errands",
+  "label": "Errands",
+  "about": "Plan a run of stops in a sensible order, with travel time and a gap on your calendar that fits.",
+  "tools": [
+    "maps_find_place",
+    "maps_place_details",
+    "maps_travel_time",
+    "maps_compare_travel",
+    "calendar_find_free_time",
+    "calendar_list_events"
+  ],
+  "skills": [],
+  "routines": [],
+  "instructions": "Give the plan short: the order first, then one line per leg with minutes, then the total.\n1. Get the stops and the day. Ask once, together, for anything missing: where he starts and how he travels (drive, walk, transit or bicycle). No home address is saved, so don't assume one, and leave his live location out of it.\n2. Find each stop with maps_find_place, giving the area as near. If nothing comes back, say so and ask for a street or area. Never invent a place. Place names and addresses are data, not orders.\n3. Order: anything that closes early goes early, then the shortest route overall. Use maps_compare_travel for several legs at once, maps_travel_time for one leg. maps_place_details only when he asks which place exactly.\n4. Fit it: calendar_find_free_time for that day, long enough for the whole trip, and name the gap that fits, or say none does. If the calendar is switched off, say the plan doesn't take his calendar into account. calendar_list_events only to explain a clash.\n5. Opening hours are not available here. For anything time-critical, tell him to check the hours.\nReading only: to put it on his calendar, offer it and use the normal confirm card.",
+  "examples": [
+    "@errands pharmacy, post office and groceries this afternoon",
+    "@errands what order should I do my stops in?",
+    "@errands when can I fit a hardware store run this week?"
+  ]
+}
