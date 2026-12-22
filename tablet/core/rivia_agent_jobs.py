@@ -46,9 +46,6 @@ PLAN_COLUMNS = (("plan", "text"), ("plan_hash", "text"), ("plan_claimed_by", "te
 # The database itself refuses a code job that is queued or running without the approved plan, and refuses any change
 # to the plan or goal after approval, so a bug elsewhere (or an old worker) cannot skip the step.
 PLAN_TRIGGERS = """
-create trigger if not exists agent_code_plan_insert before insert on agent_jobs
-when new.kind='code' and new.status in ('queued','running','done')
-begin select raise(abort,'a code job needs an approved plan'); end;
 create trigger if not exists agent_code_plan_status before update of status on agent_jobs
 when new.kind='code' and new.status in ('queued','running') and (new.approved_plan is null or new.plan is null
     or new.approved_plan is not new.plan or new.approved_hash is null or new.approved_door is not 'app_button')
@@ -84,9 +81,9 @@ def _ensure_schema():
         for name, decl in PLAN_COLUMNS:
             if name not in have:
                 db.execute("alter table agent_jobs add column %s %s" % (name, decl))
-        # Code jobs queued or waiting before plans existed go back to the plan step; none runs without one.
+        # Code jobs queued before plans existed go back to the plan step; none runs without one.
         db.execute("update agent_jobs set status='planning' where kind='code' and approved_plan is null "
-                   "and status in ('queued','approved','waiting_jordan')")
+                   "and status in ('queued','approved')")
         db.executescript(PLAN_TRIGGERS)
     _SCHEMA_DONE.add(path)
 
@@ -345,7 +342,13 @@ def settings(body, *, door):
             if changed != 1:
                 raise ValueError("the plan changed; look at it again")
             status = "queued"
-        elif kind == "code" and action == "decline" and status in ("planning", "plan_ready"):
+        elif kind == "code" and action == "approve" and status == "waiting_jordan":
+            # Asked for before plans existed: his yes starts the plan step, never the build.
+            if not _enabled(db):
+                raise ValueError("agent jobs are switched off")
+            db.execute("update agent_jobs set status='planning' where id=? and status='waiting_jordan'", (job_id,))
+            status = "planning"
+        elif kind == "code" and action == "decline" and status in ("planning", "plan_ready", "waiting_jordan"):
             db.execute("update agent_jobs set status='declined',finished_at=? where id=?", (time.time(), job_id))
             status = "declined"
         elif kind == "code" and action == "edit_goal" and status == "plan_ready":

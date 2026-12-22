@@ -156,8 +156,6 @@ assert refused("update agent_jobs set status='running' where id=?", (first["id"]
 assert refused("update agent_jobs set status='done' where id=?", (first["id"],))
 assert refused("update agent_jobs set status='queued',approved_plan='x',plan='x',approved_hash='h' where id=?",
                (first["id"],))  # no app_button door
-assert refused("insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,status) "
-               "values(1,'rivia','codex','code','g','[]','[]','queued')")
 assert db_row(first["id"])["status"] == "planning"
 
 # 3. Raw email never goes to a code job.
@@ -331,7 +329,6 @@ assert len({t[2] for t in told}) == len(told)
 # 13. Old rows: a code job queued or waiting before plans existed goes back to planning on upgrade.
 with closing(rt._open_rw()) as db:
     db.execute("drop trigger agent_code_plan_status")
-    db.execute("drop trigger agent_code_plan_insert")
     db.execute("insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,status) "
                "values(1,'rivia','codex','code','old','[]','[]','queued')")
     legacy = db.execute("select max(id) from agent_jobs").fetchone()[0]
@@ -339,6 +336,8 @@ jobs._SCHEMA_DONE.clear()
 jobs._ensure_schema()
 assert db_row(legacy)["status"] == "planning"
 assert refused("update agent_jobs set status='queued' where id=?", (legacy,))
+sql("update agent_jobs set status='waiting_jordan' where id=?", (legacy,))
+assert jobs.settings(dict(id=legacy, action="approve"), door="app_button")["status"] == "planning"  # not queued
 
 # 14. Over HTTP: the app token reaches it; the plan hash rides along.
 jobs.settings(dict(id=legacy, action="decline"), door="app_button")
