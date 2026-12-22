@@ -570,13 +570,17 @@ def _set_marker(scopes):
         return False
 
 
-def sync_permission_marker(missing_scopes):
-    """A sign-in brings the marker in line with what is still missing: anything that came back is forgotten, so losing
-    it again is announced. Never adds to it (only a delivered notice does). Never raises."""
+def sync_permission_marker():
+    """A sign-in brings the marker in line with what is still missing, from a fresh read of the token: anything that
+    came back is forgotten, so losing it again is announced. Never adds to it (only a delivered notice does), and
+    leaves it alone if the connectors couldn't be checked. Never raises."""
     try:
         with token_lock("notice"):
+            fresh = scopes_payload()
+            if not fresh["connectors_checked"]:
+                return
             announced = _marker()
-            now_missing = announced & set(missing_scopes or ())
+            now_missing = announced & set(fresh["missing_scopes"])
             if now_missing != announced:
                 _set_marker(now_missing)
     except Exception:  # noqa: BLE001
@@ -618,8 +622,9 @@ def maybe_announce_missing_permissions(missing_groups, now=None):
             talk = _announce_talk(text, "perm:%d" % int((now or datetime.now(TZ)).timestamp()))
             sent = post_termux_notification(text)
             delivered = bool(talk or sent.get("ok"))
-            if delivered:
-                _set_marker(missing)
+            fresh = scopes_payload()      # delivery can be slow: write the marker from a fresh read, not the old one
+            if delivered and fresh["connectors_checked"]:
+                _set_marker(missing & set(fresh["missing_scopes"]))
             return {"announced": delivered, "reason": "recorded" if delivered else "not_delivered", "text": text,
                     "talk": talk, "notified": bool(sent.get("ok"))}
     except Exception:  # noqa: BLE001

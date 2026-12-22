@@ -70,7 +70,11 @@ FIX_RELOGIN = (
 SCOPE_RE = re.compile(r"^(?:https://www\.googleapis\.com/auth/[A-Za-z0-9._-]{1,100}|openid|email|profile)$")
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
 NAME_RE = re.compile(r"^[a-z0-9_]{2,24}$")
-ERROR_CODE_RE = re.compile(r"^[a-z_]{1,40}$")
+ERROR_CODE_RE = re.compile(r"^[a-z_]{1,40}\Z")
+
+
+# Google refusing this client or this grant: the saved token can't be used (like invalid_grant).
+CLIENT_REFUSED = frozenset({"invalid_client", "unauthorized_client"})
 
 
 def clean_scopes(scopes):
@@ -288,6 +292,9 @@ def _connector_manifests():
     that can't be read raises when its switch is on, so the caller says it couldn't check."""
     import rivia_connectors as connectors
     if connectors._CONNECTORS:
+        for rec in connectors._CONNECTORS:
+            if not rec.get("ok") and NAME_RE.match(str(rec.get("name"))) and _connector_switched_on(rec["name"]):
+                raise RuntimeError("a switched-on connector failed to load")
         return [(rec["name"], rec.get("label") or rec["name"], list(rec.get("google_scopes") or ()))
                 for rec in connectors._CONNECTORS if rec.get("ok")]
     if not connectors.connectors_enabled():
@@ -310,12 +317,11 @@ def _connector_manifests():
                 raise RuntimeError("manifest unreadable")
             continue
         name, raw = m.get("name"), m.get("google_scopes")
-        if not isinstance(name, str) or not NAME_RE.match(name) or name != entry:
-            continue
-        if not isinstance(raw, list) or not all(isinstance(x, str) and x.strip() for x in raw):
-            continue
-        scopes = [x.strip() for x in raw]
-        if not all(_connector_scope_ok(x) for x in scopes):
+        scopes = [x.strip() for x in raw] if isinstance(raw, list) and all(isinstance(x, str) and x.strip() for x in raw) else None
+        if not isinstance(name, str) or not NAME_RE.match(name) or name != entry or scopes is None \
+                or not all(_connector_scope_ok(x) for x in scopes):
+            if NAME_RE.match(entry) and _connector_switched_on(entry):   # the server won't load it: can't say what it needs
+                raise RuntimeError("a switched-on connector's manifest is not valid")
             continue
         label = m.get("label")
         out.append((name, label if isinstance(label, str) and LABEL_RE.match(label) else name, scopes))
@@ -489,7 +495,8 @@ def _token_error(body):
     err = data.get("error")
     if err == "invalid_grant":
         raise GcalError("calendar_login_expired", FIX_LOGIN)
-    raise GcalError("calendar_token", "Google token request failed: %s" % safe_error_code(err))
+    code = safe_error_code(err)
+    raise GcalError("calendar_token", "Google token request failed: %s" % code, provider=code)
 
 
 def exchange_code(code, verifier, redirect_uri):
@@ -549,17 +556,30 @@ def _refresh_tokens(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
     return tokens
 
 
+RECORD_KEYS = ("refresh_token", "access_token", "expiry", "scope", "token_type", "account", "client")
+
+
+def _record(t):
+    return tuple((t or {}).get(k) or None for k in RECORD_KEYS)
+
+
 def refresh_access(tokens, *, timeout=HTTP_TIMEOUT, retries=1):
-    """Refresh and save, but only if the token on disk is still the one this started from (a sign-in, or another
-    refresh, that finished meanwhile wins). Returns the tokens to use."""
-    started = tokens.get("refresh_token")
-    new = _refresh_tokens(tokens, timeout=timeout, retries=retries)
-    if save_locked(new, expect=started):
-        return new
-    try:
-        return load_tokens()
-    except GcalError:
-        return new
+    """Refresh and save, but only if the whole record on disk is still the one this started from, and never when the
+    file is missing or can't be read. If something else saved first (a sign-in, another refresh), use its token, and
+    try once more from it if it has expired. Returns the tokens to use."""
+    started = tokens
+    new = tokens
+    for attempt in (1, 2):
+        new = _refresh_tokens(started, timeout=timeout, retries=retries)
+        if save_locked(new, expect=started):
+            return new
+        try:
+            started = load_tokens()
+        except GcalError:
+            return new
+        if int(started.get("expiry") or 0) > time.time() + TOKEN_SKEW_S and started.get("access_token"):
+            return started
+    return started
 
 
 def claims_sub(id_token):
@@ -608,7 +628,8 @@ def refresh_probe(tokens, *, total=5.0):
             box["tokens"] = _refresh_tokens(tokens, timeout=min(total, HTTP_TIMEOUT), retries=0)
             box["state"] = "alive"
         except GcalError as e:
-            box["state"] = "dead" if e.code == "calendar_login_expired" else "unknown"
+            refused = e.code == "calendar_login_expired" or e.extra.get("provider") in CLIENT_REFUSED
+            box["state"] = "dead" if refused else "unknown"
         except Exception:  # noqa: BLE001
             box["state"] = "unknown"
 
@@ -649,12 +670,12 @@ def read_disk_tokens():
 
 
 def save_locked(tokens, *, expect=None):
-    """Save under the lock. expect: the refresh token the new tokens were made from; if the file now holds a different
-    one, something else saved meanwhile and nothing is written (returns False)."""
+    """Save under the lock. expect: the whole record the new tokens were made from; if the file is missing, can't be
+    read, or now holds something else, nothing is written (returns False)."""
     with token_lock():
         if expect is not None:
             cur = read_disk_tokens()
-            if cur and cur.get("refresh_token") and cur.get("refresh_token") != expect:
+            if not cur or _record(cur) != _record(expect):
                 return False
         save_tokens(tokens)
         return True

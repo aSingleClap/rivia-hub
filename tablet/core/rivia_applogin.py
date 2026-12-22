@@ -22,6 +22,7 @@ from collections import deque
 
 import jwt
 from starlette.requests import Request
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse
 
 import rivia_google as google
@@ -172,9 +173,10 @@ def login(code, mint, now=None):
     if client_tag:
         tokens["client"] = client_tag
     need = google.needed_permissions()
+    probes = [True]       # one refresh test at most, however often the decision is redone
     for _ in range(3):
         saved = _saved_tokens()
-        keep, checked, update = _keep_saved(tokens, need, saved)    # may ask Google: no lock held here
+        keep, checked, update = _keep_saved(tokens, need, saved, probes)    # may ask Google: no lock held here
         try:
             with google.token_lock():
                 cur = google.read_disk_tokens()
@@ -191,24 +193,24 @@ def login(code, mint, now=None):
     else:
         raise Refused(503, "busy")
     effective = tokens if not keep else dict(saved, **update)
-    try:
-        info = mint("app")
-    except (Exception, SystemExit):  # noqa: BLE001
-        raise Refused(500, "app_token_failed")
     if unexpected:
         shown = google.clean_scopes(unexpected)
         _log("unexpected_scopes=%s%s" % (json.dumps(shown), " (+%d odd)" % (len(unexpected) - len(shown))
                                          if len(unexpected) > len(shown) else ""))
-    reply = {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
-    reply.update(google.permissions_payload(granted=google.granted_scopes(effective), need=need))
+    reply = google.permissions_payload(granted=google.granted_scopes(effective), need=need)
     reply["kept"] = bool(keep)
     reply["checked"] = bool(checked)
-    _note_permissions(reply["missing_scopes"])
     if keep:
         _log("kept the saved Google token (the new one grants less)")
     elif reply["missing_scopes"]:
         _log("saved; still missing %d permission(s)" % len(reply["missing_scopes"]))
-    return reply
+    try:
+        info = mint("app")      # last: this revokes the old app token, so the reply must be ready by now
+    except (Exception, SystemExit):  # noqa: BLE001
+        raise Refused(500, "app_token_failed")
+    out = {"ok": True, "app_token": info["token"], "expires_in": int(info["days"]) * 86400}
+    out.update(reply)
+    return out
 
 
 def _meaningful(scopes):
@@ -223,7 +225,7 @@ def _saved_tokens():
         return None
 
 
-def _keep_saved(new, need, saved):
+def _keep_saved(new, need, saved, probes=None):
     """Decide whether the saved Google token stays instead of the new one. Returns (keep, checked, update): update is
     what to write into the kept token (Google's rotated refresh token, its scopes, the account id it proved).
     The new token has passed the id_token checks. The saved one stays only when ALL hold: it is proven the same Google
@@ -247,7 +249,10 @@ def _keep_saved(new, need, saved):
 
     if replaces(saved.get("scope")):
         return False, False, {}
-    probe = google.refresh_probe(saved)
+    may_probe = probes is None or bool(probes)
+    if probes:
+        probes.pop()
+    probe = google.refresh_probe(saved) if may_probe else {"state": "unknown", "tokens": None, "sub": None}
     if probe["state"] == "dead":
         return False, True, {}
     update = {}
@@ -264,17 +269,18 @@ def _keep_saved(new, need, saved):
     return True, probe["state"] == "alive", update
 
 
-def _note_permissions(missing_scopes):
-    """Bring the once-per-loss marker in line with what is still missing. Never raises."""
+def after_reply(reply):
+    """Runs after the phone has its answer, in the background; never raises. The once-per-loss marker is brought in
+    line with a fresh read of the token, and left alone if the connectors couldn't be checked."""
     try:
         import rivia_gcal as gcal
-        gcal.sync_permission_marker(missing_scopes)
+        gcal.sync_permission_marker()
     except Exception:  # noqa: BLE001
         pass
 
 
-def _reply(obj, status=200):
-    return JSONResponse(obj, status_code=status, headers={"Cache-Control": "no-store"})
+def _reply(obj, status=200, background=None):
+    return JSONResponse(obj, status_code=status, headers={"Cache-Control": "no-store"}, background=background)
 
 
 async def handle(request: Request, mint):
@@ -299,4 +305,4 @@ async def handle(request: Request, mint):
         _log("failed (%s)" % type(e).__name__)
         return _reply({"ok": False, "code": "internal", "error": "internal"}, 500)
     _log("ok (Google token saved, app token minted)")
-    return _reply(out)
+    return _reply(out, background=BackgroundTask(after_reply, out))

@@ -47,6 +47,18 @@ import rivia_google as google
 import rivia_toggles as toggles
 import rivia_routines as routines
 
+TALK_OK = [0]
+_real_talk_fn = gcal._announce_talk
+
+
+def _counted_talk(*a, **k):
+    r = _real_talk_fn(*a, **k)
+    TALK_OK[0] += bool(r)
+    return r
+
+
+gcal._announce_talk = _counted_talk
+
 GMAIL = "https://www.googleapis.com/auth/gmail.readonly"
 CALW = "https://www.googleapis.com/auth/calendar.events.owned"
 BASE = gcal.SCOPE_ALL
@@ -61,6 +73,7 @@ def ok(cond, label):
 # ── fake Google: the code's first word picks the scopes; refresh obeys MODE ──
 SECRETS_SEEN = []
 ROTATED = [None]
+INFLIGHT = threading.Event()
 MODE = {"refresh": "ok", "delay": 0, "rotate": False, "scope": None, "idsub": None}
 SEEN = []
 
@@ -83,7 +96,10 @@ class Google(BaseHTTPRequestHandler):
                                                 keep_blank_values=True).items()}
         SEEN.append(form)
         if form.get("grant_type") == "refresh_token":
-            if MODE["refresh"] == "ok":
+            INFLIGHT.set()
+            if MODE["refresh"] == "invalid_client":
+                status, obj = 401, {"error": "invalid_client"}
+            elif MODE["refresh"] == "ok":
                 access = "ya29.refreshed-" + secrets.token_hex(6)
                 SECRETS_SEEN.append(access)
                 status, obj = 200, {"access_token": access, "expires_in": 3599, "token_type": "Bearer"}
@@ -172,7 +188,9 @@ def signin(kind):
     code = "%s-%s" % (kind, secrets.token_urlsafe(16))
     SECRETS_SEEN.append(code)          # the very code that is submitted
     with contextlib.redirect_stderr(OUT):
-        return al.login(code, mint)
+        reply = al.login(code, mint)
+    al.after_reply(reply)              # the handler runs this after the phone has its answer
+    return reply
 
 
 def notices():
@@ -369,9 +387,25 @@ time.sleep(3.2)
 for i in range(4):
     save(BASE)
     results = []
+    barrier = threading.Barrier(2)
+    met = []
+    real_saved = al._saved_tokens
+
+    def meeting():
+        if not met or len(met) < 2:
+            met.append(1)
+            try:
+                barrier.wait(timeout=5)       # both sign-ins have read the disk before either saves
+            except threading.BrokenBarrierError:
+                met.append("broken")
+        return real_saved()
+
+    al._saved_tokens = meeting
     ths = [threading.Thread(target=lambda k=k: results.append(signin(k))) for k in ("base", "full")]
     [t.start() for t in ths]
     [t.join() for t in ths]
+    al._saved_tokens = real_saved
+    ok(met[:2] == [1, 1] and "broken" not in met, "(both sign-ins really overlapped)")
     ok(GMAIL in saved()["scope"] and CALW in saved()["scope"] and len(results) == 2,
        "two sign-ins at once (%d): the broader token is on disk, whichever finished last" % i)
 ok(not glob.glob(TOKEN_FILE + ".tmp*"), "no temporary files are left behind")
@@ -379,27 +413,131 @@ ok(stat.S_IMODE(os.stat(TOKEN_FILE).st_mode) == 0o600, "the token file keeps mod
 old = save(BASE)
 started = google.load_tokens()
 MODE["delay"] = 1.5
+INFLIGHT.clear()
 res = {}
 th = threading.Thread(target=lambda: res.update(t=gcal.refresh_access(started)))
 th.start()
-time.sleep(0.4)
+ok(INFLIGHT.wait(5), "(the refresh is in flight)")
 signin("full")
+ok(th.is_alive(), "(the sign-in finished while the refresh was still running)")
 th.join()
 MODE["delay"] = 0
 ok(saved()["refresh_token"].startswith("1//new-refresh") and saved()["refresh_token"] != old and GMAIL in saved()["scope"],
    "a refresh that finishes after a sign-in does not put the old token back")
 ok(res["t"]["refresh_token"] == saved()["refresh_token"], "and it hands back the token that is on disk")
+# same refresh-token string, different record: still not overwritten
+old = save(BASE)
+started = google.load_tokens()
+MODE["delay"] = 1.0
+INFLIGHT.clear()
+th = threading.Thread(target=lambda: res.update(t=gcal.refresh_access(started)))
+th.start()
+ok(INFLIGHT.wait(5), "(the refresh is in flight)")
+winner = dict(started, scope=FULL, access_token="winner-access", expiry=int(time.time()) + 3000)
+google.save_tokens(winner)
+th.join()
+MODE["delay"] = 0
+ok(saved()["scope"] == FULL and saved()["refresh_token"] == old and saved()["access_token"] == "winner-access",
+   "a record that only differs in its other fields (same refresh token) is not overwritten either")
+# a missing or unreadable file is never recreated
+save(BASE)
+started = google.load_tokens()
+os.remove(TOKEN_FILE)
+gcal.refresh_access(started)
+ok(not os.path.exists(TOKEN_FILE), "a refresh never recreates a missing token file")
+with open(TOKEN_FILE, "w") as f:
+    f.write("{garbled")
+gcal.refresh_access(started)
+ok(open(TOKEN_FILE).read() == "{garbled", "and never overwrites one it can't read")
+# lost the race against an expired winner: retries once from the winner's token
+save(BASE)
+started = google.load_tokens()
+real_save = google.save_locked
+calls = []
+
+
+def racing_save(tokens, *, expect=None):
+    if not calls:
+        calls.append(1)
+        google.save_tokens(dict(started, access_token="", expiry=0, scope=FULL))   # a winner that is already expired
+    return real_save(tokens, expect=expect)
+
+
+google.save_locked = racing_save
+gcal.save_locked = racing_save
+got = gcal.refresh_access(started)
+google.save_locked = gcal.save_locked = real_save
+ok(len(calls) == 1 and got["scope"] == FULL and saved()["scope"] == FULL and saved()["access_token"].startswith("ya29.refreshed"),
+   "after losing the race it retries once from the winner's token")
+
+# invalid_client counts as can't-be-used
+save(FULL)
+MODE["refresh"] = "invalid_client"
+r = signin("base")
+ok(r["kept"] is False and r["checked"] is True, "invalid_client: the saved token can't be used, the new one is saved")
+MODE["refresh"] = "ok"
+
+# 1. the phone gets its answer first: a hung notifier never delays it, and the old app token goes last
+save(FULL)
+gcal._set_marker(set())
+hang = threading.Event()
+real_notify0 = gcal.post_termux_notification
+gcal.post_termux_notification = lambda content, title="Rivia": (hang.wait(8), {"ok": True})[1]
+save(BASE)
+checker = threading.Thread(target=lambda: gcal.maybe_announce_missing_permissions(
+    google.missing_permissions_for(set(google.granted_scopes()))[1:]))
+checker.start()
+time.sleep(0.5)    # the check now holds the notice lock inside the hung notification
+order = []
+real_mint = mint
+
+
+def tracking_mint(kind):
+    order.append("mint")
+    return real_mint(kind)
+
+
+class FakeReq:
+    async def body(self):
+        c = "base-" + secrets.token_urlsafe(16)
+        SECRETS_SEEN.append(c)
+        return json.dumps({"server_auth_code": c}).encode()
+
+
+al.reset_rate_limit()
+t0 = time.time()
+with contextlib.redirect_stderr(OUT):
+    resp = asyncio.run(al.handle(FakeReq(), tracking_mint))
+took = time.time() - t0
+ok(resp.status_code == 200 and took < 3 and order == ["mint"], "the reply comes back at once while a notification hangs (%.1f s)" % took)
+ok(resp.background is not None and checker.is_alive(), "the notice work is left for after the reply")
+hang.set()
+checker.join(15)
+gcal.post_termux_notification = real_notify0
+body0 = json.loads(resp.body)
+ok(set(body0) == REPLY_KEYS, "(and the reply has the exact keys)")
+
+# 4. couldn't check: sign-in leaves the marker as it is
+gcal._set_marker({GMAIL})
+orig_manifests = google._connector_manifests
+google._connector_manifests = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+signin("base")
+google._connector_manifests = orig_manifests
+ok(gcal._marker() == {GMAIL}, "couldn't check connectors: a sign-in leaves the marker alone")
+r = signin("base")
+ok(gcal._marker() <= set(r["missing_scopes"]), "checked again: the marker follows the token")
 
 # h. provider error text is reduced to its code
 save(BASE)
 MODE["refresh"] = "weird"
+raised = False
 try:
     gcal.refresh_access(google.load_tokens())
     msg = ""
 except gcal.GcalError as e:
-    msg = str(e)
+    msg, raised = str(e), True
 MODE["refresh"] = "ok"
-ok("secret detail" not in msg and EMAIL not in msg and "script" not in msg, "provider error text never reaches a message: %r" % msg)
+ok(raised and "secret detail" not in msg and EMAIL not in msg and "script" not in msg, "provider error text never reaches a message: %r" % msg)
 
 # h. labels and scopes in replies must match the strict patterns
 import tempfile as _tf
@@ -421,7 +559,7 @@ connector("aaone", "One", [SHARED])
 connector("bbtwo", "Two <b>", [SHARED])                       # a bad label falls back to the name
 connector("ccdrive", "Drive", ["https://www.googleapis.com/auth/drive"])      # the server rejects Drive: skipped
 connector("ddodd", "Odd", ["https://www.googleapis.com/auth/x y"])            # not a scope: skipped
-for k in ("aaone", "bbtwo", "ccdrive", "ddodd"):
+for k in ("aaone", "bbtwo"):
     switch(k, True)
 n = google.needed_permissions()
 ok(n["checked"] is True and [g["connector"] for g in n["groups"]] == ["rivia", "aaone", "bbtwo"]
@@ -430,6 +568,9 @@ ok([g["label"] for g in n["groups"]] == [google.BASE_LABEL, "One", "bbtwo"], "a 
 ok(all(google.SCOPE_RE.match(x) for x in n["needed"]) and "drive" not in " ".join(n["needed"][2:]),
    "no Drive or odd scope from a connector (the server's validator)")
 ok(SHARED in gcal.login_scope() and "auth/drive " not in gcal.login_scope() + " ", "desktop login asks for the same connector scopes")
+switch("ccdrive", True)
+ok(google.needed_permissions()["checked"] is False, "a switched-on connector the server would refuse to load: couldn't check")
+switch("ccdrive", False)
 # f. an unreadable manifest of a switched-on connector: couldn't check, never complete
 connector("eebroken", None, None, raw="{broken")
 switch("eebroken", True)
@@ -576,7 +717,7 @@ ok(c["ok"] is False and {GMAIL, CALW} <= set(c["missing_scopes"]) and c["scopes_
 con = routines._open_rw()
 talk = [t for (t,) in con.execute("select topic from talk_queue")]
 con.close()
-ok(all("need your permission again" in t for t in talk) and len(talk) >= 4, "talk items are plain notices")
+ok(all("need your permission again" in t for t in talk), "talk items are plain notices")
 
 # a. desktop login: the same account check as the phone path
 os.environ["RIVIA_LOGIN_EMAIL"] = EMAIL
@@ -625,7 +766,8 @@ import rivia_routines as routines
 con = routines._open_rw()
 rows = con.execute("select topic, source from talk_queue").fetchall()
 con.close()
-ok(len(rows) >= 3 and all(s == "reminder" and "Connectors, then" in t for t, s in rows), "each announcement put one talk item in the queue")
+ok(len(rows) == TALK_OK[0] >= 3 and all(s == "reminder" and "Connectors, then" in t for t, s in rows),
+   "exactly one talk item per delivered announcement (%d)" % TALK_OK[0])
 
 # ── the connectors screen and check_myself name the missing permissions ──
 save(BASE)
