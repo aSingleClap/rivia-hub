@@ -92,7 +92,7 @@ LOOKUP_TOOL = "check_myself"  # Rivia's self-check lookup; its rows are not her 
 # (the owner looking, not her working) and background work nobody asked for (calls logged as "proactive.<action>", such
 # as the morning check-in's calendar read) leave her speed, failure and mood numbers alone. A tool she used that worked
 # still counts. Both the body numbers and the appraisal read this list.
-NOT_HER_TOOLS = frozenset({LOOKUP_TOOL, "app_activity"})
+NOT_HER_TOOLS = frozenset({LOOKUP_TOOL, "app_activity", "my_health"})
 NOT_HER_ACTION_PREFIXES = ("proactive.",)
 
 

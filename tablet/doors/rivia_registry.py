@@ -519,6 +519,9 @@ def search_notebook(notebook: str, query: str) -> dict:
 
 def add_note(notebook: str, text: str) -> dict:
     import rivia_notebooks
+    import rivia_rules as rules
+    if rules.current_origin() != "chat":   # only when Jordan asks in a chat, never from a goal, routine, trigger or job
+        return {"ok": False, "code": "not_from_here", "say": "I only add to a notebook when he asks me in a chat."}
     return rivia_notebooks.tool_add_note(notebook, text)
 
 
@@ -528,8 +531,16 @@ def my_plugins(name: str = "") -> object:
     return rivia_plugins.my_plugins(name)
 
 
+def health_tool_description() -> str:
+    import rivia_health_data as health_data
+    return health_data.TOOL_DESCRIPTION
+
+
 def my_health(days: int = 7) -> dict:
     import rivia_health_data as health_data
+    import rivia_rules as rules
+    if rules.current_origin() != "chat":   # chat only: never from routines, triggers, goals, hand-offs or agent jobs
+        return {"ok": False, "code": "not_from_here", "say": "I only look at his health numbers when he asks me in a chat."}
     return health_data.my_health(days=days)
 
 
@@ -961,11 +972,7 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="my_health",
-        description=("Read-only. Reads Jordan's recent daily health totals (steps, sleep, resting and average heart rate, and "
-                     "exercise sessions) for up to 30 days (default 7), plus his 14-day usual medians when at least 7 days "
-                     "exist. Use when he asks about his sleep, steps, heart rate or workouts. Let this shape your answer "
-                     "quietly and mention it only when it's useful or he asks. Never diagnose, never comment on weight, never "
-                     "nag, never call a number normal or abnormal: compare only with his own usual."),
+        description=health_tool_description(),
         label="Self", switch="health.data.on", kind="reads", time_budget_s=5, fn=my_health,
         summary="read Jordan's recent daily health totals when he asks",
     ),

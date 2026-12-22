@@ -679,6 +679,11 @@ def run(now=None, manual=False):
                 projects.nightly_update(now=now)
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            import rivia_health_data as health_data   # wave 2: nightly 90-day prune, whether or not the phone synced
+            health_data.prune()
+        except Exception:  # noqa: BLE001
+            pass
         return {"status": "ok", "report_id": rid, "lines": lines, "counts": counts}
     except Exception as e:  # noqa: BLE001
         _log("dream failed (%s)" % type(e).__name__)
