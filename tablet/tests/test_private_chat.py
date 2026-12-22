@@ -481,7 +481,11 @@ try:
     n_inject = [con.execute("select count(*) from %s" % t).fetchone()[0]
                 for (t,) in con.execute("select name from sqlite_master where type = 'table' and name like '%inject%'")]
     con.close()
-    time.sleep(2.0)   # Step 8 of the earlier normal copy (n-msg-3) writes its style_log line in the background
+    # the earlier normal copy (n-msg-3) still has background work: Step 7's read and Step 8's style line. Wait for it.
+    wait_for(lambda: count(body_db, "style_messages", "message_id = 'n-msg-3'") == 1
+             and count(body_db, "reading_messages", "message_id = 'n-msg-3' and flash_status != 'waiting'") == 1,
+             "the background reads of the earlier normal copy are finished")
+    wait_for(lambda: count(body_db, "style_log") >= 1, "its style line is written")
     snap = snapshot()
     for _ in range(3):
         http(BASE, "/phone/v1/turn/context?private=1&after=n-msg-1", APP)
