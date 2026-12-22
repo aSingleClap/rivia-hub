@@ -75,8 +75,7 @@ def _is_forbidden_name(name: str) -> bool:
 def _validate_entry(entry: ToolEntry) -> None:
     if _is_forbidden_name(entry.name):
         raise ValueError("tool name not allowed on Rivia's door: %r" % (entry.name,))
-    import rivia_trust as trust
-    banned = trust.banned_tool(entry.name)
+    banned = compat.banned_tool_name(entry.name)
     if banned is not None:
         raise ValueError("tool name %r is a hard limit (%s) and can never be a tool" % (entry.name, banned))
     if entry.kind not in KINDS:

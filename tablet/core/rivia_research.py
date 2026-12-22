@@ -1071,6 +1071,24 @@ def tick(now=None):
     return {"sent": sent, "polled": polls, "cancelled": cancels}
 
 
+def worker_tick(now=None):
+    """Integrator glue (wave 2), called by the routines tick once a minute: run the worker pass when research.db exists
+    and the switch is on or something is still open, then turn each finished event into one talk item (no title),
+    marked delivered after it is queued. Never raises."""
+    try:
+        if not os.path.isfile(db_path()):
+            return None
+        out = tick(now)
+        import rivia_speak
+        for ev in pending_events():
+            rivia_speak.enqueue(ev["text"] or "Your research is ready", "research you asked for finished", "routine",
+                                "research-%s" % ev["research_id"], now=now)
+            mark_event_delivered(ev["id"])
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def kick():
     """Run a tick right away in the background (after a tap), so he doesn't wait for the next worker pass."""
     if not KICK_ENABLED:
