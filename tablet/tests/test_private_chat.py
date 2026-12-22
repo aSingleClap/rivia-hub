@@ -481,6 +481,7 @@ try:
     n_inject = [con.execute("select count(*) from %s" % t).fetchone()[0]
                 for (t,) in con.execute("select name from sqlite_master where type = 'table' and name like '%inject%'")]
     con.close()
+    time.sleep(2.0)   # Step 8 of the earlier normal copy (n-msg-3) writes its style_log line in the background
     snap = snapshot()
     for _ in range(3):
         http(BASE, "/phone/v1/turn/context?private=1&after=n-msg-1", APP)
