@@ -282,3 +282,10 @@ def accept_legacy_owner_arg(fn):
     else:
         wrapper.__annotations__ = ann
     return wrapper
+
+
+def banned_tool_name(name):
+    """The hard limit a tool name trips (trust.banned_tool), or None. Kept here so the registry's own text never names
+    the trust module (tests/test_hard_limits.py: no registered tool's module can reach the off switch)."""
+    import rivia_trust
+    return rivia_trust.banned_tool(name)

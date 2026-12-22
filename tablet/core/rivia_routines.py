@@ -1734,6 +1734,11 @@ def tick(now=None) -> list[dict]:
         rivia_followups.tick(now_ts)
     except Exception as exc:  # noqa: BLE001
         _log("followups tick failed (%s)" % type(exc).__name__)
+    try:  # Wave 2: research worker pass and its "ready" talk items; does nothing until research.db exists.
+        import rivia_research
+        rivia_research.worker_tick(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("research tick failed (%s)" % type(exc).__name__)
     return events
 
 

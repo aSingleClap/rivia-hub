@@ -1060,6 +1060,8 @@ for code_file in _paths.code_files():
     base = os.path.basename(code_file)
     if base in ("rivia_health_data.py", "rivia_health_data_app.py"):
         continue
+    if base in ("rivia_memory_app.py", "rivia_registry.py", "rivia_dream.py"):
+        continue   # wave 2 wiring: the reply's health line, the my_health tool, the nightly prune (never mood, body or talk)
     ok("rivia_health_data" not in _imports_of(code_file),
        "%s does not feed off rivia_health_data" % base)
 
