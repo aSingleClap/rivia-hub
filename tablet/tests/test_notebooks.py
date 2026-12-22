@@ -656,6 +656,27 @@ ok(nb.tool_add_note(["Garden"], "x")["code"] == "bad_request" and nb.tool_add_no
    "her add_note: lists are refused")
 ok(search(5, "x")["ok"] is False and search("Garden", 5)["ok"] is False, "her tools: numbers are refused")
 
+print("-- 8e. dropped-upload notices are capped; the catch-all 400 leaves a trace")
+for i in range(130):
+    app.handle_post({"action": "add_source", "id": garden, "kind": "file", "title": "d%d" % i, "body": "p%d" % i,
+                     "upload_id": "flood-upload-%03d" % i, "part": 1, "parts": 2}, now=T0 + 1000 + i)
+con = nb._open()
+n_dropped = con.execute("select count(*) from dropped_uploads").fetchone()[0]
+newest = con.execute("select upload_id from dropped_uploads order by at desc, rowid desc limit 1").fetchone()[0]
+con.close()
+ok(n_dropped == 100 and newest == "flood-upload-124", "only the newest 100 dropped-upload notices are kept (%d)" % n_dropped)
+_orig_act = nb.act
+nb.act = lambda body, now=None: (_ for _ in ()).throw(ValueError(MARK + " secret text"))
+_err = io.StringIO()
+_old = sys.stderr
+sys.stderr = _err
+try:
+    _st, _rp = app.handle_post({"action": "create", "name": "x"})
+finally:
+    sys.stderr = _old
+    nb.act = _orig_act
+ok(_st == 400 and "ValueError" in _err.getvalue() and MARK not in _err.getvalue() + str(_rp), "the catch-all 400 logs the exception type only, no text")
+
 # =====================================================================================================
 print("-- 9. the door, routes, a missing or broken database")
 ok(app.handle_get({}, door="rivia")[0] == 403 and app.handle_post({"action": "create", "name": "x"}, door="rivia")[0] == 403,

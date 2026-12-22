@@ -8,6 +8,7 @@ POST /phone/v1/settings/notebooks              {action: create|rename|about|arch
 App only (door app_button). Rivia's door never reaches these routes; her three tools (my_notebooks, search_notebook,
 add_note) live in rivia_registry. The app sends text only; the tablet never fetches a link. No text is logged."""
 import asyncio
+import sys
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -74,7 +75,9 @@ def handle_post(body, *, door=DOOR, now=None):
         return 200, nb.act(body, now=now)
     except nb.NotebookError as exc:
         return _fail(exc)
-    except (OverflowError, ValueError, TypeError):
+    except (OverflowError, ValueError, TypeError) as exc:
+        # Odd input lands here, but so would a bug of ours: leave a trace (the type only, never any text).
+        sys.stderr.write("rivia notebooks: request refused (%s)\n" % type(exc).__name__)
         return 400, _error("bad_request", "a value in the request is not usable")
 
 

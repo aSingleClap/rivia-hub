@@ -37,6 +37,7 @@ OPEN_MAX = 50
 SOURCES_MAX = 100
 DB_LIMIT_BYTES = 50 * 1024 * 1024
 UPLOAD_KEEP_S = 24 * 3600
+DROPPED_KEEP = 100             # dropped-upload notices kept (newest)
 UPLOADS_OPEN_MAX = 5           # unfinished uploads at once; a new one beyond this drops the oldest
 UPLOAD_WAIT_BYTES = 10 * 1024 * 1024   # all waiting parts together
 PASSAGE_MAX = 600
@@ -550,6 +551,8 @@ def _drop_oldest_upload(con, now, keep):
         return False
     con.execute("delete from uploads where upload_id = ?", (row[0],))
     con.execute("insert or replace into dropped_uploads values (?,?)", (row[0], now))
+    con.execute("delete from dropped_uploads where upload_id not in "
+                "(select upload_id from dropped_uploads order by at desc, rowid desc limit %d)" % DROPPED_KEEP)
     return True
 
 
