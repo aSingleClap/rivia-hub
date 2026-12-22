@@ -181,6 +181,9 @@ def _rivia_data_root() -> str:
     return os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
 
 
+_WAVE2_WORD_SEGMENTS = frozenset({"import", "projects", "notebooks", "plugins", "health", "email", "research"})
+
+
 def _phone_segments() -> frozenset[str]:
     """Forbidden /phone/v1/ path segments derived directly from rivia_phone_paths (never copied)."""
     import rivia_phone_paths as phone_paths
@@ -309,7 +312,10 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
         lower = tname.lower()
         if "phone" in lower:
             raise ValueError("tool name %r must not contain 'phone'" % (tname,))
-        hit_segs = sorted(seg for seg in phone_segs if seg in lower)
+        # Wave 2 added plain-word routes (import, email, health, research...). Those only count when the tool's whole
+        # name after its prefix is that word, so gmail_read_email and gmail_check_important stay fine.
+        hit_segs = sorted(seg for seg in phone_segs
+                          if (lower[len(prefix):] == seg if seg in _WAVE2_WORD_SEGMENTS else seg in lower))
         if hit_segs:
             raise ValueError("tool name %r contains forbidden phone path segment(s): %s" % (tname, ", ".join(hit_segs)))
         if tname in seen_tools:
@@ -2034,6 +2040,15 @@ def _reload_routines() -> None:
         )
 
 
+def _reload_plugins() -> None:
+    """Load plugins AFTER connectors, skillbook and routines (it checks the names they define). Never raises."""
+    try:
+        import rivia_plugins
+        rivia_plugins.load_plugins()
+    except Exception as e:  # noqa: BLE001
+        print("rivia: plugins did not load (%s); everything else keeps running." % type(e).__name__, file=sys.stderr)
+
+
 def load_all() -> list[dict]:
     """Discover, validate and load every connector under connectors_dir(). Never raises."""
     _cleanup_all_connectors()
@@ -2081,12 +2096,14 @@ def load_all() -> list[dict]:
 
         _reload_skillbook()
         _reload_routines()
+        _reload_plugins()
         reloaded_extras = True
         return loaded()
     finally:
         if not reloaded_extras:
             _reload_skillbook()
             _reload_routines()
+            _reload_plugins()
 
 
 def loaded() -> list[dict]:

@@ -247,10 +247,10 @@ try:
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 59,
-       "ROUTE_MAP has 59 unique entries (speak, triggers, sense, places and Wi-Fi, Dec 19; follow-ups x2 and activity, wave 1)")
-    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 11,
-       "ROUTE_MAP includes the established phone paths and eleven newer routes (speak, triggers, sense, places, Wi-Fi, follow-ups x2, activity)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 73,
+       "ROUTE_MAP has 73 unique entries (speak, triggers, sense, places and Wi-Fi, Dec 19; follow-ups x2 and activity, wave 1)")
+    ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 25,
+       "ROUTE_MAP includes the established phone paths and 25 newer routes (speak, triggers, sense, places, Wi-Fi, follow-ups x2, activity, wave 2 x14)")
 
     # Every ROUTE_MAP entry has valid group methods and resolves to a real callable handler
     for path, methods, handler_ref in pp.ROUTE_MAP:
@@ -786,6 +786,7 @@ try:
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
         "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
+        "hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))
@@ -808,6 +809,8 @@ try:
             and not (seg == "triggers" and n == "my_triggers")
             and not (seg == "followups" and n == "my_followups")
             and not (seg == "activity" and n == "my_activity")
+            and not (seg in ("health", "projects", "plugins", "research", "notebooks", "import", "email")
+                     and n in ("my_health", "my_projects", "my_plugins", "my_research", "my_notebooks"))
             for seg in phone_segments
         )
         or "phone" in n.lower()

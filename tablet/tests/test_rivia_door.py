@@ -78,8 +78,8 @@ ok(list(by_name.keys()) == [
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "request_agent_job", "my_agent_jobs",
-    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
-], "default REGISTRY has all 22 built-in tools")
+    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins", "my_health", "research_start", "my_research",
+], "default REGISTRY has all 32 built-in tools")
 ok(by_name["check_myself"].label == "Self" and by_name["check_myself"].kind == "reads"
    and by_name["check_myself"].time_budget_s == 10 and by_name["check_myself"].skill_id == "tool:check_myself"
    and by_name["check_myself"].switch is None,
@@ -268,7 +268,7 @@ async def run_http_checks():
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "test_switched_probe",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "test_switched_probe",
     }, "tools/list matches registry's listed tools (l4.8 on, l9 off): %s" % sorted(listed1))
     ok(not ({"get_tablet_battery", "hub_status", "list_tools", "list_calls", "health_status"} & listed1),
        "none of the five old tool names appear on Rivia's door")
@@ -278,7 +278,7 @@ async def run_http_checks():
     st_p1, p1 = get_json("/phone/v1/ping", APP_TOK)
     ok(st_p1 == 200 and p1["tool_budgets"] == {
         "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_talk_queue": 5,
-        "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5, "my_followups": 5, "track_promise": 5, "close_followup": 5, "my_activity": 5,
+        "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5, "my_followups": 5, "track_promise": 5, "close_followup": 5, "my_activity": 5, "hand_off": 5, "my_handoffs": 5, "my_notebooks": 5, "search_notebook": 10, "add_note": 5, "my_plugins": 5,
         "my_agent_jobs": 5, "request_agent_job": 10,
         "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5, "suggest_goal": 5,
         "test_switched_probe": 7,
@@ -297,7 +297,7 @@ async def run_http_checks():
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
     }, "flipping l4.8 off updates tools/list immediately without restart: %s" % sorted(listed2))
     ok(off_call == {"ok": False, "code": "switched_off"},
        "calling a switched-off tool returns {ok: false, code: 'switched_off'}: %s" % off_call)
@@ -316,7 +316,7 @@ async def run_http_checks():
     ok(st_p2 == 200 and p2["tools_version"] != ver1
        and p2["tool_budgets"] == {
            "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_talk_queue": 5,
-           "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5, "my_followups": 5, "track_promise": 5, "close_followup": 5, "my_activity": 5,
+           "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5, "my_followups": 5, "track_promise": 5, "close_followup": 5, "my_activity": 5, "hand_off": 5, "my_handoffs": 5, "my_notebooks": 5, "search_notebook": 10, "add_note": 5, "my_plugins": 5,
            "my_agent_jobs": 5, "request_agent_job": 10,
            "my_skills": 5, "my_tools": 5, "read_skill": 5, "request_blueprint": 10, "search_rules": 10, "suggest_rule": 5, "suggest_goal": 5,
        },
@@ -327,7 +327,7 @@ async def run_http_checks():
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
+        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
     ], "my_tools omits switched-off tools")
 
     # 2c. Flip l4.8 back ON without restart: tool returns, tools_version returns, check_myself populates health!
@@ -372,7 +372,7 @@ async def run_http_checks():
 
     async with Client(RIVIA_URL, auth=APP_TOK) as c:
         mt = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
-    ok(mt.get("ok") is True and len(mt.get("tools") or []) == 22, "my_tools returns the 22 listed built-in tools")
+    ok(mt.get("ok") is True and len(mt.get("tools") or []) == 28, "my_tools returns the 28 listed built-in tools")
     mt_by = {t["name"]: t for t in mt["tools"]}
     ok(mt_by["check_myself"]["label"] == "Self" and mt_by["check_myself"]["kind"] == "reads"
        and mt_by["check_myself"]["mode"] == 2 and mt_by["check_myself"]["mode_words"] == sk.MODES[2]
@@ -419,9 +419,8 @@ async def run_http_checks():
         drs = (await hc.call_tool("doors", {}, raise_on_error=False)).structured_content or {}
     rivia_door_names = [x["name"] for x in drs["doors"]["rivia"]["items"]]
     ok(rivia_door_names == [
-        "add_trigger", "check_my_plan", "check_myself", "close_followup", "my_activity", "my_agent_jobs", "my_blueprints", "my_followups", "my_recent_tool_use", "my_routine_notes",
-        "my_skills", "my_talk_queue", "my_tools", "my_triggers", "read_skill", "request_agent_job", "request_blueprint", "search_rules", "suggest_goal", "suggest_rule", "suggest_trigger", "track_promise",
-    ], "hub doors lists Rivia's twenty-two built-in tools from the registry: %s" % rivia_door_names)
+        "add_note", "add_trigger", "check_my_plan", "check_myself", "close_followup", "hand_off", "my_activity", "my_agent_jobs", "my_blueprints", "my_followups", "my_handoffs", "my_notebooks", "my_plugins", "my_recent_tool_use", "my_routine_notes", "my_skills", "my_talk_queue", "my_tools", "my_triggers", "read_skill", "request_agent_job", "request_blueprint", "search_notebook", "search_rules", "suggest_goal", "suggest_rule", "suggest_trigger", "track_promise",
+    ], "hub doors lists Rivia's twenty-eight built-in tools from the registry: %s" % rivia_door_names)
 
 
 asyncio.run(run_http_checks())
