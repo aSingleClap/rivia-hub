@@ -7,9 +7,12 @@ Rules kept here (each has a test in tests/test_activity.py):
   - Read-only. Every database is opened with mode=ro and only when its file already exists; nothing is created,
     migrated, expired or marked seen. Where an existing module's read function would write (the connector pending
     list expires rows, the triggers store migrates), this file reads the table itself.
-  - No outside text. Titles and details are built from ids, fixed words and the routine labels that ship in code.
-    A goal's name, a blueprint's text, an agent job's goal, a trigger's name or topic, a Confirm card's summary and
-    its arguments, and routine notes are never copied in.
+  - This is the owner's own screen, so it names things as the Approvals and Triggers screens do: a goal's name, a
+    trigger's name with its describe() sentence, a blueprint's goal text (same 120 cut as the approvals feed), an
+    agent job's goal (first line, 120), a routine's label, and a Confirm card's tool label from its manifest summary.
+    Never shown: chat messages, email content, action arguments, Confirm summaries, sensing data (place ids, Wi-Fi
+    names), run notes, results or model answers. A row filed after outside text starts "From outside text: ".
+  - Rivia's tool (tool_my_activity) uses the same names, except rows marked untrusted, which become a generic line.
   - A source that fails is left out and named in "unavailable"; the view never fails because one source did.
 Every item: {id: "<source>:<id>", source, title (<=120), detail (<=200), at (unix), state, open (app screen)}."""
 import json
@@ -63,9 +66,16 @@ def _clip(text, limit):
     return " ".join(str(text).split())[:limit]
 
 
-def _item(source, ident, title, detail, at, state, open_screen):
-    return {"id": "%s:%s" % (source, ident), "source": source, "title": _clip(title, TITLE_MAX),
-            "detail": _clip(detail, DETAIL_MAX), "at": int(at or 0), "state": state, "open": open_screen}
+OUTSIDE_PREFIX = "From outside text: "
+
+
+def _item(source, ident, title, detail, at, state, open_screen, untrusted=False):
+    title = _clip(title, TITLE_MAX) or "Untitled"
+    if untrusted:
+        title = (OUTSIDE_PREFIX + title)[:TITLE_MAX]
+    return {"id": "%s:%s" % (source, ident), "source": source, "title": title,
+            "detail": _clip(detail, DETAIL_MAX), "at": int(at or 0), "state": state, "open": open_screen,
+            "_u": bool(untrusted)}
 
 
 def _routines_db():
@@ -88,12 +98,12 @@ def _empty():
 
 def _blueprints(now):
     out = _empty()
-    marks = ",".join("?" for _ in builder.WAITING_STATUSES)
-    for rid, at, status in _rows(builder.db_path(), "select id, at, status from requests where status in (%s)" % marks,
-                                 tuple(builder.WAITING_STATUSES)):
+    for req in builder.list_requests(statuses=builder.WAITING_STATUSES, limit=None):
+        status = req["status"]
         detail = ("The blueprint needs your decision." if status == "needs_jordan"
                   else "Both blueprint checks passed; it waits for your yes.")
-        out["waiting"].append(_item("blueprint", rid, "Blueprint #%s" % rid, detail, at, status, "approvals"))
+        out["waiting"].append(_item("blueprint", req["id"], str(req["goal"])[:120], detail, req["at"], status,
+                                    "approvals", untrusted=bool(req.get("after_outside_text", False))))
     return out
 
 
@@ -101,26 +111,27 @@ def _goals(now):
     out = _empty()
     path = _routines_db()
     last = "(select max(r.at) from job_runs r where r.job_id=j.id)"
-    sql = ("select j.id, j.status, j.created, j.approved_at, %s from jobs j where j.kind='goal' and "
+    sql = ("select j.id, j.status, j.created, j.approved_at, %s, j.name, j.untrusted from jobs j where j.kind='goal' and "
            "(j.status in ('pending','ready','running','waiting','paused') or "
            "(j.status in ('done','stopped') and %s >= ?))" % (last, last))
-    for jid, status, created, approved, ran in _rows(path, sql, (now - DONE_DAYS * 86400,)):
-        label = "Goal #%s" % jid
+    for jid, status, created, approved, ran, name, untrusted in _rows(path, sql, (now - DONE_DAYS * 86400,)):
+        label = name or "Goal #%s" % jid
+        u = bool(untrusted)
         if status == "pending":
             out["waiting"].append(_item("goal", jid, label, "A suggested goal waits for your yes.", created,
-                                        "suggested", "approvals"))
+                                        "suggested", "approvals", u))
         elif status == "paused":
             out["waiting"].append(_item("goal", jid, label, "Paused; it needs your okay to go on.",
-                                        ran or approved or created, "paused", "job_log"))
+                                        ran or approved or created, "paused", "job_log", u))
         elif status == "running":
             out["running"].append(_item("goal", jid, label, "Working through its steps now.",
-                                        ran or approved or created, "running", "job_log"))
+                                        ran or approved or created, "running", "job_log", u))
         elif status == "waiting":
             out["running"].append(_item("goal", jid, label, "Waiting for a Confirm card you tap.",
-                                        ran or approved or created, "waiting_confirm", "job_log"))
+                                        ran or approved or created, "waiting_confirm", "job_log", u))
         elif status == "ready":
             out["scheduled"].append(_item("goal", jid, label, "Approved; it runs on the next jobs check.",
-                                          now, "ready", "job_log"))
+                                          now, "ready", "job_log", u))
         else:
             word = "Finished" if status == "done" else "Stopped"
             out["done"].append(_item("goal", jid, label, "%s." % word, ran, "ok" if status == "done" else "stopped",
@@ -130,11 +141,13 @@ def _goals(now):
 
 def _agent_job_rows(now):
     out = _empty()
-    sql = ("select id, agent, kind, status, created, started_at, finished_at from agent_jobs where "
+    sql = ("select id, agent, kind, status, created, started_at, finished_at, goal from agent_jobs where "
            "status in ('waiting_jordan','running','queued','approved') or "
            "(status in ('done','failed') and finished_at >= ?)")
-    for jid, agent, kind, status, created, started, finished in _rows(_routines_db(), sql, (now - DONE_DAYS * 86400,)):
-        label = "%s %s job #%s" % (_agent_word(agent), _kind_word(kind), jid)
+    for jid, agent, kind, status, created, started, finished, goal in _rows(_routines_db(), sql,
+                                                                            (now - DONE_DAYS * 86400,)):
+        lines = str(goal or "").strip().splitlines()
+        label = (lines[0][:120] if lines else "") or "%s %s job #%s" % (_agent_word(agent), _kind_word(kind), jid)
         if status == "waiting_jordan":
             out["waiting"].append(_item("agent_job", jid, label, "Waiting for your yes before it starts.", created,
                                         "waiting_jordan", "approvals"))
@@ -174,39 +187,60 @@ def _routine_rows(now):
 def _trigger_rows(now):
     out = _empty()
     path = triggers.db_path()
-    sql = "select id, name, when_kind, \"when\", author, status, created_at from triggers where status in ('active','suggested')"
+    sql = ("select id, name, when_kind, \"when\", author, status, created_at from triggers "
+           "where status in ('active','suggested')")
     on = triggers.is_on()
-    for tid, _name, when_kind, raw, author, status, created in _rows(path, sql):
-        label = "Trigger #%s" % tid
+    for tid, name, when_kind, raw, author, status, created in _rows(path, sql):
+        label = name or "Trigger #%s" % tid
+        try:
+            when = json.loads(raw)
+        except ValueError:
+            when = {}
+        if when_kind == "wifi":   # the network name is sensing data: say what it does without naming it
+            about = "when you connect to or leave a saved Wi-Fi network"
+        else:
+            about = triggers.describe({"when_kind": when_kind, "when": when})
         if status == "suggested":
             who = "Rivia suggested" if author == "rivia" else "You asked Rivia to add"
-            out["waiting"].append(_item("trigger", tid, label, "%s a trigger; it waits for your yes." % who, created,
-                                        "suggested", "triggers"))
+            out["waiting"].append(_item("trigger", tid, label, "%s this trigger, %s. It waits for your yes." % (who, about),
+                                        created, "suggested", "triggers"))
         elif status == "active" and on and when_kind == "time":
             try:
-                when = json.loads(raw)
                 nxt = rt.next_due({"weekly": {"days": list(when["days"]), "at": when["at"]}}, now=now)
             except (ValueError, KeyError, TypeError):
                 nxt = None
             if nxt is not None:
-                out["scheduled"].append(_item("trigger", tid, label, "Next time this trigger can fire.",
+                out["scheduled"].append(_item("trigger", tid, label, "Next time it can fire: %s." % about,
                                               nxt.timestamp(), "scheduled", "triggers"))
     return out
 
 
+def _tool_label(connector, tool):
+    """The tool's plain label from its manifest summary (never the card's own summary or arguments)."""
+    try:
+        text = connectors._TOOL_RUNNERS[tool]["summary"]
+        if connectors._TOOL_RUNNERS[tool].get("connector") == connector and isinstance(text, str) and text.strip():
+            return text.strip()
+    except (KeyError, TypeError):
+        pass
+    return None
+
+
 def _confirm_rows(now):
     out = _empty()
-    sql = ("select id, connector, created_at from connector_pending where state='pending' and expires_at > ? "
+    sql = ("select id, connector, tool, created_at from connector_pending where state='pending' and expires_at > ? "
            "order by created_at asc, rowid asc")
-    for pid, name, created in _rows(store.db_path("core"), sql, (now,)):
-        label = "an action"
-        if isinstance(name, str) and _NAME_RE.match(name):
-            try:
-                label = connectors.connector_label(name)
-            except Exception:  # noqa: BLE001  a label problem must not hide the card
-                label = name.replace("_", " ")
-        out["waiting"].append(_item("confirm", pid, "Confirm card: %s" % _clip(label, 60),
-                                    "An action waits for you to tap Confirm.", created, "pending", "connectors"))
+    for pid, name, tool, created in _rows(store.db_path("core"), sql, (now,)):
+        label = _tool_label(name, tool)
+        if label is None:
+            label = "An action"
+            if isinstance(name, str) and _NAME_RE.match(name):
+                try:
+                    label = connectors.connector_label(name)
+                except Exception:  # noqa: BLE001  a label problem must not hide the card
+                    label = name.replace("_", " ")
+        out["waiting"].append(_item("confirm", pid, label, "An action waits for you to tap Confirm.", created,
+                                    "pending", "connectors"))
     return out
 
 
@@ -223,7 +257,7 @@ def _badge_kind(item):
     return item["source"] in ("blueprint", "agent_job") or item["state"] == "suggested"
 
 
-def view(now=None):
+def _build(now=None):
     ts = rt._now(now)
     lists = _empty()
     unavailable = []
@@ -248,9 +282,31 @@ def view(now=None):
     }
 
 
-def tool_my_activity(now=None):
-    """Rivia's one reading tool: the same view, at most 10 items a list. Read-only; carries no outside text."""
-    full = view(now)
+def _strip(items):
+    return [{k: v for k, v in i.items() if k != "_u"} for i in items]
+
+
+def view(now=None):
+    full = _build(now)
     for key in ("waiting", "running", "scheduled", "done"):
-        full[key] = full[key][:TOOL_MAX_PER_LIST]
+        full[key] = _strip(full[key])
+    return full
+
+
+_GENERIC_SOURCE = {"goal": "goal", "blueprint": "blueprint", "agent_job": "agent job", "trigger": "trigger",
+                   "routine": "routine", "confirm": "action"}
+_GENERIC_TAIL = {"waiting": " waiting for Jordan", "running": " running", "scheduled": " scheduled", "done": " done"}
+
+
+def tool_my_activity(now=None):
+    """Rivia's one reading tool: the same view, at most 10 items a list. Rows marked untrusted (filed after outside
+    text) get a generic title, so outside words never reach her through this tool."""
+    full = _build(now)
+    for key in ("waiting", "running", "scheduled", "done"):
+        kept = []
+        for item in full[key][:TOOL_MAX_PER_LIST]:
+            if item["_u"]:
+                item = dict(item, title="A %s%s" % (_GENERIC_SOURCE.get(item["source"], "item"), _GENERIC_TAIL[key]))
+            kept.append(item)
+        full[key] = _strip(kept)
     return full

@@ -40,7 +40,8 @@ import rivia_triggers as trg  # noqa: E402
 
 FAILED = 0
 CHECKS = 0
-SECRET = "SECRET-PLANT-9f3a"
+SECRET = "SECRET-PLANT-9f3a"   # planted in fields that must stay hidden
+NAME = "NAME-SHOWN"            # planted in names the owner sees
 DAY = 86400
 
 
@@ -99,7 +100,7 @@ def seed_builder():
 
 def add_request(con, status, at):
     con.execute("insert into requests(at, body_json, status, gate1_json, gate2_json, decided_at, note) "
-                "values(?,?,?,?,?,?,?)", (at, json.dumps({"goal": SECRET}), status, json.dumps({"problems": [SECRET]}),
+                "values(?,?,?,?,?,?,?)", (at, json.dumps({"goal": NAME + " blueprint"}), status, json.dumps({"problems": [SECRET]}),
                                           "[]", None, SECRET))
 
 
@@ -135,7 +136,7 @@ def main():
     rows = [("pending", NOW - 1000), ("paused", NOW - 900), ("running", NOW - 800), ("waiting", NOW - 700),
             ("ready", NOW - 600), ("done", NOW - 500), ("stopped", NOW - 400), ("declined", NOW - 300)]
     for st, at in rows:
-        cur = con.execute(ins, (SECRET + st, "[]", "{}", st, at, "jordan", at, SECRET))
+        cur = con.execute(ins, (NAME + " goal " + st, "[]", "{}", st, at, "jordan", at, SECRET))
         con.execute("insert into job_runs(job_id,at,step,tool,status) values(?,?,?,?,?)",
                     (cur.lastrowid, at + 10, 0, SECRET, "ok"))
     con.execute("insert into jobs(kind,name,steps_json,limits_json,status,created,by) values"
@@ -144,8 +145,10 @@ def main():
           "values(?,?,?,?,?,?,?,?,?,?)")
     for st, fin in (("waiting_jordan", None), ("running", None), ("queued", None), ("done", NOW - 200),
                     ("failed", NOW - 100), ("declined", None)):
-        con.execute(aj, (NOW - 3000, "rivia", "codex", "code", SECRET, "[]", "[]", st, NOW - 2900, fin))
-    con.execute(aj, (NOW - 3000, "rivia", SECRET, SECRET, SECRET, "[]", "[]", "waiting_jordan", None, None))
+        con.execute(aj, (NOW - 3000, "rivia", "codex", "code", NAME + " job " + st + "\n" + SECRET, "[]", "[]", st,
+                      NOW - 2900, fin))
+    con.execute("update agent_jobs set answer=?, risk_json=?, usage_json=?", (SECRET, json.dumps({"x": SECRET}), SECRET))
+    con.execute(aj, (NOW - 3000, "rivia", SECRET, SECRET, "", "[]", "[]", "waiting_jordan", None, None))
     con.execute("insert into runs(name,due_at,started,finished,status) values('daily_brief','a',?,?,'ok')",
                 (NOW - 50, NOW - 40))
     con.execute("insert into runs(name,due_at,started,finished,status) values('daily_brief','b',?,?,'failed')",
@@ -167,9 +170,9 @@ def main():
     tcon = trg._open()
     tins = ("insert into triggers(name,when_kind,\"when\",then_text,author,status,cooldown_s,created_at,armed_at) "
             "values(?,?,?,?,?,?,?,?,?)")
-    tcon.execute(tins, (SECRET, "time", json.dumps({"days": list(trg.DAYS), "at": "09:00"}), SECRET, "jordan",
-                        "active", 3600, NOW - 5000, NOW - 5000))
-    tcon.execute(tins, (SECRET, "time", json.dumps({"days": list(trg.DAYS), "at": "09:00"}), SECRET, "rivia",
+    tcon.execute(tins, (NAME + " at home", "time", json.dumps({"days": list(trg.DAYS), "at": "09:00"}), SECRET,
+                        "jordan", "active", 3600, NOW - 5000, NOW - 5000))
+    tcon.execute(tins, (NAME + " trig2", "time", json.dumps({"days": list(trg.DAYS), "at": "09:00"}), SECRET, "rivia",
                         "suggested", 3600, NOW - 450, NOW - 450))
     tcon.execute(tins, (SECRET, "time", json.dumps({"days": list(trg.DAYS), "at": "09:00"}), SECRET, "jordan",
                         "off", 3600, NOW - 450, NOW - 450))
@@ -181,10 +184,16 @@ def main():
     recs = [dict(name="daily_brief", label="Daily brief", valid=True, on=True, next_due=iso),
             dict(name="off_one", label="Off one", valid=True, on=False, next_due=iso),
             dict(name="bad_one", label="Bad one", valid=False, on=True, next_due=iso)]
-    with patch.object(trg, "is_on", lambda: True), fake_status(*recs), fake_loaded(("daily_brief", "Daily brief")):
+    runners = {"send": {"connector": "gmail", "summary": "Send an email"}}
+    with patch.object(trg, "is_on", lambda: True), fake_status(*recs), fake_loaded(("daily_brief", "Daily brief")), \
+            patch.dict(connectors._TOOL_RUNNERS, runners):
         v = act.view(NOW)
     text = json.dumps(v)
-    ok(SECRET not in text, "privacy: no planted secret in any source's text appears in the view")
+    ok(SECRET not in text, "privacy: no planted secret in a hidden field (summary, args, notes, results, topic) appears")
+    ok("NAME-SHOWN goal pending" in text and "NAME-SHOWN blueprint" in text
+       and "NAME-SHOWN job waiting_jordan" in text and "NAME-SHOWN at home" in text and "Send an email" in text,
+       "names show: goal, blueprint, agent job (first line), trigger, Confirm tool label")
+    ok("NAME-SHOWN trig2" in text and "every day at 09:00" in text, "trigger detail uses describe()")
     ok(v["unavailable"] == [], "full: nothing unavailable: %s" % v["unavailable"])
     ids = lambda key: [i["id"] for i in v[key]]  # noqa: E731
     ok(ids("waiting") == ["confirm:p4", "confirm:p1", "blueprint:2", "trigger:2", "blueprint:1", "goal:2", "goal:1"]
@@ -220,8 +229,10 @@ def main():
            and len(i["detail"]) <= 200 and isinstance(i["at"], int) for k in
            ("waiting", "running", "scheduled", "done") for i in v[k]), "sources, screens, lengths and types are in range")
     ok(v["counts"]["waiting"] == 9 and v["counts"]["done"] == 7, "counts follow the lists")
-    ok(next(i for i in v["waiting"] if i["id"] == "confirm:p4")["title"] == "Confirm card: an action",
+    ok(next(i for i in v["waiting"] if i["id"] == "confirm:p4")["title"] == "An action",
        "a bad connector name is not shown")
+    ok(next(i for i in v["waiting"] if i["id"] == "confirm:p1")["title"] == "Send an email",
+       "Confirm card titled by its tool's manifest label")
 
     # ---- 3. the badge agreement ----
     with patch.object(trg, "is_on", lambda: True):
@@ -237,10 +248,12 @@ def main():
        "the expired Confirm card was not marked expired (read-only)")
 
     # ---- 5. the tool ----
-    with patch.object(trg, "is_on", lambda: True), fake_status(*recs), fake_loaded(("daily_brief", "Daily brief")):
+    with patch.object(trg, "is_on", lambda: True), fake_status(*recs), fake_loaded(("daily_brief", "Daily brief")), \
+            patch.dict(connectors._TOOL_RUNNERS, runners):
         t = act.tool_my_activity(NOW)
     ok(t["ok"] and SECRET not in json.dumps(t) and all(len(t[k]) <= 10 for k in ("waiting", "running", "scheduled", "done")),
        "tool view is the same data, at most 10 a list, no secret")
+    ok("NAME-SHOWN at home" in json.dumps(t), "tool uses the same names for trusted rows")
 
     # ---- 6. a broken source is named, the rest still shows ----
     with open(os.path.join(TMP, "builder.db"), "wb") as fh:
@@ -315,6 +328,43 @@ def main():
     with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(("r", "R")):
         v = act.view(edge)
     ok(len(v["done"]) == 1 and v["done"][0]["at"] == int(edge - 7 * DAY + 5), "done window is exactly 7 days of real time")
+
+    # ---- 8b. untrusted rows and sensing data ----
+    rm_all()
+    con = seed_builder()
+    con.execute("insert into requests(at, body_json, status, gate1_json, gate2_json) values(?,?,?,?,?)",
+                (NOW - 5, json.dumps({"goal": "OUTSIDE-WORDS add a thing", "after_outside_text": True}), "checked",
+                 "{}", "[]"))
+    con.execute("insert into requests(at, body_json, status, gate1_json, gate2_json) values(?,?,?,?,?)",
+                (NOW - 6, json.dumps({"goal": "OWN-WORDS add a thing"}), "checked", "{}", "[]"))
+    con.commit()
+    con.close()
+    con = seed_routines()
+    con.execute("insert into jobs(kind,name,steps_json,limits_json,status,created,by,untrusted) values"
+                "('goal','OUTSIDE-GOAL','[]','{}','running',?,'rivia-suggested',1)", (NOW - 9,))
+    con.execute("insert into jobs(kind,name,steps_json,limits_json,status,created,by,untrusted) values"
+                "('goal','OWN-GOAL','[]','{}','running',?,'jordan',0)", (NOW - 8,))
+    con.close()
+    tcon = trg._open()
+    tcon.execute("insert into triggers(name,when_kind,\"when\",then_text,author,status,cooldown_s,created_at,armed_at) "
+                 "values('Near the cafe','wifi',?,'t','jordan','suggested',3600,1,1)",
+                 (json.dumps({"name": SECRET, "on": True}),))
+    tcon.close()
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded():
+        v = act.view(NOW)
+        t = act.tool_my_activity(NOW)
+    titles = {i["id"]: i["title"] for k in ("waiting", "running") for i in v[k]}
+    ok(titles["blueprint:1"] == "From outside text: OUTSIDE-WORDS add a thing", "screen: untrusted blueprint is prefixed")
+    ok(titles["goal:1"] == "From outside text: OUTSIDE-GOAL", "screen: untrusted goal is prefixed")
+    ok(titles["blueprint:2"] == "OWN-WORDS add a thing" and titles["goal:2"] == "OWN-GOAL", "screen: trusted rows are plain")
+    ok(titles["trigger:1"] == "Near the cafe", "a trigger named after a place is shown (he named it)")
+    ok(SECRET not in json.dumps(v), "a Wi-Fi network name is never shown")
+    ttitles = {i["id"]: i["title"] for k in ("waiting", "running") for i in t[k]}
+    ok(ttitles["blueprint:1"] == "A blueprint waiting for Jordan" and ttitles["goal:1"] == "A goal running",
+       "tool: untrusted rows are generic: %s" % ttitles)
+    ok("OUTSIDE" not in json.dumps(t), "tool: outside words never appear")
+    ok(ttitles["blueprint:2"] == "OWN-WORDS add a thing" and ttitles["goal:2"] == "OWN-GOAL", "tool: trusted rows keep names")
+    ok(all("_u" not in i for k in ("waiting", "running") for i in v[k] + t[k]), "no internal marker leaks")
 
     # ---- 9. a partial database (a table missing) ----
     rm_all()
