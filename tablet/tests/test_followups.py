@@ -888,7 +888,9 @@ for off_switch in ("ctx.presence", "ctx"):
     taint.NOW = lambda t=t_off: t
     fu.add("promise", f"Sensing off ({off_switch})", due_at="2026-12-22", now=t_off - 3600)
     toggles.set_switch(off_switch, False, door="app_button")
-    with TestClient(auth.build_app(extra_routes=turn_app.routes())) as client:
+    import rivia_server as _rs  # the real server wraps every phone route: that is where a private request is marked
+    with TestClient(auth.build_app(extra_routes=[_rs._logged_route(r_, "app_turn", "route.turn")
+                                                 for r_ in turn_app.routes()])) as client:
         hdr = {"Authorization": "Bearer " + auth.mint_door_token("app", 1)["token"]}
         # Private turn, preview=1, and HEAD must NOT start the morning check-in
         r_priv = client.get("/phone/v1/turn/context?private=1", headers=hdr)

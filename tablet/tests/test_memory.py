@@ -265,7 +265,8 @@ import asyncio  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 JPEG = b"\xff\xd8\xff\xe0" + b"made-up photo bytes" * 10
-img_client = TestClient(Starlette(routes=mapp.routes()))
+import rivia_server as _rs  # noqa: E402  the real server wraps every route (that is where a photo is bounded and checked)
+img_client = TestClient(Starlette(routes=[_rs._logged_route(r_, "app_memory", "route.memory") for r_ in mapp.routes()]))
 r = img_client.post("/phone/v1/turn/image?message_id=m-photo-1&chat_id=chat-p&at=%d" % NOW_MS, content=JPEG,
                     headers={"content-type": "image/jpeg"})
 j = r.json()

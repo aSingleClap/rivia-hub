@@ -573,7 +573,9 @@ REGISTRY: list[ToolEntry] = [
             "battery, last backup and last dream. Numbers, codes and dates only. Use when Jordan asks how she, "
             "the server or the tablet (including the tablet's battery) is doing. "
             "If recent_errors is above 0, mention it plainly; don't say everything is running without errors. "
-            "temperature_c is the tablet's battery temperature, not a CPU core temperature."
+            "temperature_c is the tablet's battery temperature, not a CPU core temperature. "
+            "google.missing_permissions lists connector permissions the saved sign-in lacks; say so if a Gmail or "
+            "Calendar tool fails."
         ),
         label="Self",
         switch=None,
