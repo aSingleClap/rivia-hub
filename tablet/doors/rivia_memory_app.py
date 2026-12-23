@@ -479,7 +479,11 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         if hit_lines:
             fits(hit_part := hit_head + "\n".join(hit_lines))
         if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
-            today_part, t = "", []
+            # A single timed quote has no gap markers to explain. Keep both
+            # the guidance and the quote when adaptive context leaves little room.
+            short_head = "Earlier today (word for word):\n(One timed line. Never infer what came before or after.)\n"
+            if not (extra and len(t) == 1 and fits(today_part := short_head + earlier_today_lines(t))):
+                today_part, t = "", []
         self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
         selves = [p[1] for p in self_pairs]
         if selves:

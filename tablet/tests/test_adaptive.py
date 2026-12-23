@@ -319,6 +319,19 @@ try:
         assert st_c == 200 and ctx["ok"] and ctx["memory"]["ok"], (st_c, ctx)
         return ctx, mid
 
+    # A single timestamped history line still fits beside adaptive guidance
+    # on the older 4000-unit path. The current 8000-unit request keeps its full header.
+    quote = "Today I unpacked the cedarwood-crate77 in the workshop."
+    say(quote, chat="history-one")
+    small, history_id = say("Did I mention cedarwood-crate77 earlier?", chat="history-two")
+    st_big, big = http(BASE, f"/phone/v1/turn/context?after={history_id}&mem_max=8000&preview=1", APP)
+    for cap, view in ((4000, small), (8000, big)):
+        context = view["memory"]
+        ok(st_big == 200 and context["counts"].get("today") == 1 and quote in context["text"]
+           and mapp._units(context["text"]) <= cap and "adaptive_result" not in context,
+           "ordinary history survives adaptive guidance at %s units without becoming a note" % cap)
+    ok(mapp.EARLIER_TODAY_HEAD in big["memory"]["text"], "full history guidance retained with room")
+
     # Preview never teaches
     say("Remember for project finch: lilac485", preview=True)
     ok(http(BASE, "/phone/v1/screens/memory/items", APP)[1]["memories"] == [],
