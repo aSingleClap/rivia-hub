@@ -115,7 +115,7 @@ def _days(request):
     return int(raw)
 
 
-def phone_reply(body, now=None, con=None):
+def phone_reply(body, now=None, con=None, private=False):
     """One POST of phone calls, already parsed. Returns (status, reply)."""
     import time
 
@@ -129,7 +129,8 @@ def phone_reply(body, now=None, con=None):
         import rivia_normal as normal
         con = normal.db_open()
     try:
-        r = us.record_phone_calls(con, body["calls"], now, feature=body.get("feature"))
+        private = private or body.get("private") not in (None, False)
+        r = us.record_phone_calls(con, body["calls"], now, feature=body.get("feature"), private=private)
     except us.UsageError as e:
         return 400, {"ok": False, "code": e.code, "error": str(e)}
     finally:
@@ -144,7 +145,19 @@ async def usage_post(request: Request):
     try:
         from rivia_turn_app import PRIVATE_ANSWER, request_private
         if request_private(request):
-            return JSONResponse(PRIVATE_ANSWER)
+            # A private chat still reports its anonymous counts (date, counts, feature "private", a known model name);
+            # no id and nothing else is kept. Anything wrong with the report stores nothing.
+            reply = dict(PRIVATE_ANSWER)
+            try:
+                raw = await request.body()
+                body = json.loads(raw) if 0 < len(raw) <= MAX_USAGE_BODY else None
+                if isinstance(body, dict):
+                    status, counted = phone_reply(body, private=True)
+                    if status == 200:
+                        reply.update(added=counted["added"], already=counted["already"], too_old=counted["too_old"])
+            except Exception:  # noqa: BLE001
+                pass
+            return JSONResponse(reply)
         raw = await request.body()
         if len(raw) > MAX_USAGE_BODY:
             return _err(413, "too_big", "body is over %d bytes" % MAX_USAGE_BODY)

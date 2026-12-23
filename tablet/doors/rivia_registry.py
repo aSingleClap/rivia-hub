@@ -761,7 +761,7 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="request_agent_job",
         description=(
-            "Request a code, test, or read job from claude, codex, or antigravity. Supply a goal, relative "
+            "Request a code, test, or read job from claude or codex (agent: claude or codex; never any other). Supply a goal, relative "
             "repository targets, and capability catalog IDs. Never include outside text. At most five per day. "
             "capabilities: catalog ids are the connector name, a dot and the tool name my_tools shows, e.g. "
             "calendar.calendar_list_events; your own tools are rivia.<name>, e.g. rivia.check_myself; never invent names. "
@@ -934,8 +934,10 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="hand_off",
-        description=("Only when Jordan himself asks you, in this chat or call, to do one or more things for him that only "
-                     "need reading and thinking (his email, calendar, maps, the weather...). Send 1 to 5 jobs, each "
+        description=("Use it when Jordan himself asks you, in this chat or call, for two or more things to look into in one "
+                     "message (\"check my email for the invoice and see how long the drive is\"): send one job each "
+                     "instead of doing them one by one yourself. A single quick question you just answer on the spot. "
+                     "The jobs only need reading and thinking (his email, calendar, maps...). Send 1 to 5 jobs, each "
                      "{name (60 characters at most), steps}; steps are {tool,args}, {skill} or {reason} like suggest_goal, and "
                      "the last step should be a {reason} step that says what you found. Read-only jobs start right away on the "
                      "tablet and keep going if he hangs up. A job with an acting step does its reading and then waits for his "

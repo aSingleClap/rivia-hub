@@ -146,7 +146,7 @@ async def request_is_private(request):
 def private_context(after=None):
     """What a private chat gets in place of the context: the normal shape, empty, and no reads or writes at all."""
     from rivia_delivery import delivery
-    out = {"ok": True, "line": "", "shadow": False, "style": "", "delivery": delivery(None, None, False),
+    out = {"ok": True, "private": True, "line": "", "shadow": False, "style": "", "delivery": delivery(None, None, False),
            "caution": "", "permissions": "",
            "memory": {"ok": True, "on": True, "text": PRIVATE_MEMORY_TEXT,
                       "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}},

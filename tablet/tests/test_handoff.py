@@ -469,5 +469,12 @@ with world():
     ok(len(talk()) == 1, "never twice")
     handoff.resume()
 
+# T200 (point 1): the tool's own text tells her to hand off two or more things in one message, and answers one quick
+# question herself. Whether she really does is checked in the simulated Rivia.
+_d = registry.entry_by_name("hand_off").description
+ok("two or more things" in _d and "check my email for the invoice" in _d, "hand_off text: two or more things in one message go out as jobs")
+ok("single quick question" in _d and "on the spot" in _d, "hand_off text: one quick question is answered on the spot")
+ok("weather" not in _d.lower(), "hand_off text no longer names the weather (she has no weather tool)")
+
 ok(handoff.join(5) and all(not t.is_alive() for t in handoff._THREADS), "no thread outlived the test")
 print("PASS %d checks: hand_off start, caps, hang-up, restart, cards, budget, refusals, outside text" % len(CHECKS))
