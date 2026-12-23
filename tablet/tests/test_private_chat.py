@@ -295,6 +295,43 @@ def check_private_variants():
             ok(not edits and len(SENT) == model_calls, "%s left files, databases and model calls alone (%s)" % (label, edits))
 
 
+def check_no_flag_is_private():
+    """T200 (point 5): a turn handler that finds no private flag on its request treats the turn as private."""
+    import asyncio
+    import rivia_appraisal_app as appr
+    import rivia_memory_app as mapp
+    import rivia_progress_app as prog
+    import rivia_trust_app as trust
+    import rivia_turn_app as turn
+    from starlette.requests import Request
+
+    async def receive():
+        return {"type": "http.request", "body": b'{"text": "never stored"}', "more_body": False}
+
+    def bare(method, path):
+        return Request({"type": "http", "method": method, "path": path, "query_string": b"", "headers": []}, receive)
+
+    before = sorted((d, f) for d, _, fs in os.walk(RIVIA_DIR) for f in fs)
+    mt = [(os.path.getmtime(os.path.join(d, f)), d, f) for d, _, fs in os.walk(RIVIA_DIR) for f in fs]
+    for label, handler, method, path in (
+            ("context", turn.context, "GET", "/phone/v1/turn/context"),
+            ("image", mapp.image, "POST", "/phone/v1/turn/image"),
+            ("words", trust.words, "POST", "/phone/v1/turn/words"),
+            ("reply", appr.reply_copy, "POST", "/phone/v1/turn/reply"),
+            ("usage", prog.usage_post, "POST", "/phone/v1/turn/usage"),
+            ("appraisal settings", appr.settings, "POST", "/phone/v1/settings/appraisal")):
+        resp = asyncio.run(handler(bare(method, path)))
+        body = json.loads(resp.body)
+        if label == "context":
+            ok(body.get("private") is True or body.get("memory", {}).get("text") == turn.PRIVATE_MEMORY_TEXT
+               or turn.PRIVATE_MEMORY_TEXT in json.dumps(body), "no flag: the %s handler answers as a private chat" % label)
+        else:
+            ok(body == turn.PRIVATE_ANSWER, "no flag: the %s handler answers private and stores nothing" % label)
+    after = sorted((d, f) for d, _, fs in os.walk(RIVIA_DIR) for f in fs)
+    ok(before == after and mt == [(os.path.getmtime(os.path.join(d, f)), d, f) for _, d, f in mt],
+       "no file was created or changed by those turns")
+
+
 def check_entry_access_log():
     port = unused_port()
     base = "http://127.0.0.1:%d" % port
@@ -608,6 +645,7 @@ try:
     ok(cols.count("feature") == 2, "the column is added once to each table, however often it runs")
     old.close()
     check_entry_access_log()
+    check_no_flag_is_private()
 finally:
     server.should_exit = True
 

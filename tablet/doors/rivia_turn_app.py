@@ -72,6 +72,12 @@ class _ObjectPairs(list):
     """Keep duplicate JSON keys until the top-level flags have been checked."""
 
 
+def request_private(request):
+    """True when the turn is private. A turn route reached without the wrapper's classification (no flag on the
+    request) counts as private and stores nothing, not as an ordinary turn."""
+    return bool(getattr(request.state, "is_private", True))
+
+
 async def request_is_private(request):
     """Classify one turn or message-related settings request before dispatch.
 
@@ -221,7 +227,7 @@ async def context(request: Request):
     try:
         after = request.query_params.get("after")
         use = request.query_params.getlist("use")
-        if getattr(request.state, "is_private", False):
+        if request_private(request):
             out = private_context(after)
             if use:
                 import rivia_plugins

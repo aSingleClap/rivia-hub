@@ -176,8 +176,8 @@ async def settings(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
-        if getattr(request.state, "is_private", False):
-            from rivia_turn_app import PRIVATE_ANSWER
+        from rivia_turn_app import PRIVATE_ANSWER, request_private
+        if request_private(request):
             return JSONResponse(PRIVATE_ANSWER)
         body, bad = await _body(request)
         if bad is not None:
@@ -194,8 +194,8 @@ async def reply_copy(request: Request):
     body = None
     later = None
     try:
-        if getattr(request.state, "is_private", False):
-            from rivia_turn_app import PRIVATE_ANSWER
+        from rivia_turn_app import PRIVATE_ANSWER, request_private
+        if request_private(request):
             return JSONResponse(PRIVATE_ANSWER)
         body, bad = await _body(request, REPLY_MAX_BODY)
         if bad is not None:

@@ -142,8 +142,8 @@ async def usage_post(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
-        if getattr(request.state, "is_private", False):
-            from rivia_turn_app import PRIVATE_ANSWER
+        from rivia_turn_app import PRIVATE_ANSWER, request_private
+        if request_private(request):
             return JSONResponse(PRIVATE_ANSWER)
         raw = await request.body()
         if len(raw) > MAX_USAGE_BODY:
@@ -186,8 +186,8 @@ async def settings(request: Request):
     if request.method != "POST":
         return _err(405, "method_not_allowed", "use POST")
     try:
-        if getattr(request.state, "is_private", False):
-            from rivia_turn_app import PRIVATE_ANSWER
+        from rivia_turn_app import PRIVATE_ANSWER, request_private
+        if request_private(request):
             return JSONResponse(PRIVATE_ANSWER)
         raw = await request.body()
         if len(raw) > MAX_BODY:
