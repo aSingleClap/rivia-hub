@@ -92,6 +92,9 @@ class AgentPauseTests(unittest.TestCase):
         self.enterContext(patch.object(connectors, "is_tool_unlocked", return_value=True))
         self.enterContext(patch.object(connectors, "_missing_scopes_reply", return_value=None))
         self.enterContext(patch.object(connectors, "_tool_mode", return_value=2))
+        import rivia_action_gate as _gate   # this test is about the pause: the fixture counts as a reviewed tool
+        self.enterContext(patch.object(_gate, "_reviewed", return_value=True))
+        self.enterContext(patch.object(_gate, "_hard", return_value=False))
         self.enterContext(patch.object(rules, "evaluate", return_value={"allowed": True}))
         with patch.object(connectors, "_run_tool_body", return_value=(read, None)) as run_body:
             runner = {"fn": body, "fn_sig": inspect.signature(body), "kind": "acts",
