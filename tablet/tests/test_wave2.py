@@ -35,7 +35,7 @@ import shutil  # noqa: E402
 PLUGINS_DIR = os.path.join(TMP, "plugins")
 ROUTINES_DIR = os.path.join(TMP, "routines")
 os.makedirs(ROUTINES_DIR)
-shutil.copytree(os.path.join(str(_paths.CODE), "plugins"), PLUGINS_DIR)
+shutil.copytree(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "plugins"), PLUGINS_DIR)
 os.environ.update(
     RIVIA_PLUGINS_DIR=PLUGINS_DIR,
     RIVIA_ROUTINES_DIR=ROUTINES_DIR,

@@ -17,6 +17,7 @@ import posixpath
 import re
 import secrets
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -739,6 +740,81 @@ def access_token(*, timeout=HTTP_TIMEOUT, retries=1):
 
 # ---------- Per-connector Google API requests (connectors never see a token) ----------
 
+FILES_DRIVE_FIELDS = "id,name,mimeType,trashed,modifiedTime,webViewLink"
+_FILES_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}\Z")
+_FORBIDDEN_ENCODED_PATH_RE = re.compile(r"%(?:2[ef]|5c|0[0ad])", re.IGNORECASE)
+_FORBIDDEN_SHEETS_ENCODED_RE = re.compile(r"%(?:2[ef]|5c|0[0ad]|3f|23)", re.IGNORECASE)
+_SHEETS_A1_RANGE_RE = re.compile(
+    r"^(?:"
+    r"(?:'[^'/\\?#\x00-\x1f]{1,100}'!|[A-Za-z0-9_ -]{1,100}!)"
+    r"(?:[A-Za-z]{1,3}\d{0,7}(?::[A-Za-z]{1,3}\d{0,7})?|\d{1,7}:\d{1,7})"
+    r"|"
+    r"[A-Za-z]{1,3}\d{0,7}(?::[A-Za-z]{1,3}\d{0,7})?"
+    r"|"
+    r"\d{1,7}:\d{1,7}"
+    r"|"
+    r"[A-Za-z0-9_ -]{1,100}"
+    r")\Z"
+)
+
+# Per-connector Google API policy in core (never in connector manifests).
+# Only the installed "files" connector may use drive.file, and only on the exact Docs/Sheets/Slides/Drive-metadata
+# endpoints below; every {id} must match _FILES_ID_RE and already exist in files.db (created by this connector).
+CONNECTOR_API_RULES = {
+    "files": {
+        "allowed_scopes": frozenset({SCOPE_DRIVE_FILE}),
+        "hosts": frozenset({
+            "docs.googleapis.com",
+            "sheets.googleapis.com",
+            "slides.googleapis.com",
+            "www.googleapis.com",
+        }),
+        "endpoints": (
+            ("docs.googleapis.com", "POST", "docs_create"),
+            ("docs.googleapis.com", "GET", "docs_get"),
+            ("docs.googleapis.com", "POST", "docs_batch"),
+            ("sheets.googleapis.com", "POST", "sheets_create"),
+            ("sheets.googleapis.com", "GET", "sheets_get"),
+            ("sheets.googleapis.com", "POST", "sheets_batch"),
+            ("sheets.googleapis.com", "GET", "sheets_values_get"),
+            ("sheets.googleapis.com", "PUT", "sheets_values_put"),
+            ("sheets.googleapis.com", "POST", "sheets_values_append"),
+            ("slides.googleapis.com", "POST", "slides_create"),
+            ("slides.googleapis.com", "GET", "slides_get"),
+            ("slides.googleapis.com", "POST", "slides_batch"),
+            ("www.googleapis.com", "GET", "drive_meta"),
+        ),
+    },
+    "gmail": {
+        "allowed_scopes": None,  # manifest scopes (never /auth/drive)
+        "hosts": frozenset({"www.googleapis.com"}),
+        "methods": frozenset({"GET"}),
+        "path_prefixes": ("/gmail/v1/users/me/",),
+    },
+    "calendar": {
+        "allowed_scopes": None,  # manifest scopes (never /auth/drive)
+        "hosts": frozenset({"www.googleapis.com"}),
+        "methods": CONNECTOR_HTTP_METHODS,
+        "path_prefixes": ("/calendar/v3/calendars/",),
+    },
+}
+
+_SHEETS_GET_PARAMS = frozenset({"includeGridData", "ranges"})
+_SHEETS_VALUES_GET_PARAMS = {
+    "valueRenderOption": frozenset({"FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"}),
+    "majorDimension": frozenset({"ROWS", "COLUMNS"}),
+}
+_SHEETS_VALUES_PUT_PARAMS = {
+    "valueInputOption": frozenset({"RAW", "USER_ENTERED"}),
+    "includeValuesInResponse": frozenset({"true", "false"}),
+}
+_SHEETS_VALUES_APPEND_PARAMS = {
+    "valueInputOption": frozenset({"RAW", "USER_ENTERED"}),
+    "insertDataOption": frozenset({"OVERWRITE", "INSERT_ROWS"}),
+    "includeValuesInResponse": frozenset({"true", "false"}),
+}
+
+
 def _is_drive_path(path: str) -> bool:
     """True when URL path targets Google Drive (/drive/ or /upload/drive/, including decoded/normalized)."""
     raw = (path or "").lower()
@@ -749,23 +825,315 @@ def _is_drive_path(path: str) -> bool:
     return False
 
 
-def _is_allowed_google_api_url(url) -> bool:
-    if not isinstance(url, str) or not url.startswith(CONNECTOR_API_PREFIX):
-        return False
+def _parse_connector_url(url):
+    """Parse and syntax-check a connector HTTPS URL. Returns SplitResult or None."""
+    if not isinstance(url, str) or not url:
+        return None
     if any(ch.isspace() or ord(ch) < 32 for ch in url):
-        return False
+        return None
+    if "\\" in url or "#" in url:
+        return None
     try:
         u = urllib.parse.urlsplit(url)
     except ValueError:
+        return None
+    if (
+        u.scheme != "https"
+        or not u.hostname
+        or u.netloc != u.hostname
+        or u.port is not None
+        or "@" in u.netloc
+        or u.fragment
+        or not u.path.startswith("/")
+        or "//" in u.path
+    ):
+        return None
+    if _FORBIDDEN_ENCODED_PATH_RE.search(u.path):
+        return None
+    parts = u.path.split("/")[1:]
+    if any(seg in ("", ".", "..") for seg in parts):
+        return None
+    return u
+
+
+def _is_allowed_google_api_url(url) -> bool:
+    u = _parse_connector_url(url)
+    return u is not None and u.hostname == "www.googleapis.com"
+
+
+def _collect_query_items(raw_query: str, params):
+    """Combine URL query string and params dict into [(k, v), ...] or return (None, err_code, err_msg)."""
+    items = []
+    if raw_query:
+        try:
+            items.extend(urllib.parse.parse_qsl(raw_query, keep_blank_values=True, strict_parsing=True))
+        except ValueError:
+            return None, "bad_url", "malformed query string"
+    if params is not None:
+        if not isinstance(params, dict):
+            return None, "bad_params", "params must be a dict"
+        for k, v in params.items():
+            if not isinstance(k, str) or not k:
+                return None, "bad_params", "param keys must be non-empty strings"
+            if isinstance(v, (list, tuple)):
+                for sub in v:
+                    items.append((k, str(sub)))
+            else:
+                items.append((k, str(v)))
+    return items, None, None
+
+
+def _files_db_path():
+    """Path to the files connector's files.db if it exists as a plain file inside its own folder, else None."""
+    try:
+        import rivia_connector_compat as compat
+        root = os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
+        folder = compat.existing_data_dir(root, "files")
+        if not folder:
+            return None
+        path = os.path.join(folder, "files.db")
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        if os.path.dirname(os.path.realpath(path)) != os.path.realpath(folder):
+            return None
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _files_connector_owns_id(file_id: str, expected_kinds: tuple[str, ...]) -> bool:
+    """True only when file_id exists in files.db with one of expected_kinds. Fail-closed."""
+    if not isinstance(file_id, str) or not _FILES_ID_RE.match(file_id):
         return False
-    return (
-        u.scheme == "https"
-        and u.netloc == "www.googleapis.com"
-        and u.hostname == "www.googleapis.com"
-        and u.port is None
-        and "@" not in u.netloc
-        and u.path.startswith("/")
-    )
+    db_path = _files_db_path()
+    if not db_path:
+        return False
+    con = None
+    try:
+        uri = "file:%s?mode=ro" % urllib.parse.quote(db_path, safe="/:")
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+        row = con.execute("select kind from files where id = ?", (file_id,)).fetchone()
+        return bool(row and row[0] in expected_kinds)
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _valid_sheets_range(raw_segment: str) -> bool:
+    """Validate one URL path segment holding a Sheets A1 range (may be percent-encoded)."""
+    if not raw_segment or len(raw_segment) > 300:
+        return False
+    if _FORBIDDEN_SHEETS_ENCODED_RE.search(raw_segment):
+        return False
+    decoded = urllib.parse.unquote(raw_segment)
+    if not decoded or len(decoded) > 200:
+        return False
+    if any(ord(ch) < 32 for ch in decoded) or "/" in decoded or "\\" in decoded or ".." in decoded:
+        return False
+    return bool(_SHEETS_A1_RANGE_RE.match(decoded))
+
+
+def _check_enum_params(qitems, allowed_map) -> bool:
+    seen = set()
+    for k, v in qitems:
+        if k not in allowed_map or k in seen:
+            return False
+        if v not in allowed_map[k]:
+            return False
+        seen.add(k)
+    return True
+
+
+def _check_files_request(verb: str, u, qitems):
+    """Strict host, method, path, query and ID-ownership guard for the installed 'files' connector.
+    Returns (None, None) when allowed, else (err_code, err_msg)."""
+    host = u.hostname
+    path = u.path
+    parts = path.split("/")[1:]
+
+    if host == "docs.googleapis.com":
+        if "%" in path:
+            return "bad_url", "percent-encoding is not allowed in Docs paths"
+        if path == "/v1/documents":
+            if verb != "POST":
+                return "bad_method", "only POST is allowed on /v1/documents"
+            if qitems:
+                return "bad_url", "query parameters are not allowed on /v1/documents"
+            return None, None
+        if len(parts) == 3 and parts[0] == "v1" and parts[1] == "documents":
+            tail = parts[2]
+            if tail.endswith(":batchUpdate"):
+                if verb != "POST":
+                    return "bad_method", "only POST is allowed on documents:batchUpdate"
+                fid = tail[:-len(":batchUpdate")]
+                if not _FILES_ID_RE.match(fid):
+                    return "bad_url", "invalid document id"
+                if qitems:
+                    return "bad_url", "query parameters are not allowed on documents:batchUpdate"
+                if not _files_connector_owns_id(fid, ("doc",)):
+                    return "unknown_file_id", "file id was not created by the files connector"
+                return None, None
+            if ":" not in tail and _FILES_ID_RE.match(tail):
+                if verb != "GET":
+                    return "bad_method", "only GET is allowed on /v1/documents/{id}"
+                if qitems:
+                    return "bad_url", "query parameters are not allowed on /v1/documents/{id}"
+                if not _files_connector_owns_id(tail, ("doc",)):
+                    return "unknown_file_id", "file id was not created by the files connector"
+                return None, None
+        return "bad_url", "disallowed Docs API path"
+
+    if host == "sheets.googleapis.com":
+        if path == "/v4/spreadsheets":
+            if "%" in path:
+                return "bad_url", "percent-encoding is not allowed in Sheets create path"
+            if verb != "POST":
+                return "bad_method", "only POST is allowed on /v4/spreadsheets"
+            if qitems:
+                return "bad_url", "query parameters are not allowed on /v4/spreadsheets"
+            return None, None
+        if len(parts) == 3 and parts[0] == "v4" and parts[1] == "spreadsheets":
+            if "%" in path:
+                return "bad_url", "percent-encoding is not allowed in Sheets id path"
+            tail = parts[2]
+            if tail.endswith(":batchUpdate"):
+                if verb != "POST":
+                    return "bad_method", "only POST is allowed on spreadsheets:batchUpdate"
+                fid = tail[:-len(":batchUpdate")]
+                if not _FILES_ID_RE.match(fid):
+                    return "bad_url", "invalid spreadsheet id"
+                if qitems:
+                    return "bad_url", "query parameters are not allowed on spreadsheets:batchUpdate"
+                if not _files_connector_owns_id(fid, ("sheet",)):
+                    return "unknown_file_id", "file id was not created by the files connector"
+                return None, None
+            if ":" not in tail and _FILES_ID_RE.match(tail):
+                if verb != "GET":
+                    return "bad_method", "only GET is allowed on /v4/spreadsheets/{id}"
+                seen_inc = False
+                for k, v in qitems:
+                    if k not in _SHEETS_GET_PARAMS:
+                        return "bad_url", "disallowed query parameter on spreadsheets GET"
+                    if k == "includeGridData":
+                        if seen_inc or v not in ("true", "false"):
+                            return "bad_url", "invalid includeGridData parameter"
+                        seen_inc = True
+                if not _files_connector_owns_id(tail, ("sheet",)):
+                    return "unknown_file_id", "file id was not created by the files connector"
+                return None, None
+        if len(parts) == 5 and parts[0] == "v4" and parts[1] == "spreadsheets" and parts[3] == "values":
+            fid = parts[2]
+            raw_range = parts[4]
+            if "%" in fid or not _FILES_ID_RE.match(fid):
+                return "bad_url", "invalid spreadsheet id"
+            if verb == "GET":
+                if not _valid_sheets_range(raw_range):
+                    return "bad_url", "invalid Sheets values range"
+                if not _check_enum_params(qitems, _SHEETS_VALUES_GET_PARAMS):
+                    return "bad_url", "disallowed query parameter on Sheets values GET"
+            elif verb == "PUT":
+                if not _valid_sheets_range(raw_range):
+                    return "bad_url", "invalid Sheets values range"
+                if not _check_enum_params(qitems, _SHEETS_VALUES_PUT_PARAMS):
+                    return "bad_url", "disallowed query parameter on Sheets values PUT"
+            elif verb == "POST":
+                if not raw_range.endswith(":append"):
+                    return "bad_url", "only :append is allowed for POST on Sheets values"
+                if not _valid_sheets_range(raw_range[:-len(":append")]):
+                    return "bad_url", "invalid Sheets values range"
+                if not _check_enum_params(qitems, _SHEETS_VALUES_APPEND_PARAMS):
+                    return "bad_url", "disallowed query parameter on Sheets values POST"
+            else:
+                return "bad_method", "method %s is not allowed on Sheets values" % verb
+            if not _files_connector_owns_id(fid, ("sheet",)):
+                return "unknown_file_id", "file id was not created by the files connector"
+            return None, None
+        return "bad_url", "disallowed Sheets API path"
+
+    if host == "slides.googleapis.com":
+        if "%" in path:
+            return "bad_url", "percent-encoding is not allowed in Slides paths"
+        if path == "/v1/presentations":
+            if verb != "POST":
+                return "bad_method", "only POST is allowed on /v1/presentations"
+            if qitems:
+                return "bad_url", "query parameters are not allowed on /v1/presentations"
+            return None, None
+        if len(parts) == 3 and parts[0] == "v1" and parts[1] == "presentations":
+            tail = parts[2]
+            if tail.endswith(":batchUpdate"):
+                if verb != "POST":
+                    return "bad_method", "only POST is allowed on presentations:batchUpdate"
+                fid = tail[:-len(":batchUpdate")]
+                if not _FILES_ID_RE.match(fid):
+                    return "bad_url", "invalid presentation id"
+                if qitems:
+                    return "bad_url", "query parameters are not allowed on presentations:batchUpdate"
+                if not _files_connector_owns_id(fid, ("slides",)):
+                    return "unknown_file_id", "file id was not created by the files connector"
+                return None, None
+            if ":" not in tail and _FILES_ID_RE.match(tail):
+                if verb != "GET":
+                    return "bad_method", "only GET is allowed on /v1/presentations/{id}"
+                if qitems:
+                    return "bad_url", "query parameters are not allowed on /v1/presentations/{id}"
+                if not _files_connector_owns_id(tail, ("slides",)):
+                    return "unknown_file_id", "file id was not created by the files connector"
+                return None, None
+        return "bad_url", "disallowed Slides API path"
+
+    if host == "www.googleapis.com":
+        if "%" in path:
+            return "bad_url", "percent-encoding is not allowed in Drive metadata path"
+        if len(parts) == 4 and parts[0] == "drive" and parts[1] == "v3" and parts[2] == "files":
+            fid = parts[3]
+            if verb != "GET":
+                return "bad_method", "only GET is allowed on Drive file metadata"
+            if ":" in fid or not _FILES_ID_RE.match(fid):
+                return "bad_url", "invalid Drive file id"
+            if qitems != [("fields", FILES_DRIVE_FIELDS)]:
+                return "bad_url", "Drive metadata GET requires exact fields=%s and no other params" % FILES_DRIVE_FIELDS
+            if not _files_connector_owns_id(fid, ("doc", "sheet", "slides")):
+                return "unknown_file_id", "file id was not created by the files connector"
+            return None, None
+        return "bad_url", "Google Drive URLs are reserved for the backup"
+
+    return "bad_url", "disallowed Google API host for files connector"
+
+
+def _check_connector_url_policy(connector_name: str, verb: str, url, params, is_installed_files: bool):
+    """Validate URL, HTTP method, query params, and per-connector policy before any token or network call.
+    Returns (None, None) on success, else (err_code, err_msg)."""
+    u = _parse_connector_url(url)
+    if u is None:
+        return "bad_url", "disallowed Google API URL"
+    qitems, qerr, qmsg = _collect_query_items(u.query, params)
+    if qerr is not None:
+        return qerr, qmsg
+
+    if connector_name == "files":
+        if not is_installed_files:
+            return "bad_connector", "files connector policy applies only to the installed files connector"
+        return _check_files_request(verb, u, qitems)
+
+    if u.hostname != "www.googleapis.com":
+        return "bad_url", "URL must start with https://www.googleapis.com/"
+    if _is_drive_path(u.path):
+        return "bad_url", "Google Drive URLs are reserved for the backup"
+
+    rule = CONNECTOR_API_RULES.get(connector_name)
+    if rule is not None:
+        if verb not in rule["methods"]:
+            return "bad_method", "method %s is not allowed for connector %s" % (verb, connector_name)
+        prefixes = rule.get("path_prefixes") or ()
+        if prefixes and not any(u.path.startswith(p) for p in prefixes):
+            return "bad_url", "disallowed Google API path for connector %s" % connector_name
+    return None, None
 
 
 def _scrub_secrets(obj, secret_values):
@@ -853,10 +1221,16 @@ def connector_api_request(connector_name, method, url, *, params=None, body=None
         if not isinstance(method, str) or method.strip().upper() not in CONNECTOR_HTTP_METHODS:
             return _connector_err("bad_method", "unsupported HTTP method")
         verb = method.strip().upper()
-        if not _is_allowed_google_api_url(url):
-            return _connector_err("bad_url", "URL must start with https://www.googleapis.com/")
-        if _is_drive_path(urllib.parse.urlsplit(url).path):
-            return _connector_err("bad_url", "Google Drive URLs are reserved for the backup")
+
+        manifest_scopes = connectors.connector_google_scopes(connector_name)
+        if manifest_scopes is None:
+            return _connector_err("bad_connector", "connector is not loaded")
+
+        is_installed_files = connector_name == "files" and connectors.is_installed_connector("files")
+        pol_err, pol_msg = _check_connector_url_policy(connector_name, verb, url, params, is_installed_files)
+        if pol_err is not None:
+            return _connector_err(pol_err, pol_msg)
+
         if not isinstance(scopes, (list, tuple, set, frozenset)) or not scopes:
             return _connector_err("bad_scope", "scopes must be a non-empty list of strings")
         req_scopes = []
@@ -864,15 +1238,15 @@ def connector_api_request(connector_name, method, url, *, params=None, body=None
             if not isinstance(s, str) or not s.strip():
                 return _connector_err("bad_scope", "every scope must be a non-empty string")
             cs = s.strip()
-            if "/auth/drive" in cs.lower():
+            if "/auth/drive" in cs.lower() and not (is_installed_files and cs == SCOPE_DRIVE_FILE):
                 return _connector_err("undeclared_scope", "Google Drive scopes are not available to connectors")
             if cs not in req_scopes:
                 req_scopes.append(cs)
 
-        manifest_scopes = connectors.connector_google_scopes(connector_name)
-        if manifest_scopes is None:
-            return _connector_err("bad_connector", "connector is not loaded")
-        connector_allowed = {s for s in manifest_scopes if "/auth/drive" not in s.lower()}
+        if is_installed_files:
+            connector_allowed = set(CONNECTOR_API_RULES["files"]["allowed_scopes"])
+        else:
+            connector_allowed = {s for s in manifest_scopes if "/auth/drive" not in s.lower()}
         if any(s not in connector_allowed for s in req_scopes):
             return _connector_err("undeclared_scope", "scope is not declared in this connector's manifest")
 

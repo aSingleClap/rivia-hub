@@ -147,7 +147,7 @@ def _goals(now):
 def _agent_job_rows(now):
     out = _empty()
     sql = ("select id, agent, kind, status, created, started_at, finished_at, goal, by from agent_jobs where "
-           "status in ('waiting_jordan','running','queued','approved') or "
+           "status in ('waiting_jordan','planning','plan_ready','running','queued','approved') or "
            "(status in ('done','failed') and finished_at >= ?)")
     for jid, agent, kind, status, created, started, finished, goal, by in _rows(_routines_db(), sql,
                                                                                 (now - DONE_DAYS * 86400,)):
@@ -158,6 +158,12 @@ def _agent_job_rows(now):
         if status == "waiting_jordan":
             out["waiting"].append(_item("agent_job", jid, label, "Waiting for your yes before it starts.", created,
                                         "waiting_jordan", "approvals"))
+        elif status == "planning":
+            out["running"].append(_item("agent_job", jid, label, "Being planned; nothing runs yet.", created,
+                                        "planning", "job_log"))
+        elif status == "plan_ready":
+            out["waiting"].append(_item("agent_job", jid, label, "The plan is ready for your yes.", created,
+                                        "plan_ready", "approvals"))
         elif status == "running":
             out["running"].append(_item("agent_job", jid, label, "Running now.", started or created, "running",
                                         "job_log"))

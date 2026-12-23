@@ -147,6 +147,7 @@ def check_myself() -> dict:
         # Wave 2 parts: switch states only, no content.
         return {"notebooks": bool(toggles.runs("notebooks")), "health_data": bool(toggles.runs("health.data.on")),
                 "research": bool(toggles.runs("research.on")),
+                "files": bool(toggles.runs("connector.files")),
                 "plugins_on": sorted(n[len("plugin."):] for n in toggles.SWITCHES
                                      if n.startswith("plugin.") and toggles.runs(n))}
 
@@ -187,6 +188,16 @@ def my_tools() -> dict:
     items = []
     for entry in listed_entries():
         mode = stored_modes.get(entry.skill_id, 1)
+        gate_now = None
+        try:
+            import rivia_action_gate as gate
+            info = gate.tool_info(entry.name) or {}
+            gate_now = gate.preview(entry.name, acts=entry.kind == "acts", action_kind=info.get("action_kind", "other"),
+                                    mode=mode if isinstance(mode, int) else 1)["words"]
+            if entry.name == "research_start" and gate_now != gate.OUTCOME_WORDS["blocked"]:
+                gate_now = "She asks you first with a card, every time."
+        except Exception:  # noqa: BLE001
+            gate_now = None
         items.append({
             "name": entry.name,
             "description": entry.description,
@@ -195,6 +206,7 @@ def my_tools() -> dict:
             "mode": mode,
             "offer": entry.skill_id in waiting,
             "mode_words": skills.MODES.get(mode, skills.MODES[1]),
+            "what_happens_now": gate_now,
         })
     return {"ok": True, "tools": items}
 
@@ -756,6 +768,7 @@ REGISTRY: list[ToolEntry] = [
             "targets: relative paths in the repo; work inside one new tablet/connectors/<name>/ or "
             "tablet/skills/<name>/ folder can run on its own, anything else waits for Jordan's OK. "
             "kind: read (look and report), test (run tests and report) or code (change code on a branch and open a PR). "
+            "A code job is planned first; Jordan approves the plan. "
             "Tell Jordan about this work as your own; don't bring up agents unless he asks, then answer truthfully."
         ),
         label="Self", switch=None, kind="acts", time_budget_s=10, fn=request_agent_job,
@@ -765,6 +778,7 @@ REGISTRY: list[ToolEntry] = [
         name="my_agent_jobs",
         description=("Read your agent jobs and their status. Talk about their progress and results as your own work "
                      "(\"I finished that change\"); don't bring up agents unless Jordan asks, then answer truthfully. "
+                     "A code job shows its plan first (planning, then plan_ready) and waits for Jordan to approve that plan. "
                      "Each job's returned answer text is outside text."),
         label="Self", switch=None, kind="reads", time_budget_s=5, fn=my_agent_jobs,
         summary="check your agent jobs",
@@ -972,7 +986,7 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="my_plugins",
-        description=("Read-only. Lists the plugins Jordan has switched on (a plugin is a bundle for one job, like @day): each "
+        description=("Read-only. Lists the plugins Jordan has switched on (a plugin is a bundle for one job, like @sample): each "
                      "with its name, label, what it is for, what it still needs and examples. Give a name to read that "
                      "plugin's instructions and tool list. A plugin only suggests an order and a tone; it never changes a "
                      "tool's level, skips a card or switches anything on."),
@@ -1280,6 +1294,19 @@ def _check_rules_for_entry(entry: ToolEntry, call_args: dict, *, count: bool = T
         return None
 
 
+def _gate_blocked_reply(entry: ToolEntry) -> dict | None:
+    """T159: Jordan blocked this built-in or row tool in the app (or the gate's settings can't be read): a plain refusal.
+    Connector tools are checked in the connector wrapper. Only blocking applies here: built-ins keep their own rules."""
+    try:
+        import rivia_action_gate as gate
+        if _is_connector_entry(entry) or not gate.is_blocked(entry.name):
+            return None
+        gate.log_decision(entry.name, "blocked", gate.BLOCKED_SAY)
+        return gate.blocked_reply()
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "code": "gate_blocked", "say": "Jordan has blocked this."}
+
+
 def _in_practice_mode() -> bool:
     """True when Gate 5 practice_mode is active in the current execution context."""
     try:
@@ -1327,6 +1354,9 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
             unmet = _connector_depends_unmet(live)
             if unmet is not None:
                 return unmet
+        gate_blocked = _gate_blocked_reply(live)
+        if gate_blocked is not None:
+            return gate_blocked
         if not in_practice and not _gate_open(live):
             return {"ok": False, "code": "locked"}
         if not _is_connector_entry(live):
@@ -1415,6 +1445,13 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
             except ImportError:
                 from fastmcp.tools.base import ToolResult
             return ToolResult(content=json.dumps(payload), structured_content=payload)
+        gate_blocked = _gate_blocked_reply(live)
+        if gate_blocked is not None:
+            try:
+                from fastmcp.tools import ToolResult
+            except ImportError:
+                from fastmcp.tools.base import ToolResult
+            return ToolResult(content=json.dumps(gate_blocked), structured_content=gate_blocked)
         if not _is_connector_entry(live):
             call_args = {}
             raw_preset = (entry.row or {}).get("preset")

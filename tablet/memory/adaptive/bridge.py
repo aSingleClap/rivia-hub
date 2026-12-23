@@ -89,7 +89,20 @@ def prepare(body,reply=False):
         if recall_on(): _command(mid,text)
         body["text"]=COMMAND
 
-def context(his,mid,chat,now,room,record,delivery):
+# Fixed messages only. Never embed an untrusted value, a key or the contents of a deleted record.
+RESULTS={
+    "saved":"I saved that in adaptive memory.",
+    "corrected":"I updated that in adaptive memory.",
+    "forgotten":"I forgot that in adaptive memory.",
+    "absent":"I found no matching entry in adaptive memory.",
+    "unchanged":"I made no further change to adaptive memory.",
+    "blocked":"That was marked forgotten, so I left it out of adaptive memory.",
+    "rejected":"I couldn't save that in adaptive memory.",
+    "conflict":"I saved the new detail, but the records disagree.",
+}
+
+
+def context(his,mid,chat,now,room,record,delivery,result=None):
     if not enabled() or not his: return "",False
     from rivia_memory_app import recall_on
     if not recall_on(): return "",False
@@ -114,6 +127,12 @@ def context(his,mid,chat,now,room,record,delivery):
         text=lab.context(his,turn=mid if record else None,now=now,limit=max(0,budget-160) if budget>=450 else budget,delivery=delivery,
                          quiet=quiet,busy=busy,driving=rivia_speak._driving(now),
                          stressed=stress.get("stressed") or stress.get("worked_up"),channel="unknown")
+    # lab.context has committed. Only this request can report its result. Old
+    # clients still get a short, authoritative confirmation in the memory text.
+    for status,message in RESULTS.items():
+        if record and "result:"+status in delivery:
+            if result is not None: result.update(status=status,message=message)
+            return "The tablet processed this request. Reply exactly with this result.\n"+message,True
     isolate=dated
     guide=""
     if "disputed" in delivery:
@@ -148,8 +167,10 @@ def review(body,now):
     with Memory(path/"state.sqlite") as lab:
         urgent=lab.db.execute("select 1 from serious_events where event=? and at between ? and ?",
                               (mid,now-86400,now)).fetchone()
-        # No channel on this wire format. Never infer a written tag leak.
-        lab.reflect(mid,text,channel="unknown",serious=bool(urgent),at=now)
+        # Older clients omit channel. Only explicitly written replies can leak voice tags.
+        channel=body.get("channel")
+        lab.reflect(mid,text,channel=channel if channel in ("text","voice") else "unknown",
+                    serious=bool(urgent),at=now)
 
 def items(now):
     if not enabled(): return [],[]

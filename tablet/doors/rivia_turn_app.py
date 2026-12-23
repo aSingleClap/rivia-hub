@@ -14,7 +14,7 @@
 #       palette) and touches nothing: no mood-line log, no last_used, no question shown, no Confirm result consumed, no
 #       wait for a Flash read, no database or file opened. Any query key beginning with "priv" counts as private.
 #
-# T170: GET /phone/v1/turn/context?use=day[,errands] (also repeated use=) is an @ mention of one or two plugins. The reply
+# T170: GET /phone/v1/turn/context?use=name[,name] (also repeated use=) is an @ mention of one or two plugins. The reply
 #       then also holds "plugins" (a list, one item per name, at most 2) and, when exactly one name was asked for, "plugin"
 #       (that same item): {"ok": true, "name", "label", "text",
 #       "needs": [...]}, text being the bundle's instructions and tool list for this reply only, at most 1,800 characters
@@ -228,6 +228,12 @@ async def context(request: Request):
                 out.update(rivia_plugins.private_for_turn(use))
             return JSONResponse(out)
         record = request.query_params.get("preview") != "1"
+        if record and request.method == "HEAD":
+            # A probe must not execute a pending memory command. Keep the
+            # pre-existing off-switch path unchanged.
+            from adaptive import bridge
+            if bridge.enabled():
+                record = False
         line_res, mem_res = await asyncio.gather(
             _run_line(after),
             _run_memory(after, record, request.query_params.get("mem_max")),

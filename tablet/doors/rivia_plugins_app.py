@@ -3,7 +3,7 @@
 #   GET  /phone/v1/screens/plugins   every plugin: {name, label, about, on, state ("off" | "ready" | "needs" | "refused"),
 #                       state_text ("on", "off", "needs: calendar"), needs, tools [{name, summary, available, needs}],
 #                       skills, routines, examples, valid, problems}. Refused plugins come last with their problems.
-#   POST /phone/v1/settings/plugins  {"action": "on" | "off", "name": "day"}   200 with the same body as GET after the change;
+#   POST /phone/v1/settings/plugins  {"action": "on" | "off", "name": "sample"}   200 with the same body as GET after the change;
 #                       400 bad_request / bad_value, 404 unknown_plugin, 409 refused (a refused plugin can't be switched on).
 #
 # Plain HTTP behind the app token, never an MCP tool, never in /rivia/v1/mcp's tools/list. The write uses door

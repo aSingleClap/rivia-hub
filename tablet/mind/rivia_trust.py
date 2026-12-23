@@ -50,6 +50,9 @@ REVIEWED_ACTING_TOOLS = {   # connector -> its reviewed acting tools; applies on
         "calendar_add_event", "calendar_change_event", "calendar_delete_event",
         "calendar_reminder_add", "calendar_reminder_delete",
     }),
+    "files": frozenset({
+        "files_create", "files_edit",
+    }),
 }
 
 # T155 (Dec 22): FIRST FILTER only (a word list is never the proof; REVIEWED_ACTING_TOOLS and the kit's read-only rule are).

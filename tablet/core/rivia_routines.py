@@ -53,7 +53,7 @@ ROUTINE_KEYS = frozenset({
 })
 TOOL_RUNS_KEYS = frozenset({"type", "tool", "args"})
 SKILL_RUNS_KEYS = frozenset({"type", "skill"})
-SCHEDULE_KEYS = frozenset({"daily_at", "weekly", "every_min"})
+SCHEDULE_KEYS = frozenset({"daily_at", "weekly", "every_min", "on_trigger"})
 WEEKLY_KEYS = frozenset({"days", "at"})
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 WEEKDAY_INDEX = {d: i for i, d in enumerate(WEEKDAYS)}
@@ -64,6 +64,13 @@ TEXT_MAX = 6000
 ALLOWED_AUTHOR = "claude-code"
 EVERY_MIN_LO = 60
 EVERY_MIN_HI = 1440
+
+# T179: a routine that starts when a trigger fires (schedule {"on_trigger": "<trigger name>"}).
+TRIGGER_NAME_MAX = 60
+TRIGGER_RUNS_PER_DAY = 6        # per routine
+TRIGGER_DEDUPE_S = 600          # a second firing within 10 minutes runs the routine once
+TRIGGER_PENDING_MAX_AGE_S = 3600
+TRIGGER_UNREADY_SAY = "waiting for a trigger that is off"
 
 NOTE_MAX = 600
 NOTES_READ_MAX = 10
@@ -122,6 +129,24 @@ create table if not exists meta(
     key text primary key,
     value text not null
 );
+
+create table if not exists routine_triggers(
+    routine text primary key,
+    trigger_name text not null,
+    chosen_at real not null
+);
+create table if not exists trigger_pending(
+    id integer primary key,
+    routine text not null,
+    trigger_id integer not null,
+    trigger_name text not null,
+    from_email integer not null default 0,
+    key text,
+    created real not null,
+    state text not null default 'pending' check (state in ('pending', 'taken', 'dropped'))
+);
+create index if not exists trigger_pending_state on trigger_pending(state, id);
+create unique index if not exists trigger_pending_key on trigger_pending(routine, key) where key is not null;
 """
 
 # Gate 5 practice mode context variable.
@@ -348,9 +373,16 @@ def _check_schedule(schedule: object, problems: list[str]) -> None:
         problems.append("Unknown key(s) in schedule: %s." % ", ".join(unknown))
     known_present = sorted(keys & SCHEDULE_KEYS)
     if len(known_present) != 1:
-        problems.append("Schedule must have exactly one of: daily_at, weekly, every_min.")
+        problems.append("Schedule must have exactly one of: daily_at, weekly, every_min, on_trigger.")
         return
     mode = known_present[0]
+
+    if mode == "on_trigger":
+        val = schedule["on_trigger"]
+        if (not isinstance(val, str) or not val.strip() or val != val.strip() or len(val) > TRIGGER_NAME_MAX
+                or any(ord(ch) < 32 for ch in val)):
+            problems.append("schedule.on_trigger must be the name of a trigger (1 to %d characters)." % TRIGGER_NAME_MAX)
+        return
 
     if mode == "daily_at":
         val = schedule["daily_at"]
@@ -1290,6 +1322,7 @@ def _execute_tool_step(
     ignore_switch: bool = False,
     speak: bool = False,
     origin: str = "routine",
+    force_outside: bool = False,
 ) -> dict:
     import rivia_registry as registry
 
@@ -1314,6 +1347,7 @@ def _execute_tool_step(
         }
 
     res, is_unt = guarded_step(entry, tool_args, origin=origin, ignore_switch=ignore_switch)
+    is_unt = bool(is_unt or force_outside)
     is_faked = bool(isinstance(res, dict) and res.get("practice") is True)
     call_rec = {
         "tool": tool_name,
@@ -1354,6 +1388,7 @@ def _execute_skill_step(
     speak: bool = False,
     origin: str = "routine",
     allow_practice_acts: bool = False,
+    force_outside: bool = False,
 ) -> dict:
     import rivia_registry as registry
     import rivia_rules as rules
@@ -1371,7 +1406,7 @@ def _execute_skill_step(
 
     calls: list[dict] = []
     skipped_tools: list[str] = []
-    any_untrusted = False
+    any_untrusted = bool(force_outside)
 
     with rules.origin_context(origin):
         for tname in sk.get("uses_tools") or ():
@@ -1385,7 +1420,7 @@ def _execute_skill_step(
                     skipped_tools.append(tname)
                     continue
                 res = registry.call_tool_guarded(tname, {}, door="app", ignore_switch=ignore_switch)
-                is_unt = _is_untrusted_call(entry, res)
+                is_unt = bool(_is_untrusted_call(entry, res) or force_outside)
                 if is_unt:
                     any_untrusted = True
                 calls.append({
@@ -1402,7 +1437,7 @@ def _execute_skill_step(
                     "args": {},
                     "result": res,
                     "practice": bool(isinstance(res, dict) and res.get("practice") is True),
-                    "untrusted": False,
+                    "untrusted": bool(force_outside),
                 })
             else:
                 skipped_tools.append(tname)
@@ -1426,6 +1461,7 @@ def _execute_routine(
     now_ts: float,
     practice: bool = False,
     ignore_switch: bool = False,
+    force_outside: bool = False,
 ) -> dict:
     runs = rec["runs"]
     if runs["type"] == "tool":
@@ -1437,7 +1473,7 @@ def _execute_routine(
             now_ts=now_ts,
             practice=practice,
             ignore_switch=ignore_switch,
-            origin="routine", speak=rec.get("speak", False),
+            origin="routine", speak=rec.get("speak", False), force_outside=force_outside,
         )
     return _execute_skill_step(
         rec["name"],
@@ -1447,7 +1483,7 @@ def _execute_routine(
         now_ts=now_ts,
         practice=practice,
         ignore_switch=ignore_switch,
-        origin="routine", speak=rec.get("speak", False),
+        origin="routine", speak=rec.get("speak", False), force_outside=force_outside,
     )
 
 
@@ -1603,17 +1639,20 @@ def _claim_due_run(name: str, due_iso: str, started_ts: float) -> bool:
 
 def _finish_due_run(name, slot, finished_ts, status, res):
     """Commit the run, its per-tool records and deferred output together."""
-    due = _slot_iso(slot)
+    _finish_run(name, _slot_iso(slot), slot.timestamp(), finished_ts, status, res)
+
+
+def _finish_run(name, due, at_ts, finished_ts, status, res):
     with contextlib.closing(_open_rw()) as db, db:
         db.execute("begin immediate")
         db.execute("update runs set finished=?, status=? where name=? and due_at=?",
                    (finished_ts, status, name, due))
         # Multiple delayed slots can run in the same tick. Identify each by its scheduled time.
         db.executemany("insert into job_runs(routine,at,step,tool,status) values(?,?,?,?,?)",
-                       [(name, slot.timestamp(), i, c["tool"], status)
+                       [(name, at_ts, i, c["tool"], status)
                         for i, c in enumerate(res.get("calls", []))])
         if status == "ok" and res.get("deferred"):
-            queue_note(db, name, due=due, started=slot.timestamp(), **res["deferred"])
+            queue_note(db, name, due=due, started=at_ts, **res["deferred"])
 
 
 def reset_tick_state() -> None:
@@ -1671,6 +1710,8 @@ def tick(now=None) -> list[dict]:
         for rec in enabled:
             name = rec["name"]
             sched = rec["schedule"]
+            if _trigger_name_of(sched):
+                continue   # T179: runs only when its trigger fires (see _run_trigger_pending), never by the clock
             try:
                 due_slots = _slots_in_range(sched, win_start, win_start + 59.999, start_inclusive=True, end_inclusive=True)
                 due_now = due_slots[0] if due_slots else None
@@ -1729,6 +1770,10 @@ def tick(now=None) -> list[dict]:
                 _log("tick failed for %s (%s); continuing" % (name, type(e).__name__))
 
         _save_last_tick_state(now_ts, enabled_names)
+    try:  # T179: routines whose trigger fired run once each, after the clock-driven ones
+        events.extend(_run_trigger_pending(now_ts, now))
+    except Exception as exc:  # noqa: BLE001
+        _log("trigger routines failed (%s)" % type(exc).__name__)
     try:  # Wave 1 (T157/T182): follow-ups run AFTER ordinary routines with a 1s DB wait; retries next minute if busy.
         import rivia_followups
         rivia_followups.tick(now_ts)
@@ -1968,7 +2013,8 @@ def hub_status(*, now=None) -> list[dict]:
         sw = "routine.%s" % name
         is_on = bool(valid and sw in toggles.BY_ID and toggles.runs(sw))
         nd = next_due(rec["schedule"], now=ts) if (valid and rec.get("schedule")) else None
-        out.append({
+        tname = _trigger_name_of(rec.get("schedule")) if valid else None
+        item = {
             "name": name,
             "label": rec["label"],
             "version": rec["version"],
@@ -1979,5 +2025,219 @@ def hub_status(*, now=None) -> list[dict]:
             "next_due": _slot_iso(nd) if nd is not None else None,
             "last_run_status": last_map.get(name),
             "note_rejections": rejected.get(name, 0),
-        })
+        }
+        if tname:
+            item["trigger"] = trigger_info(name, tname)
+        out.append(item)
     return out
+
+
+# ---------- T179: routines that start when a trigger fires ----------
+# A routine's schedule may be {"on_trigger": "<trigger name>"}. The routine file only NAMES the trigger; it runs on it
+# only after Jordan chose that pairing from the app (allow_trigger, door app_button, refused while outside text is
+# being handled). A firing leaves one row in trigger_pending; the minute tick runs it once (the runs table's unique
+# (name, due_at) is the claim, so a restart neither loses nor doubles it). The email's words are never passed in.
+
+_TRIGGER_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar("rivia_trigger_run", default=False)
+_TRIGGER_RUNNING: set[str] = set()
+_TRIGGER_LOCK = threading.Lock()
+
+
+class RoutineTriggerError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _trigger_name_of(schedule) -> str | None:
+    if isinstance(schedule, dict) and isinstance(schedule.get("on_trigger"), str):
+        return schedule["on_trigger"]
+    return None
+
+
+def _triggers_named(name: str) -> list[dict]:
+    try:
+        import rivia_triggers
+        return [t for t in rivia_triggers.list_triggers(include_declined=False) if t.get("name") == name]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _trigger_ready(name: str) -> bool:
+    return any(t.get("status") == "active" for t in _triggers_named(name))
+
+
+def trigger_choice(routine: str) -> str | None:
+    """The trigger name Jordan paired with this routine, or None. Never creates routines.db."""
+    con = _open_ro()
+    if con is None:
+        return None
+    try:
+        row = con.execute("select trigger_name from routine_triggers where routine=?", (routine,)).fetchone()
+        return row[0] if row else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        con.close()
+
+
+def trigger_info(routine: str, tname: str) -> dict:
+    """What the routine screen says about its trigger, in plain words."""
+    if trigger_choice(routine) != tname:
+        return {"name": tname, "state": "not_chosen", "say": "waiting for Jordan to choose its trigger"}
+    if not _trigger_ready(tname):
+        return {"name": tname, "state": "waiting", "say": TRIGGER_UNREADY_SAY}
+    return {"name": tname, "state": "ready", "say": "starts when the trigger fires"}
+
+
+def allow_trigger(routine: str, *, door: str | None = None, now=None) -> dict:
+    """Jordan pairs a routine with the trigger its file names. App door only, and never while outside text is being
+    handled (the typed-request path puts its card in front of the door). Raises RoutineTriggerError."""
+    if door != PRESENCE_DOOR:
+        raise RoutineTriggerError("not_allowed", "app only")
+    import rivia_taint
+    if rivia_taint.is_tainted(_taint_now(now)):
+        raise RoutineTriggerError("outside_text", "not while outside text is being handled")
+    rec = _ROUTINES.get(routine) if isinstance(routine, str) else None
+    tname = _trigger_name_of(rec["schedule"]) if rec else None
+    if not tname:
+        raise RoutineTriggerError("not_found", "that routine does not wait for a trigger")
+    if not _triggers_named(tname):
+        raise RoutineTriggerError("no_trigger", "there is no trigger with that name")
+    with contextlib.closing(_open_rw()) as db:
+        db.execute("insert or replace into routine_triggers(routine, trigger_name, chosen_at) values(?,?,?)",
+                   (routine, tname, _now(now)))
+    return trigger_info(routine, tname)
+
+
+def disallow_trigger(routine: str, *, door: str | None = None, now=None) -> dict:
+    """Jordan takes the pairing back. App door only. Raises RoutineTriggerError."""
+    if door != PRESENCE_DOOR:
+        raise RoutineTriggerError("not_allowed", "app only")
+    rec = _ROUTINES.get(routine) if isinstance(routine, str) else None
+    tname = _trigger_name_of(rec["schedule"]) if rec else None
+    if not tname:
+        raise RoutineTriggerError("not_found", "that routine does not wait for a trigger")
+    with contextlib.closing(_open_rw()) as db:
+        db.execute("delete from routine_triggers where routine=?", (routine,))
+    return trigger_info(routine, tname)
+
+
+def _paused(now_ts: float) -> bool:
+    try:
+        import rivia_agent_pause
+        return bool(rivia_agent_pause.is_paused(now_ts))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _queue_trigger_run(name: str, trigger_id: int, tname: str, from_email: bool, ts: float, key=None) -> bool:
+    day = datetime.fromtimestamp(ts, tz=rtime.TZ)
+    midnight = datetime(day.year, day.month, day.day, tzinfo=rtime.TZ).timestamp()
+    with contextlib.closing(_open_rw()) as db:
+        db.execute("begin immediate")
+        try:
+            if key and db.execute("select 1 from trigger_pending where routine=? and key=?", (name, key)).fetchone():
+                db.execute("commit")
+                return False   # this message already started it
+            if db.execute("select 1 from trigger_pending where routine=? and created>? limit 1",
+                          (name, ts - TRIGGER_DEDUPE_S)).fetchone():
+                db.execute("commit")
+                return False
+            if db.execute("select count(*) from trigger_pending where routine=? and created>=?",
+                          (name, midnight)).fetchone()[0] >= TRIGGER_RUNS_PER_DAY:
+                db.execute("commit")
+                return False
+            db.execute("insert into trigger_pending(routine, trigger_id, trigger_name, from_email, key, created) "
+                       "values(?,?,?,?,?,?)", (name, int(trigger_id), tname, 1 if from_email else 0, key, ts))
+            db.execute("commit")
+            return True
+        except Exception:
+            db.execute("rollback")
+            raise
+
+
+def on_trigger_fired(trigger_id: int, trigger_name: str, *, from_email: bool = False, now=None, key=None) -> list[str]:
+    """Called by rivia_triggers after a firing was recorded. Leaves one pending run for each ready routine that
+    waits for this trigger. Quick, never raises, never waits for the routine. Only ids and names, no email text."""
+    try:
+        if _TRIGGER_RUN.get():
+            return []   # a routine started by a trigger can never start another one
+        ts = _now(now)
+        if _paused(ts):
+            return []
+        queued = []
+        for name in sorted(_ROUTINES):
+            rec = _ROUTINES[name]
+            if _trigger_name_of(rec["schedule"]) != trigger_name or trigger_choice(name) != trigger_name:
+                continue
+            with _TRIGGER_LOCK:
+                if name in _TRIGGER_RUNNING:
+                    continue   # it is running right now: it can't set itself off again
+            if not _is_enabled(rec):
+                continue
+            if _queue_trigger_run(name, trigger_id, trigger_name, from_email, ts, key):
+                queued.append(name)
+        return queued
+    except Exception as exc:  # noqa: BLE001
+        _log("trigger start failed (%s)" % type(exc).__name__)
+        return []
+
+
+def _set_pending_state(pid: int, state: str) -> None:
+    with contextlib.closing(_open_rw()) as db:
+        db.execute("update trigger_pending set state=? where id=?", (state, pid))
+
+
+def _run_trigger_pending(now_ts: float, now=None) -> list[dict]:
+    """Run the routines whose trigger fired, each once. Never creates routines.db."""
+    events: list[dict] = []
+    con = _open_ro()
+    if con is None:
+        return events
+    try:
+        rows = con.execute("select id, routine, trigger_name, from_email, created from trigger_pending "
+                           "where state='pending' order by id").fetchall()
+    except sqlite3.OperationalError:
+        return events
+    finally:
+        con.close()
+    paused = _paused(now_ts) if rows else False
+    for pid, name, tname, from_email, created in rows:
+        stale = now_ts - created > TRIGGER_PENDING_MAX_AGE_S or now_ts < created - 60
+        rec = _ROUTINES.get(name)
+        if paused and not stale:
+            continue   # none while agents are paused; it waits (and goes stale after an hour)
+        if (stale or paused or rec is None or _trigger_name_of(rec["schedule"]) != tname
+                or trigger_choice(name) != tname or not _is_enabled(rec) or not _trigger_ready(tname)):
+            _set_pending_state(pid, "dropped")
+            continue
+        with _TRIGGER_LOCK:
+            if name in _TRIGGER_RUNNING:
+                continue
+            _TRIGGER_RUNNING.add(name)
+        try:
+            due_iso = "trigger:%d" % pid
+            claimed = _claim_due_run(name, due_iso, now_ts)
+            _set_pending_state(pid, "taken")
+            if not claimed:
+                continue
+            token = _TRIGGER_RUN.set(True)
+            try:
+                if from_email:   # the whole run counts as outside text, from its first step
+                    import rivia_taint
+                    rivia_taint.mark("email_trigger", now=_taint_now(now))
+                res = _execute_routine(rec, now_ts=now_ts, practice=False, ignore_switch=False,
+                                       force_outside=bool(from_email))
+                status = str(res.get("status") or "failed")
+            except Exception as e:  # noqa: BLE001
+                _log("routine %s raised (%s)" % (name, type(e).__name__))
+                status, res = "failed", {}
+            finally:
+                _TRIGGER_RUN.reset(token)
+            _finish_run(name, due_iso, now_ts, _now(now), status, res)
+            events.append({"name": name, "due_at": due_iso, "status": status, "note_id": None})
+        finally:
+            with _TRIGGER_LOCK:
+                _TRIGGER_RUNNING.discard(name)
+    return events

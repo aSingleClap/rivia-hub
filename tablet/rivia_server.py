@@ -154,10 +154,16 @@ def public_app():
             dream_task = start_dream_timer()
             # Builder R1: the generic routine runner, a task of its own (RIVIA_ROUTINES=0 keeps it off).
             routine_task = start_routine_runner()
+            # Wave 3: the history timer (nightly cut, only when Jordan chose a length; RIVIA_HISTORY=0 keeps it off).
+            history_task = start_history_timer()
             agent_job_task = asyncio.create_task(agent_job_sweep_loop(), name="rivia-agent-job-sweep")
             try:
                 yield
             finally:
+                if history_task is not None:
+                    history_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await history_task
                 agent_job_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await agent_job_task
@@ -206,6 +212,18 @@ async def agent_job_sweep_loop():
         except Exception as exc:
             print("rivia: agent job sweep failed (%s)" % type(exc).__name__, file=sys.stderr)
         await asyncio.sleep(60)
+
+
+def start_history_timer():
+    """Wave 3: the nightly history pass, a task of its own. If it fails to load, the server carries on."""
+    try:
+        import rivia_history
+        if rivia_history.loop_enabled():
+            return asyncio.create_task(rivia_history.loop(), name="rivia-history")
+    except Exception as e:  # noqa: BLE001
+        print("rivia: history timer did not start (%s); everything else keeps running." % type(e).__name__,
+              file=sys.stderr)
+    return None
 
 
 def start_dream_timer():
@@ -332,12 +350,19 @@ _WAVE2_GROUPS = (
     ("research", "rivia_research_app", "app_research", "route.research"),
 )
 
+# Wave 3: the same shape. History delete (app door only) and the routines screen with its trigger pairing.
+_WAVE3_GROUPS = (
+    ("history", "rivia_history_app", "app_history", "route.history"),
+    ("routines", "rivia_routines_app", "app_routines", "route.routines"),
+    ("gate", "rivia_gate_app", "app_gate", "route.gate"),
+)
+
 
 def wave2_routes():
     """Wave 2 app routes (screens and settings, app door only): import, projects, notebooks, plugins, health data,
-    email, research. Never MCP tools."""
+    email, research. Wave 3 adds history and routines. Never MCP tools."""
     out = []
-    for group, module, tool, action in _WAVE2_GROUPS:
+    for group, module, tool, action in _WAVE2_GROUPS + _WAVE3_GROUPS:
         try:
             mod = __import__(module)
             out.extend(_logged_route(r, tool, action) for r in mod.routes())

@@ -19,6 +19,7 @@ real model, never the network.
 import hashlib
 import json
 import os
+import shutil
 import re
 import secrets
 import socket
@@ -156,7 +157,8 @@ def has(problems, text):
     return any(text.lower() in p.lower() for p in problems)
 
 
-SHIPPED = os.path.join(str(_paths.CODE), "plugins")
+SHIPPED = os.path.join(TMP, "fixture_plugins")   # made-up bundles named day and errands (none ship any more)
+shutil.copytree(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "plugins"), SHIPPED)
 
 # ---- the world: the real connectors (calendar, gmail, maps) with their switches OFF, temp skills/routines ----
 connectors.load_all()
@@ -164,12 +166,12 @@ APP = ra.mint_door_token("app", 1)["token"]
 tools.reset_install()
 
 # =============================================================================
-print("1. The shipped bundles: day and errands")
+print("1. Two fixture bundles: day and errands (the folder in the code ships none)")
 # =============================================================================
 loaded = plugins.load_plugins(SHIPPED)
 ok([s["name"] for s in loaded] == ["day", "errands"] and all(s["valid"] for s in loaded),
-   "the folder tablet/plugins loads exactly day and errands, both valid: %s" % loaded)
-ok(sorted(os.listdir(SHIPPED)) == ["README.md", "day", "errands"]
+   "the fixture folder loads exactly day and errands, both valid: %s" % loaded)
+ok(sorted(os.listdir(SHIPPED)) == ["day", "errands"]
    and all(os.listdir(os.path.join(SHIPPED, n)) == ["plugin.json"] for n in ("day", "errands")),
    "each shipped bundle is one folder holding only plugin.json")
 table = plugins._tool_table()

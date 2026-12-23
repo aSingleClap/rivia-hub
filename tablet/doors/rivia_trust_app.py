@@ -221,6 +221,8 @@ def handle_words(body, con=None, now=None):
     memory.log_words(body, now=now)
     rivia_turn_app.tag_channel("message", mid, channel)
     late = is_late_copy(body, now=now)
+    import rivia_action_gate   # the second check may see this text only with its chat, message id and late flag; memory only
+    rivia_action_gate.record_message(text, chat_id=body.get("chat_id"), message_id=mid, late=late, now=now)
     value, heard = sat.read_words(text, sat.right_after_reply(reply, body.get("sent_at"), body.get("reply_at")))
     con, own = _open(con)
     try:

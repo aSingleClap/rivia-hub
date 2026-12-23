@@ -482,15 +482,13 @@ def _fetch_message_metadata(message_id: str, timeout_s: float) -> tuple[dict | N
 
 # ---------- Mail watch (T161): internal helpers for core/rivia_mail_watch.py. NOT tools: nothing here is in the manifest ----------
 # Read-only, the gmail.readonly scope only. Part A reads sender, subject and the Important mark (metadata only, no body).
-# Part B reads only headers (never a body) of mail he sent himself (see verify_owner_mail).
+# Part B reads only the label ids and arrival time (never a body) of mail that carries his label.
 
-PROFILE_URL = "https://www.googleapis.com/gmail/v1/users/me/profile"
 LABELS_URL = "https://www.googleapis.com/gmail/v1/users/me/labels"
 WATCH_LIST_MAX = 25
 WATCH_MAX_FETCH = 10
 WATCH_BUDGET_S = 8.0
 WATCH_META_HEADERS = ("From", "Subject")
-B_META_HEADERS = ("From", "To", "Cc", "Subject", "Sender", "Resent-From", "Resent-Sender")
 # Gmail's own labels: never the owner's "write to Rivia" label (SENT, INBOX... would match far too much mail).
 _SYSTEM_LABEL_NAMES = frozenset({
     "inbox", "sent", "draft", "drafts", "spam", "trash", "starred", "important", "unread", "chat", "snoozed",
@@ -511,81 +509,6 @@ def valid_mail_label(name):
     return clean.lower() not in _SYSTEM_LABEL_NAMES and not clean.lower().startswith("category_")
 
 
-def _ordered_headers(msg):
-    """Top-level message headers in the order Gmail returned them: [(lowercase name, value)]. Headers inside
-    MIME parts (payload.parts) are never read: a sender controls those."""
-    payload = msg.get("payload") if isinstance(msg, dict) else None
-    headers = payload.get("headers") if isinstance(payload, dict) else None
-    out = []
-    if isinstance(headers, list):
-        for item in headers:
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("value"), str):
-                out.append((item["name"].strip().lower(), item["value"]))
-    return out
-
-
-def _single_address(values):
-    """The one lowercase address in a list of header values, or None unless there is exactly one address."""
-    if len(values) != 1:
-        return None
-    pairs = email.utils.getaddresses(values)
-    if len(pairs) != 1:
-        return None
-    addr = pairs[0][1].strip().lower()
-    if not addr or addr.count("@") != 1 or any(c.isspace() or ord(c) < 32 for c in addr):
-        return None
-    return addr
-
-
-def verify_owner_mail(msg, owner):
-    """Is this message really sent by the owner, to himself? Returns (True, "") or (False, reason code).
-
-    Anyone can write any name in From, so From alone proves nothing, and mail he sends to himself never crosses
-    Google's incoming servers, so there is no header of Google's to check. The proof is Gmail's own SENT label (its
-    system label id "SENT", compared by id, never by name): Gmail sets it only on mail sent from the signed-in account,
-    and no outside sender and no filter can. On top of that: exactly one From, his address; exactly one To, his address
-    (a +tag is allowed there); no Cc; no Resent-* headers; no Sender but his; not spam or trash. Header lines claiming
-    anything else written in the headers or the body is never trusted."""
-    if not isinstance(owner, str) or owner.count("@") != 1:
-        return False, "no_owner"
-    owner = owner.strip().lower()
-    labels = _labels_set(msg) if isinstance(msg, dict) else set()
-    if "SENT" not in labels:
-        return False, "not_sent_by_him"
-    if labels & {"SPAM", "TRASH"}:
-        return False, "spam_or_trash"
-    headers = _ordered_headers(msg)
-    names = [n for n, _ in headers]
-    if any(n.startswith("resent-") for n in names):
-        return False, "resent"
-    if "cc" in names:
-        return False, "has_cc"
-    if _single_address([v for n, v in headers if n == "from"]) != owner:
-        return False, "from_not_owner"
-    to_addr = _single_address([v for n, v in headers if n == "to"])
-    if to_addr is None or _strip_tag(to_addr) != owner:
-        return False, "to_not_owner"
-    senders = [v for n, v in headers if n == "sender"]
-    if senders and _single_address(senders) != owner:
-        return False, "other_sender"
-    return True, ""
-
-
-def _strip_tag(addr):
-    """name+tag@domain -> name@domain."""
-    local, _, domain = addr.partition("@")
-    return local.split("+", 1)[0] + "@" + domain
-
-
-def is_for_rivia(msg, owner, label_id):
-    """Meant for her: it has his label (by id), or it was sent to his address with the +rivia tag."""
-    if label_id and label_id in _labels_set(msg):
-        return True
-    to_addr = _single_address([v for n, v in _ordered_headers(msg) if n == "to"]) or ""
-    local = to_addr.partition("@")[0]
-    return "+" in local and local.split("+", 1)[1] == "rivia" and _strip_tag(to_addr) == owner
-
-
 def _watch_get(url, params, timeout_s):
     status, data = kit.google_request(CONNECTOR_NAME, "GET", url, params=params, scopes=[SCOPE_READ], timeout_s=timeout_s)
     return status, data, _check_google_response(status, data)
@@ -597,25 +520,6 @@ WATCH_PAGE_MAX = 100
 
 def _no_permission(err):
     return isinstance(err, dict) and err.get("code") in PERMISSION_CODES
-
-
-def _owner_lookup(timeout_s):
-    """(address, error) for the signed-in Google account, asked of Google at run time."""
-    status, data, err = _watch_get(PROFILE_URL, None, timeout_s)
-    if err is not None or not isinstance(data, dict):
-        return None, err or {"code": "profile_failed"}
-    addr = data.get("emailAddress")
-    if not isinstance(addr, str):
-        return None, {"code": "profile_failed"}
-    addr = addr.strip().lower()
-    if addr.count("@") != 1 or len(addr) > 254 or any(c.isspace() or ord(c) < 32 for c in addr):
-        return None, {"code": "profile_failed"}
-    return addr, None
-
-
-def owner_address(timeout_s=6.0):
-    """The signed-in Google account's own address, or None when it can't be established."""
-    return _owner_lookup(timeout_s)[0]
 
 
 def _find_label_id(name, timeout_s):
@@ -632,8 +536,9 @@ def _find_label_id(name, timeout_s):
 
 
 def _list_ids(params, timeout_fn):
-    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err only when the first page
-    failed; dropped = how many more there were beyond the cap (an estimate, at least 1 when there are more)."""
+    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err when ANY page failed (the
+    ids from the earlier pages are still returned, but the list is not complete); dropped = how many more there were
+    beyond the cap, oldest first (an estimate, at least 1 when there are more)."""
     ids = []
     page = dict(params)
     page["maxResults"] = str(WATCH_LIST_MAX)
@@ -641,7 +546,7 @@ def _list_ids(params, timeout_fn):
     for _ in range(WATCH_PAGE_MAX // WATCH_LIST_MAX + 1):
         status, data, err = _watch_get(MESSAGES_URL, page, timeout_fn())
         if err is not None:
-            return {"ids": ids, "err": err if not ids else None, "dropped": dropped}
+            return {"ids": ids, "err": err, "dropped": dropped}
         raw = data.get("messages") if isinstance(data, dict) else []
         for entry in raw if isinstance(raw, list) else []:
             mid = _clean_message_id(entry.get("id")) if isinstance(entry, dict) else None
@@ -685,8 +590,8 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
     seed: only list the ids, fetch nothing. seen_a / done_b: ids already handled (sets). after_ts: only mail since then.
     want_a: some email trigger exists. label_name: the owner's label for part B, or None (B off). b_since_s: B ignores
     mail that arrived before this. keep_going() / b_allowed(): the connector switch and part B are still on.
-    Part B lists only mail Gmail marks SENT: once with his label's id, once to his +rivia address. Each message is
-    then checked again by verify_owner_mail and is_for_rivia, whatever the list returned.
+    Part B lists only mail that carries his label (matched by the label's id); each message is checked again for that
+    id, whatever the list returned. Only he or his own filters can label mail in his Gmail.
     Returns {"ok", "listed_a", "listed_b", "ids_a", "ids_b", "a": [records], "b": [{"id"}],
     "ignored", "failed": [ids that could not be read, to retry], "dropped", "stopped", "error", "permission"}.
     retry_ids: earlier failures, tried first. ids_a / ids_b are the ids actually handled (the caller remembers only those); anything not reached (budget, the 10
@@ -701,22 +606,16 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         return max(1.0, min(cap, left()))
 
     out = {"ok": True, "listed_a": [], "listed_b": [], "ids_a": [], "ids_b": [], "a": [], "b": [], "ignored": 0,
-           "failed": [], "dropped": 0, "stopped": False, "error": None, "permission": False}
+           "failed": [], "dropped": 0, "left": 0, "stopped": False, "error": None, "permission": False}
 
     def stop_permission():
         return {**out, "ok": False, "error": "permission", "permission": True}
 
-    owner = label_id = None
+    label_id = None
     if label_name and keep_going() and b_allowed():
-        owner, err = _owner_lookup(t(META_TIMEOUT_S))
+        label_id, err = _find_label_id(label_name, t(META_TIMEOUT_S))
         if _no_permission(err):
             return stop_permission()
-        if owner is None:
-            out["error"] = "profile_failed"
-        else:
-            label_id, err = _find_label_id(label_name, t(META_TIMEOUT_S))
-            if _no_permission(err):
-                return stop_permission()
     attempted = failed_lists = 0
     base = {"q": "after:%d" % int(after_ts)}
     if want_a or seed:
@@ -725,22 +624,17 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         if _no_permission(res["err"]):
             return stop_permission()
         if res["err"] is not None:
-            failed_lists += 1
+            failed_lists += 1   # a later page failing counts as a failure, though the earlier pages' ids are used
         out["listed_a"] = res["ids"]
         out["dropped"] += res["dropped"]
-    if owner:
-        local, _, domain = owner.partition("@")
-        b_lists = [{**base, "labelIds": ["SENT", label_id]}] if label_id else []
-        b_lists.append({"q": "after:%d to:%s+rivia@%s" % (int(after_ts), local.split("+", 1)[0], domain),
-                        "labelIds": "SENT"})
-        for params in b_lists:
+    if label_id:
+        for params in ({**base, "labelIds": [label_id]},):
             attempted += 1
             res = _list_ids(params, lambda: t(LIST_TIMEOUT_S))
             if _no_permission(res["err"]):
                 return stop_permission()
             if res["err"] is not None:
                 failed_lists += 1
-                continue
             for mid in res["ids"]:
                 if mid not in out["listed_b"]:
                     out["listed_b"].append(mid)
@@ -755,9 +649,12 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         return out
 
     # Messages that couldn't be read before come first, even if they have left the list window.
+    # Each purpose retries only what it has not handled itself (a retry never feeds a message back to a purpose that
+    # already took it).
     retry = [m for m in retry_ids if isinstance(m, str)]
-    todo_b = ([m for m in retry] if owner else []) + [m for m in reversed(out["listed_b"]) if m not in done_b and m not in retry]
-    todo_a = (list(retry) if want_a else []) + (
+    todo_b = ([m for m in retry if m not in done_b] if label_id else []) + [
+        m for m in reversed(out["listed_b"]) if m not in done_b and m not in retry]
+    todo_a = ([m for m in retry if m not in seen_a] if want_a else []) + (
         [m for m in reversed(out["listed_a"]) if m not in seen_a and m not in retry] if want_a else [])
     fetches = 0
     bad = set()
@@ -768,7 +665,7 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
             out["stopped"] = True
             break
         fetches += 1
-        status, msg, err = _watch_get(_message_url(mid), {"format": "metadata", "metadataHeaders": list(B_META_HEADERS)},
+        status, msg, err = _watch_get(_message_url(mid), {"format": "metadata", "metadataHeaders": list(WATCH_META_HEADERS)},
                                       t(META_TIMEOUT_S))
         if status == 404:
             out["ids_b"].append(mid)
@@ -783,11 +680,10 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         if mid in todo_a:
             out["ids_a"].append(mid)
             out["a"].append(rec)
-        verified, _why = verify_owner_mail(msg, owner)
-        if not verified or not is_for_rivia(msg, owner, label_id) or rec["at"] < b_since_s:
+        if label_id not in _labels_set(msg) or rec["at"] < b_since_s:
             out["ignored"] += 1
             continue
-        out["b"].append({"id": mid})   # only the id: no subject and no text is carried anywhere
+        out["b"].append({"id": mid, "at": rec["at"]})   # the id and its arrival time: no subject, no text
     if not out["stopped"]:
         for mid in todo_a:
             if mid in out["ids_a"] or mid in bad:
@@ -810,6 +706,12 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
                 continue
             out["ids_a"].append(mid)
             out["a"].append(_a_record(msg))
+    # Whatever was listed but not reached (the fetch cap, the time budget, a switch turned off) is still waiting: the
+    # caller keeps its look-back from moving forward until none is.
+    handled_a, handled_b = set(out["ids_a"]), set(out["ids_b"])
+    out["left"] = len([m for m in out["listed_a"] if want_a and m not in seen_a and m not in handled_a and m not in bad]
+                      ) + len([m for m in out["listed_b"] if label_id and m not in done_b and m not in handled_b
+                               and m not in bad])
     if bad:
         out["failed"] = [m for m in (todo_b + todo_a) if m in bad and m not in out["ids_a"] and m not in out["ids_b"]]
         out["failed"] = list(dict.fromkeys(out["failed"]))
