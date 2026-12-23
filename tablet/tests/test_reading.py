@@ -1,10 +1,11 @@
-"""Emotion spec Step 7: reading Jordan against his own normal, in shadow. Throwaway RIVIA_DIR and body.db.
+"""Emotion spec Step 7: reading Jordan against his own normal. Throwaway RIVIA_DIR and body.db.
   1. message facts: numbers only, your text is never stored; clipped, corrections, what you said about how you are
   2. situation from your calendar's HMC shifts only (before, after, day off, other); calendar down = other
   3. your normal per situation: nothing until enough messages; middle value and usual swing
   4. how far off: normal, a bit off, well off, against that situation's normal
   5. pattern guesses: shown only after enough separate days; only your app button confirms or rejects
-  6. ask or not: code decides; shadow never asks; daily cap; a brush-off shelves a topic; you telling her is a check
+  6. ask or not: code decides; a question counts as asked only once it was told (test_checkin_topics has the whole
+     path); daily cap; a brush-off shelves a topic; you telling her is a check
   7. never emotion.db; wording is an observation, never a feeling; no fear words; never a tool
     python test_reading.py
 """
@@ -217,7 +218,7 @@ for k in range(4):
 asks = rd.log_rows(con, 0, ("would_ask",))
 skips = rd.log_rows(con, 0, ("skip_ask",))
 ok(len(asks) == 2, "little data and heavy words: she would ask, at most 2 a day")
-ok(all(a["sent"] is False for a in asks), "shadow: logged only, never sent")
+ok(rd.asked(con, 0) == [], "worked out and queued, but not asked until she has said it")
 ok(skips and "used up" in skips[-1]["why"], "past the cap, the skipped question is logged with why")
 ok("little_data" in asks[0]["triggers"], "the reason is logged (little data)")
 q = asks[0]["question"]
@@ -229,18 +230,18 @@ for k in range(3):
     rd.take({"message_id": "g%d" % k, "text": "plan work", "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
 ok(not rd.log_rows(con, 0, ("would_ask",)) and rd.log_rows(con, 0, ("read",))[-1]["zone"] == "weak",
    "a weak signal: nothing")
-# Brush-off shelving, as it will work once asking is on (in shadow "sent" is always false, so it never fires).
+# Brush-off shelving, once her talk item for the question was really told.
+import rivia_speak as speak  # noqa: E402
 con = db()
-at = ts(2026, 11, 28, 12)
-rd._log(con, "would_ask", at, {"question": "q", "sent": True}, "day_off", "day_off:valence:down")
+at = ts(2026, 11, 28, 15)
+rd._log(con, "would_ask", at, {"question": "q"}, "day_off", "day_off:valence:down")
+item = speak.enqueue("q", "why", "checkin", "day_off:valence:down:%d" % int(at), now=at)
+ok(rd.answer_last_ask(con, "drop it", at + 20, at + 20) is None, "not told yet: nothing asked, so nothing is answered")
+speak.acknowledge("told", [item], now=at + 30)
 ok(rd.answer_last_ask(con, "I'm fine, drop it", at + 60, at + 60) == "brushed_off", "\"drop it\" is a brush-off")
 ok(rd.shelved(con, "day_off:valence:down", at + 6 * 86400, T), "the topic is left alone for 7 days")
 ok(not rd.shelved(con, "day_off:valence:down", at + 8 * 86400, T), "and can come back after")
 ok(rd.read_answer("yeah kinda") == "yes" and rd.read_answer("nah") == "no", "yes and no answers are read")
-con = db()
-at = ts(2026, 11, 28, 12)
-rd._log(con, "would_ask", at, {"question": "q", "sent": False}, "day_off", "t")
-ok(rd.answer_last_ask(con, "drop it", at + 60, at + 60) is None, "in shadow nothing was asked, so nothing is answered")
 m = {"lex_v": 0.4, "flash_v": -0.67, "terse": 0}
 ok(rd.mixed(m, T), "word list and Flash pointing opposite ways is mixed signals")
 ok(not rd.mixed({"lex_v": 0.4, "flash_v": 0.67, "terse": 0}, T), "agreeing isn't mixed")
@@ -262,7 +263,8 @@ mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.n
        {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
 ok(not {m for m in mods if m.startswith(("fastmcp", "mcp", "rivia_tools"))}, "imports no tool code")
 v = rd.view(con=db(), now=ts(2026, 11, 28, 12), tune=T)
-ok(v["shadow"] and "none have arrived" in v["note"] and len(v["situations"]) == 4, "the card's data with nothing yet")
+ok(v["shadow"] is False and "none have arrived" in v["note"] and len(v["situations"]) == 4,
+   "the card's data with nothing yet")
 
 print("7.10 mood tint")
 import json

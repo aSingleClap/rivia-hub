@@ -9,6 +9,14 @@ Verifies:
   6. Enqueue failure (rivia_speak.enqueue or routines._open_rw raising) logs to stderr and never breaks reading.
   7. Off-normal baseline ask produces a specific one-line why; never empty/generic; never leaks typed text.
   8. Empty/generic guard in _enqueue_checkin refuses blank question or missing trigger/off reason.
+  9. A question counts as asked only once its own talk item was really told; his next message within 3 hours is the
+     answer, and a brush-off keeps that same question away for 7 days. Every step runs in its own process (a restart
+     in between).
+ 10. Not told (waiting, ignored or dropped) = never asked, so nothing he says is an answer.
+ 11. An agent-job line (also source 'checkin') is never taken for a question, told or waiting.
+ 12. Only his NEXT message, only within 3 hours of her asking, only when it was sent after she asked.
+ 13. An answer changes nothing else: not her mood, not his patterns. A resend or an edit never leaves two answers.
+ 14. The view says which questions she really asked. A question held over from yesterday counts toward today's limit.
 
 Throwaway temp HOME/RIVIA_DIR/RIVIA_DOTDIR/RIVIA_DB/RIVIA_ADMIN_TOKEN_PATH for the whole run.
     python test_checkin_topics.py
@@ -204,11 +212,13 @@ ok(talk_rows() == [] and not os.path.exists(routines.db_path()),
    "weak signal and self-report enqueue nothing and do not create routines.db")
 
 # Shelved topic
-rd._log(con, "would_ask", at, {"question": "q", "sent": True}, "day_off", "day_off:valence:down")
-rd.answer_last_ask(con, "drop it", at + 120, at + 120)
+rd._log(con, "would_ask", at + 70, {"question": "q"}, "day_off", "day_off:valence:down")
+speak.enqueue("q", "why", "checkin", "day_off:valence:down:%d" % int(at + 70), now=at + 70)
+speak.acknowledge("told", [talk_rows()[-1]["id"]], now=at + 90)
+ok(rd.answer_last_ask(con, "drop it", at + 120, at + 120) == "brushed_off", "a told question is brushed off")
 rd.take({"message_id": "sh1", "text": "ugh annoying ugh", "sent_at": (at + 180) * 1000},
         con=con, now=at + 180, tune=T, lex=LEX)
-ok(talk_rows() == [], "shelved topic enqueues nothing")
+ok(len(talk_rows()) == 1 and rd.log_rows(con, 0, ("skip_ask",)), "shelved topic enqueues nothing")
 con.close()
 
 # ── 5. Switch l7.8 off (and parent l7 off) -> nothing enqueued ──
@@ -321,5 +331,204 @@ ok(rd._enqueue_checkin("Valid question?", "day_off", "valence", "down", [], {}, 
    "missing triggers and off-normal reason refused (no generic why)")
 ok(talk_rows() == [] and not os.path.exists(routines.db_path()),
    "refused inputs never touch talk_queue")
+
+# ── 9. Told, then brushed off: the same question stays away for 7 days, with a restart between every step ──
+print("9. told then brushed off = that question is quiet for 7 days (a new process for every step)")
+import json  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+import rivia_emotion as emotion  # noqa: E402
+
+HEAVY = "ugh annoying ugh"
+PROC = """
+import json, os, sys
+import _paths
+_paths.add_code_to_path()
+from pathlib import Path
+import baseline
+import rivia_normal as normal
+import rivia_reading as rd
+import rivia_speak as speak
+rd.CALENDAR = lambda a, b: []
+LEX = baseline.Lexicon(Path(%r))
+T = rd.code_tune()
+step, at, mid, text = json.loads(sys.argv[1])
+con = normal.db_open()
+if step == "say":
+    rd.take({"message_id": mid, "text": text, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+elif step == "tell":
+    speak.read_waiting(now=at)
+rows = rd.log_rows(con, 0)
+print(json.dumps({k: [r for r in rows if r["kind"] == k] for k in ("would_ask", "skip_ask", "answer")}))
+""" % str(LEXF)
+
+
+def step(name, at, mid=None, text=None):
+    r = subprocess.run([sys.executable, "-c", PROC, json.dumps([name, at, mid, text])], capture_output=True, text=True,
+                       cwd=os.path.dirname(os.path.abspath(__file__)), env=dict(os.environ), timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def fresh_disk():
+    """No talk queue, no body.db: the start of a new made-up life."""
+    reset_talk_queue()
+    import rivia_store as store
+    for ext in ("", "-wal", "-shm"):
+        if os.path.exists(store.db_path("body") + ext):
+            os.remove(store.db_path("body") + ext)
+
+
+fresh_disk()
+mood_before = emotion.read_all()
+d0 = ts(2026, 12, 14, 12, 0)
+log = step("say", d0, "r1", HEAVY)
+TOPIC = log["would_ask"][0]["topic"]
+ok(len(log["would_ask"]) == 1 and talk_rows()[0]["source_id"] == "%s:%d" % (TOPIC, int(d0)),
+   "her question waits in the talk queue under its own topic and time")
+step("tell", d0 + 60)
+ok(talk_rows()[0]["status"] == "told", "she really asked it")
+log = step("say", d0 + 120, "r2", "nah, drop it")
+ok([a["answer"] for a in log["answer"]] == ["brushed_off"] and log["answer"][0]["topic"] == TOPIC,
+   "his next message is read as the answer: a brush-off, for that question")
+for day in (1, 3, 6):
+    log = step("say", d0 + day * 86400, "r-day%d" % day, HEAVY)
+ok(len(log["would_ask"]) == 1 and len(log["skip_ask"]) == 3 and all("brushed" in s["why"] for s in log["skip_ask"])
+   and len(talk_rows()) == 1, "the same question stays away for 7 days, across restarts")
+log = step("say", d0 + 8 * 86400, "r-day8", HEAVY)
+ok(len(log["would_ask"]) == 2 and len([r for r in talk_rows() if r["status"] == "waiting"]) == 1,
+   "after 7 days it may come up again")
+ok(emotion.read_all() == mood_before, "none of it moved her mood")
+
+# ── 10. Not told = never asked ──
+print("10. a question she never got to say has no answer")
+for what in ("waiting", "ignored", "dropped"):
+    reset_talk_queue()
+    con = fresh_body_db()
+    at = ts(2026, 12, 14, 12, 0)
+    rd.take({"message_id": "n1", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+    qid = talk_rows()[0]["id"]
+    if what == "ignored":
+        speak.acknowledge("ignored", [qid], now=at + 30)
+    elif what == "dropped":
+        speak.drop_waiting(source="checkin")
+    rd.take({"message_id": "n2", "text": "drop it", "sent_at": (at + 60) * 1000}, con=con, now=at + 60, tune=T, lex=LEX)
+    ok(not rd.log_rows(con, 0, ("answer",)) and not rd.shelved(con, TOPIC, at + 120, T),
+       "%s: \"drop it\" isn't taken for an answer and nothing is kept away" % what)
+    con.close()
+
+# ── 11. An agent-job line is never a question ──
+print("11. an agent-job line (source 'checkin') is never taken for a question")
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 12, 0)
+JOB = ("The change you asked for is built and tested. It's ready for you to look at.", "A code change finished.",
+       "checkin", "agent_job:7:done")
+speak.enqueue(*JOB, now=at)
+rd.take({"message_id": "j1", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+ok([r["source_id"].split(":")[0] for r in talk_rows()] == ["agent_job", "day_off"],
+   "a waiting agent-job line isn't an open question, so hers still goes in the queue")
+speak.acknowledge("told", [talk_rows()[0]["id"]], now=at + 60)
+rd.take({"message_id": "j2", "text": "drop it", "sent_at": (at + 120) * 1000}, con=con, now=at + 120, tune=T, lex=LEX)
+ok(not rd.log_rows(con, 0, ("answer",)) and not rd.shelved(con, TOPIC, at + 180, T),
+   "only the agent-job line was told: \"drop it\" answers no question of hers")
+con.close()
+reset_talk_queue()
+con = fresh_body_db()
+speak.enqueue(*JOB, now=at)
+speak.acknowledge("told", [talk_rows()[0]["id"]], now=at + 60)
+rd.take({"message_id": "j3", "text": "drop it", "sent_at": (at + 120) * 1000}, con=con, now=at + 120, tune=T, lex=LEX)
+ok(not rd.log_rows(con, 0, ("answer",)), "with no question of hers at all, nothing is an answer either")
+con.close()
+
+# ── 12. Only his next message, in time, sent after she asked ──
+print("12. only his next message, within 3 hours, sent after she asked")
+
+
+def asked_life(told_after, *says):
+    """One question at `at`, told `told_after` seconds later, then his messages [(seconds after told, text)]."""
+    reset_talk_queue()
+    c = fresh_body_db()
+    t0 = ts(2026, 12, 14, 9, 30)
+    rd.take({"message_id": "q", "text": HEAVY, "sent_at": t0 * 1000}, con=c, now=t0, tune=T, lex=LEX)
+    told = t0 + told_after
+    speak.acknowledge("told", [talk_rows()[0]["id"]], now=told)
+    for n, (after, text) in enumerate(says):
+        rd.take({"message_id": "a%d" % n, "text": text, "sent_at": (told + after) * 1000}, con=c,
+                now=max(told, told + after) + 1, tune=T, lex=LEX)
+    return c, [r["answer"] for r in rd.log_rows(c, 0, ("answer",))]
+
+
+c, got = asked_life(60, (90, "what's the plan for work"), (180, "no, leave it"))
+ok(got == [], "his next message was about something else: a later \"no, leave it\" isn't the answer")
+c, got = asked_life(60, (3 * 3600 + 60, "drop it"))
+ok(got == [], "more than 3 hours after she asked: not an answer")
+c, got = asked_life(5 * 3600, (60, "drop it"))
+ok(got == ["brushed_off"], "a question that waited 5 hours in the queue: the 3 hours start when she asks it")
+c, got = asked_life(60, (-30, "drop it"))
+ok(got == [], "a message he sent before she asked, arriving late, isn't an answer")
+c, got = asked_life(60, (90, "yeah kinda"))
+ok(got == ["yes"] and not rd.shelved(c, TOPIC, ts(2026, 12, 14, 12, 0), T), "a yes is kept and shelves nothing")
+c, got = asked_life(60, (90, "nope"))
+ok(got == ["no"], "a no is kept")
+
+c, got = asked_life(60)
+toggles.set_switch("l7.8", False, door="app_button")
+off = {"message_id": "off-a", "text": "drop it", "sent_at": (ts(2026, 12, 14, 9, 31) + 100) * 1000}
+rd.take(dict(off), con=c, now=ts(2026, 12, 14, 9, 34), tune=T, lex=LEX)
+ok(got == [] and rd.log_rows(c, 0, ("answer",)) == [], "7.8 switched off after she asked: his answer isn't read")
+toggles.set_switch("l7.8", True, door="app_button")
+rd.take(dict(off, text="drop it, ok"), con=c, now=ts(2026, 12, 14, 9, 35), tune=T, lex=LEX)
+ok([r["answer"] for r in rd.log_rows(c, 0, ("answer",))] == ["brushed_off"], "back on: the same message is read")
+
+# ── 13. An answer changes nothing else ──
+print("13. an answer changes nothing else, and an edited answer replaces the old one")
+at = ts(2026, 12, 14, 9, 31)
+before = (emotion.read_all(), c.execute("select * from reading_patterns").fetchall())
+c, got = asked_life(60, (90, "whatever, drop it"))
+ok((emotion.read_all(), c.execute("select * from reading_patterns").fetchall()) == before,
+   "her mood and his patterns are exactly as before")
+again = {"message_id": "a0", "text": "whatever, drop it", "sent_at": (at + 90) * 1000}
+rd.take(dict(again), con=c, now=at + 200, tune=T, lex=LEX)
+ok(len(rd.log_rows(c, 0, ("answer",))) == 1, "a resend of the same message adds no second answer")
+rd.take(dict(again, text="yes, you're right"), con=c, now=at + 260, tune=T, lex=LEX)
+ok([r["answer"] for r in rd.log_rows(c, 0, ("answer",))] == ["yes"] and not rd.shelved(c, TOPIC, at + 300, T),
+   "he edits his answer: the new words replace the old brush-off")
+rd.take(dict(again, text="what's the plan for work"), con=c, now=at + 320, tune=T, lex=LEX)
+ok(rd.log_rows(c, 0, ("answer",)) == [], "edited into something else: no answer is left")
+
+# ── 14. The view tells the truth; the daily limit counts a question held over from yesterday ──
+print("14. the view says which questions she really asked")
+reset_talk_queue()
+con = fresh_body_db()
+d1 = ts(2026, 12, 14, 12, 0)
+rd.take({"message_id": "v1", "text": HEAVY, "sent_at": d1 * 1000}, con=con, now=d1, tune=T, lex=LEX)
+con.execute("update reading_log set row = json_set(row, '$.sent', json('false'), '$.note', "
+            "'shadow: logged only, she didn''t ask') where kind = 'would_ask'")   # as rows from before this change read
+v = rd.view(con=con, now=d1 + 10, tune=T)["would_ask"]
+ok(len(v) == 1 and v[0]["sent"] is False and v[0]["state"] == "waiting" and "waiting" in v[0]["triggers"],
+   "still in the queue: not asked yet")
+d2 = d1 + 86400 - 3 * 3600
+speak.read_waiting(now=d2)
+rd.take({"message_id": "v2", "text": "plan work", "sent_at": (d2 + 60) * 1000}, con=con, now=d2 + 60, tune=T, lex=LEX)
+v = rd.view(con=con, now=d2 + 120, tune=T)["would_ask"]
+ok(v[0]["sent"] is True and v[0]["asked_at"] == d2 and v[0]["state"] == "asked" and "asked" in v[0]["triggers"],
+   "told: the view says she asked it, and when")
+ok(not any("shadow" in json.dumps(r).lower() or "didn't ask" in json.dumps(r) for r in v),
+   "the old \"she didn't ask\" note is gone, also from rows written before")
+for k in range(3):
+    t = d2 + 3600 * (k + 1)
+    rd.take({"message_id": "v3%d" % k, "text": HEAVY, "sent_at": t * 1000}, con=con, now=t, tune=T, lex=LEX)
+    speak.read_waiting(now=t + 5)
+told_today = [r for r in talk_rows() if r["status"] == "told" and rd._day(r["told_at"]) == rd._day(d2)]
+ok(len(told_today) == T["asks_per_day"] == 2,
+   "yesterday's held question counts today: she asks at most 2 a day, whatever day they came up")
+v = rd.view(con=con, now=d2 + 4 * 3600, tune=T)["would_ask"]
+ok([r["state"] for r in v] == ["asked", "asked"], "both show as asked: %s" % [r["state"] for r in v])
+reset_talk_queue()
+v = rd.view(con=con, now=d2 + 4 * 3600, tune=T)["would_ask"]
+ok(all(r["sent"] is False and r["state"] == "not_asked" for r in v), "no talk item for it: not asked")
+con.close()
 
 print("\n%d checks passed" % COUNT["n"])
