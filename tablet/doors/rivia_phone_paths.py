@@ -111,6 +111,13 @@ STAY_PATHS = frozenset({
     "/phone/v1/turn/context",
 })
 
+# A full-size import or notebook part, as the app sends it, is bigger than 64 KB once escaped: these two settings
+# routes take up to 160 KB (their own text limits stay).
+BIG_BODY_PATHS = {
+    "/phone/v1/settings/import": 160 * 1024,
+    "/phone/v1/settings/notebooks": 160 * 1024,
+}
+
 # Photo upload keeps its own 4 MB limit instead of the 64 KB door limit.
 IMAGE_PATHS = frozenset({
     "/phone/v1/turn/image",
@@ -131,9 +138,9 @@ def only_registered(routes):
     return [r for r in routes if getattr(r, "path", None) in PATHS]
 
 
-async def _too_large(scope, receive, send):
+async def _too_large(scope, receive, send, limit=MAX_BODY_BYTES):
     await JSONResponse(
-        {"ok": False, "code": "too_large", "error": "body is over %d bytes" % MAX_BODY_BYTES},
+        {"ok": False, "code": "too_large", "error": "body is over %d bytes" % limit},
         status_code=413,
     )(scope, receive, send)
 
@@ -152,11 +159,12 @@ class PhoneBodyLimitMiddleware:
         if not is_phone_path(path) or path in IMAGE_PATHS:
             return await self.app(scope, receive, send)
 
+        limit = BIG_BODY_PATHS.get(path, MAX_BODY_BYTES)
         for k, v in scope.get("headers") or ():
             if k.lower() == b"content-length":
                 try:
-                    if int(v.decode("ascii").strip()) > MAX_BODY_BYTES:
-                        return await _too_large(scope, receive, send)
+                    if int(v.decode("ascii").strip()) > limit:
+                        return await _too_large(scope, receive, send, limit)
                 except (ValueError, UnicodeDecodeError):
                     pass
                 break
@@ -175,8 +183,8 @@ class PhoneBodyLimitMiddleware:
             chunk = msg.get("body", b"")
             if chunk:
                 total += len(chunk)
-                if total > MAX_BODY_BYTES:
-                    return await _too_large(scope, receive, send)
+                if total > limit:
+                    return await _too_large(scope, receive, send, limit)
                 chunks.append(chunk)
             if not msg.get("more_body", False):
                 break

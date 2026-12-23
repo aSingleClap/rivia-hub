@@ -11,6 +11,8 @@
 #                               start taint from the phone (never clear).
 #
 # Standard library only. Nothing here touches mood, files, or tokens.
+import contextlib
+import contextvars
 import re
 import threading
 import time
@@ -23,6 +25,18 @@ SOURCE_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
 NOW = time.time
 
 _LOCK = threading.Lock()
+_NO_MARK = contextvars.ContextVar("rivia_taint_no_mark", default=False)
+
+
+@contextlib.contextmanager
+def no_mark():
+    """Inside this block mark() does nothing, in THIS thread/context only (a read for a screen must not start the
+    rule). Marks from any other thread always count."""
+    tok = _NO_MARK.set(True)
+    try:
+        yield
+    finally:
+        _NO_MARK.reset(tok)
 _TAINT_AT: float | None = None
 _TAINT_SOURCE: str | None = None
 _NOTIFICATION_AT: float | None = None
@@ -43,6 +57,9 @@ def mark(source: str = DEFAULT_SOURCE, *, now=None) -> float:
     if not is_valid_source(source):
         raise ValueError("bad taint source %r" % (source,))
     ts = _now(now)
+    if _NO_MARK.get():
+        with _LOCK:
+            return _TAINT_AT if _TAINT_AT is not None else ts
     with _LOCK:
         if _TAINT_AT is None or ts >= _TAINT_AT:
             _TAINT_AT = ts

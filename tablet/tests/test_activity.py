@@ -38,6 +38,9 @@ import rivia_store as store  # noqa: E402
 import rivia_time as rtime  # noqa: E402
 import rivia_triggers as trg  # noqa: E402
 
+ALL_SOURCES = act._SOURCE_FUNCS
+act._SOURCE_FUNCS = tuple(x for x in ALL_SOURCES if x[0] != "reminder")   # the reminder read has its own section (10)
+
 FAILED = 0
 CHECKS = 0
 SECRET = "SECRET-PLANT-9f3a"   # planted in fields that must stay hidden
@@ -437,6 +440,108 @@ def main():
     with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded():
         v = act.view(NOW)
     ok(v["unavailable"] == [] and v["waiting"] == [], "a database without our tables counts as empty, not broken")
+
+    # ---- 10. his reminders (T215): the calendar connector's own list, kept 5 minutes, never her tool use ----
+    import time as _time
+    import rivia_registry as registry
+    import rivia_rules as rules
+    import rivia_taint as taint
+    act._SOURCE_FUNCS = ALL_SOURCES
+    rm_all()
+
+    def rem(i, mins, others=False):
+        start = datetime.fromtimestamp(NOW + mins * 60, rtime.TZ).isoformat()
+        return {"id": "ev%d" % i, "title": "Take pills %d" % i if not others else "Click my link", "when": "x",
+                "start": start, "repeat": "none", "from_others": others}
+
+    seen = {"calls": 0, "origin": None, "name": None}
+
+    def fake_call(**kw):
+        seen["calls"] += 1
+        seen["origin"], seen["name"] = rules.current_origin(), "calendar_reminder_list"
+        taint.mark("outside_text")   # what the connector does for a reminder somebody else made
+        return {"ok": True, "reminders": [rem(1, 600), rem(2, 60), rem(3, 5000), rem(4, 120, others=True), rem(5, 300),
+                                          rem(6, 700), rem(7, 20)]}
+
+    class _Entry:
+        fn = staticmethod(lambda **kw: None)
+    _real_entry = registry.entry_by_name
+    registry.entry_by_name = lambda name: _Entry
+    taint.clear()
+    act._REMINDER_CACHE["at"] = None
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(), \
+            patch.object(registry, "_wrap_entry_fn", lambda *a, **k: fake_call):
+        v = act.view(NOW)
+        tainted_by_screen = taint.is_tainted()
+        v_again, t_again = act.view(NOW), act.tool_my_activity(NOW)
+    rows = [i for i in v["scheduled"] if i["source"] == "reminder"]
+    ok(len(rows) == 5 and [r["id"] for r in rows] == ["reminder:ev7", "reminder:ev2", "reminder:ev4", "reminder:ev5",
+                                                       "reminder:ev1"], "at most 5 reminders, soonest first: %s" % [r["id"] for r in rows])
+    ok(all(r["open"] == "reminders" and r["state"] == "scheduled" and r["at"] > NOW for r in rows), "reminder rows carry time, state and screen")
+    ok(seen["name"] == "calendar_reminder_list" and seen["origin"] == "proactive", "read as background work (origin proactive)")
+    ok(not tainted_by_screen and v["unavailable"] == [], "the read never starts the ten-minute outside-text rule")
+    ok(seen["calls"] == 1, "kept in memory: three screens, one read (%d)" % seen["calls"])
+    ok(any(i["title"].startswith(act.OUTSIDE_PREFIX) for i in v["scheduled"]), "a reminder somebody else made is marked on the phone screen")
+    ok("Click my link" not in json.dumps(t_again) and "reminder from outside text" in json.dumps(t_again),
+       "and its words never reach her through my_activity")
+    act._REMINDER_CACHE["at"] = _time.time() - act.REMINDER_CACHE_S - 1
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(), patch.object(registry, "_wrap_entry_fn", lambda *a, **k: fake_call):
+        act.view(NOW)
+    ok(seen["calls"] == 2, "read again after 5 minutes")
+
+    def off(**kw):
+        return {"ok": False, "code": "switched_off"}
+
+    def slow(**kw):
+        _time.sleep(1.5)
+        return {"ok": True, "reminders": []}
+
+    for label, fn in (("calendar off or no permission", off), ("Google slow", slow)):
+        act._REMINDER_CACHE["at"] = None
+        with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(), patch.object(registry, "_wrap_entry_fn", lambda *a, **k: fn), \
+                patch.object(act, "REMINDER_WAIT_S", 0.3):
+            t0 = _time.time()
+            v = act.view(NOW)
+        ok(v["unavailable"] == ["reminder"] and v["ok"] and _time.time() - t0 < 1.2,
+           "%s: the screen comes at once, 'reminder' under unavailable" % label)
+    # (b) another thread marks while a slow read runs: the mark stays; (c) an older mark keeps its own time
+    import threading as _th
+
+    def slow_mark(**kw):
+        taint.mark("outside_text")     # the connector's own mark in the reading thread: ignored
+        _time.sleep(0.8)
+        return {"ok": True, "reminders": [rem(1, 30)]}
+
+    taint.clear()
+    act._REMINDER_CACHE["at"] = None
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(), \
+            patch.object(registry, "_wrap_entry_fn", lambda *a, **k: slow_mark):
+        worker = _th.Thread(target=lambda: act.view(NOW))
+        worker.start()
+        _time.sleep(0.3)
+        _th.Thread(target=lambda: taint.mark("email")).start()
+        worker.join()
+    ok(taint.is_tainted() and taint.since()["source"] == "email", "a mark from another thread during the read still counts")
+    taint.clear()
+    old = _time.time() - 120
+    taint.mark("email", now=old)
+    act._REMINDER_CACHE["at"] = None
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(), \
+            patch.object(registry, "_wrap_entry_fn", lambda *a, **k: slow_mark):
+        act.view(NOW)
+    ok(taint.since()["at"] == old and taint.since()["source"] == "email", "a mark from before keeps its own time and source")
+    taint.clear()
+    act._REMINDER_CACHE["at"] = None
+    with patch.object(trg, "is_on", lambda: True), fake_status(), fake_loaded(), \
+            patch.object(registry, "_wrap_entry_fn", lambda *a, **k: fake_call):
+        act.view(NOW)
+        ok(not taint.is_tainted(), "(a) an event from others in the screen read leaves the guard untouched")
+        act.tool_my_activity(NOW)
+        ok(taint.is_tainted(), "when SHE reads a reminder from others through my_activity, the outside-text rule starts")
+
+    registry.entry_by_name = _real_entry
+    act._REMINDER_CACHE["at"] = None
+    act._SOURCE_FUNCS = tuple(x for x in ALL_SOURCES if x[0] != "reminder")
 
     print("\n%d checks, %d failed" % (CHECKS, FAILED))
     return 1 if FAILED else 0

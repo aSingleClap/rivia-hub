@@ -132,6 +132,8 @@ def set_settings(*, watch=None, write_to_her=None, label=None, door=None, now=No
     for value in (watch, write_to_her):
         if value is not None and type(value) is not bool:
             raise MailWatchError("bad_request", "that must be true or false")
+    if isinstance(label, str):
+        label = label.strip()   # a phone keyboard often leaves a trailing space
     if label is not None and not _valid_label(label):
         raise MailWatchError("bad_request", "that label name can't be used (Gmail's own labels never can)")
     pairs = {}
