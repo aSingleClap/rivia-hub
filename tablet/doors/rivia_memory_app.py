@@ -345,8 +345,9 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                         meta = None
                     if isinstance(meta, dict) and meta.get("channel") in ("voice", "text"):
                         channel = meta["channel"]
-            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
-                     if h["kind"] in ("message", "reply", "tool")] if his else []
+            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4, skip_web_note=True)
+                     if h["kind"] in ("message", "reply", "tool")
+                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))] if his else []
             for h in today:
                 # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
                 h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",

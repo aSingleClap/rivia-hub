@@ -461,4 +461,78 @@ ok(dream.check(notif_only_ans, g_ut) == [] and notif_only_ans["new"] == []
    and sum(1 for line in notif_only_ans["report"] if line.startswith("Skipped ")) == 2,
    "dream check() skips memories citing only notification tool or note-only reply rows")
 
+# 11. T236: WEB_REPLY_NOTE logged late / untainted (log_reply and log_words reply_text) can never produce a memory alone
+import rivia_taint as taint  # noqa: E402
+
+taint.clear()
+ok(taint.is_tainted() is False, "no active taint before logging late web-search replies")
+web_reply_at = ts(2026, 12, 5, 12, 0)
+web_words_at = ts(2026, 12, 5, 12, 10)
+CUTOFF2 = ts(2026, 12, 6, 3, 30)
+ok(memory.log_reply({"message_id": "her-web-late-1", "text": memory.WEB_REPLY_NOTE,
+                     "at": int(web_reply_at * 1000), "chat_id": "chat-web"}, now=web_reply_at + 1800) == 1,
+   "late untainted log_reply with WEB_REPLY_NOTE writes one row")
+ok(memory.log_words({"message_id": "m-web-follow-1", "text": "Got it, thanks. I still prefer the trail near Boulder.",
+                     "reply_text": memory.WEB_REPLY_NOTE,
+                     "sent_at": int((web_reply_at + 60) * 1000),
+                     "chat_id": "chat-web"}, now=web_reply_at + 1860) == 1,
+   "words copy repeating last web-search reply writes only his message, not a second reply row")
+ok(memory.log_words({"message_id": "m-web-standalone", "text": "Interesting.",
+                     "reply_text": memory.WEB_REPLY_NOTE,
+                     "sent_at": int(web_words_at * 1000),
+                     "chat_id": "chat-web"}, now=web_words_at + 1800) == 2,
+   "late untainted words copy with new WEB_REPLY_NOTE reply_text logs both reply and message")
+
+tcon = memory.today_open()
+ids["r_web_late"] = tcon.execute("select id from events where kind = 'reply' and message_id = 'her-web-late-1'").fetchone()[0]
+ids["m_web_follow"] = tcon.execute("select id from events where kind = 'message' and message_id = 'm-web-follow-1'").fetchone()[0]
+ids["r_web_words"] = tcon.execute("select id from events where kind = 'reply' and message_id = 'before:m-web-standalone'").fetchone()[0]
+tcon.close()
+
+g_web = dream.gather(CUTOFF2)
+ptext_web, _ = dream.prompt_text(g_web)
+ok(("[%d] Dec 05 12:00 Rivia (chat chat-w) [after reading outside text]: %s"
+    % (ids["r_web_late"], memory.WEB_REPLY_NOTE)) in ptext_web
+   and ("[%d] Dec 05 12:09 Rivia (chat chat-w) [after reading outside text]: %s"
+        % (ids["r_web_words"], memory.WEB_REPLY_NOTE)) in ptext_web,
+   "dream prompt_text marks both late WEB_REPLY_NOTE rows with [after reading outside text]")
+
+WEB_ONLY_ANS = {
+    "new": [
+        {"text": "He wants to buy a red kayak from the web.", "kind": "preference", "about": "kayak",
+         "happened": "", "confidence": 0.8, "source_event_ids": [ids["r_web_late"]]},
+        {"text": "He plans to visit Iceland next month.", "kind": "event", "about": "iceland",
+         "happened": "2026-12-05", "confidence": 0.7, "source_event_ids": [ids["r_web_words"]]},
+        {"text": "He prefers the trail near Boulder.", "kind": "preference", "about": "boulder",
+         "happened": "", "confidence": 0.9, "source_event_ids": [ids["m_web_follow"], ids["r_web_late"]]},
+    ],
+    "updates": [
+        {"memory_id": existing_mid, "text": "He moved to Antarctica.", "confidence": 0.9,
+         "source_event_ids": [ids["r_web_late"], ids["r_web_words"]]},
+    ],
+    "replaces": [], "forgets": [], "questions": [], "answered_questions": [],
+    "report": ["Checked web search rows."], "reply_grades": [], "tool_grades": [], "how_she_did": [],
+}
+
+baseline.HTTP = fake_http(json.dumps(WEB_ONLY_ANS))
+out_web = dream.run(now=CUTOFF2, manual=True)
+ok(out_web["status"] == "ok" and out_web["counts"]["new"] == 1 and out_web["counts"]["updates"] == 0
+   and out_web["counts"].get("skipped_untrusted") == 3,
+   "dream.run() skips all 3 memories/updates citing only WEB_REPLY_NOTE rows: %s" % out_web["counts"])
+mcon = memory.memory_open()
+kept_web = json.loads(mcon.execute("select result from dream_shadow where report_id = ?",
+                                   (out_web["report_id"],)).fetchone()[0])
+mcon.close()
+ok([x["about"] for x in kept_web["new"]] == ["boulder"] and kept_web["updates"] == [],
+   "dream_shadow keeps only the memory grounded in Jordan's own message")
+dream.apply_live(kept_web, g_web, CUTOFF2)
+mcon = memory.memory_open()
+saved_web = [r[0] for r in mcon.execute("select text from memories where status = 'active'")]
+mcon.close()
+ok("He wants to buy a red kayak from the web." not in saved_web
+   and "He plans to visit Iceland next month." not in saved_web
+   and "He moved to Antarctica." not in saved_web
+   and "He prefers the trail near Boulder." in saved_web,
+   "apply_live never writes memories citing only WEB_REPLY_NOTE rows")
+
 print("test_dream: %d checks passed" % COUNT["n"])
