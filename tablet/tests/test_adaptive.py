@@ -360,6 +360,26 @@ try:
        "a conflict receipt never chooses a value")
     outcome("Forget project lantern", "forgotten")
 
+    # Polite requests carry the same meaning, including a negative project detail.
+    outcome("Would you remember my preferred editor is cobalt.", "saved")
+    outcome("Would you please forget my preferred editor?", "forgotten")
+    outcome("Actually, my favorite game is mahjong.", "corrected")
+    outcome("Would you forget my favourite game.", "forgotten")
+    ctx, _ = say("What is my favorite game?", chat="after-polite-forget")
+    ok("mahjong" not in ctx["memory"]["text"], "polite forget removes the canonical topic across chats")
+    _, edit_id = outcome("Please remember for project finch: don't use varnish", "saved")
+    outcome("Forget project finch.", "unchanged", mid=edit_id)
+    ctx, _ = say("What did I say about finch?", chat="edit-check")
+    ok("don't use varnish" in ctx["memory"]["text"], "a reused save ID cannot delete the saved fact")
+    outcome("Forget project finch.", "forgotten")
+    for text in ("Remember that my preferred voice is maybe alto.",
+                 "Please remember for project ibis: blue, but don't save it.",
+                 "Remember that my favorite color is plum but do not save it.",
+                 "Would you please forget my favorite color is pink?"):
+        ctx, _ = say(text)
+        ok("adaptive_result" not in ctx["memory"], "a conditional or disavowed command has no receipt")
+    ok(not http(BASE, "/phone/v1/screens/memory/items", APP)[1]["memories"], "no disavowed detail was saved")
+
     # A read-only HEAD probe must not consume a pending command.
     st_h, _ = http(BASE, "/phone/v1/turn/words", APP, {
         "text": "Remember for project heading: amber963", "message_id": "head-probe",

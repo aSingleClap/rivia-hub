@@ -332,6 +332,9 @@ class Lab(growth.Development):
         digest=hashlib.sha256(line.encode()).hexdigest()
         repeated=not self.db.execute("insert or ignore into processed values(?)",(event,)).rowcount
         edit=self.db.execute("select * from edits where event=?",(event,)).fetchone()
+        # A reused save ID may edit its own value, never authorize a deletion.
+        if repeated and fact_command and line.lower().startswith("forget "):
+            return "unchanged"
         if repeated and (not edit or edit["digest"]==digest):
             if fact_command: return "unchanged"
             # A changed note replaces its own evidence without creating another reporting day.
