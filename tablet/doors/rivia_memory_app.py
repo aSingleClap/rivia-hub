@@ -329,13 +329,22 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
     try:
         his = ""
         chat_id = None
+        channel = "unknown"
         tcon = memory.today_open()
         try:
             if after:
-                r = tcon.execute("select text, at, chat_id from events where kind = 'message' and message_id = ?",
+                r = tcon.execute("select text, at, chat_id, meta from events where kind = 'message' and message_id = ?",
                                  (after,)).fetchone()
                 his = r[0] if r else ""
                 chat_id = r[2] if r else None
+                # Use the channel of this message, never a previous turn in the same chat.
+                if r and r[3] and bridge.enabled():
+                    try:
+                        meta = json.loads(r[3])
+                    except (ValueError, TypeError, RecursionError):
+                        meta = None
+                    if isinstance(meta, dict) and meta.get("channel") in ("voice", "text"):
+                        channel = meta["channel"]
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
                      if h["kind"] in ("message", "reply", "tool")] if his else []
             for h in today:
@@ -448,7 +457,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             health = ""
         delivery = set()
         result = {}
-        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result)
+        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
+                                         channel=channel)
         if result:
             out["adaptive_result"] = result
         if "calm" in delivery:
@@ -470,7 +480,11 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         if hit_lines:
             fits(hit_part := hit_head + "\n".join(hit_lines))
         if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
-            today_part, t = "", []
+            # A single timed quote has no gap markers to explain. Keep both
+            # the guidance and the quote when adaptive context leaves little room.
+            short_head = "Earlier today (word for word):\n(One timed line. Never infer what came before or after.)\n"
+            if not (extra and len(t) == 1 and fits(today_part := short_head + earlier_today_lines(t))):
+                today_part, t = "", []
         self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
         selves = [p[1] for p in self_pairs]
         if selves:

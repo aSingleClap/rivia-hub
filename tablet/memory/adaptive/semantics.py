@@ -251,9 +251,16 @@ def command(s,methods):
     if m:
         a,b=(v.removeprefix("the ") for v in (m[2],m[3]))
         return ("Unlink "+a+" from " if m[1] in ("unlink","disconnect","separate") else "Link "+a+" to ")+b
+    # "Remember that ...?" can be a lookup. A direct "Would you
+    # remember ...?" already had its polite request wrapper removed.
+    if "?" in plain and re.match(r"^remember\b",q): return ""
     m=re.fullmatch(rf"(?:remember|make a note|note|keep in mind|jot down) (?:for|about) (?:the )?({TOPIC}) (?:that|[:\-]) (.+?)\??",plain,re.I)
     if m: return f"Note for {m[1]}: {m[2]}"
     m=re.fullmatch(rf"(?:remember|note|keep in mind|make a note) that (.+?) (?:for|on|about) (?:the )?({TOPIC})\??",plain,re.I)
+    if m: return f"Note for {m[2]}: {m[1]}"
+    # With a relation, keep the full claim. Dropping "fits" would turn a
+    # statement about compatibility into a label without its meaning.
+    m=re.fullmatch(rf"(?:remember|note|keep in mind|make a note) that ([^?]+? (?:fits|suits) (?:the )?({TOPIC}))",plain,re.I)
     if m: return f"Note for {m[2]}: {m[1]}"
     m=re.fullmatch(rf"(?:whenever|every time|when) i (?:start|begin|work on|get started on) ({TOPIC}?),? i (?:tend to|usually|normally|often|always|typically) (.+)",q)
     if m: return f"Routine for {m[1]}: {m[2]}"

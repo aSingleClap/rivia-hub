@@ -331,23 +331,17 @@ class Lab(growth.Development):
             "correction for ","actually my ","actually, my ","forget my ","forget project "))
         digest=hashlib.sha256(line.encode()).hexdigest()
         repeated=not self.db.execute("insert or ignore into processed values(?)",(event,)).rowcount
+        if line.lower().startswith(("note for ","correct note for ","forget note for ")):
+            try:
+                return self._note_result(line,event,now,repeated)
+            except ValueError:
+                return "rejected"
         edit=self.db.execute("select * from edits where event=?",(event,)).fetchone()
         # A reused save ID may edit its own value, never authorize a deletion.
         if repeated and fact_command and line.lower().startswith("forget "):
             return "unchanged"
         if repeated and (not edit or edit["digest"]==digest):
-            if fact_command: return "unchanged"
-            # A changed note replaces its own evidence without creating another reporting day.
-            original=self.db.execute("select topic,detail from observations where event=? and kind='note'",(event,)).fetchone()
-            change=re.fullmatch(r"Note for ([\w -]{1,48}): (.{1,140})",line,re.I)
-            if original and change and "?" not in change[2]:
-                try:
-                    if original["topic"]!=key(change[1]): return
-                    detail=clean(change[2])
-                except ValueError: return
-                if detail!=original["detail"]:
-                    self.db.execute("update observations set detail=?,at=? where event=?",(detail,now,event))
-            return
+            return "unchanged" if fact_command else None
         if not repeated:
             try:
                 if tone:
@@ -382,7 +376,9 @@ class Lab(growth.Development):
                 if op in ("remember for project","correction for"):
                     if op!="correction for" and self._fact_blocked(k):
                         return "blocked"
-                    if op=="correction for":
+                    # A new correction can settle a conflict. Editing an old
+                    # message can replace only that message's own assertion.
+                    if op=="correction for" and not repeated:
                         self.correct(k,v,at=now)
                     elif repeated:
                         # A retry owns one assertion. Never infer ownership from

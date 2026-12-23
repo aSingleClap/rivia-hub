@@ -154,11 +154,7 @@ class Development:
         if m:
             self.db.execute("delete from unresolved where topic=?",(c.key(m[1]),))
             return
-        m=re.fullmatch(r"Forget note for ([\w -]{1,48})[.!]?",s,re.I)
-        if m:
-            self._clear_notes(c.key(m[1]))
-            return
-        m=re.fullmatch(r"(Note|Correct note|Joke|Open question) for ([\w -]{1,48}): (.{1,140})",s,re.I)
+        m=re.fullmatch(r"(Joke|Open question) for ([\w -]{1,48}): (.{1,140})",s,re.I)
         if not m: return
         kind,k,v=m[1].lower(),c.key(m[2]),c.clean(m[3])
         if self._blocked(k): return
@@ -166,14 +162,31 @@ class Development:
             if v.count("?")==1 and v.endswith("?"):
                 self.db.execute("insert or replace into unresolved values(?,?,?,null)",(k,v,now))
         elif "?" not in v:
-            if kind=="correct note":
-                self._clear_notes(k)
-                kind="note"
             save(kind,k,v)
 
+    def _note_result(self,line,event,now,repeated):
+        """Explicit note changes share the turn transaction and never edit project facts."""
+        forget=re.fullmatch(r"Forget note for ([\w -]{1,48})[.!]?",line,re.I)
+        if forget:
+            if repeated: return "unchanged"
+            return "forgotten" if self._clear_notes(c.key(forget[1])) else "absent"
+        change=re.fullmatch(r"(Note|Correct note) for ([\w -]{1,48}): (.{1,140})",line,re.I)
+        if not change or "?" in change[3]: return "rejected"
+        k,v=c.key(change[2]),c.clean(change[3])
+        if repeated:
+            # Editing an existing turn may only update the single note it created.
+            updated=self.db.execute("update observations set detail=?,at=? where event=? and kind='note' "
+                                    "and topic=? and detail<>?",(v,now,event,k,v))
+            return "corrected" if updated.rowcount else "unchanged"
+        if self._blocked(k): return "blocked"
+        replaced=change[1].lower()=="correct note" and self._clear_notes(k)
+        self.db.execute("insert into observations values(?,?,?,?,?,?)",(event,"note",k,v,1,now))
+        return "corrected" if replaced else "saved"
+
     def _clear_notes(self,k):
-        self.db.execute("delete from observations where topic=? and kind='note'",(k,))
+        removed=self.db.execute("delete from observations where topic=? and kind='note'",(k,)).rowcount
         self.db.execute("delete from held where topic=?",("note:"+k,))
+        return removed
 
     def comfort(self,now):
         """Short-lived delivery continuity only, with explicit reset."""
