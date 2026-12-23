@@ -221,6 +221,27 @@ class ConversationTests(unittest.TestCase):
         check("Which paper for booklet?", "q", None)
         self.assertNotIn("lime card", self.lab.context("What about booklet?"))
 
+    def test_note_with_a_fit_relation_keeps_the_claim_and_subject(self):
+        for i, (request, topic, claim) in enumerate([
+            ("Please remember that driftwood315 fits harbor.", "harbor", "driftwood315 fits harbor"),
+            ("Could you note that blue linen suits the travel album?", "travel album", "blue linen suits the travel album"),
+        ]):
+            delivery = set()
+            self.lab.context(request, turn=f"fit{i}", delivery=delivery)
+            self.assertIn("result:saved", delivery)
+            self.assertIn(claim, self.lab.context("What do you remember about " + topic + "?"))
+        for i, request in enumerate([
+            "Do you remember that ash517 fits harbor?",
+            "Remember that ash517 fits harbor?",
+            "Please remember that ash517 might fit harbor.",
+            "They said to remember that ash517 fits harbor.",
+            "Do not remember that ash517 fits harbor.",
+        ]):
+            delivery = set()
+            self.lab.context(request, turn=f"inert{i}", delivery=delivery)
+            self.assertFalse(any(key.startswith("result:") for key in delivery), request)
+        self.assertNotIn("ash517", self.lab.context("What do you remember about harbor?"))
+
     def test_natural_preference_and_correction_across_sessions(self):
         self.lab.context("Remember that my favorite color is indigo.", turn="pref")
         self.assertIn("indigo", self.lab.context("What is my favorite color?"))

@@ -255,6 +255,10 @@ def command(s,methods):
     if m: return f"Note for {m[1]}: {m[2]}"
     m=re.fullmatch(rf"(?:remember|note|keep in mind|make a note) that (.+?) (?:for|on|about) (?:the )?({TOPIC})\??",plain,re.I)
     if m: return f"Note for {m[2]}: {m[1]}"
+    # With a relation, keep the full claim. Dropping "fits" would turn a
+    # statement about compatibility into a label without its meaning.
+    m=re.fullmatch(rf"(?:remember|note|keep in mind|make a note) that ([^?]+? (?:fits|suits) (?:the )?({TOPIC}))",plain,re.I)
+    if m: return f"Note for {m[2]}: {m[1]}"
     m=re.fullmatch(rf"(?:whenever|every time|when) i (?:start|begin|work on|get started on) ({TOPIC}?),? i (?:tend to|usually|normally|often|always|typically) (.+)",q)
     if m: return f"Routine for {m[1]}: {m[2]}"
     m=re.fullmatch(r"(?:i(?:'m| am) (?:still )?(?:wondering|curious(?: about)?)|i (?:still )?(?:wonder|need to know)|i haven't decided) ((?:what|how|which|when|where|whether|who)\b.+?)\??",plain,re.I)
