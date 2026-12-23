@@ -264,7 +264,7 @@ try:
     ok(st == 200 and r.get("private") is True, "query-marked reply: private")
     st, r = http(BASE, "/phone/v1/turn/usage?private=1", APP, {"calls": [{"id": "p-wave-call", "at": time.time(),
                                                                           "model": "gemini-3.8-flash", "in": 5, "out": 1}]})
-    ok(st == 200 and r.get("private") is True, "query-marked usage: private, not even counted")
+    ok(st == 200 and r.get("private") is True, "query-marked usage: private; only its anonymous count is added (T200 point 11)")
     st, r = http(BASE, "/phone/v1/turn/image?private=1&message_id=p-wave-msg2&chat_id=p-wave-chat", APP, raw=JPEG)
     ok(st == 200 and r.get("private") is True, "private photo: answered, not kept")
     st, r = http(BASE, "/phone/v1/turn/image?message_id=x&chat_id=y", APP, raw=b"x" * 4096)
@@ -274,7 +274,9 @@ try:
     st, r = http(BASE, "/phone/v1/turn/words", APP, {"message_id": "p-wave-msg3", "text": PRIVATE_WORDS, "privte": True})
     ok(st == 200 and r.get("private") is True, "a misspelled flag key (still starting 'priv') counts as private, never stored")
     time.sleep(1.0)
-    ok(changed(snap_q, snapshot()) == [], "none of those requests changed any file or database (%s)" % changed(snap_q, snapshot()))
+    edits_q = changed(snap_q, snapshot())
+    ok(all(e.endswith(("/body.db", "/core.db")) for e in edits_q),
+       "those requests changed nothing but the usage counts and route timing (%s)" % edits_q)
     # login is not a chat route: the wrapper does not cover it, so it still reaches its own handler
     st, r = http(BASE, "/phone/v1/login", None, {"id_token": "x"})
     ok(st in (400, 401, 403) and not (isinstance(r, dict) and r.get("private")), "POST /phone/v1/login is untouched by the private wrapper")

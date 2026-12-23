@@ -628,7 +628,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_recent_tool_use,
-        summary="whether your recent tool calls worked",
+        summary="did your calls work",
     ),
     ToolEntry(
         name="my_skills",
@@ -642,7 +642,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_skills,
-        summary="which skills Jordan has switched on",
+        summary="his switched-on skills",
     ),
     ToolEntry(
         name="read_skill",
@@ -655,7 +655,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=read_skill,
-        summary="read a skill's instructions",
+        summary="read a skill",
     ),
     ToolEntry(
         name="check_my_plan",
@@ -670,7 +670,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=10,
         fn=check_my_plan,
-        summary="check a plan against his rules",
+        summary="check a plan",
     ),
     ToolEntry(
         name="search_rules",
@@ -756,7 +756,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_blueprints,
-        summary="check your blueprint requests",
+        summary="your blueprint requests",
     ),
     ToolEntry(
         name="request_agent_job",
@@ -794,7 +794,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_routine_notes,
-        summary="check waiting notes from your routines",
+        summary="waiting routine notes",
     ),
     ToolEntry(
         name="my_talk_queue",
@@ -804,7 +804,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_talk_queue,
-        summary="read waiting talk topics when Jordan asks",
+        summary="waiting talk topics",
     ),
     ToolEntry(
         name="my_triggers",
@@ -844,7 +844,7 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=5,
         fn=suggest_trigger,
-        summary="suggest a trigger for Jordan to approve",
+        summary="suggest a trigger",
         gate=_triggers_gate,
     ),
     ToolEntry(
