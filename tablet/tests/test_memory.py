@@ -524,4 +524,166 @@ finally:
     taint.clear()
     taint.NOW = orig_taint_now
 
+# 15. T236: WEB_REPLY_NOTE ("[answered with a web search]")
+ok(memory.WEB_REPLY_NOTE == "[answered with a web search]", "WEB_REPLY_NOTE has the fixed app v118 text")
+ok(memory.is_web_reply_note(memory.WEB_REPLY_NOTE)
+   and memory.is_web_reply_note("  [answered with a web search]\n")
+   and not memory.is_web_reply_note("She said [answered with a web search] earlier.")
+   and not memory.is_web_reply_note("[answered with a web search] extra"),
+   "WEB_REPLY_NOTE matches only the whole text after strip()")
+
+taint.clear()
+orig_taint_now = taint.NOW
+from datetime import datetime as _dt  # noqa: E402
+WEB_T0 = _dt(2026, 12, 22, 12, 0, tzinfo=memory.TZ).timestamp()
+fake_clk = [WEB_T0]
+taint.NOW = lambda: fake_clk[0]
+WEB_META = {"after_untrusted": True, "source": "outside_text"}
+
+
+def event_full(mid):
+    con_ = memory.today_open()
+    try:
+        got = con_.execute("select id, at, kind, chat_id, message_id, text, head_hash, meta from events "
+                           "where message_id = ?", (mid,)).fetchall()
+        return [dict(zip(("id", "at", "kind", "chat_id", "message_id", "text", "head_hash", "meta"), r)) for r in got]
+    finally:
+        con_.close()
+
+
+try:
+    # (a) Late reply copy after the 10-minute taint window is over (and with whitespace padding) is still marked
+    taint.mark("outside_text", now=WEB_T0)
+    fake_clk[0] = WEB_T0 + 20 * 60.0
+    ok(taint.is_tainted() is False, "20 min later taint window has expired")
+    memory.log_reply({"message_id": "web-late-1", "text": "  " + memory.WEB_REPLY_NOTE + "\n",
+                      "at": int(WEB_T0 * 1000), "chat_id": "chat-web"}, now=fake_clk[0])
+    rl = event_full("web-late-1")
+    ok(len(rl) == 1 and rl[0]["text"] == memory.WEB_REPLY_NOTE
+       and rl[0]["head_hash"] is None
+       and json.loads(rl[0]["meta"]) == WEB_META,
+       "late web-search reply is stored stripped, with no head_hash and outside_text meta: %s" % rl)
+
+    # (b) Words copy repeating the last web-search reply does NOT create a second row
+    s_rep, r_rep = tapp.handle_words({"message_id": "web-m-after-1", "text": "Thanks for checking that.",
+                                      "reply_text": memory.WEB_REPLY_NOTE,
+                                      "sent_at": int((WEB_T0 + 30) * 1000),
+                                      "reply_at": int(WEB_T0 * 1000),
+                                      "chat_id": "chat-web"}, now=fake_clk[0])
+    ok(s_rep == 200 and r_rep["ok"], "words copy after web reply accepted")
+    ok(event_full("before:web-m-after-1") == []
+       and len([x for x in rows() if x["chat_id"] == "chat-web" and x["kind"] == "reply"]) == 1,
+       "words copy repeating the last web-search reply adds no second reply row")
+
+    # (c) Standalone reply_text path (late / untainted, after a user message): row is marked outside_text
+    s_wt, r_wt = tapp.handle_words({"message_id": "web-m-2", "text": "What else did it say?",
+                                    "reply_text": "  " + memory.WEB_REPLY_NOTE + " ",
+                                    "sent_at": int((WEB_T0 + 120) * 1000),
+                                    "chat_id": "chat-web"}, now=fake_clk[0])
+    ok(s_wt == 200 and r_wt["ok"], "words copy with web reply_text accepted")
+    rwt = event_full("before:web-m-2")
+    ok(len(rwt) == 1 and rwt[0]["text"] == memory.WEB_REPLY_NOTE
+       and rwt[0]["head_hash"] is None
+       and json.loads(rwt[0]["meta"]) == WEB_META,
+       "reply_text path marks WEB_REPLY_NOTE with outside_text and no head_hash: %s" % rwt)
+    ok(json.loads(event_full("web-m-2")[0]["meta"]) == {}, "his own message stays untagged")
+
+    # Out-of-order: reply_text arrives first (before:web-m-2), then reply copy arrives with her own id
+    s_ooo, r_ooo = aapp.handle_reply({"message_id": "web-own-2", "text": memory.WEB_REPLY_NOTE,
+                                      "at": int((WEB_T0 + 110) * 1000), "tool_only": False,
+                                      "chat_id": "chat-web", "channel": "voice"}, now=fake_clk[0])
+    ok(s_ooo == 200 and r_ooo["ok"], "out-of-order reply copy accepted")
+    ok(event_full("before:web-m-2") == [] and len(event_full("web-own-2")) == 1
+       and json.loads(event_full("web-own-2")[0]["meta"]) == {"after_untrusted": True, "channel": "voice",
+                                                              "source": "outside_text"},
+       "out-of-order reply copy upgrades before:<id> to her own id and keeps channel voice")
+
+    # (d) Typed and voice web-search replies on the same day = two separate rows, with channel preserved
+    s_t, r_t = aapp.handle_reply({"message_id": "web-typed-1", "text": memory.WEB_REPLY_NOTE,
+                                  "at": int((WEB_T0 + 300) * 1000), "tool_only": False,
+                                  "chat_id": "chat-web-2"}, now=fake_clk[0])
+    s_v, r_v = aapp.handle_reply({"message_id": "web-voice-1", "text": memory.WEB_REPLY_NOTE,
+                                  "at": int((WEB_T0 + 305) * 1000), "tool_only": False,
+                                  "chat_id": "chat-web-2", "channel": "voice"}, now=fake_clk[0])
+    rt_row, rv_row = event_full("web-typed-1"), event_full("web-voice-1")
+    ok(s_t == 200 and s_v == 200 and len(rt_row) == 1 and len(rv_row) == 1
+       and rt_row[0]["id"] != rv_row[0]["id"]
+       and rt_row[0]["head_hash"] is None and rv_row[0]["head_hash"] is None
+       and json.loads(rt_row[0]["meta"]) == WEB_META
+       and json.loads(rv_row[0]["meta"]) == {"after_untrusted": True, "channel": "voice", "source": "outside_text"},
+       "typed and voice web-search replies on the same day keep two separate rows with channel on voice")
+
+    # (e) Same message_id again = one row, and existing "channel" stays even if resent without channel
+    memory.log_reply({"message_id": "web-voice-1", "text": memory.WEB_REPLY_NOTE,
+                      "at": int((WEB_T0 + 305) * 1000), "chat_id": "chat-web-2"}, now=fake_clk[0])
+    rv_again = event_full("web-voice-1")
+    ok(len(rv_again) == 1
+       and json.loads(rv_again[0]["meta"]) == {"after_untrusted": True, "channel": "voice", "source": "outside_text"},
+       "resending the same message_id keeps one row and preserves existing channel: %s" % rv_again)
+
+    # Notification note: words copy repeating the last notification reply also adds no second row
+    s_n1, _ = aapp.handle_reply({"message_id": "notif-dedup-1", "text": "Bank alert.",
+                                 "at": int((WEB_T0 + 400) * 1000), "tool_only": False,
+                                 "chat_id": "chat-notif-dedup", "after_notifications": True}, now=fake_clk[0])
+    s_n2, _ = tapp.handle_words({"message_id": "notif-m-1", "text": "Okay thanks.",
+                                 "reply_text": "Bank alert.", "reply_after_notifications": True,
+                                 "sent_at": int((WEB_T0 + 410) * 1000), "reply_at": int((WEB_T0 + 400) * 1000),
+                                 "chat_id": "chat-notif-dedup"}, now=fake_clk[0])
+    ok(s_n1 == 200 and s_n2 == 200 and event_full("before:notif-m-1") == []
+       and len([x for x in rows() if x["chat_id"] == "chat-notif-dedup" and x["kind"] == "reply"]) == 1,
+       "words copy repeating the last notification reply adds no second row")
+
+    # (f) Ordinary reply that mentions the words = unchanged (empty meta when untainted, head_hash set)
+    ord_text = "The app shows [answered with a web search] when I look something up online."
+    s_ord, _ = aapp.handle_reply({"message_id": "web-ord-1", "text": ord_text,
+                                  "at": int((WEB_T0 + 500) * 1000), "tool_only": False,
+                                  "chat_id": "chat-web-ord"}, now=fake_clk[0])
+    r_ord = event_full("web-ord-1")
+    ok(s_ord == 200 and len(r_ord) == 1 and r_ord[0]["head_hash"] is not None
+       and json.loads(r_ord[0]["meta"]) == {},
+       "ordinary reply mentioning the words keeps normal head_hash and empty meta when untainted")
+
+    # (g) Earlier today never quotes WEB_REPLY_NOTE and doesn't let it use up a slot (even with many web notes)
+    con_et = memory.today_open()
+    for i in range(8):
+        memory.add_event(con_et, "reply", memory.WEB_REPLY_NOTE,
+                         at=WEB_T0 + 600 + i, message_id="web-et-spam-%d" % i,
+                         chat_id="chat-web-et", meta=WEB_META, now=fake_clk[0])
+    memory.add_event(con_et, "message", "Please compare the web search budget options for Alaska.",
+                     at=WEB_T0 + 620, message_id="web-et-hit-1", chat_id="chat-web-et", now=fake_clk[0])
+    memory.add_event(con_et, "reply", "Sure, I can compare the web search travel plans for Alaska.",
+                     at=WEB_T0 + 625, message_id="web-et-hit-2", chat_id="chat-web-et", now=fake_clk[0])
+    memory.add_event(con_et, "message", "Another web search note about Alaska flights.",
+                     at=WEB_T0 + 630, message_id="web-et-hit-3", chat_id="chat-web-et", now=fake_clk[0])
+    memory.add_event(con_et, "message", "web search?",
+                     at=WEB_T0 + 640, message_id="web-et-ask", chat_id="chat-web-et", now=fake_clk[0])
+    memory.add_event(con_et, "message", "online lookup?",
+                     at=WEB_T0 + 650, message_id="web-ord-ask", chat_id="chat-web-ord", now=fake_clk[0])
+    con_et.commit()
+    con_et.close()
+    ctx_web = mapp.context_view("web-et-ask", now=WEB_T0 + 641, record=False, limit=8000)
+    ok("Earlier today" in ctx_web["text"], "Earlier today block is present for follow-up web search question")
+    et_block = ctx_web["text"].split(mapp.EARLIER_TODAY_HEAD, 1)[1].split("\n\n", 1)[0]
+    ok(all(line.split(": ", 1)[-1].strip() != memory.WEB_REPLY_NOTE for line in et_block.splitlines()),
+       "Earlier today never quotes WEB_REPLY_NOTE: %s" % et_block)
+    ok(ctx_web["counts"]["today"] == mapp.TODAY_HITS_MAX
+       and "Alaska" in et_block,
+       "WEB_REPLY_NOTE doesn't use up a slot — Earlier today still shows all %d next hits: %s"
+       % (mapp.TODAY_HITS_MAX, et_block))
+    ctx_ord = mapp.context_view("web-ord-ask", now=WEB_T0 + 651, record=False, limit=8000)
+    ok(ord_text in ctx_ord["text"],
+       "ordinary reply mentioning the words is still unchanged and quotable in Earlier today")
+    # Notification note stays as it is (still eligible for Earlier today if matched)
+    con_et2 = memory.today_open()
+    memory.add_event(con_et2, "message", "notifications reading?",
+                     at=WEB_T0 + 700, message_id="notif-et-ask", chat_id="chat-notif-et", now=fake_clk[0])
+    con_et2.commit()
+    con_et2.close()
+    ctx_notif = mapp.context_view("notif-et-ask", now=WEB_T0 + 701, record=False, limit=8000)
+    ok(memory.NOTIFICATION_REPLY_NOTE in ctx_notif["text"],
+       "NOTIFICATION_REPLY_NOTE stays unchanged in Earlier today")
+finally:
+    taint.clear()
+    taint.NOW = orig_taint_now
+
 print("test_memory: %d checks passed" % COUNT["n"])

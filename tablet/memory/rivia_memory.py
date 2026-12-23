@@ -46,6 +46,7 @@ IMAGES_DIR = "images"
 IMAGE_MAX = 4 * 1024 * 1024    # the app sends JPEGs of at most 1600 px a side (a few hundred KB); this is the ceiling
 IMAGE_TEXT = "Jordan sent a photo."
 NOTIFICATION_REPLY_NOTE = "[her reply after reading your notifications; text not kept]"
+WEB_REPLY_NOTE = "[answered with a web search]"
 
 TODAY_SCHEMA = """
 create table if not exists events(
@@ -269,6 +270,40 @@ def words_reply_is_note_only(body, now=None):
         return False
 
 
+def is_web_reply_note(text):
+    """True when text is the phone's fixed web-search reply note (whole text after strip)."""
+    return isinstance(text, str) and text.strip() == WEB_REPLY_NOTE
+
+
+def _same_note_reply(con, day, text, at, mid, cid):
+    """For a fixed reply note (notification or web search), match the words copy ('before:<his id>') and the reply
+    copy (her own id) of the same reply without collapsing two distinct replies on the same day."""
+    if mid is None:
+        return None
+    is_web = (text == WEB_REPLY_NOTE)
+    if mid.startswith("before:"):
+        row = con.execute(
+            "select id, kind, text, message_id, meta, chat_id, at from events "
+            "where day = ? and kind in ('message', 'reply') and at <= ? "
+            "and (? is null or chat_id is null or chat_id = ?) order by at desc, id desc limit 1",
+            (day, at, cid, cid),
+        ).fetchone()
+        if row and row[1] == "reply" and row[2] == text:
+            if is_web or row[6] == at or (cid is not None and row[5] == cid):
+                return (row[0], row[2], row[3], row[4])
+        return None
+    row = con.execute(
+        "select id, kind, text, message_id, meta, chat_id, at from events "
+        "where day = ? and kind in ('message', 'reply') and at >= ? "
+        "and (? is null or chat_id is null or chat_id = ?) order by at asc, id asc limit 1",
+        (day, at, cid, cid),
+    ).fetchone()
+    if row and row[1] == "reply" and row[2] == text and (row[3] or "").startswith("before:"):
+        if is_web or row[6] == at or (cid is not None and row[5] == cid):
+            return (row[0], row[2], row[3], row[4])
+    return None
+
+
 def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, now=None):
     """One row in the day log. The same (kind, message_id) again replaces the text (an edited message). Her reply
     with the same words as one already logged today is skipped (the words copy repeats her last reply). Returns
@@ -278,7 +313,10 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
         return None
     cap = TEXT_MAX if kind == "message" else (TOOL_MAX if kind == "tool" else REPLY_MAX)
     text = text[:cap]
-    is_note_reply = (kind == "reply" and text == NOTIFICATION_REPLY_NOTE)
+    is_web_note = (kind == "reply" and is_web_reply_note(text))
+    if is_web_note:
+        text = WEB_REPLY_NOTE
+    is_note_reply = (kind == "reply" and (text == NOTIFICATION_REPLY_NOTE or is_web_note))
     h, day = _hash(text), _day(at)
     head = _hash(" ".join(text.split())[:HEAD]) if (kind == "reply" and not is_note_reply) else None
     mid, cid = _clean_id(message_id), _clean_id(chat_id)
@@ -315,12 +353,14 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
         if old:
             if kind == "reply" and old[3]:
                 old_meta = json.loads(old[3] or "{}")
-                if old_meta.get("after_untrusted") is True and "after_untrusted" not in raw_meta:
-                    merged = dict(raw_meta)
+                merged = dict(raw_meta)
+                if old_meta.get("after_untrusted") is True and "after_untrusted" not in merged:
                     merged["after_untrusted"] = True
                     if "source" in old_meta and "source" not in merged:
                         merged["source"] = old_meta["source"]
-                    meta = json.dumps(merged, sort_keys=True)
+                if "channel" in old_meta and "channel" not in merged:
+                    merged["channel"] = old_meta["channel"]
+                meta = json.dumps(merged, sort_keys=True)
             if old[1] == h and old[3] == meta:
                 if cid is not None and old[2] is None:
                     con.execute("update events set chat_id = ? where id = ?", (cid, old[0]))
@@ -329,6 +369,24 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
                         "chat_id = coalesce(?, chat_id), logged_at = ? where id = ?",
                         (text, h, head, meta, cid, now, old[0]))
             return old[0]
+    if is_note_reply:
+        same = _same_note_reply(con, day, text, at, mid, cid)
+        if same:
+            own_id = mid is not None and not mid.startswith("before:") and (same[2] or "").startswith("before:")
+            old_meta = json.loads(same[3] or "{}") if same[3] else {}
+            merged = dict(old_meta)
+            for k, v in raw_meta.items():
+                if k not in merged:
+                    merged[k] = v
+            merged_json = json.dumps(merged, sort_keys=True)
+            meta_changed = merged_json != (same[3] or "{}")
+            if own_id or meta_changed:
+                con.execute("update events set message_id = ?, chat_id = coalesce(?, chat_id), "
+                            "meta = ?, logged_at = ? where id = ?",
+                            (mid if own_id else same[2], cid, merged_json, now, same[0]))
+            elif cid is not None:
+                con.execute("update events set chat_id = coalesce(chat_id, ?) where id = ?", (cid, same[0]))
+            return None
     cur = con.execute("insert into events(at, day, kind, chat_id, message_id, text, text_hash, head_hash, meta, "
                       "logged_at) values (?,?,?,?,?,?,?,?,?,?)", (at, day, kind, cid, mid, text, h, head, meta, now))
     return cur.lastrowid
@@ -373,6 +431,9 @@ def log_words(body, now=None, con=None):
             # T050 review fix: her reply also arrives here as reply_text; after notifications keep the note only.
             reply = NOTIFICATION_REPLY_NOTE
             reply_meta = {"after_untrusted": True, "source": "notification"}
+        elif want_reply and is_web_reply_note(reply):
+            reply = WEB_REPLY_NOTE
+            reply_meta = {"after_untrusted": True, "source": "outside_text"}
         if own:
             con = today_open()
         n = 0
@@ -522,6 +583,11 @@ def log_reply(body, now=None, con=None, note_only=None):
         if is_note:
             text = NOTIFICATION_REPLY_NOTE
             reply_meta = {"after_untrusted": True, "source": "notification"}
+        elif is_web_reply_note(text):
+            text = WEB_REPLY_NOTE
+            reply_meta = {"after_untrusted": True, "source": "outside_text"}
+            if body.get("channel") == "voice":
+                reply_meta["channel"] = "voice"
         else:
             reply_meta = None
             try:
@@ -567,13 +633,27 @@ def fts_query(text, max_terms=12):
     return " OR ".join(words)
 
 
-def search_today(con, text, limit=SEARCH_MAX):
+_STRIP_CHARS = "\t\n\x0b\x0c\r "
+
+
+def search_today(con, text, limit=SEARCH_MAX, *, skip_web_note=False):
     """Day-log rows that best match text, best first: [{id, at, kind, text}]."""
     q = fts_query(text)
     if not q:
         return []
-    rows = con.execute("select e.id, e.at, e.kind, e.text from events_fts f join events e on e.id = f.rowid "
-                       "where events_fts match ? order by bm25(events_fts) limit ?", (q, int(limit))).fetchall()
+    if skip_web_note:
+        rows = con.execute(
+            "select e.id, e.at, e.kind, e.text from events_fts f join events e on e.id = f.rowid "
+            "where events_fts match ? and not (e.kind = 'reply' and trim(e.text, ?) = ?) "
+            "order by bm25(events_fts) limit ?",
+            (q, _STRIP_CHARS, WEB_REPLY_NOTE, int(limit)),
+        ).fetchall()
+    else:
+        rows = con.execute(
+            "select e.id, e.at, e.kind, e.text from events_fts f join events e on e.id = f.rowid "
+            "where events_fts match ? order by bm25(events_fts) limit ?",
+            (q, int(limit)),
+        ).fetchall()
     return [{"id": r[0], "at": r[1], "kind": r[2], "text": r[3]} for r in rows]
 
 
