@@ -915,7 +915,7 @@ try:
     fn_names = {t["fn"] for t in manifest["tools"]}
     ok(fn_names == {"check_important", "read_email", "search_email"}, "the manifest still has only the three read tools")
     ok(manifest["google_scopes"] == [SCOPE_READ], "still only the gmail.readonly scope")
-    for helper in ("watch_poll", "verify_owner_mail", "owner_address", "is_for_rivia"):
+    for helper in ("watch_poll",):
         ok(hasattr(gmail, helper) and helper not in fn_names, "%s exists and is not a tool" % helper)
     try:
         connectors.check_connector_imports(CONNECTOR_DIR)

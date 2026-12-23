@@ -1,6 +1,6 @@
 {
   "name": "files",
-  "label": "Google Files",
+  "label": "Files",
   "version": "1.0.0",
   "description": "Creates, reads, and safely edits Google Docs, Sheets, and Slides that Rivia made herself using the existing drive.file permission. Never touches other Drive files, backups, or the History Ledger, and never deletes, shares, or moves files.",
   "switch_title": "Google Files connector",

@@ -3,12 +3,12 @@
 #   A. Email triggers: when a new email matches a trigger's from / subject_has / important, the trigger fires through
 #      rivia_triggers.on_email (cooldown, caps, ladder, talk only). Only the sender, the subject and Gmail's Important
 #      mark are looked at; no body is fetched, and the email's words never go into a topic, a reason or a prompt.
-#   B. Writing to Rivia by email: Jordan's own Gmail label (setting mail_label, default "Rivia"; the feature is OFF
-#      until he turns it on in the app). Mail he sends HIMSELF is meant for her if it has his label, or went to his
-#      address with the tag +rivia. The proof it is his is Gmail's own SENT label plus From and To both his own
-#      address (gmail_connector.verify_owner_mail); mail from outside never crosses that. The talk item is always
-#      "You sent me an email" (no subject, no text); its reason names the message id and says to read it with gmail_read_email, which marks the text
-#      as outside text. No email text is stored on the tablet. Anything it asks for that acts needs his tap.
+#   B. A Gmail label she watches: Jordan's own label (setting mail_label, default "Rivia"; the feature is OFF until he
+#      turns it on in the app). Any email that carries his label (matched by the label's id) is raised once. Only he
+#      or his own filters can label mail in his Gmail. The talk item is always "You labelled an email for me" (no
+#      subject, sender or text) and is always outside text; its reason names the message id and says to read it with
+#      gmail_read_email, which marks the text as outside text. No email text is stored on the tablet. Anything it
+#      asks for that acts needs his tap.
 #
 # Safety rules (each has a test in tests/test_mail_watch.py):
 #   M1  Only while the Gmail connector's switch is on; checked again before every fetch and every firing.
@@ -53,7 +53,7 @@ FRESH_S = 2 * 3600            # the usual look-back
 LOOKBACK_MAX_S = 24 * 3600    # after an outage or a retry: back to the last good poll, never more than a day
 SEEN_KEEP = 300
 B_PER_DAY = 10
-MAIL_TOPIC = "You sent me an email"
+MAIL_TOPIC = "You labelled an email for me"
 DEFAULT_LABEL = "Rivia"
 DOOR = "app_button"
 CONNECTOR = "gmail"
@@ -569,12 +569,12 @@ def screen(now=None):
                     else PROBLEMS.get(problem)),
         "today_count": _sent_today(ts),
         "per_day": B_PER_DAY,
-        "how": "Email yourself with +rivia added to your address, or put your label on a message you sent yourself.",
+        "how": "Put your label on an email and I will see that you did.",
     }
 
 
 def _enqueue_mail(item, ts):
-    """Put one proven message from Jordan in the talk queue as outside text. The topic is always the same words: no
+    """Put one message that carries Jordan's label in the talk queue as outside text. The topic is always the same words: no
     subject, no text, nothing of the email is carried (forwards and replies can't be told apart reliably, and
     someone else wrote those words). The reason names the message id and says to read it with gmail_read_email,
     which treats the text as outside text. The queue itself refuses a second item for the same message, so this is
