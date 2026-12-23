@@ -228,6 +228,12 @@ async def context(request: Request):
                 out.update(rivia_plugins.private_for_turn(use))
             return JSONResponse(out)
         record = request.query_params.get("preview") != "1"
+        if record and request.method == "HEAD":
+            # A probe must not execute a pending memory command. Keep the
+            # pre-existing off-switch path unchanged.
+            from adaptive import bridge
+            if bridge.enabled():
+                record = False
         line_res, mem_res = await asyncio.gather(
             _run_line(after),
             _run_memory(after, record, request.query_params.get("mem_max")),

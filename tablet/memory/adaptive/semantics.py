@@ -206,9 +206,30 @@ def is_command(line,methods):
 NEG=re.compile(r"\b(?:don't|do not|never|not to|won't|shouldn't|maybe|suppose|pretend|if|would|might|could have)\b")
 def command(s,methods):
     """Extract typed slots. Leave guesses and indirect/quoted commands inert."""
-    if EXPLICIT.fullmatch(s): return s
+    # Separate the request from the value. "Would you" is polite, while
+    # "don't use varnish" after the project's colon is the detail to keep.
     direct=re.sub(r"^(?:(?:please|hey rivia)[, ]+|(?:can|could|would) you (?:please )?)","",s,flags=re.I)
-    if direct!=s and EXPLICIT.fullmatch(direct) and not NEG.search(direct.lower()): return direct
+    if re.match(r"^(?:can|could|would) you ",s,re.I) and direct.endswith("?"):
+        direct=direct[:-1].rstrip()
+    if re.search(r"\b(?:don't|do not|never) (?:save|remember|store|record|keep|log|memorize)\b",direct,re.I):
+        return ""
+    preference=re.fullmatch(
+        r"(remember(?: that)?|save|actually,?|forget) my "
+        r"(favou?rite colou?r|favou?rite game|preferred units|preferred editor|preferred voice)"
+        r"(?: is ([\w -]{1,62}))?[.!]?",direct,re.I)
+    if preference:
+        verb,topic,value=preference.groups()
+        if value and NEG.search(value.lower()): return ""
+        topic=topic.lower().replace("favourite","favorite").replace("colour","color")
+        if verb.lower()=="forget":
+            # A conditional value cannot authorize deletion of the whole topic.
+            return "Forget my "+topic if value is None else ""
+        if value:
+            prefix="Actually, my " if verb.lower().startswith("actually") else "Remember that my "
+            return prefix+topic+" is "+value
+    if EXPLICIT.fullmatch(s): return s
+    if direct!=s and EXPLICIT.fullmatch(direct) and not NEG.search(direct.partition(":")[0].lower()):
+        return direct
     plain=direct.rstrip(".! ")
     q=plain.lower()
     if re.fullmatch(r"i (?:don't|do not) want (?:any |any more |more )?(?:jokes?|humou?r|teasing)",q):

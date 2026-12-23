@@ -446,7 +446,10 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         if health and not fits(health):
             health = ""
         delivery = set()
-        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery)
+        result = {}
+        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result)
+        if result:
+            out["adaptive_result"] = result
         if "calm" in delivery:
             out["_adaptive_delivery"] = "overload" if "overload" in delivery else "calm"
         if isolated:

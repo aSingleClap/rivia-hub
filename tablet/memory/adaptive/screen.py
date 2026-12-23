@@ -16,11 +16,9 @@ class Memory(Lab):
                 topic text primary key);
         """)
 
-    def put(self,topic,value,origin,**options):
-        with self.atomic():
-            if self.db.execute("select 1 from forgotten_facts where topic=?",(key(topic),)).fetchone():
-                return False
-            return super().put(topic,value,origin,**options)
+    def _fact_blocked(self,k):
+        return super()._fact_blocked(k) or bool(self.db.execute(
+            "select 1 from forgotten_facts where topic=?",(k,)).fetchone())
 
     def correct(self,topic,value,**options):
         clean(value)

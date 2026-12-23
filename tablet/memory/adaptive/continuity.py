@@ -199,6 +199,9 @@ class Lab(growth.Development):
     def _blocked(self,k):
         return self.db.execute("select 1 from blocked where topic=?",(k,)).fetchone() is not None
 
+    def _fact_blocked(self,k):
+        return self._blocked(k)
+
     def put(self,topic,value,origin,*,confidence=.85,at=None,expires=None,locator=""):
         k,v=key(topic),clean(value)
         if origin not in {*SOURCES.values(),"User","Rivia"} or not 0<=confidence<=1:
@@ -207,7 +210,7 @@ class Lab(growth.Development):
         if expires is not None and expires<=when:
             raise ValueError("invalid lifetime")
         with self.atomic():
-            if self._blocked(k): return False
+            if self._fact_blocked(k): return False
             if origin!="User" and self.db.execute("select 1 from corrected where topic=?",(k,)).fetchone():
                 return False
             cur=self.db.execute("insert or ignore into facts values(?,?,?,?,?,?,?)",
@@ -250,13 +253,16 @@ class Lab(growth.Development):
                     if key(name)==k: names.add(name)
             for pair in self.db.execute("select a,b from links"):
                 names.update(name for name in pair if key(name)==k)
+            before=self.db.total_changes
             for name in names:
                 self._erase_model(name)
                 self.db.execute("delete from held where topic in (?,?)",("routine:"+name,"note:"+name))
                 self.db.execute("delete from signals where family='routine' and topic=?",(name,))
                 for table in ("facts","fact_terms","episodes","held","edits","corrected"):
                     self.db.execute("delete from "+table+" where topic=?",(name,))
+            removed=self.db.total_changes>before
             self.db.execute("insert or ignore into blocked values(?)",(k,))
+            return removed
 
     def correct(self,topic,value,*,at=None):
         k=key(topic)
@@ -321,10 +327,16 @@ class Lab(growth.Development):
 
     def _ingest(self,text,event,now,tone=""):
         line=text.strip()
+        fact_command=line.lower().startswith(("remember for project ","remember that my ",
+            "correction for ","actually my ","actually, my ","forget my ","forget project "))
         digest=hashlib.sha256(line.encode()).hexdigest()
         repeated=not self.db.execute("insert or ignore into processed values(?)",(event,)).rowcount
         edit=self.db.execute("select * from edits where event=?",(event,)).fetchone()
+        # A reused save ID may edit its own value, never authorize a deletion.
+        if repeated and fact_command and line.lower().startswith("forget "):
+            return "unchanged"
         if repeated and (not edit or edit["digest"]==digest):
+            if fact_command: return "unchanged"
             # A changed note replaces its own evidence without creating another reporting day.
             original=self.db.execute("select topic,detail from observations where event=? and kind='note'",(event,)).fetchone()
             change=re.fullmatch(r"Note for ([\w -]{1,48}): (.{1,140})",line,re.I)
@@ -343,7 +355,7 @@ class Lab(growth.Development):
                                     (event,"tone","#tone","okay now" if tone=="reset" else tone,1,now))
                 self._learn(line,event,now)
             except ValueError:
-                return
+                return "rejected" if fact_command else None
         lower=line.lower().strip(" .!")
         style={"please keep it shorter":"shorter","keep it short":"shorter",
                "please explain more":"more detail","no jokes please":"no humor",
@@ -365,17 +377,20 @@ class Lab(growth.Development):
                 else:
                     op,k,v=m[1].lower(),m[2],m[3]
                 k,v=key(k),clean(v)
-                if repeated and (edit["topic"]!=k or op not in ("remember for project","correction for")): return
+                if repeated and (edit["topic"]!=k or op not in ("remember for project","correction for")):
+                    return "unchanged" if fact_command else None
                 if op in ("remember for project","correction for"):
+                    if op!="correction for" and self._fact_blocked(k):
+                        return "blocked"
                     if op=="correction for":
                         self.correct(k,v,at=now)
                     elif repeated:
                         # A retry owns one assertion. Never infer ownership from
                         # the topic alone, including for pre-migration events.
-                        if not edit["value_hash"] or self._blocked(k): return
+                        if not edit["value_hash"]: return "unchanged"
                         values=self.db.execute("select value from facts where topic=? and origin='User'",(k,))
                         old=next((row[0] for row in values if hashlib.sha256(row[0].encode()).hexdigest()==edit["value_hash"]),None)
-                        if old is None: return
+                        if old is None: return "unchanged"
                         if v!=old:
                             self.db.execute("delete from facts where topic=? and value=? and origin='User'",(k,old))
                             self.db.execute("delete from fact_terms where topic=?",(k,))
@@ -385,11 +400,15 @@ class Lab(growth.Development):
                                 # Another event owns this value. A later retry
                                 # must not be able to replace that event's row.
                                 self.db.execute("delete from edits where event=?",(event,))
-                                return
+                                return "corrected"
                     elif not self.put(k,v,"User",confidence=1,at=now):
-                        return
+                        return "unchanged"
                     self.db.execute("insert or replace into edits values(?,?,?,?)",
                                     (event,k,digest,hashlib.sha256(v.encode()).hexdigest()))
+                    others=self.db.execute("select value from facts where topic=? and at<=? and "
+                                           "(until is null or until>?)",(k,now,now))
+                    if any(row[0].casefold()!=v.casefold() for row in others): return "conflict"
+                    return "corrected" if repeated or op=="correction for" else "saved"
                 elif op=="routine for":
                     self.observe(k,v,event,at=now)
                 else:
@@ -398,9 +417,12 @@ class Lab(growth.Development):
             elif not repeated:
                 clear=re.fullmatch(r"(forget|finish) (?:project|my) ([\w -]{1,48})",lower)
                 if clear:
-                    (self.forget if clear[1]=="forget" else self.finish)(clear[2].replace("colour","color"))
+                    topic=clear[2].replace("colour","color")
+                    if clear[1]=="forget":
+                        return "forgotten" if self.forget(topic) else "absent"
+                    self.finish(topic)
         except ValueError:
-            return
+            return "rejected" if fact_command else None
 
     def _style(self,q,now,serious,channel,restrained=False,*,delivery_at=None):
         counts=Counter(r[0] for r in self.db.execute(
@@ -454,7 +476,10 @@ class Lab(growth.Development):
         ask_again=bool(re.search(r"\b(suggestions|clarify|unresolved)\b",q))
         with self.atomic(write=bool(turn)):
             fresh=bool(turn and not self.db.execute("select 1 from processed where event=?",(turn,)).fetchone())
-            if turn: self._ingest(parsed.line if parsed.command else "",turn,now,parsed.tone)
+            if turn:
+                outcome=self._ingest(parsed.line if parsed.command else "",turn,now,parsed.tone)
+                if outcome and delivery is not None:
+                    delivery.add("result:"+outcome)
             mode,loaded=self.comfort(delivery_at)
             if parsed.tone=="reset": mode,loaded="neutral",False
             loaded=loaded or parsed.tone in {"overwhelmed","rushed"}
