@@ -309,6 +309,8 @@ def reset_gate():
         c.commit()
         c.close()
     del CALLS[:]
+    gate.RECENT_MESSAGES.clear()   # the checker needs a clear, current message from one chat (this is the ordinary case)
+    gate.record_message("Add lunch with Sam tomorrow", chat_id="chat-1", message_id="m1", late=False)
     say("low")
     gate.CHECK_TIMEOUT_S = 10.0
     clear_marks()

@@ -211,9 +211,6 @@ def handle_words(body, con=None, now=None):
     bridge.prepare(body)
     text, reply = body["text"], body.get("reply_text")
     import rivia_toggles as toggles
-    if channel == "text" or text.strip():   # a private request never gets here (answered earlier); memory only
-        import rivia_action_gate
-        rivia_action_gate.set_last_message(text)
     if not toggles.runs("l6.words"):
         # 6.3's praise/correction check is switched off: still a valid copy, answered 200, so Step 7 can read it.
         return 200, {"ok": True, "counted": False, "heard": None, "saved": None,
@@ -224,6 +221,8 @@ def handle_words(body, con=None, now=None):
     memory.log_words(body, now=now)
     rivia_turn_app.tag_channel("message", mid, channel)
     late = is_late_copy(body, now=now)
+    import rivia_action_gate   # the second check may see this text only with its chat, message id and late flag; memory only
+    rivia_action_gate.record_message(text, chat_id=body.get("chat_id"), message_id=mid, late=late, now=now)
     value, heard = sat.read_words(text, sat.right_after_reply(reply, body.get("sent_at"), body.get("reply_at")))
     con, own = _open(con)
     try:

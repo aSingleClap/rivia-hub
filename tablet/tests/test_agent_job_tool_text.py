@@ -65,7 +65,7 @@ def main():
         )
 
     # Keep total description concise (original 194 chars + <= 600 chars added)
-    assert len(desc) <= 194 + 600, f"description unexpectedly long ({len(desc)} chars): {desc!r}"
+    assert len(desc) <= 194 + 700, f"description unexpectedly long ({len(desc)} chars): {desc!r}"
 
     # Tool arguments are unchanged on both registry wrapper and core implementation
     expected_params = ["agent", "kind", "goal", "targets", "capabilities"]

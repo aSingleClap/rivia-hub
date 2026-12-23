@@ -20,6 +20,7 @@
 # app's own button, POST /phone/v1/settings/gate in doors/rivia_gate_app.py). No tool, prompt, admin token or connector has
 # a path to them: tests/test_action_gate.py scans for it. Decisions and the daily check count live in action_gate.db.
 # Nothing here touches Rivia's mood, the day log or any token.
+import collections
 import contextvars
 import json
 import os
@@ -60,7 +61,9 @@ CHECKER = None
 NOW = time.time
 
 _LOCK = threading.Lock()
-_LAST_MESSAGE = {"text": ""}   # memory only, one message; a plain variable because the words route and the tools run on different threads
+RECENT_MESSAGES = collections.deque(maxlen=5)   # memory only: (received, chat_id, message_id, text, late); plain, because the words route and the tools run on different threads
+RECENT_WINDOW_S = 300
+NO_CONTEXT_WHY = "I couldn't tell which message this came from"
 
 
 class GateError(Exception):
@@ -437,9 +440,22 @@ CHECK_SCHEMA = {
 }
 
 
-def set_last_message(text):
-    """Optional: the turn door may hand over Jordan's last message so the checker can see it (as data)."""
-    _LAST_MESSAGE["text"] = text[:2000] if isinstance(text, str) else ""
+def record_message(text, *, chat_id, message_id, late, now=None):
+    """The words route hands over an ordinary (not private) message with where it came from. Kept in memory only, the last few."""
+    if not isinstance(text, str) or not text.strip():
+        return
+    RECENT_MESSAGES.append((time.time() if now is None else now, chat_id if isinstance(chat_id, str) and chat_id else None,
+                            message_id if isinstance(message_id, str) else None, text[:2000], bool(late)))
+
+
+def context_message(now=None):
+    """The text the second check may see, or None. Only when every ordinary message of the last 5 minutes comes from one
+    chat and the newest is not a late copy; anything else (including nothing) means a card."""
+    now = time.time() if now is None else now
+    recent = [m for m in list(RECENT_MESSAGES) if now - m[0] <= RECENT_WINDOW_S]
+    if not recent or any(m[1] is None for m in recent) or len({m[1] for m in recent}) != 1 or recent[-1][4]:
+        return None
+    return recent[-1][3]
 
 
 def _fence(label, text, boundary):
@@ -508,9 +524,12 @@ def review(tool, kind, args, summary, *, now=None):
             return {"run": False, "risk": None, "why": "I couldn't show the second check the exact details"}
         if len(args_json) > ARGS_MAX_CHARS:
             return {"run": False, "risk": None, "why": "too long for the second check to read whole"}
+        said = context_message()
+        if said is None:
+            return {"run": False, "risk": None, "why": NO_CONTEXT_WHY}
         if not _take_check_slot(now):
             return {"run": False, "risk": None, "why": "the second check has reached today's limit of %d" % DAILY_CHECK_CAP}
-        body = check_body(tool, kind, args_json, summary, _LAST_MESSAGE["text"])
+        body = check_body(tool, kind, args_json, summary, said)
         box = {}
 
         def work():

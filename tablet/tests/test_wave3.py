@@ -322,6 +322,37 @@ try:
     ok(http(BASE, "/phone/v1/ping", APP)[0] == 200, "ping answers")
     ok(call("check_myself").get("ok") is True, "check_myself answers")
 
+    print("4c. The second check sees only a clear, current message")
+    import rivia_action_gate as gate
+    seen = []
+    gate.CHECKER = lambda body: seen.append(body["input"][0]["content"]) or json.dumps({"risk": "high", "why": "test only"})
+    t0 = time.time()
+
+    def look():
+        seen.clear()
+        res = gate.review("calendar_add_event", "add_own", {"note": "x"}, "Add a lunch")
+        return res, (seen[-1] if seen else None)
+    gate.RECENT_MESSAGES.clear()
+    res, got = look()
+    ok(res["run"] is False and res["why"] == gate.NO_CONTEXT_WHY and got is None, "no message at all: a card, nothing sent to the checker")
+    gate.record_message("Request_a add lunch", chat_id="a", message_id="1", late=False, now=t0 - 3)
+    res, got = look()
+    ok(got is not None and "Request_a" in got, "one chat, current: the checker sees its words")
+    gate.record_message("Request_b poem", chat_id="b", message_id="2", late=False, now=t0 - 2)
+    res, got = look()
+    ok(res["why"] == gate.NO_CONTEXT_WHY and got is None, "two chats within five minutes: a card")
+    gate.RECENT_MESSAGES.clear()
+    gate.record_message("Request_a add lunch", chat_id="a", message_id="1", late=False, now=t0 - 3)
+    gate.record_message("Replay old", chat_id="a", message_id="0", late=True, now=t0 - 2)
+    res, got = look()
+    ok(res["why"] == gate.NO_CONTEXT_WHY and got is None, "a late copy as the newest message: a card")
+    gate.RECENT_MESSAGES.clear()
+    gate.record_message("Too old", chat_id="a", message_id="9", late=False, now=t0 - 4000)
+    res, got = look()
+    ok(res["why"] == gate.NO_CONTEXT_WHY, "a message older than five minutes counts as none")
+    gate.RECENT_MESSAGES.clear()
+    gate.CHECKER = None
+
     print("5. Private chat")
     before = snapshot()
     st, r = http(BASE, "/phone/v1/turn/context?private=1", APP)

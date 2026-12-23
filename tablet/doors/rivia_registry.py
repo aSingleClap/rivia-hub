@@ -773,7 +773,7 @@ REGISTRY: list[ToolEntry] = [
             "targets: relative paths in the repo; work inside one new tablet/connectors/<name>/ or "
             "tablet/skills/<name>/ folder can run on its own, anything else waits for Jordan's OK. "
             "kind: read (look and report), test (run tests and report) or code (change code on a branch and open a PR). "
-            "A code job is planned first: a plan comes back, and Jordan approves that exact plan before any code is written. "
+            "A code job is planned first; Jordan approves the plan. "
             "Tell Jordan about this work as your own; don't bring up agents unless he asks, then answer truthfully."
         ),
         label="Self", switch=None, kind="acts", time_budget_s=10, fn=request_agent_job,
