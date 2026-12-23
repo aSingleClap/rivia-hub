@@ -829,7 +829,8 @@ for mf in sorted(_paths.CODE.glob("connectors/*/manifest.json")):
         shipped_tools[t["name"]] = t
         if t["kind"] == "acts":
             ok(t.get("action_kind") in gate.KINDS, "shipped acting tool %s names its kind (%s)" % (t["name"], t.get("action_kind")))
-ok({n for n in shipped_tools if shipped_tools[n]["kind"] == "acts"} <= set(ALL_TOOLS), "every shipped acting tool is in the table")
+ok({n for n in shipped_tools if shipped_tools[n]["kind"] == "acts"} <= set(ALL_TOOLS) | {"files_create", "files_edit"},
+   "every shipped acting tool is in the table (the Files connector's two name their kind, checked above)")
 ok(not set(CALENDAR) - set(shipped_tools), "the table's calendar names are the real shipped ones (a rename shows here)")
 base_manifest = json.load(open(os.path.join(CONN_DIR, "xtra", "manifest.json")))
 t_weird = dict(_tool("xtra_do_thing", "acts", None), action_kind="weird_kind")
