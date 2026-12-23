@@ -605,9 +605,17 @@ def line_sentence(row):
 
 
 def for_line(con=None, now=None):
-    """8.10: the style sentence for her next reply, or "" (switched off, nothing recent, or nothing to add). Never
-    raises. Reads body.db only; never his text (the logged row has none)."""
+    """How to word her next reply: the style sentence (8.10), then 7.8's one line for a pattern he confirmed, or "".
+    Each has its own switch. The phone drops the whole text when it's over LINE_MAX, so without room for both the style
+    sentence goes alone. Never raises. Reads body.db only; never his text."""
     now = time.time() if now is None else now
+    style, fit = _style_line(con, now), reading.adjust_line(con, now)
+    both = " ".join(x for x in (style, fit) if x)
+    return both if len(both) <= LINE_MAX else style
+
+
+def _style_line(con, now):
+    """8.10: the style sentence, or "" (switched off, nothing recent, or nothing to add)."""
     try:
         if not line_on():
             return ""

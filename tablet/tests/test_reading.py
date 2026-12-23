@@ -7,9 +7,10 @@
   6. ask or not: code decides; a question counts as asked only once it was told (test_checkin_topics has the whole
      path); daily cap; a brush-off shelves a topic; you telling her is a check
   7. never emotion.db; wording is an observation, never a feeling; no fear words; never a tool
+  8. a pattern he confirmed, happening now: one short line for her next reply, else nothing
     python test_reading.py
 """
-import ast, os, sqlite3, sys, tempfile
+import ast, os, re, sqlite3, sys, tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -314,5 +315,68 @@ toggles.set_switch("l7.10", False, door="app_button")
 ok(rd.mood_of(saved)["valence"] == 0.02, "switch off ignores a stored tint")
 tint_case(1, -0.9, True, 0)
 state.close()
+
+print("8. a pattern he confirmed fits her next reply")
+import itertools  # noqa: E402
+
+
+def life(sit, *pats, at=None):
+    """A body.db where his newest message was in `sit`, with these patterns: (situation, measure, direction, state)."""
+    c = db()
+    at = ts(2026, 12, 14, 23, 30) if at is None else at
+    c.execute("insert into reading_messages(message_id, at, day, situation, words, terse, correction, received) "
+              "values('m', ?, ?, ?, 3, 1, 0, ?)", (at, rd._day(at), sit, at))
+    for n, (ps, measure, direction, state) in enumerate(pats):
+        c.execute("insert into reading_patterns(situation, measure, direction, state, words, size, days_seen, found_at, "
+                  "updated_at, decided_by, decided_at) values(?,?,?,?,?,?,?,?,?,?,?)",
+                  (ps, measure, direction, state, "After HMC shifts you're writing shorter messages, about 40% shorter "
+                   "than other times.", -5, 12, 0, 0, "app_button" if state != "proposed" else None, at - 100 + n))
+    return c, at
+
+
+SHORT = ("after_shift", "words", "down", "confirmed")
+c, at = life("after_shift", SHORT)
+line = rd.adjust_line(c, now=at + 5)
+ok("normal for him right now" in line and "after a shift" in line and "Match" in line and "without mentioning it" in line,
+   "confirmed and happening now: " + line)
+ok(rd.adjust_line(life("day_off", SHORT)[0], now=at + 5) == "", "another situation: nothing")
+ok(rd.adjust_line(life("other", SHORT)[0], now=at + 5) == "", "during a shift, or no calendar: nothing")
+for state in ("proposed", "rejected"):
+    ok(rd.adjust_line(life("after_shift", SHORT[:3] + (state,))[0], now=at + 5) == "", "a %s guess: nothing" % state)
+ok(rd.adjust_line(c, now=at + rd.ADJUST_FRESH_S + 1) == "", "his last message is 15 minutes old: nothing")
+ok(rd.adjust_line(db(), now=at) == "", "no messages at all: nothing")
+for off in ("l7.8", "l7"):
+    toggles.set_switch(off, False, door="app_button")
+    ok(rd.adjust_line(c, now=at + 5) == "", "%s switched off: nothing" % off)
+    toggles.set_switch(off, True, door="app_button")
+ok(rd.adjust_line(c, now=at + 5) == line, "switched back on: the same line")
+FEELING = r"feel|mood|emotion|tired|stress|annoy|upset|sad|happy|angry|worried|calm|pleasant|heavy|heavier|light|charged"
+lines = {}
+for ps, measure, direction in itertools.product(("before_shift", "after_shift", "day_off"), rd.MEASURES, ("up", "down")):
+    got = rd.adjust_line(life(ps, (ps, measure, direction, "confirmed"))[0], now=at + 5)
+    lines[(ps, measure, direction)] = got
+    ok(len(got) <= 160 and "\n" not in got and not re.search(r"\d|%", got) and not re.search(FEELING, got.lower())
+       and "HMC" not in got, "%s %s %s: %r" % (ps, measure, direction, got))
+ok(all(not v for (_, m, _), v in lines.items() if m in ("valence", "arousal")),
+   "how his words read: no line, because she never matches his energy")
+ok(all(lines[(ps, m, d)] for ps in ("before_shift", "after_shift", "day_off")
+       for m, d in itertools.product(("words", "terse", "gap_min"), ("up", "down"))), "length, clipped and pace each have one")
+several = life("after_shift", ("after_shift", "gap_min", "up", "confirmed"), ("after_shift", "terse", "up", "confirmed"), SHORT)
+ok(rd.adjust_line(several[0], now=at + 5) == line, "several confirmed: still one line, about length first")
+c2, _ = life("after_shift", SHORT, ("after_shift", "words", "up", "confirmed"))
+ok(rd.adjust_line(c2, now=at + 5).startswith("Longer"), "he confirmed the opposite later: the newest answer counts")
+c3 = db()
+rd.CALENDAR = fake_calendar
+t3 = ts(2026, 12, 14, 23, 30)
+c3.execute("insert into reading_patterns(situation, measure, direction, state, words, size, days_seen, found_at, "
+           "updated_at, decided_by, decided_at) values('after_shift','words','down','confirmed','w',-5,12,0,0,'app_button',0)")
+rd.take({"message_id": "live", "text": "plan work", "sent_at": t3 * 1000}, con=c3, now=t3, tune=T, lex=LEX)
+row = rd.log_rows(c3, 0, ("would_adjust",))[-1]
+ok(row["line"] == rd.adjust_line(c3, now=t3 + 1) != "" and "would" not in row["note"] and len(rd.view(con=c3, now=t3 + 1,
+   tune=T)["would_adjust"]) == 1, "the log keeps the line she was given")
+c4, at4 = life("after_shift", ("after_shift", "arousal", "up", "confirmed"))
+rd.judge(c4, now=at4 + 1, tune=T, message_id="m")
+ok(rd.log_rows(c4, 0, ("would_adjust",)) and rd.view(con=c4, now=at4 + 2, tune=T)["would_adjust"] == [],
+   "a confirmed pattern without a line isn't shown as fitted")
 
 print("\n%d checks passed" % COUNT["n"])

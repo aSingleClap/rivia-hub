@@ -1,6 +1,7 @@
 # rivia_reading.py: Rivia reading Jordan by what he does, not what he says he feels (emotion spec, Step 7).
-# Everything here works things out and logs them. One thing reaches her: a 7.8 question goes in her talk queue
-# (rivia_speak). Nothing here moves her mood, and she never writes any of it.
+# Everything here works things out and logs them. Two things reach her: a 7.8 question goes in her talk queue
+# (rivia_speak), and a pattern he confirmed becomes one short line for her next reply (adjust_line). Nothing here moves
+# her mood, and she never writes any of it.
 #
 # Jordan's decisions (Nov 24):
 #   Situations come from his calendar, read-only ("Your calendar"). Giant is dropped ("Drop giant"): only HMC shifts
@@ -22,9 +23,9 @@
 #   7.7 pattern guesses repeats the code spots ("after HMC shifts your messages run about 40% shorter"). Guesses until
 #                       Jordan confirms or rejects them in the app. Only confirmed ones count.
 #   7.8 ask or not      code, not her, decides: weak signal = nothing; unclear = a question for her talk queue; a
-#                       confirmed pattern = she would quietly adjust. Daily cap. A question counts as asked only once
-#                       its talk item was really told; his next message within ANSWER_HOURS is the answer, and a brush-off
-#                       shelves that question. An answer changes nothing else.
+#                       confirmed pattern = she quietly fits her next reply to it. Daily cap. A question counts as asked
+#                       only once its talk item was really told; his next message within ANSWER_HOURS is the answer, and a
+#                       brush-off shelves that question. An answer changes nothing else.
 #   7.9 second opinion  for personal messages (word list stand-in for Step 3's parked "personal disclosure" event), the
 #                       Flash read also says whether another reading is likely. If so, that's a reason to ask.
 #   7.10 her mood nudges uncertain valence only. His normal and patterns use the original scores.
@@ -65,6 +66,7 @@ STRONG_VALENCE = 0.5          # 7.8 with little data, only a reading this strong
 MIXED_FLASH_MIN = 0.33        # 7.8 the word list and Flash "disagree a lot" when they point opposite ways and Flash
                               #     rated at least 1 on its -3..3 scale
 ANSWER_HOURS = 3.0            # 7.8 his next message this soon after she asked is read as the answer (fixed, not a card)
+ADJUST_FRESH_S = 15 * 60      # 7.8 a confirmed pattern fits her reply only this long after his last message (fixed)
 
 # 7.10: halfway is enough for a single source unless there is an explicit ambiguity signal.
 LOW_CONFIDENCE = 0.5  # (fixed, not a card)
@@ -95,6 +97,19 @@ MEASURES = {
                 "up": "using more charged words", "down": "using calmer words"},
 }
 WHEN = {"before_shift": "before your shift", "after_shift": "since your shift", "day_off": "today", "other": "today"}
+
+# 7.8 what she's told when a pattern he confirmed is happening now (adjust_line), most useful first. Only how he writes.
+# Nothing for how his words read (valence, arousal): she never matches his energy (8.9), so there's nothing to fit.
+ADJUST = (
+    ("words", "down", "Shorter messages are", "Match that"),
+    ("words", "up", "Longer messages are", "Match that"),
+    ("terse", "up", "Clipped messages are", "Match that"),
+    ("terse", "down", "Fuller messages are", "Match that"),
+    ("gap_min", "up", "Slower replies are", "Match his pace"),
+    ("gap_min", "down", "Quicker replies are", "Match his pace"),
+    ("correction", "up", "Correcting you more is", "Take it in stride"),
+)
+ADJUST_WHEN = {"before_shift": "before a shift", "after_shift": "after a shift", "day_off": "on a day off"}
 
 # 7.1 what he says about how he is. Starts with "I'm" (or "I am", "feeling"), so "I'm not tired" doesn't match,
 # and a question ("am I tired?") is skipped. These are the answer key, not a guess.
@@ -772,6 +787,45 @@ def decide_pattern(con, pattern_id, confirm, *, door, note=None, now=None):
     return next(p for p in patterns(con) if p["id"] == pattern_id)
 
 
+# ---------- 7.8 fitting a pattern he confirmed ----------
+
+def _fit(confirmed, sit):
+    """The one line for the patterns he confirmed in this situation, or "". When he confirmed both directions of one
+    measure, his newest answer counts."""
+    newest = {}
+    for p in sorted(confirmed, key=lambda p: (p["decided_at"] or 0, p["id"])):
+        if p["situation"] == sit:
+            newest[p["measure"]] = p["direction"]
+    for measure, direction, what, do in ADJUST:
+        if sit in ADJUST_WHEN and newest.get(measure) == direction:
+            return "%s normal for him right now, %s. %s without mentioning it." % (what, ADJUST_WHEN[sit], do)
+    return ""
+
+
+def adjust_line(con=None, now=None):
+    """7.8: at most one short line for her next reply when a pattern he confirmed is happening now: it's normal for him,
+    match it, don't mention it. "" when 7.8 or Layer 7 is off, when his last message isn't recent or was in another
+    situation, and on any error. Reads only."""
+    now = time.time() if now is None else now
+    try:
+        import rivia_toggles as toggles
+        if not toggles.runs("l7.8"):
+            return ""
+        con, own = _open(con)
+        try:
+            prepare(con)
+            r = con.execute("select at, situation from reading_messages order by at desc limit 1").fetchone()
+            if not r or now - r[0] > ADJUST_FRESH_S:
+                return ""
+            return _fit(patterns(con, "confirmed"), r[1])
+        finally:
+            if own:
+                con.close()
+    except Exception as e:  # noqa: BLE001  (never in the way of a reply)
+        print("rivia: no line for a confirmed pattern (%s)" % type(e).__name__, file=sys.stderr)
+        return ""
+
+
 # ---------- 7.8 ask or not ----------
 
 def _log(con, kind, at, row, situation=None, topic=None):
@@ -969,8 +1023,10 @@ def judge(con, now=None, tune=None, message_id=None):
         v = mood_of(last)["valence"]
         strong = v is not None and v <= -t["strong_valence"]
     if confirmed:
-        _log(con, "would_adjust", now, {"patterns": [p["words"] for p in confirmed],
-                                        "note": "she'd quietly fit her replies to this, without saying so"}, sit)
+        line = _fit(confirmed, sit)
+        _log(con, "would_adjust", now, {"patterns": [p["words"] for p in confirmed], "line": line, "note":
+                                        "her next reply is told to fit this, without saying so" if line else
+                                        "nothing to fit: she never matches how his words read"}, sit)
     if not off and not strong and "other_reading" not in triggers and "mixed_signals" not in triggers:
         _log(con, "read", now, {"zone": "weak", "read": rn, "triggers": triggers}, sit)
         return {"zone": "weak", "triggers": triggers}
@@ -1102,7 +1158,7 @@ def view(con=None, now=None, tune=None):
         "patterns": pats, "new_patterns": found,
         "would_ask": _asks_view(log, _talk_items())[-10:],
         "skipped_asks": [r for r in log if r["kind"] == "skip_ask"][-10:],
-        "would_adjust": [r for r in log if r["kind"] == "would_adjust"][-5:],
+        "would_adjust": [r for r in log if r["kind"] == "would_adjust" and r.get("line")][-5:],
         "checks": {"total": len(checks), "agree": sum(1 for r in checks if r.get("agree") is True),
                    "disagree": sum(1 for r in checks if r.get("agree") is False), "recent": checks[-10:]},
         "scores": {"word_list": "off" if lex_problem else "on", "word_list_problem": lex_problem,
