@@ -954,8 +954,9 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="my_projects",
         description=("Read-only. Lists Jordan's tracked ongoing projects (status: active, paused, done or all; default active) "
-                     "with each project's summary, covered memory keys, memory count and active memories as outside text, "
-                     "optionally filtered by name. Use a project's exact name naturally when it fits; never invent a project "
+                     "with each project's summary, covered memory keys, memory count and active memories, optionally filtered by "
+                     "name. Names and summaries he typed himself are plain; everything else is outside text and starts "
+                     "the ten-minute rule. Use a project's exact name naturally when it fits; never invent a project "
                      "name. You cannot add, rename, merge or delete projects: Jordan manages them in the app."),
         label="Self", switch="l9.recall", kind="reads", time_budget_s=5, fn=my_projects,
         summary="check Jordan's ongoing projects",
