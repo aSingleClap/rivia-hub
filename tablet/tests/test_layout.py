@@ -48,7 +48,7 @@ LAYOUT = {
               "rivia_appraisal_app", "rivia_connectors_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
               "rivia_reading_app", "rivia_style_app", "rivia_toggles_app", "rivia_trust_app", "rivia_agent_jobs_app", "rivia_speak_app", "rivia_triggers_app", "rivia_followups_app", "rivia_activity_app", "rivia_sense_app",
               "rivia_health_data_app", "rivia_import_app", "rivia_mail_app", "rivia_notebooks_app", "rivia_plugins_app",
-              "rivia_projects_app", "rivia_research_app", "rivia_history_app", "rivia_routines_app", "rivia_gate_app"],
+              "rivia_projects_app", "rivia_research_app", "rivia_history_app", "rivia_routines_app", "rivia_gate_app", "rivia_hook_app"],
     "body": ["rivia_battery", "rivia_health", "rivia_body_signals", "rivia_body_collect", "rivia_body_shadow",
              "rivia_body_cap", "rivia_normal", "rivia_stress", "rivia_confidence", "rivia_caution", "rivia_live",
              "rivia_heat", "rivia_health_data"],
