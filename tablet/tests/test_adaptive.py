@@ -18,6 +18,7 @@ Everything runs on throwaway paths set for the whole run before any rivia import
     python test_adaptive.py
 """
 import ast
+from contextlib import closing
 import asyncio
 import json
 import os
@@ -301,7 +302,7 @@ try:
 
     seq = {"n": 0}
 
-    def say(text, chat="managed", preview=False, mid=None, channel=None):
+    def say(text, chat="managed", preview=False, mid=None, channel=None, sent_at=None):
         seq["n"] += 1
         mid = mid or ("ad-%d" % seq["n"])
         st_w, r_w = http(BASE, "/phone/v1/turn/words", APP, {
@@ -309,7 +310,7 @@ try:
             "text": text,
             "chat_id": chat,
             **({"channel": channel} if channel else {}),
-            "sent_at": int(time.time() * 1000),
+            "sent_at": sent_at if sent_at is not None else int(time.time() * 1000),
         })
         assert st_w == 200 and r_w["ok"], (st_w, r_w)
         line_wait.mark_done(mid)
@@ -467,6 +468,30 @@ try:
         "chat_id": "managed",
     })
     ok(st_rep == 200 and r_rep["kept"] is True, "reply copy succeeds with adaptive review enabled")
+
+    # Android sends the assistant's own ID. A delayed copy must follow its
+    # original turn, even after a new message in the same or a different chat.
+    answer_at = int(time.time() * 1000)
+    say("Let's change the subject.", chat="managed", sent_at=answer_at)
+    say("Hello there.", chat="elsewhere")
+
+    def copy_answer(mid, text, chat, at):
+        st, rep = http(BASE, "/phone/v1/turn/reply", APP, {
+            "message_id": mid, "text": text, "chat_id": chat,
+            "channel": "text", "at": at, "tool_only": False,
+        })
+        assert st == 200 and rep["kept"], rep
+
+    copy_answer("other-chat", "Good to see you.", "elsewhere", int(time.time() * 1000))
+    copy_answer("newer-answer", "Sure, a fresh start.", "managed", int(time.time() * 1000))
+    copy_answer("separate-id", "You chose cobalt844 for that boat.", "managed", answer_at)
+    copy_answer("late-copy", "You chose cobalt844.", "managed", -1)
+    with closing(memory.today_open()) as con:
+        replies = dict(con.execute("select message_id, text from events where kind='reply'"))
+    ok(replies.get("other-chat") == "Good to see you." and replies.get("newer-answer") == "Sure, a fresh start.",
+       "distinct IDs preserve ordinary replies in both chats")
+    ok(not any("cobalt844" in text for text in replies.values()),
+       "a delayed Android reply with a different ID never copies recalled values into the day log")
 
     # Correct it in conversation
     say("Correction for sky boat: amber862")

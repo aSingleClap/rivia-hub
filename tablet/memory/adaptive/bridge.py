@@ -65,19 +65,42 @@ def _command(mid,text=None):
             if len(_PENDING)>256: _PENDING.popitem(last=False)
         return _PENDING.get(token,(None,None))[1]
 
+def _recalled_reply(body,chat):
+    """Android gives replies their own IDs and may deliver them out of order.
+    Look up the preceding user ID in this chat at the reply time, never the
+    newest message globally. Only IDs are read. An unavailable source in a
+    chat with recalled evidence is unsafe to copy into the ordinary log.
+    """
+    import rivia_memory as memory, rivia_reading as reading
+    try:
+        at=reading.trust_ms(body.get("at"),time.time())
+        if at is None: return True
+        with closing(memory.today_open()) as con:
+            row=con.execute("select message_id,at from events where kind='message' and chat_id=? and at<=? "
+                            "order by at desc,id desc limit 1",(chat,at)).fetchone()
+        # The outbox uses milliseconds. A new question can share a timestamp
+        # with the previous reply, so a tie cannot safely identify its source.
+        return not row or not row[0] or row[1]==at or bool(_markers(dict(served=row[0])))
+    except (sqlite3.Error,OSError,OverflowError):
+        return True
+
 def prepare(body,reply=False):
     if not isinstance(body,dict) or not isinstance(body.get("text"),str): return
     mid=body.get("message_id")
     chat=body.get("chat_id")
     if not isinstance(mid,str) or not mid or len(mid)>80: return
-    masks=_markers(dict(private=mid,thread=chat,protected=mid,backfill=chat))
+    masks=_markers(dict(private=mid,thread=chat,protected=mid,backfill=chat,recall_chat=chat))
     if "private" in masks or "thread" in masks:
         _markers(dict(private=mid,thread=chat),True)
         body["text"]=PRIVATE
         body.pop("reply_text",None)
         return
     if reply:
-        if "protected" in masks: body["text"]=COMMAND
+        if "protected" in masks:
+            body["text"]=COMMAND
+        elif "recall_chat" in masks and _recalled_reply(body,chat):
+            _markers(dict(protected=mid),True)
+            body["text"]=COMMAND
         return
     if "backfill" in masks or (enabled() and not chat):
         body.pop("reply_text",None)
@@ -150,7 +173,10 @@ def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown
     if guide and units(text)+units(guide)+1<=budget:
         text=(text+"\n"+guide).strip()
     if text and record:
-        _markers(dict(protected=mid,backfill=chat),True)
+        ids=dict(protected=mid,backfill=chat)
+        if delivery.intersection({"user","reported","evidence"}):
+            ids.update(served=mid,recall_chat=chat)
+        _markers(ids,True)
     return text,isolate
 
 def review(body,now):
