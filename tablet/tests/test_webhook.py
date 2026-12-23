@@ -174,6 +174,14 @@ def reset_fired():
     hook.reset_limits()
 
 
+# The editor must discover support on an empty tablet without trying a write.
+st, raw_empty = app_get()
+empty = json.loads(raw_empty)
+ok(st == 200 and empty.get("when_kinds") == list(trg.WHEN_KINDS)
+   and "webhook" in empty["when_kinds"] and "email" in empty["when_kinds"],
+   "empty trigger screen advertises the event kinds supported by this tablet")
+ok(not empty["triggers"] and "address" not in empty, "discovery creates no trigger or address")
+
 print("1. Jordan makes a webhook trigger in the app; the secret is shown once")
 st, rep = app_post({"action": "add", "name": "Doorbell", "when_kind": "webhook", "when": {},
                     "then_text": "someone rang the bell", "cooldown_min": 10})

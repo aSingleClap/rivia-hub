@@ -695,6 +695,7 @@ def screen(now=None):
         },
         "on": is_on(),
         "caps": caps(now),
+        "when_kinds": list(WHEN_KINDS),  # editor discovery even before the first trigger
         "triggers": list_triggers(include_declined=False, now=now),
     }
 
