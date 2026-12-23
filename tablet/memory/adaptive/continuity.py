@@ -376,7 +376,9 @@ class Lab(growth.Development):
                 if op in ("remember for project","correction for"):
                     if op!="correction for" and self._fact_blocked(k):
                         return "blocked"
-                    if op=="correction for":
+                    # A new correction can settle a conflict. Editing an old
+                    # message can replace only that message's own assertion.
+                    if op=="correction for" and not repeated:
                         self.correct(k,v,at=now)
                     elif repeated:
                         # A retry owns one assertion. Never infer ownership from

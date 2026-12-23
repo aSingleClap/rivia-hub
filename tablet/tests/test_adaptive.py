@@ -356,11 +356,24 @@ try:
        "ordinary mention does not write or acknowledge")
 
     outcome("Forget project unmapped.", "absent")
-    outcome("Remember for project lantern: teal", "saved")
+    _, teal_id = outcome("Remember for project lantern: teal", "saved")
     conflict, _ = outcome("Remember for project lantern: copper", "conflict")
     ok("teal" not in conflict["text"] and "copper" not in conflict["text"],
        "a conflict receipt never chooses a value")
+    outcome("Correction for lantern: navy", "conflict", mid=teal_id)
+    items = http(BASE, "/phone/v1/screens/memory/items", APP)[1]["memories"]
+    ok({m["text"] for m in items if m["about"] == "lantern"} == {"copper", "navy"},
+       "editing one statement preserves the independent conflicting statement")
+    outcome("Correction for lantern: pine", "corrected")
+    items = http(BASE, "/phone/v1/screens/memory/items", APP)[1]["memories"]
+    ok([m["text"] for m in items if m["about"] == "lantern"] == ["pine"],
+       "a fresh correction resolves the conflict")
     outcome("Forget project lantern", "forgotten")
+    ctx, _ = say("Remember that blue dye worked for canvas?")
+    ok("adaptive_result" not in ctx["memory"] and not http(BASE, "/phone/v1/screens/memory/items", APP)[1]["memories"],
+       "a question about a remembered note never writes that note")
+    outcome("Would you remember that indigo worked for canvas?", "saved")
+    outcome("Forget note for canvas.", "forgotten")
 
     # Polite requests carry the same meaning, including a negative project detail.
     outcome("Would you remember my preferred editor is cobalt.", "saved")

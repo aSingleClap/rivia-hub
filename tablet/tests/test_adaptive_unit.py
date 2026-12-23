@@ -287,6 +287,26 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(retry.count("?"), 0)
         self.assertEqual(len(self.lab.inspect("cedar")), 2)
 
+    def test_edit_cannot_resolve_an_independent_conflict(self):
+        self.lab.context("Remember for project cedar: Chart A", turn="first")
+        self.lab.context("Remember for project cedar: Chart B", turn="second")
+        delivery = set()
+        self.lab.context("Correction for cedar: Chart C", turn="first", delivery=delivery)
+        self.assertEqual({r["text"] for r in self.lab.inspect("cedar")}, {"Chart B", "Chart C"})
+        self.assertIn("result:conflict", delivery)
+        self.lab.context("Correction for cedar: Chart D", turn="fresh")
+        self.assertEqual([r["text"] for r in self.lab.inspect("cedar")], ["Chart D"])
+
+    def test_remember_questions_do_not_create_observations(self):
+        for i, request in enumerate(("Remember that blue dye worked for canvas?",
+                                     "Remember about canvas that blue dye worked?")):
+            delivery = set()
+            self.lab.context(request, turn=f"question{i}", delivery=delivery)
+            self.assertFalse(any(k.startswith("result:") for k in delivery), request)
+        self.assertNotIn("blue dye", self.lab.context("What do you remember about canvas?"))
+        self.lab.context("Would you remember that indigo worked for canvas?", turn="direct")
+        self.assertIn("indigo", self.lab.context("What do you remember about canvas?"))
+
     def test_scope_and_distinct_history(self):
         self.lab.put("library", "Blue binder", "ChatGPT")
         self.lab.put("garage", "Red binder", "Claude")
