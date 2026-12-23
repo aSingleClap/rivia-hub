@@ -1,7 +1,11 @@
 """Triggers for the app-token phone door (context awareness A2).
 
 GET  /phone/v1/screens/triggers   the list, the ladder level and the caps
-POST /phone/v1/settings/triggers  {action: add|update|on|off|delete|approve|decline|level, ...}
+POST /phone/v1/settings/triggers  {action: add|update|on|off|delete|approve|decline|level|new_address, ...}
+
+A "webhook" trigger (when_kind "webhook", when {}) is called at POST /hook/v1/<secret> (core/rivia_hook_app.py).
+Its secret is in the reply of add and new_address ONLY, as "address": {"id", "path"}; it is never in a list or any
+later reply (only its hash is stored).
 
 App only (door app_button). Rivia's door never reaches these routes: they are not in her tool registry, and
 the ladder level (trigger_level) can be moved only from here, by Jordan (S6)."""
@@ -17,7 +21,7 @@ from rivia_phone_paths import ALL_METHODS
 SCREEN_PATH = "/phone/v1/screens/triggers"
 SETTINGS_PATH = "/phone/v1/settings/triggers"
 DOOR = "app_button"
-ACTIONS = ("add", "update", "on", "off", "delete", "approve", "decline", "level")
+ACTIONS = ("add", "update", "on", "off", "delete", "approve", "decline", "level", "new_address")
 _STATUS_FOR = {"not_found": 404, "wrong_state": 409, "unavailable": 503, "not_allowed": 403}
 
 
@@ -58,17 +62,23 @@ def handle_post(body, *, door=DOOR, now=None):
     }.get(action, {"action", "id"})
     if body.keys() - allowed:
         return 400, _error("bad_request", "unknown field for %s: %s" % (action, ", ".join(sorted(body.keys() - allowed))))
+    address = None
     try:
         if action == "add":
             # Jordan writes it himself, so it is his and it is on at once.
-            triggers.add(body.get("name"), body.get("when_kind"), body.get("when"), body.get("then_text"),
+            made = triggers.add(body.get("name"), body.get("when_kind"), body.get("when"), body.get("then_text"),
                          author="jordan", status="active", cooldown_s=_cooldown_s(body), now=now)
+            if made.get("secret"):
+                address = {"id": made["id"], "path": "/hook/v1/" + made["secret"]}
         elif action == "update":
             changes = {k: v for k, v in body.items() if k in ("name", "when_kind", "when", "then_text")}
             cooldown = _cooldown_s(body)
             if cooldown is not None:
                 changes["cooldown_s"] = cooldown
             triggers.update(body.get("id"), changes, now=now)
+        elif action == "new_address":
+            made = triggers.new_address(body.get("id"), now=now)
+            address = {"id": made["id"], "path": "/hook/v1/" + made["secret"]}
         elif action == "delete":
             triggers.delete(body.get("id"))
         elif action == "level":
@@ -77,7 +87,10 @@ def handle_post(body, *, door=DOOR, now=None):
             triggers.set_status(body.get("id"), action, now=now)
     except triggers.TriggerError as exc:
         return _STATUS_FOR.get(exc.code, 400), _error(exc.code, str(exc))
-    return 200, triggers.screen(now)
+    reply = triggers.screen(now)
+    if address is not None:
+        reply["address"] = address   # the one and only time the secret is shown
+    return 200, reply
 
 
 async def screen(request: Request):

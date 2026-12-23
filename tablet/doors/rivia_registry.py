@@ -835,6 +835,7 @@ REGISTRY: list[ToolEntry] = [
             "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
             "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
             "when_kind 'arrive' or 'leave': when is {place_id} (a place Jordan named; needs location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, for_min: 0 to 120} (needs driving and walking sensing on). "
+            "when_kind 'email': when is {from, subject_has, important: true} (a sender, a word in the subject, or important mail). "
             "then_text (max 120 characters) is the topic you would bring up. cooldown_min is at least 10 (default "
             "360). A trigger can only bring up a topic in your talk queue; it can't send, change or buy anything."
         ),
@@ -861,6 +862,7 @@ REGISTRY: list[ToolEntry] = [
             "location sensing on). when_kind 'wifi': when is {name, on: true or false} (a network Jordan named; needs "
             "Wi-Fi sensing on). when_kind 'motion': when is {to: still, walking, running, cycling or in_vehicle, "
             "for_min: 0 to 120} (needs driving and walking sensing on). "
+            "when_kind 'email': when is {from, subject_has, important: true} (a sender, a word in the subject, or important mail). "
             "Your own (author 'rivia') triggers can only be 'time' or 'change'. "
             "then_text (max 120 characters) is the topic you would bring up. cooldown_min is at least 10 "
             "(default 360). A trigger can only bring up a topic in your talk queue. You can't change the ladder level."

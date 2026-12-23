@@ -22,6 +22,7 @@ import logging
 import sys
 import traceback
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from urllib.parse import unquote
 
 from fastmcp import FastMCP
 
@@ -186,8 +187,12 @@ def public_app():
                         await body_task
 
     phone = phone_routes()
-    return rivia_auth.build_app(lifespan=lifespan, app_mcp=app_inner, admin_mcp=admin_inner,
-                                extra_routes=phone)
+    gated = rivia_auth.build_app(lifespan=lifespan, app_mcp=app_inner, admin_mcp=admin_inner,
+                                 extra_routes=phone)
+    # The webhook address (POST /hook/v1/<secret>) sits outside the bearer gate: only that exact prefix, answered by
+    # rivia_hook_app and nothing else (its header says why no other route can skip sign-in through it).
+    import rivia_hook_app
+    return rivia_hook_app.wrap(gated)
 
 
 def phone_routes():
@@ -645,7 +650,14 @@ class _AccessFormatter(logging.Formatter):
     def format(self, record):
         # Uvicorn passes (client address, method, request target, HTTP version, status).
         _, method, target, _, status = record.args
-        return "%s %s %d" % (method, target.partition("?")[0], status)
+        path = target.partition("?")[0]
+        # A webhook's secret is the end of its path: never log it, however the path is spelled.
+        decoded = path
+        for _ in range(3):
+            decoded = unquote(decoded)
+        if "hook" in decoded.lower():
+            path = "/hook/v1/…"
+        return "%s %s %d" % (method, path, status)
 
 
 if __name__ == "__main__":
