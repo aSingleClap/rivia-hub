@@ -206,6 +206,22 @@ def is_command(line,methods):
 NEG=re.compile(r"\b(?:don't|do not|never|not to|won't|shouldn't|maybe|suppose|pretend|if|would|might|could have)\b")
 def command(s,methods):
     """Extract typed slots. Leave guesses and indirect/quoted commands inert."""
+    # Normalize only explicit first-person preference commands, never reported speech.
+    preference=re.fullmatch(
+        r"(?:(?:please|hey rivia)[, ]+|(?:can|could|would) you (?:please )?)?"
+        r"(remember(?: that)?|save|actually,?|forget) my "
+        r"(favou?rite colou?r|favou?rite game|preferred units|preferred editor|preferred voice)"
+        r"(?: is ([\w -]{1,62}))?[.!]?",s,re.I)
+    if preference and not NEG.search(s.lower()):
+        verb,topic,value=preference.groups()
+        topic=topic.lower().replace("favourite","favorite").replace("colour","color")
+        if verb.lower()=="forget":
+            if value is None: return "Forget my "+topic
+            # A conditional value cannot authorize deletion of the whole topic.
+            return ""
+        if value:
+            prefix="Actually, my " if verb.lower().startswith("actually") else "Remember that my "
+            return prefix+topic+" is "+value
     if EXPLICIT.fullmatch(s): return s
     direct=re.sub(r"^(?:(?:please|hey rivia)[, ]+|(?:can|could|would) you (?:please )?)","",s,flags=re.I)
     if direct!=s and EXPLICIT.fullmatch(direct) and not NEG.search(direct.lower()): return direct
