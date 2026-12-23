@@ -74,8 +74,12 @@ class _ObjectPairs(list):
 
 def request_private(request):
     """True when the turn is private. A turn route reached without the wrapper's classification (no flag on the
-    request) counts as private and stores nothing, not as an ordinary turn."""
-    return bool(getattr(request.state, "is_private", True))
+    request) counts as private and stores nothing, not as an ordinary turn. Settings routes that are not turns are not
+    covered."""
+    flag = getattr(request.state, "is_private", None)
+    if flag is None:
+        return protects_request(request.url.path)   # only the routes the wrapper classifies; other settings are not turns
+    return bool(flag)
 
 
 async def request_is_private(request):

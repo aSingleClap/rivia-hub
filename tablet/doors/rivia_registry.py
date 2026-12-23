@@ -880,7 +880,8 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning "
             "check-in setting, and muted kinds. Never invent a promise or nag Jordan; use track_promise only when "
-            "he clearly says he will do something, and close_followup when he says it is done or to drop it."
+            "he clearly says he will do something, and close_followup when he says it is done or to drop it. "
+            "A topic he wants raised again and again (\"ask me about X every 3 days\") is not a promise and you have no tool for it: tell him plainly that he adds topics in Memory Suite, under Things she brings up."
         ),
         label="Self",
         switch=None,
@@ -895,7 +896,8 @@ REGISTRY: list[ToolEntry] = [
             "Records a promise Jordan made so you can check back on it later (acts only on your own follow-up list; "
             "max 10 new a day; refused after reading outside text). text is up to 120 characters; "
             "due_date is optional YYYY-MM-DD (or YYYY-MM-DDTHH:MM in New York time). Use only when Jordan clearly "
-            "says he will do something; never invent one; never nag; say plainly in your reply when you've added it."
+            "says he will do something; never invent one; never nag; say plainly in your reply when you've added it. "
+            "A topic he wants raised again and again (\"ask me about X every 3 days\") is not a promise and you have no tool for it: tell him plainly that he adds topics in Memory Suite, under Things she brings up."
         ),
         label="Self",
         switch=None,
@@ -910,7 +912,7 @@ REGISTRY: list[ToolEntry] = [
             "Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it "
             "(acts only on your own follow-up list; refused after reading outside text). id is from "
             "my_followups; how is 'done' or 'drop'. Never invent or close one he didn't mention; never nag; say "
-            "plainly when you've closed it."
+            "plainly when you've closed it, and never say you can't once it worked."
         ),
         label="Self",
         switch=None,
