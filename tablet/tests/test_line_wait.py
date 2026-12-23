@@ -31,6 +31,7 @@ from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
 import rivia_auth as ra  # noqa: E402
+import rivia_server as rs  # noqa: E402  (its route wrapper marks each turn private or not)
 import rivia_emotion as emo  # noqa: E402
 import rivia_emotion_app as eapp  # noqa: E402
 import rivia_line_wait as lw  # noqa: E402
@@ -107,7 +108,7 @@ def serve(app):
 
 
 server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(),
-                                  extra_routes=eapp.routes() + tapp.routes() + turn_app.routes()))
+                                  extra_routes=eapp.routes() + [rs._logged_route(r) for r in tapp.routes() + turn_app.routes()]))
 APP = ra.mint_door_token("app", 1)["token"]
 
 

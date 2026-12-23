@@ -28,6 +28,7 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 import rivia_auth as ra  # noqa: E402
+import rivia_server as rsw  # noqa: E402  (its route wrapper marks each turn private or not)
 import rivia_normal as normal  # noqa: E402
 import rivia_satisfaction as sat  # noqa: E402
 import rivia_trust as trust  # noqa: E402
@@ -80,7 +81,7 @@ def http(p, token=None, body=None, method=None, raw=None):
         return status, text
 
 
-server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(), extra_routes=tapp.routes()))
+server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(), extra_routes=[rsw._logged_route(r) for r in tapp.routes()]))
 APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]
 
