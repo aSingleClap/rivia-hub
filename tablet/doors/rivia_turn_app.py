@@ -72,6 +72,16 @@ class _ObjectPairs(list):
     """Keep duplicate JSON keys until the top-level flags have been checked."""
 
 
+def request_private(request):
+    """True when the turn is private. A turn route reached without the wrapper's classification (no flag on the
+    request) counts as private and stores nothing, not as an ordinary turn. Settings routes that are not turns are not
+    covered."""
+    flag = getattr(request.state, "is_private", None)
+    if flag is None:
+        return protects_request(request.url.path)   # only the routes the wrapper classifies; other settings are not turns
+    return bool(flag)
+
+
 async def request_is_private(request):
     """Classify one turn or message-related settings request before dispatch.
 
@@ -136,7 +146,7 @@ async def request_is_private(request):
 def private_context(after=None):
     """What a private chat gets in place of the context: the normal shape, empty, and no reads or writes at all."""
     from rivia_delivery import delivery
-    out = {"ok": True, "line": "", "shadow": False, "style": "", "delivery": delivery(None, None, False),
+    out = {"ok": True, "private": True, "line": "", "shadow": False, "style": "", "delivery": delivery(None, None, False),
            "caution": "", "permissions": "",
            "memory": {"ok": True, "on": True, "text": PRIVATE_MEMORY_TEXT,
                       "counts": {"profile": 0, "hits": 0, "today": 0, "question": 0}},
@@ -221,7 +231,7 @@ async def context(request: Request):
     try:
         after = request.query_params.get("after")
         use = request.query_params.getlist("use")
-        if getattr(request.state, "is_private", False):
+        if request_private(request):
             out = private_context(after)
             if use:
                 import rivia_plugins

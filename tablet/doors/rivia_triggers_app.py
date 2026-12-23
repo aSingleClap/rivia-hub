@@ -1,6 +1,6 @@
 """Triggers for the app-token phone door (context awareness A2).
 
-GET  /phone/v1/screens/triggers   the list, the ladder level and the caps
+GET  /phone/v1/screens/triggers   the list, supported when_kinds, the ladder level and the caps
 POST /phone/v1/settings/triggers  {action: add|update|on|off|delete|approve|decline|level|new_address, ...}
 
 A "webhook" trigger (when_kind "webhook", when {}) is called at POST /hook/v1/<secret> (core/rivia_hook_app.py).

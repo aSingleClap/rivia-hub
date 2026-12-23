@@ -312,8 +312,9 @@ try:
     ok(any(p["name"] == "Garden shed" for p in r["projects"]), "the projects screen lists it")
     taint.reset() if hasattr(taint, "reset") else None
     res = call("my_projects")
-    ok(res.get("ok", True) and "Garden shed" in json.dumps(res) and "OUTSIDE TEXT" in json.dumps(res) or res.get("untrusted"),
-       "my_projects returns the project fenced as outside text")
+    ok(res.get("ok") and "Garden shed" in json.dumps(res) and "OUTSIDE TEXT" not in json.dumps(res)
+       and not res.get("untrusted") and not taint.is_tainted(),
+       "my_projects returns a project he typed himself as plain text, with no ten-minute rule (T200)")
 
     print("3c. Plugins (@day)")
     st, r = http(BASE, "/phone/v1/turn/context?preview=1&use=day", APP)

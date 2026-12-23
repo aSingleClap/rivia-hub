@@ -33,6 +33,7 @@ from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 import rivia_appraisal_app as aapp  # noqa: E402
 import rivia_auth as ra  # noqa: E402
+import rivia_server as rs  # noqa: E402  (its route wrapper marks each turn private or not)
 import rivia_expression as ex  # noqa: E402
 import rivia_body_collect as collect  # noqa: E402
 import rivia_emotion_app as eapp  # noqa: E402
@@ -144,7 +145,7 @@ def counting_flash(*a, **k):
 
 flash.read = counting_flash
 server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(),
-                                  extra_routes=tapp.routes() + rapp.routes() + sapp.routes() + tgapp.routes()
+                                  extra_routes=[rs._logged_route(r) for r in tapp.routes() + rapp.routes() + sapp.routes() + tgapp.routes()]
                                   + eapp.routes() + aapp.routes()))
 APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]

@@ -1020,10 +1020,10 @@ S = SEEDED
 ok(history.get_settings()["months"] == 0, "auto-delete is off for this check")
 before = body_rows()
 pv = history.preview(day=TODAY, now=NOW)
-ok(pv["later"] == "4 recent mood notes will be cleared tomorrow" and counts_of(pv)["saved_wording"] == 0,
+ok(pv["later"] == "4 recent mood notes will be cleared within two days" and counts_of(pv)["saved_wording"] == 0,
    "the preview says in one line how many recent mood notes will be cleared: %r" % pv["later"])
 st, rep = history.delete(pv["token"], now=NOW)
-ok(st == 200 and rep["later"] == "4 recent mood notes will be cleared tomorrow", "the result says so too")
+ok(st == 200 and rep["later"] == "4 recent mood notes will be cleared within two days", "the result says so too")
 mid = body_rows()
 ok(mid == before, "nothing in the mood tables changed yet (they are still in use)")
 ok("fresh words" not in json.dumps(history.get_settings()) and "fresh" not in json.dumps(dump("history.db")),

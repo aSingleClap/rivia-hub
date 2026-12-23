@@ -628,7 +628,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_recent_tool_use,
-        summary="whether your recent tool calls worked",
+        summary="did your calls work",
     ),
     ToolEntry(
         name="my_skills",
@@ -642,7 +642,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_skills,
-        summary="which skills Jordan has switched on",
+        summary="his switched-on skills",
     ),
     ToolEntry(
         name="read_skill",
@@ -655,7 +655,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=read_skill,
-        summary="read a skill's instructions",
+        summary="read a skill",
     ),
     ToolEntry(
         name="check_my_plan",
@@ -670,7 +670,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=10,
         fn=check_my_plan,
-        summary="check a plan against his rules",
+        summary="check a plan",
     ),
     ToolEntry(
         name="search_rules",
@@ -756,12 +756,12 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_blueprints,
-        summary="check your blueprint requests",
+        summary="your blueprint requests",
     ),
     ToolEntry(
         name="request_agent_job",
         description=(
-            "Request a code, test, or read job from claude, codex, or antigravity. Supply a goal, relative "
+            "Request a code, test, or read job from claude or codex (agent: claude or codex; never any other). Supply a goal, relative "
             "repository targets, and capability catalog IDs. Never include outside text. At most five per day. "
             "capabilities: catalog ids are the connector name, a dot and the tool name my_tools shows, e.g. "
             "calendar.calendar_list_events; your own tools are rivia.<name>, e.g. rivia.check_myself; never invent names. "
@@ -794,7 +794,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_routine_notes,
-        summary="check waiting notes from your routines",
+        summary="waiting routine notes",
     ),
     ToolEntry(
         name="my_talk_queue",
@@ -804,7 +804,7 @@ REGISTRY: list[ToolEntry] = [
         kind="reads",
         time_budget_s=5,
         fn=my_talk_queue,
-        summary="read waiting talk topics when Jordan asks",
+        summary="waiting talk topics",
     ),
     ToolEntry(
         name="my_triggers",
@@ -844,7 +844,7 @@ REGISTRY: list[ToolEntry] = [
         kind="acts",
         time_budget_s=5,
         fn=suggest_trigger,
-        summary="suggest a trigger for Jordan to approve",
+        summary="suggest a trigger",
         gate=_triggers_gate,
     ),
     ToolEntry(
@@ -880,7 +880,8 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning "
             "check-in setting, and muted kinds. Never invent a promise or nag Jordan; use track_promise only when "
-            "he clearly says he will do something, and close_followup when he says it is done or to drop it."
+            "he clearly says he will do something, and close_followup when he says it is done or to drop it. "
+            "A topic he wants raised again and again (\"ask me about X every 3 days\") is not a promise and you have no tool for it: tell him plainly that he adds topics in Memory Suite, under Things she brings up."
         ),
         label="Self",
         switch=None,
@@ -895,7 +896,8 @@ REGISTRY: list[ToolEntry] = [
             "Records a promise Jordan made so you can check back on it later (acts only on your own follow-up list; "
             "max 10 new a day; refused after reading outside text). text is up to 120 characters; "
             "due_date is optional YYYY-MM-DD (or YYYY-MM-DDTHH:MM in New York time). Use only when Jordan clearly "
-            "says he will do something; never invent one; never nag; say plainly in your reply when you've added it."
+            "says he will do something; never invent one; never nag; say plainly in your reply when you've added it. "
+            "A topic he wants raised again and again (\"ask me about X every 3 days\") is not a promise and you have no tool for it: tell him plainly that he adds topics in Memory Suite, under Things she brings up."
         ),
         label="Self",
         switch=None,
@@ -910,7 +912,7 @@ REGISTRY: list[ToolEntry] = [
             "Closes an active topic or promise on your follow-up list when Jordan says it is done or to drop it "
             "(acts only on your own follow-up list; refused after reading outside text). id is from "
             "my_followups; how is 'done' or 'drop'. Never invent or close one he didn't mention; never nag; say "
-            "plainly when you've closed it."
+            "plainly when you've closed it, and never say you can't once it worked."
         ),
         label="Self",
         switch=None,
@@ -932,8 +934,10 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="hand_off",
-        description=("Only when Jordan himself asks you, in this chat or call, to do one or more things for him that only "
-                     "need reading and thinking (his email, calendar, maps, the weather...). Send 1 to 5 jobs, each "
+        description=("Use it when Jordan himself asks you, in this chat or call, for two or more things to look into in one "
+                     "message (\"check my email for the invoice and see how long the drive is\"): send one job each "
+                     "instead of doing them one by one yourself. A single quick question you just answer on the spot. "
+                     "The jobs only need reading and thinking (his email, calendar, maps...). Send 1 to 5 jobs, each "
                      "{name (60 characters at most), steps}; steps are {tool,args}, {skill} or {reason} like suggest_goal, and "
                      "the last step should be a {reason} step that says what you found. Read-only jobs start right away on the "
                      "tablet and keep going if he hangs up. A job with an acting step does its reading and then waits for his "
@@ -954,8 +958,9 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="my_projects",
         description=("Read-only. Lists Jordan's tracked ongoing projects (status: active, paused, done or all; default active) "
-                     "with each project's summary, covered memory keys, memory count and active memories as outside text, "
-                     "optionally filtered by name. Use a project's exact name naturally when it fits; never invent a project "
+                     "with each project's summary, covered memory keys, memory count and active memories, optionally filtered by "
+                     "name. Names and summaries he typed himself are plain; everything else is outside text and starts "
+                     "the ten-minute rule. Use a project's exact name naturally when it fits; never invent a project "
                      "name. You cannot add, rename, merge or delete projects: Jordan manages them in the app."),
         label="Self", switch="l9.recall", kind="reads", time_budget_s=5, fn=my_projects,
         summary="check Jordan's ongoing projects",

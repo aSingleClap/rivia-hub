@@ -485,7 +485,7 @@ def clear_pending(now=None):
 
 
 def later_line(n):
-    return "%d recent mood note%s will be cleared tomorrow" % (n, "" if n == 1 else "s") if n else None
+    return "%d recent mood note%s will be cleared within two days" % (n, "" if n == 1 else "s") if n else None
 
 
 def _wording_plan(w, **_):

@@ -28,6 +28,7 @@ from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
 import rivia_auth as ra  # noqa: E402
+import rivia_server as rsw  # noqa: E402  (its route wrapper marks each turn private or not)
 import rivia_emotion as emo  # noqa: E402
 # Step 2 (2.9 merge): decay is on, so the state moves between two reads a second apart, and a nudge starts
 # from the faded value. Every check in this file is about Step 1 behaviour (storing, clamping, the log, the
@@ -161,7 +162,7 @@ def http(base, path, token=None, body=None, method=None, raw=None):
 
 
 server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(),
-                                  extra_routes=eapp.routes() + turn_app.routes()))
+                                  extra_routes=eapp.routes() + [rsw._logged_route(r) for r in turn_app.routes()]))
 ok(server.started, "test server started")
 APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]

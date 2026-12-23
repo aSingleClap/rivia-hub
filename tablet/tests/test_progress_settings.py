@@ -406,6 +406,7 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 import rivia_auth as ra  # noqa: E402
+import rivia_server as rsw  # noqa: E402  (its route wrapper marks each turn private or not)
 import rivia_progress_app as papp  # noqa: E402
 
 ps.reset("all", door=B)
@@ -448,7 +449,7 @@ def http(base, p, token=None, body=None, method=None, raw=None):
         return status, text
 
 
-server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(), extra_routes=papp.routes()))
+server, BASE = serve(ra.build_app(app_mcp=standin_mcp(), admin_mcp=standin_mcp(), extra_routes=[rsw._logged_route(r) for r in papp.routes()]))
 APP = ra.mint_door_token("app", 1)["token"]
 ADMIN = ra.mint_door_token("admin", 1)["token"]
 st, r = http(BASE, "/phone/v1/screens/progress", APP)

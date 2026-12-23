@@ -16,7 +16,9 @@ import rivia_taint
 import rivia_toggles
 
 SWITCH = "agent.jobs.on"
-AGENTS = ("claude", "codex", "antigravity")
+AGENTS = ("claude", "codex", "antigravity")   # antigravity stays valid for old rows; it can no longer take jobs
+OFFERED = ("claude", "codex")                 # the only agents she may pick or offer
+_NOT_FINISHED = "('proposed','planning','waiting_jordan','approved','queued','plan_ready')"
 LIMITS = {"code": 1800, "test": 900, "read": 900}
 _WRITE_UP_KEYS = ("changes", "could_break", "best_case", "worst_case", "expect")
 _ANSWER_LOCK = threading.Lock()
@@ -71,6 +73,25 @@ def plan_hash(job_id, text):
     return hashlib.sha256(("job:%d\n%s" % (job_id, text)).encode("utf-8")).hexdigest()
 
 
+def agent_with_room(now=None):
+    """Claude Code or Codex, whichever has room (usage under the warning level); Claude Code when it is a tie or
+    nothing can be read."""
+    try:
+        import rivia_agent_usage as usage
+        levels = usage.tool_levels(usage.estimate(now=now), now=now)
+        rank = {"ok": 0, "unknown": 1, "high": 2}
+        return min(OFFERED, key=lambda a: rank.get(levels.get(a, {}).get("level"), 1))
+    except Exception:  # noqa: BLE001
+        return OFFERED[0]
+
+
+def reroute_antigravity(db, now=None):
+    """Antigravity can't take agent jobs: any job of his that has not finished goes to Claude Code or Codex."""
+    if db.execute("select 1 from agent_jobs where agent='antigravity' and status in " + _NOT_FINISHED + " limit 1").fetchone():
+        db.execute("update agent_jobs set agent=? where agent='antigravity' and status in " + _NOT_FINISHED,
+                   (agent_with_room(now),))
+
+
 def _ensure_schema():
     path = rt.db_path()
     if path in _SCHEMA_DONE:
@@ -85,6 +106,7 @@ def _ensure_schema():
         db.execute("update agent_jobs set status='planning' where kind='code' and approved_plan is null "
                    "and status in ('queued','approved')")
         db.executescript(PLAN_TRIGGERS)
+        reroute_antigravity(db)
     _SCHEMA_DONE.add(path)
 
 
@@ -237,7 +259,9 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
         return {"ok": False, "code": "after_untrusted"}
     if not rivia_toggles.runs(SWITCH):
         return {"ok": False, "code": "disabled"}
-    if (agent not in AGENTS or not isinstance(kind, str) or kind not in LIMITS
+    if agent == "antigravity":
+        agent = agent_with_room()   # she never picks it; a stray request goes to whichever of the others has room
+    if (agent not in OFFERED or not isinstance(kind, str) or kind not in LIMITS
             or not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 1000
             or not isinstance(targets, list) or len(targets) > 20
             or any(not isinstance(t, str) or not _relative_path(t) for t in targets)
@@ -453,6 +477,9 @@ def sweep(now=None):
             db.execute("update agent_jobs set plan_claimed_by=null,plan_started_at=null "
                        "where status='planning' and plan_claimed_by is not null and plan_started_at < ?", (late,))
     _announce_quietly()
+    if _rows("select 1 from agent_jobs where agent='antigravity' and status in " + _NOT_FINISHED + " limit 1"):
+        with closing(rt._open_rw()) as db, db:
+            reroute_antigravity(db, now)
     if not _rows("select 1 from agent_jobs where status='running' limit 1"):
         return 0
     with closing(rt._open_rw()) as db, db:
