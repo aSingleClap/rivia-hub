@@ -164,7 +164,7 @@ class Development:
         elif "?" not in v:
             save(kind,k,v)
 
-    def _note_result(self,line,event,now,repeated):
+    def _note_result(self,line,event,now,repeated,said):
         """Explicit note changes share the turn transaction and never edit project facts."""
         forget=re.fullmatch(r"Forget note for ([\w -]{1,48})[.!]?",line,re.I)
         if forget:
@@ -178,7 +178,7 @@ class Development:
             updated=self.db.execute("update observations set detail=?,at=? where event=? and kind='note' "
                                     "and topic=? and detail<>?",(v,now,event,k,v))
             return "corrected" if updated.rowcount else "unchanged"
-        if self._blocked(k): return "blocked"
+        if self._blocked(k) and not self._reopen(k,said): return "blocked"
         replaced=change[1].lower()=="correct note" and self._clear_notes(k)
         self.db.execute("insert into observations values(?,?,?,?,?,?)",(event,"note",k,v,1,now))
         return "corrected" if replaced else "saved"

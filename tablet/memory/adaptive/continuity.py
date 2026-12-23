@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -85,6 +86,7 @@ create table if not exists signals(
 create table if not exists serious_events(event text primary key, at real);
 create table if not exists held(topic text primary key, reason text);
 create table if not exists blocked(topic text primary key);
+create table if not exists block_times(topic text primary key, at real);
 create table if not exists processed(event text primary key);
 create table if not exists edits(event text primary key, topic text, digest text, value_hash text);
 create table if not exists corrected(topic text primary key);
@@ -136,8 +138,9 @@ class Lab(growth.Development):
         # every read. Keep rollback journaling for secure deletion.
         version=self.db.execute("pragma user_version").fetchone()[0]
         if version>4: raise ValueError("newer lab schema")
-        indexed=self.db.execute("select 1 from sqlite_master where type='table' and name='fact_terms'").fetchone()
-        if version<4 or not indexed:
+        tables={r[0] for r in self.db.execute("select name from sqlite_master where type='table'")}
+        if version<4 or not {"fact_terms","block_times"}<=tables:
+            written=self._last_written()
             self.db.executescript(SCHEMA+growth.SCHEMA)
         if version<4 or (self.db.execute("select 1 from facts limit 1").fetchone()
                          and not self.db.execute("select 1 from fact_terms limit 1").fetchone()):
@@ -150,6 +153,16 @@ class Lab(growth.Development):
                 for topic,value in self.db.execute("select topic,value from facts"):
                     self._index_fact(topic,value)
                 self.db.execute("pragma user_version=4")
+        if tables and "block_times" not in tables:
+            # A forget from before its time was kept happened no later than this
+            # file was last written.
+            with self.atomic():
+                for table in tables & {"blocked","forgotten_facts"}:
+                    self.db.execute(f"insert or ignore into block_times select topic,? from {table}",(written,))
+
+    def _last_written(self):
+        name=self.db.execute("pragma database_list").fetchone()["file"]
+        return os.path.getmtime(name) if name else time.time()
 
     def _index_fact(self,topic,value):
         self.db.executemany("insert or ignore into fact_terms values(?,?)",
@@ -202,6 +215,21 @@ class Lab(growth.Development):
     def _fact_blocked(self,k):
         return self._blocked(k)
 
+    def _block_time(self,k,at):
+        self.db.execute("insert into block_times values(?,?) on conflict(topic) do update set at=max(at,excluded.at)",(k,at))
+
+    def _unblock(self,k):
+        for table in ("blocked","block_times"):
+            self.db.execute("delete from "+table+" where topic=?",(k,))
+
+    def _reopen(self,k,said):
+        """His own "remember" or correction opens a forgotten topic again, but only when he
+        said it after the forget. An older message that arrives or runs late never does."""
+        row=self.db.execute("select at from block_times where topic=?",(k,)).fetchone()
+        if row and said<=row[0]: return False
+        self._unblock(k)
+        return True
+
     def put(self,topic,value,origin,*,confidence=.85,at=None,expires=None,locator=""):
         k,v=key(topic),clean(value)
         if origin not in {*SOURCES.values(),"User","Rivia"} or not 0<=confidence<=1:
@@ -239,7 +267,7 @@ class Lab(growth.Development):
                                 confidence=.8,locator=json.dumps({k:r[k] for k in ("source","questions","period","scope","limits")}))
         return count
 
-    def forget(self,topic):
+    def forget(self,topic,*,at=None):
         k=key(topic)
         with self.atomic():
             # Earlier databases may have saved the same project under multiple
@@ -262,6 +290,7 @@ class Lab(growth.Development):
                     self.db.execute("delete from "+table+" where topic=?",(name,))
             removed=self.db.total_changes>before
             self.db.execute("insert or ignore into blocked values(?)",(k,))
+            self._block_time(k,time.time() if at is None else at)
             return removed
 
     def correct(self,topic,value,*,at=None):
@@ -272,7 +301,7 @@ class Lab(growth.Development):
             for table in ("facts","fact_terms","edits","corrected"):
                 self.db.execute("delete from "+table+" where topic=?",(k,))
             self.db.execute("delete from held where topic=? and reason='conflict'",(k,))
-            self.db.execute("delete from blocked where topic=?",(k,))
+            self._unblock(k)
             self.put(k,value,"User",confidence=1,at=at)
             self.db.execute("insert into corrected values(?)",(k,))
 
@@ -325,7 +354,8 @@ class Lab(growth.Development):
         return dict(self.db.execute("select topic,count(*) from signals where family='check' and at between ? and ? group by topic",
                                     (now-30*DAY,now)))
 
-    def _ingest(self,text,event,now,tone=""):
+    def _ingest(self,text,event,now,tone="",said=None):
+        said=now if said is None else said
         line=text.strip()
         fact_command=line.lower().startswith(("remember for project ","remember that my ",
             "correction for ","actually my ","actually, my ","forget my ","forget project "))
@@ -333,7 +363,7 @@ class Lab(growth.Development):
         repeated=not self.db.execute("insert or ignore into processed values(?)",(event,)).rowcount
         if line.lower().startswith(("note for ","correct note for ","forget note for ")):
             try:
-                return self._note_result(line,event,now,repeated)
+                return self._note_result(line,event,now,repeated,said)
             except ValueError:
                 return "rejected"
         edit=self.db.execute("select * from edits where event=?",(event,)).fetchone()
@@ -374,7 +404,7 @@ class Lab(growth.Development):
                 if repeated and (edit["topic"]!=k or op not in ("remember for project","correction for")):
                     return "unchanged" if fact_command else None
                 if op in ("remember for project","correction for"):
-                    if op!="correction for" and self._fact_blocked(k):
+                    if self._fact_blocked(k) and (repeated or not self._reopen(k,said)):
                         return "blocked"
                     # A new correction can settle a conflict. Editing an old
                     # message can replace only that message's own assertion.
@@ -415,7 +445,7 @@ class Lab(growth.Development):
                 if clear:
                     topic=clear[2].replace("colour","color")
                     if clear[1]=="forget":
-                        return "forgotten" if self.forget(topic) else "absent"
+                        return "forgotten" if self.forget(topic,at=said or now) else "absent"
                     self.finish(topic)
         except ValueError:
             return "rejected" if fact_command else None
@@ -449,8 +479,9 @@ class Lab(growth.Development):
         return " ".join(notes)
 
     def context(self,text,*,turn=None,now=None,limit=1000,quiet=False,driving=False,
-                busy=False,stressed=False,channel="text",delivery=None):
-        """Only actual turns consume pending offers. Never insert a partial memory or spend an unseen suggestion."""
+                busy=False,stressed=False,channel="text",delivery=None,said=None):
+        """Only actual turns consume pending offers. Never insert a partial memory or spend an unseen suggestion.
+        said is when he sent the message, when that differs from now."""
         now=time.time() if now is None else now
         if language.private(text):
             line="Private lab turn. No recall or learning."
@@ -473,7 +504,7 @@ class Lab(growth.Development):
         with self.atomic(write=bool(turn)):
             fresh=bool(turn and not self.db.execute("select 1 from processed where event=?",(turn,)).fetchone())
             if turn:
-                outcome=self._ingest(parsed.line if parsed.command else "",turn,now,parsed.tone)
+                outcome=self._ingest(parsed.line if parsed.command else "",turn,now,parsed.tone,said)
                 if outcome and delivery is not None:
                     delivery.add("result:"+outcome)
             mode,loaded=self.comfort(delivery_at)
