@@ -192,6 +192,8 @@ def public_app():
     # The webhook address (POST /hook/v1/<secret>) sits outside the bearer gate: only that exact prefix, answered by
     # rivia_hook_app and nothing else (its header says why no other route can skip sign-in through it).
     import rivia_hook_app
+    import rivia_triggers
+    rivia_triggers.load_hooks()   # the known address hashes go into memory once, at start
     return rivia_hook_app.wrap(gated)
 
 
@@ -673,4 +675,5 @@ if __name__ == "__main__":
           % port, file=sys.stderr)
     log_config = deepcopy(LOGGING_CONFIG)
     log_config["formatters"]["access"] = {"()": _AccessFormatter}
-    uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True, log_config=log_config)
+    # ws="none": nothing here uses WebSockets, and a rejected handshake would log the full path (a webhook's secret).
+    uvicorn.run(public_app(), host="127.0.0.1", port=port, proxy_headers=True, log_config=log_config, ws="none")

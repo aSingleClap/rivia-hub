@@ -7,8 +7,9 @@ slashes, dots, encoding, case or extra segments can make another route skip sign
 (then it can only ever be a hook call) or it is not (then the gate decides, as before).
 
 What the call may do:
-  - the secret is 32 random bytes, url-safe (43 characters). Only its SHA-256 is stored (rivia_triggers, table hooks).
-    The secret is compared in constant time against every stored digest.
+  - the secret is 32 random bytes, url-safe (43 characters). Only its SHA-256 is stored (rivia_triggers, table hooks),
+    and the known hashes are also kept in memory: an unknown address never touches the database. The secret is
+    compared in constant time against every known hash, and the limits are checked before any database work.
   - the body, headers and query are never read: this file looks only at the method and the path. The call says
     only "this happened". A body of any size is simply never read (the server discards it).
   - every wrong, old or deleted address gets the same plain 404 (the same body the gate gives an unknown path).
@@ -65,16 +66,15 @@ async def _handle(scope, receive, send):
     if scope.get("method") != "POST":
         return await Response(status_code=405, headers={"Allow": "POST"})(scope, receive, send)
     candidate = scope["path"][len(PREFIX):]
-    tid = None
-    if SECRET_RE.fullmatch(candidate):
-        tid = await asyncio.to_thread(triggers.hook_lookup, candidate)
-    if tid is None:
+    found = triggers.hook_lookup(candidate) if SECRET_RE.fullmatch(candidate) else None   # memory only, no database
+    if found is None:
         if not allow("unknown", UNKNOWN_PER_MIN):
             return await JSONResponse({"error": "too_many"}, status_code=429)(scope, receive, send)
         return await _not_found(scope, receive, send)
-    if not allow(("hook", tid), PER_ADDRESS_PER_MIN):
+    tid, digest = found
+    if not allow(("hook", digest), PER_ADDRESS_PER_MIN):   # per address, so a new address starts fresh
         return await JSONResponse({"error": "too_many"}, status_code=429)(scope, receive, send)
-    await asyncio.to_thread(triggers.on_hook, tid)   # never raises; does nothing when anything is off
+    await asyncio.to_thread(triggers.on_hook, tid, digest)   # never raises; does nothing when anything is off
     return await Response(status_code=204)(scope, receive, send)
 
 
@@ -87,6 +87,8 @@ class HookGate:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope.get("path", "").startswith(PREFIX):
             return await _handle(scope, receive, send)
+        if scope["type"] == "websocket" and scope.get("path", "").startswith(PREFIX):
+            return await send({"type": "websocket.close", "code": 1008})   # never a handshake on the hook path
         return await self.app(scope, receive, send)
 
 

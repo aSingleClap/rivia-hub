@@ -454,6 +454,7 @@ try:
 finally:
     rivia_store.connect = _orig_connect
     trg.db_path = real_db_path
+    trg.load_hooks()
 
 print("13. Tool texts: email triggers are named; the self-description still fits")
 descs = {e.name: e.description for e in registry.REGISTRY}
@@ -463,6 +464,127 @@ if not descs:
     descs = {"add_trigger": src, "suggest_trigger": src}
 ok("'email'" in descs["add_trigger"] and "important mail" in descs["add_trigger"], "add_trigger names email triggers")
 ok("'email'" in descs["suggest_trigger"] and "important mail" in descs["suggest_trigger"], "suggest_trigger names email triggers")
+
+
+print("14. Review fixes (Codex, T198)")
+reset_fired()
+# make sure no other trigger is left to confuse the counts
+for t in trg.list_triggers():
+    trg.delete(t["id"])
+trg.load_hooks()
+from datetime import datetime  # noqa: E402
+import rivia_time as rtime  # noqa: E402
+st, rep = app_post({"action": "add", "name": "Fix", "when_kind": "webhook", "when": {}, "then_text": "fix topic", "cooldown_min": 10})
+fix_path, FID = rep["address"]["path"], rep["address"]["id"]
+now_ny = rtime.dt(time.time())
+hhmm = "%02d:%02d" % (now_ny.hour, now_ny.minute)
+trg.add("Clock", "time", {"days": list(trg.DAYS), "at": hhmm}, "clock topic", now=time.time() - 3600)
+app_post({"action": "off", "id": FID})
+ok(raw("POST", fix_path)[0] == 204 and TALK == [], "1. a call to a switched-off webhook fires nothing, not even a time trigger that is due")
+app_post({"action": "on", "id": FID})
+ok(raw("POST", fix_path)[0] == 204, "1. the call to the on webhook")
+ok([t["topic"] for t in TALK] == ["fix topic"], "1. only the webhook's own topic was queued (%s)" % [t["topic"] for t in TALK])
+clock_row = [t for t in trg.list_triggers() if t["name"] == "Clock"][0]
+ok(clock_row["last_fired"] is None, "1. the due time trigger waits for the normal tick")
+trg.evaluate({}, None, time.time())
+ok(any(t["topic"] == "clock topic" and t["untrusted"] is False for t in TALK), "1. and the tick still fires it, as ordinary work")
+
+reset_fired()
+opens = []
+_real_open = trg._open
+
+
+def _counting_open():
+    opens.append(1)
+    return _real_open()
+
+
+trg._open = _counting_open
+codes = [raw("POST", "/hook/v1/" + secrets.token_urlsafe(32))[0] for _ in range(70)]
+trg._open = _real_open
+ok(opens == [] and codes[:60] == [404] * 60 and set(codes[60:]) == {429}, "2. 70 unknown calls (404s then 429s) opened the database 0 times (%d)" % len(opens))
+reset_fired()
+ok(hook.allow("x", 1) and True, "2. limiter still works")
+hook.reset_limits()
+
+# 3. a stale match fires nothing: rotated address, deleted trigger, reused id
+trg.delete(clock_row["id"])   # so the webhook is the highest id and SQLite reuses it
+st, rep = app_post({"action": "new_address", "id": FID})
+old_digest = hashlib.sha256(fix_path[len("/hook/v1/"):].encode()).hexdigest()
+fix_path2 = rep["address"]["path"]
+trg.on_hook(FID, old_digest)
+ok(TALK == [] and fired_count() == 0, "3. an in-flight match on a rotated-out address fires nothing")
+new_digest = hashlib.sha256(fix_path2[len("/hook/v1/"):].encode()).hexdigest()
+app_post({"action": "delete", "id": FID})
+st, rep = app_post({"action": "add", "name": "Reused", "when_kind": "webhook", "when": {}, "then_text": "reused", "cooldown_min": 10})
+reuse_path, RID = rep["address"]["path"], rep["address"]["id"]
+ok(RID == FID, "3. (the new trigger really reuses the deleted id: %s)" % RID)
+trg.on_hook(FID, new_digest)
+ok(TALK == [] and fired_count() == 0, "3. a reused id with the old address hash fires nothing")
+ok(raw("POST", fix_path2)[0] == 404, "3. the deleted trigger's address answers 404")
+ok(raw("POST", reuse_path)[0] == 204 and len(TALK) == 1, "3. the replacement fires only with its own address")
+
+# 5. the limit is per address
+hook.reset_limits()
+codes = [raw("POST", reuse_path)[0] for _ in range(11)]
+ok(codes[-1] == 429, "5. the old address is over its limit")
+st, rep = app_post({"action": "new_address", "id": RID})
+ok(raw("POST", rep["address"]["path"])[0] == 204, "5. a new address starts with a fresh limit")
+
+# 4. the real server (no WebSockets) never logs a handshake path or query
+import subprocess  # noqa: E402
+sub_tmp = tempfile.mkdtemp()
+sub_dot = os.path.join(sub_tmp, "dot")
+os.makedirs(sub_dot, mode=0o700)
+with socket.socket() as s2:
+    s2.bind(("127.0.0.1", 0))
+    sport = s2.getsockname()[1]
+env = dict(os.environ, HOME=sub_tmp, RIVIA_DIR=sub_tmp, RIVIA_HOME=sub_tmp, RIVIA_DOTDIR=sub_dot,
+           RIVIA_DB=os.path.join(sub_tmp, "auth.db"), RIVIA_ADMIN_TOKEN_PATH=os.path.join(sub_tmp, "admin.token"),
+           RIVIA_JWT_KEY=secrets.token_hex(32), RIVIA_SIGNIN_CHECK="0", RIVIA_ROUTINES="0", RIVIA_DREAM="0",
+           RIVIA_HISTORY="0")
+tablet = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+proc = subprocess.Popen([sys.executable, os.path.join(tablet, "rivia_server.py"), "--port", str(sport)], cwd=tablet, env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+try:
+    up = False
+    for _ in range(200):
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", sport, timeout=2)
+            c.request("GET", "/health")
+            up = c.getresponse().status == 200
+            c.close()
+            if up:
+                break
+        except OSError:
+            time.sleep(0.2)
+    ok(up, "4. the real server started")
+    sec4 = secrets.token_urlsafe(32)
+    can4 = "QUERYCANARY" + secrets.token_hex(4)
+    for path4 in ("/hook/v1/%s?q=%s" % (sec4, can4), "/x/hook/v1/%s?q=%s" % (sec4, can4)):
+        with socket.create_connection(("127.0.0.1", sport), timeout=5) as sk:
+            sk.sendall(("GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" % path4).encode())
+            sk.settimeout(3)
+            try:
+                sk.recv(4096)
+            except OSError:
+                pass
+    raw_c = http.client.HTTPConnection("127.0.0.1", sport, timeout=5)
+    raw_c.request("POST", "/hook/v1/" + sec4 + "?q=" + can4, body=b"x")
+    raw_c.getresponse().read()
+    raw_c.close()
+    time.sleep(0.5)
+finally:
+    proc.terminate()
+    try:
+        out4 = proc.communicate(timeout=15)[0].decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out4 = proc.communicate()[0].decode("utf-8", "replace")
+ok("rivia server starting" in out4, "4. read the real server's output (%d bytes)" % len(out4))
+ok(sec4 not in out4 and can4 not in out4, "4. neither the address nor the query is in it, even after upgrade requests")
+ok("/hook/v1/…" in out4, "4. the hook path shows only as /hook/v1/…")
 
 server.should_exit = True
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
