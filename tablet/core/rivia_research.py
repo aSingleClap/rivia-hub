@@ -870,11 +870,6 @@ def _record_usage(tin, tout):
         con, own = reading._open(None)
         try:
             usage.record_call(con, AGENT, _now(), input_tokens=tin, output_tokens=tout, feature="research")
-            if "research" not in usage.TABLET_FEATURES:
-                # record_call() keeps only tablet feature names and stores "research" as "other"; the row it just
-                # wrote (this connection's last insert) is put under "research" so the usage screen shows it there.
-                con.execute("update model_calls set feature='research' where rowid=? and feature!='research'",
-                            (con.execute("select last_insert_rowid()").fetchone()[0],))
         finally:
             if own:
                 con.close()
