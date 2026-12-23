@@ -201,7 +201,7 @@ ok({"killed", "unkilled"} <= {a["kind"] for a in acts}, "each is in the action l
 _code = _paths.code_files()  # raises if it finds fewer than 50 files
 _kill_users = sorted(os.path.basename(f) for f in _code
                      if os.path.basename(f).startswith("rivia_") and "set_kill" in open(f).read())
-ok(_kill_users == ["rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.py"],
+ok(_kill_users == ["rivia_agent_risk.py", "rivia_trust.py", "rivia_trust_app.py", "rivia_trust_shadow.py"],
    "the off switch is reached only from the app route and the tablet terminal, no MCP door: %r" % _kill_users)
 
 print("5. settings")

@@ -146,7 +146,7 @@ ok(set(app_tools) == {
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "request_agent_job", "my_agent_jobs",
-    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
+    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
 }, "the app door lists Rivia's twenty-two registry built-ins")
 ok("limit" in json.dumps(app_tools["my_recent_tool_use"].get("inputSchema", {})),
    "my_recent_tool_use keeps its limit argument through the wrapper")
@@ -169,6 +169,9 @@ for name, args in (("check_myself", {}), ("my_tools", {}), ("my_recent_tool_use"
                    ("add_trigger", {"name": "t", "when_kind": "time", "when": {"days": ["mon"], "at": "07:00"},
                                     "then_text": "logging"}),
                    ("my_followups", {}), ("track_promise", {"text": "logging promise"}), ("my_activity", {}),
+                   ("my_handoffs", {}), ("my_notebooks", {}), ("search_notebook", {"notebook": "x", "query": "y"}),
+                   ("add_note", {"notebook": "x", "text": "y"}), ("my_plugins", {}),
+                   ("hand_off", {"jobs": [{"name": "a", "steps": [{"reason": "b"}]}]}),
                    ("close_followup", {"id": 99999})):
     st, body = call("rivia", APP, name, args)
     seen[name] = st
@@ -179,7 +182,7 @@ ok({
     "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
     "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
     "request_agent_job", "my_agent_jobs",
-    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity",
+    "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
 } <= app_fixed, "every Rivia-door tool is in the call log")
 chk = [r_ for r_ in rows if r_["tool"] == "check_myself"][0]
 ok(chk["ok"] is True and chk["code"] is None, "check_myself call logged as ok")

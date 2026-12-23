@@ -143,6 +143,13 @@ def check_myself() -> dict:
         tunnel = None
         tailscale = None
 
+    def _wave2():
+        # Wave 2 parts: switch states only, no content.
+        return {"notebooks": bool(toggles.runs("notebooks")), "health_data": bool(toggles.runs("health.data.on")),
+                "research": bool(toggles.runs("research.on")),
+                "plugins_on": sorted(n[len("plugin."):] for n in toggles.SWITCHES
+                                     if n.startswith("plugin.") and toggles.runs(n))}
+
     return {
         "ok": True,
         "device": battery.DEVICE,
@@ -165,6 +172,7 @@ def check_myself() -> dict:
         "google": google_info,
         "last_backup": last_backup,
         "last_dream": last_dream,
+        "wave2": _part("wave2", _wave2),
         "errors": errors,
     }
 
@@ -584,7 +592,9 @@ REGISTRY: list[ToolEntry] = [
             "battery, last backup and last dream. Numbers, codes and dates only. Use when Jordan asks how she, "
             "the server or the tablet (including the tablet's battery) is doing. "
             "If recent_errors is above 0, mention it plainly; don't say everything is running without errors. "
-            "temperature_c is the tablet's battery temperature, not a CPU core temperature."
+            "temperature_c is the tablet's battery temperature, not a CPU core temperature. "
+            "google.missing_permissions lists connector permissions the saved sign-in lacks; say so if a Gmail or "
+            "Calendar tool fails."
         ),
         label="Self",
         switch=None,

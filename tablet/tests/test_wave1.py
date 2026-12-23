@@ -253,6 +253,35 @@ try:
     raw = b"".join(open(os.path.join(root, f), "rb").read() for root, _d, fs in os.walk(TMP) for f in fs)
     ok(all(s not in raw for s in SECRETS_), "none of the private turn's words or ids are anywhere on disk")
 
+    # the flag in the QUERY with a perfectly normal body is private too (the tablet decides, before any handler)
+    JPEG = b"\xff\xd8\xff\xe0" + b"Quillfeather-photo" + b"x" * 100
+    snap_q = snapshot()
+    st, r = http(BASE, "/phone/v1/turn/words?private=1", APP, {"message_id": "p-wave-msg2", "text": PRIVATE_WORDS,
+                                                                "chat_id": "p-wave-chat", "sent_at": int(time.time() * 1000)})
+    ok(st == 200 and r.get("private") is True and r.get("stored") is False, "query-marked words: private, nothing stored")
+    st, r = http(BASE, "/phone/v1/turn/reply?private=true", APP, {"message_id": "p-wave-reply2", "text": PRIVATE_REPLY,
+                                                                   "at": int(time.time() * 1000), "tool_only": False})
+    ok(st == 200 and r.get("private") is True, "query-marked reply: private")
+    st, r = http(BASE, "/phone/v1/turn/usage?private=1", APP, {"calls": [{"id": "p-wave-call", "at": time.time(),
+                                                                          "model": "gemini-3.8-flash", "in": 5, "out": 1}]})
+    ok(st == 200 and r.get("private") is True, "query-marked usage: private, not even counted")
+    st, r = http(BASE, "/phone/v1/turn/image?private=1&message_id=p-wave-msg2&chat_id=p-wave-chat", APP, raw=JPEG)
+    ok(st == 200 and r.get("private") is True, "private photo: answered, not kept")
+    st, r = http(BASE, "/phone/v1/turn/image?message_id=x&chat_id=y", APP, raw=b"x" * 4096)
+    ok(st == 415, "a normal upload that is not a JPEG is refused")
+    st, r = http(BASE, "/phone/v1/turn/image?message_id=x", APP, raw=JPEG + b"x" * (4 * 1024 * 1024))
+    ok(st == 413, "a photo over 4 MB is still refused (streamed, bounded)")
+    st, r = http(BASE, "/phone/v1/turn/words", APP, {"message_id": "p-wave-msg3", "text": PRIVATE_WORDS, "privte": True})
+    ok(st == 200 and r.get("private") is True, "a misspelled flag key (still starting 'priv') counts as private, never stored")
+    time.sleep(1.0)
+    ok(changed(snap_q, snapshot()) == [], "none of those requests changed any file or database (%s)" % changed(snap_q, snapshot()))
+    # login is not a chat route: the wrapper does not cover it, so it still reaches its own handler
+    st, r = http(BASE, "/phone/v1/login", None, {"id_token": "x"})
+    ok(st in (400, 401, 403) and not (isinstance(r, dict) and r.get("private")), "POST /phone/v1/login is untouched by the private wrapper")
+    import rivia_turn_app as turn_app
+    ok(not turn_app.protects_request("/phone/v1/login") and turn_app.protects_request("/phone/v1/turn/words")
+       and turn_app.protects_request("/phone/v1/settings/trust/feedback"), "the wrapper covers the turn routes and the message settings only")
+
     # the same words in a NORMAL turn change the day log, yet still make no follow-up by themselves (only a tool does)
     st, r = http(BASE, "/phone/v1/turn/words", APP, {"message_id": "n-wave-msg", "text": "Thanks, that worked",
                                                      "chat_id": "n-wave-chat", "sent_at": int(time.time() * 1000)})
@@ -334,8 +363,11 @@ try:
     con.close()
     ok(len(checkin_ids) == 1, "an app-open event reaches followups.on_event through rivia_context: one check-in made")
     qrows = [r for r in talk_rows() if r["source_id"] == "followup:%d" % checkin_ids[0]]
-    ok(len(qrows) == 1 and qrows[0]["source"] == "reminder" and "Return the library book" in qrows[0]["topic"],
-       "and the queued item is the check-in itself (its own id), carrying the due promise")
+    ok(len(qrows) == 1 and qrows[0]["source"] == "reminder" and qrows[0]["topic"] == "Morning check-in",
+       "and the queued item is the check-in itself (its own id)")
+    told = speak.read_waiting(now=d3 + 60)
+    ok("Return the library book" in json.dumps(told, default=str),
+       "its text is built when it is delivered, and carries the due promise")
     ok(not any(r["source_id"] == "followup:%d" % due2["id"] for r in talk_rows()),
        "the promise has no separate reminder: the check-in is the one thing raised")
     # routes
