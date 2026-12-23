@@ -61,6 +61,7 @@ ROUTE_MAP = (
     ("/phone/v1/screens/email", ("GET",), "rivia_mail_app.screen"),
     ("/phone/v1/screens/research", ("GET",), "rivia_research_app.screen"),
     ("/phone/v1/screens/history", ("GET",), "rivia_history_app.screen"),
+    ("/phone/v1/screens/gate", ("GET",), "rivia_gate_app.screen"),
     ("/phone/v1/screens/routines", ("GET",), "rivia_routines_app.screen"),
     # settings/: POST only (Jordan's edits)
     ("/phone/v1/settings/emotion", ("POST",), "rivia_emotion_app.settings"),
@@ -98,6 +99,7 @@ ROUTE_MAP = (
     ("/phone/v1/settings/email", ("POST",), "rivia_mail_app.settings"),
     ("/phone/v1/settings/research", ("POST",), "rivia_research_app.settings"),
     ("/phone/v1/settings/history", ("POST",), "rivia_history_app.settings"),
+    ("/phone/v1/settings/gate", ("POST",), "rivia_gate_app.settings"),
     ("/phone/v1/settings/routines", ("POST",), "rivia_routines_app.settings"),
 )
 

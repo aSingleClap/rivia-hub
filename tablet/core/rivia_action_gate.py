@@ -60,7 +60,7 @@ CHECKER = None
 NOW = time.time
 
 _LOCK = threading.Lock()
-_LAST_MESSAGE = contextvars.ContextVar("gate_last_message", default="")
+_LAST_MESSAGE = {"text": ""}   # memory only, one message; a plain variable because the words route and the tools run on different threads
 
 
 class GateError(Exception):
@@ -439,7 +439,7 @@ CHECK_SCHEMA = {
 
 def set_last_message(text):
     """Optional: the turn door may hand over Jordan's last message so the checker can see it (as data)."""
-    _LAST_MESSAGE.set(text if isinstance(text, str) else "")
+    _LAST_MESSAGE["text"] = text[:2000] if isinstance(text, str) else ""
 
 
 def _fence(label, text, boundary):
@@ -510,7 +510,7 @@ def review(tool, kind, args, summary, *, now=None):
             return {"run": False, "risk": None, "why": "too long for the second check to read whole"}
         if not _take_check_slot(now):
             return {"run": False, "risk": None, "why": "the second check has reached today's limit of %d" % DAILY_CHECK_CAP}
-        body = check_body(tool, kind, args_json, summary, _LAST_MESSAGE.get())
+        body = check_body(tool, kind, args_json, summary, _LAST_MESSAGE["text"])
         box = {}
 
         def work():

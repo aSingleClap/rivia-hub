@@ -211,6 +211,9 @@ def handle_words(body, con=None, now=None):
     bridge.prepare(body)
     text, reply = body["text"], body.get("reply_text")
     import rivia_toggles as toggles
+    if channel == "text" or text.strip():   # a private request never gets here (answered earlier); memory only
+        import rivia_action_gate
+        rivia_action_gate.set_last_message(text)
     if not toggles.runs("l6.words"):
         # 6.3's praise/correction check is switched off: still a valid copy, answered 200, so Step 7 can read it.
         return 200, {"ok": True, "counted": False, "heard": None, "saved": None,

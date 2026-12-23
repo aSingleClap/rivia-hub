@@ -354,6 +354,7 @@ _WAVE2_GROUPS = (
 _WAVE3_GROUPS = (
     ("history", "rivia_history_app", "app_history", "route.history"),
     ("routines", "rivia_routines_app", "app_routines", "route.routines"),
+    ("gate", "rivia_gate_app", "app_gate", "route.gate"),
 )
 
 
