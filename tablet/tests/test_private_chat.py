@@ -287,12 +287,57 @@ def check_private_variants():
             if expected == 200:
                 if context:
                     ok(reply["read"] == "skipped" and reply["memory"]["text"].startswith("This is a private chat"), label)
+                elif route == "turn/usage":
+                    # T200 (point 11): a private chat's usage report still adds its anonymous counts.
+                    ok(reply["ok"] is True and reply["private"] is True and reply["stored"] is False
+                       and set(reply) <= {"ok", "private", "stored", "added", "already", "too_old"}, label)
                 else:
                     ok(reply == {"ok": True, "private": True, "stored": False}, label)
             else:
                 ok(reply["ok"] is False and reply["code"], label)
             edits = changed(before, snapshot())
+            if route == "turn/usage" and expected == 200:
+                ok(all(e.endswith(("/body.db", "/core.db")) for e in edits) and len(SENT) == model_calls,
+                   "%s changed only the usage counts and route timing (%s)" % (label, edits))
+                continue
             ok(not edits and len(SENT) == model_calls, "%s left files, databases and model calls alone (%s)" % (label, edits))
+
+
+def check_no_flag_is_private():
+    """T200 (point 5): a turn handler that finds no private flag on its request treats the turn as private."""
+    import asyncio
+    import rivia_appraisal_app as appr
+    import rivia_memory_app as mapp
+    import rivia_progress_app as prog
+    import rivia_trust_app as trust
+    import rivia_turn_app as turn
+    from starlette.requests import Request
+
+    async def receive():
+        return {"type": "http.request", "body": b'{"text": "never stored"}', "more_body": False}
+
+    def bare(method, path):
+        return Request({"type": "http", "method": method, "path": path, "query_string": b"", "headers": []}, receive)
+
+    before = sorted((d, f) for d, _, fs in os.walk(RIVIA_DIR) for f in fs)
+    mt = [(os.path.getmtime(os.path.join(d, f)), d, f) for d, _, fs in os.walk(RIVIA_DIR) for f in fs]
+    for label, handler, method, path in (
+            ("context", turn.context, "GET", "/phone/v1/turn/context"),
+            ("image", mapp.image, "POST", "/phone/v1/turn/image"),
+            ("words", trust.words, "POST", "/phone/v1/turn/words"),
+            ("reply", appr.reply_copy, "POST", "/phone/v1/turn/reply"),
+            ("usage", prog.usage_post, "POST", "/phone/v1/turn/usage"),
+            ("appraisal settings", appr.settings, "POST", "/phone/v1/settings/appraisal")):
+        resp = asyncio.run(handler(bare(method, path)))
+        body = json.loads(resp.body)
+        if label == "context":
+            ok(body.get("private") is True or body.get("memory", {}).get("text") == turn.PRIVATE_MEMORY_TEXT
+               or turn.PRIVATE_MEMORY_TEXT in json.dumps(body), "no flag: the %s handler answers as a private chat" % label)
+        else:
+            ok(body == turn.PRIVATE_ANSWER, "no flag: the %s handler answers private and stores nothing" % label)
+    after = sorted((d, f) for d, _, fs in os.walk(RIVIA_DIR) for f in fs)
+    ok(before == after and mt == [(os.path.getmtime(os.path.join(d, f)), d, f) for _, d, f in mt],
+       "no file was created or changed by those turns")
 
 
 def check_entry_access_log():
@@ -395,8 +440,9 @@ try:
     ok(set(ctx["delivery"]) == {"voice", "text"} and ctx["delivery"]["text"], "private context: delivery notes")
     st, normal_ctx = http(BASE, "/phone/v1/turn/context", APP)
     requests += 1
-    ok(set(normal_ctx) - set(ctx) == set() and set(ctx) - set(normal_ctx) <= {"read", "waited_ms"},
+    ok(set(normal_ctx) - set(ctx) == set() and set(ctx) - set(normal_ctx) <= {"read", "waited_ms", "private"},
        "private context has the normal shape")
+    ok(ctx["private"] is True and "private" not in normal_ctx, "T200 (point 12): the private context says private: true")
     before = snapshot()   # the normal context just logged its own mood line: re-take
     CALLS_BEFORE = count(tools.open_db, "calls")   # and its own timing line (a normal request still gets one)
 
@@ -448,6 +494,19 @@ try:
        "private usage keeps the date, counts, feature and known model only")
     disk = whole_disk_text()
     ok(b"p-msg-1" not in disk and b"quillfeather" not in disk, "private usage leaves no caller id or unknown model")
+
+    # T200 (point 11): the app's own private body, {"private": true, "feature": "private", "calls": [...]}
+    st, r = http(BASE, "/phone/v1/turn/usage", APP, {"private": True, "feature": "private", "calls": [
+        {"id": "priv-rand-1", "at": usage_at, "model": "gemini-3.8-flash", "in": 100, "out": 50,
+         "kind": "rivia_text", "feature": "private"}]})
+    ok(st == 200 and r["ok"] is True and r["private"] is True and r["added"] == 1, "the app's private usage body adds its count: %s" % r)
+    con = body_db()
+    row = con.execute("select call_id, feature, model, at, kind from phone_calls where input_tokens = 100 "
+                      "and output_tokens = 50").fetchone()
+    con.close()
+    ok(row == (None, "private", "gemini-3.8-flash", us.ml.pacific_midnight(usage_at), "other"),
+       "which keeps the date, counts, feature private and the model name, with no id")
+    ok(b"priv-rand-1" not in whole_disk_text(), "and the caller's id is nowhere on disk")
 
     # =========================================================================
     print("3. Fail toward privacy; only false is a normal chat")
@@ -583,7 +642,7 @@ try:
        "features rows: feature, requests, input_tokens, output_tokens")
     ok(feats["live"]["requests"] == 1 and feats["live"]["input_tokens"] == 1000 and feats["live"]["output_tokens"] == 100,
        "features: live counted")
-    ok(feats["private"]["requests"] == 1 and feats["private"]["input_tokens"] == 40, "features: private counted (counts only)")
+    ok(feats["private"]["requests"] >= 2 and feats["private"]["input_tokens"] >= 140, "features: private counted (counts only)")
     ok(feats["flash_read"]["requests"] >= 1 and feats["reword"]["requests"] >= 1, "features: tablet calls by feature")
     ok(feats["other"]["requests"] >= 3, "features: null rows and unknown names read as other")
     ok(feats["live"]["today"]["requests"] <= feats["live"]["requests"], "features: today inside each row")
@@ -608,6 +667,7 @@ try:
     ok(cols.count("feature") == 2, "the column is added once to each table, however often it runs")
     old.close()
     check_entry_access_log()
+    check_no_flag_is_private()
 finally:
     server.should_exit = True
 

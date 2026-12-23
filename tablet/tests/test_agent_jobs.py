@@ -426,4 +426,50 @@ with patch.object(rivia_agent_risk, "_call_gemini", side_effect=AssertionError("
 assert real["route"] == "jordan", real
 assert not any("unsupported scope" in str(why) for why in real.get("why", [])), real
 gemini.assert_not_called()
+# T200 (point 2): Antigravity can't take coding jobs. She never picks it; a stray request and an old job go to
+# Claude Code or Codex, whichever has room.
+import rivia_agent_usage as agent_usage
+assert jobs.OFFERED == ("claude", "codex") and "antigravity" not in jobs.OFFERED
+desc = registry.entry_by_name("request_agent_job").description
+assert "antigravity" not in desc.lower() and "claude or codex" in desc, desc
+for levels, wanted in (({"claude": "ok", "codex": "ok"}, "claude"), ({"claude": "high", "codex": "ok"}, "codex"),
+                       ({"claude": "ok", "codex": "high"}, "claude"), ({"claude": "unknown", "codex": "ok"}, "codex"),
+                       ({"claude": "high", "codex": "high"}, "claude")):
+    with patch.object(agent_usage, "estimate", return_value={}), \
+            patch.object(agent_usage, "tool_levels", return_value={k: {"level": v} for k, v in levels.items()}):
+        assert jobs.agent_with_room() == wanted, (levels, wanted)
+with patch.object(agent_usage, "estimate", side_effect=OSError("no logs")):
+    assert jobs.agent_with_room() == "claude"
+
+later_day = time.time() + 86400 * 20
+with patch.object(jobs.time, "time", return_value=later_day), \
+        patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=lambda job: {"route": "jordan"},
+                                                              write_up=lambda job, risk: WRITE_UP)}), \
+        patch.object(jobs, "agent_with_room", return_value="codex"):
+    stray = request(agent="antigravity")
+    assert stray["ok"], stray
+    with closing(rt._open_ro()) as db:
+        assert db.execute("select agent from agent_jobs where id=?", (stray["id"],)).fetchone()[0] == "codex"
+    assert request(agent="unknown")["code"] == "bad_job"
+
+with closing(rt._open_rw()) as db:
+    old = [db.execute("insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,risk_json,status) "
+                      "values(1,'rivia','antigravity','read','old job','[]','[]','{}',?)", (st,)).lastrowid
+           for st in ("queued", "waiting_jordan", "planning")]
+    done = db.execute("insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,risk_json,status) "
+                      "values(1,'rivia','antigravity','read','finished','[]','[]','{}','done')").lastrowid
+with patch.object(jobs, "agent_with_room", return_value="claude"):
+    jobs.sweep()
+with closing(rt._open_ro()) as db:
+    agents = {i: db.execute("select agent from agent_jobs where id=?", (i,)).fetchone()[0] for i in old + [done]}
+assert all(agents[i] == "claude" for i in old), agents
+assert agents[done] == "antigravity", "a finished job keeps its history"
+# And at startup of the job tables (a restart): the schema step does the same.
+with closing(rt._open_rw()) as db:
+    late = db.execute("insert into agent_jobs(created,by,agent,kind,goal,targets_json,capabilities_json,risk_json,status) "
+                      "values(1,'rivia','antigravity','read','late','[]','[]','{}','queued')").lastrowid
+    with patch.object(jobs, "agent_with_room", return_value="codex"):
+        jobs.reroute_antigravity(db)
+    assert db.execute("select agent from agent_jobs where id=?", (late,)).fetchone()[0] == "codex"
+
 print("agent-job contract checks passed")
