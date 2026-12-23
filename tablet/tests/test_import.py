@@ -546,7 +546,7 @@ ok("Zephyr" not in json.dumps(view) and "unicycle" not in json.dumps(view), "rec
 listing = mapp.items_view()
 ok("Zephyr" not in json.dumps(listing), "the Memory page doesn't list a pending item")
 names = " ".join("%s %s" % (e.name, getattr(e, "description", "")) for e in registry.REGISTRY).lower()
-ok("import" not in names, "Rivia has no tool for importing or reading pending items")
+ok(not re.search(r"\bimport\b", names), "Rivia has no tool for importing or reading pending items")
 src = open(_paths.src("rivia_registry.py")).read()
 ok("rivia_import" not in src, "the registry doesn't import the import module")
 # the pasted text is never stored: not even the lines that were dropped

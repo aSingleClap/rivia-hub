@@ -19,9 +19,12 @@
 #       Nothing Rivia can call changes it. Level 3 lets her add simple triggers herself: talk only, no place
 #       triggers, the default cooldown or longer, shown as "added by Rivia", and she must say so in the same reply.
 #   Nothing in here touches Rivia's mood, her switches, her skill levels or her memories.
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 from datetime import datetime, timedelta
@@ -36,7 +39,10 @@ PRESENCE_FLAGS = (
 )
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 PLACE_KINDS = ("arrive", "leave")
-WHEN_KINDS = ("time", "change", "arrive", "leave", "wifi", "motion", "email")
+WHEN_KINDS = ("time", "change", "arrive", "leave", "wifi", "motion", "email", "webhook")
+# Kinds whose moment is chosen by someone else (a stranger's email, whoever holds a secret address): what they start
+# counts as outside text.
+OUTSIDE_KINDS = ("email", "webhook")
 # New in Phase C: each is valid only while its own switch is on (ctx.location, ctx.wifi, ctx.motion).
 KIND_SWITCH = {"arrive": "ctx.location", "leave": "ctx.location", "wifi": "ctx.wifi", "motion": "ctx.motion",
                "email": "connector.gmail"}   # email (T161): fed by core/rivia_mail_watch.py, never by the tick
@@ -70,7 +76,7 @@ _TRIGGERS_DDL = """
 create table if not exists triggers(
     id integer primary key,
     name text not null check(length(name) between 1 and 60),
-    when_kind text not null check(when_kind in ('time','change','arrive','leave','wifi','motion','email')),
+    when_kind text not null check(when_kind in ('time','change','arrive','leave','wifi','motion','email','webhook')),
     "when" text not null,
     then_kind text not null default 'talk' check(then_kind in ('talk')),
     then_text text not null check(length(then_text) between 1 and 200),
@@ -97,6 +103,11 @@ create table if not exists email_fired(
     trigger_id integer not null,
     at real not null,
     primary key(key, trigger_id)
+);
+create table if not exists hooks(
+    trigger_id integer primary key,
+    digest text not null,
+    created real not null
 );
 """
 
@@ -142,12 +153,12 @@ def _migrate(con):
     """A triggers.db made before Phase C (or before the email kind, T161) has a CHECK that lacks a kind. SQLite
     can't alter a CHECK, so rebuild the table once, keeping every row."""
     row = con.execute("select sql from sqlite_master where type='table' and name='triggers'").fetchone()
-    if not row or "'email'" in (row[0] or ""):
+    if not row or "'webhook'" in (row[0] or ""):
         return
     con.execute("begin immediate")
     try:
         row = con.execute("select sql from sqlite_master where type='table' and name='triggers'").fetchone()
-        if not row or "'email'" in (row[0] or ""):
+        if not row or "'webhook'" in (row[0] or ""):
             con.execute("commit")   # another connection already rebuilt it
             return
         con.execute("alter table triggers rename to triggers_pre_c")
@@ -257,9 +268,13 @@ def _clean_text(value, field, maximum):
 def normalize_when(when_kind, when):
     """The checked, tidy form of a trigger's "when". Raises TriggerError."""
     if not isinstance(when_kind, str) or when_kind not in WHEN_KINDS:
-        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi, motion or email")
+        raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi, motion, email or webhook")
     if not isinstance(when, dict):
         raise TriggerError("bad_request", "when must be an object")
+    if when_kind == "webhook":
+        if when:
+            raise TriggerError("bad_request", "a webhook trigger has no settings: send when as {}")
+        return {}
     if when_kind in KIND_SWITCH:
         if not _runs(KIND_SWITCH[when_kind]):
             raise TriggerError("switch_off", "a %s trigger needs the %s switch on" % (when_kind, KIND_SWITCH[when_kind]))
@@ -381,6 +396,8 @@ def describe(trigger):
     kind = trigger.get("when_kind")
     if kind in PLACE_KINDS:
         return "when you %s a saved place (#%s)" % (kind, when.get("place_id"))
+    if kind == "webhook":
+        return "when its secret web address is called"
     if kind == "email":
         bits = []
         if when.get("from"):
@@ -455,9 +472,101 @@ def add(name, when_kind, when, then_text, *, author="jordan", status="active", c
         try:
             _check_room(con, status)
             tid = _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts)
-            return _public(_get(con, tid))
+            out = _public(_get(con, tid))
+            if when_kind == "webhook":
+                out["secret"] = _new_secret(con, tid, ts)   # shown this once; only its hash is kept
+            return out
         finally:
             con.close()
+
+
+# ---------- webhook addresses (POST /hook/v1/<secret>) ----------
+# Only the SHA-256 of the secret is stored (table hooks). The secret itself is returned once, by add() and
+# new_address(), and is in no list, log or later reply.
+
+def _digest(secret):
+    return hashlib.sha256(secret.encode("utf-8", "replace")).hexdigest()
+
+
+# The known address hashes also live in memory (digest -> trigger id), so an unknown address is judged without any
+# database work. Loaded at start (load_hooks) and kept in step by every change below (this process is the only writer).
+_HOOK_CACHE = {}
+_HOOK_LOADED = False
+_HOOK_LOCK = threading.Lock()
+
+
+def load_hooks():
+    """(Re)read every stored address hash into memory. Never raises."""
+    global _HOOK_CACHE, _HOOK_LOADED
+    try:
+        rows = []
+        if os.path.exists(db_path()):
+            with _LOCK:
+                con = _open()
+                try:
+                    rows = con.execute("select trigger_id, digest from hooks").fetchall()
+                finally:
+                    con.close()
+        with _HOOK_LOCK:
+            _HOOK_CACHE = {digest: tid for tid, digest in rows}
+            _HOOK_LOADED = True
+    except Exception as exc:  # noqa: BLE001
+        _log("loading the webhook hashes failed (%s)" % type(exc).__name__)
+
+
+def _cache_set(tid, digest):
+    with _HOOK_LOCK:
+        for old in [d for d, t in _HOOK_CACHE.items() if t == tid]:
+            del _HOOK_CACHE[old]
+        if digest is not None:
+            _HOOK_CACHE[digest] = tid
+
+
+def _new_secret(con, tid, ts):
+    secret = secrets.token_urlsafe(32)
+    digest = _digest(secret)
+    con.execute("insert or replace into hooks(trigger_id, digest, created) values(?,?,?)", (tid, digest, ts))
+    _cache_set(tid, digest)
+    return secret
+
+
+def new_address(tid, now=None):
+    """Jordan asks for a new address for a webhook trigger. The old one stops working at once. Returns the public
+    trigger with the new secret under "secret" (this one time)."""
+    if type(tid) is not int:
+        raise TriggerError("bad_request", "send an id")
+    with _LOCK:
+        con = _open()
+        try:
+            row = _get(con, tid)
+            if row is None or row["when_kind"] != "webhook":
+                raise TriggerError("not_found", "no such webhook trigger")
+            out = _public(row)
+            out["secret"] = _new_secret(con, tid, _ts(now))
+            return out
+        finally:
+            con.close()
+
+
+def hook_lookup(secret):
+    """(trigger id, digest) for this secret, or None. Memory only, no database: the presented secret is hashed and
+    compared in constant time with every known hash, whether or not any matches. Never raises."""
+    try:
+        if not _HOOK_LOADED:
+            load_hooks()
+        presented = _digest(secret if isinstance(secret, str) else "")
+        found = None
+        with _HOOK_LOCK:
+            items = list(_HOOK_CACHE.items())
+        for digest, tid in items:
+            if hmac.compare_digest(presented, digest):
+                found = (tid, digest)
+        if not items:
+            hmac.compare_digest(presented, _digest("none"))
+        return found
+    except Exception as exc:  # noqa: BLE001
+        _log("hook lookup failed (%s)" % type(exc).__name__)
+        return None
 
 
 def list_triggers(*, include_declined=False, limit=None, now=None):
@@ -489,6 +598,8 @@ def update(tid, changes, now=None):
             text = (_clean_text(changes["then_text"], "then_text", THEN_TEXT_MAX)
                     if "then_text" in changes else row["then_text"])
             when_kind = changes.get("when_kind", row["when_kind"])
+            if (when_kind == "webhook") != (row["when_kind"] == "webhook"):
+                raise TriggerError("bad_request", "a trigger can't be changed into or out of a webhook; make a new one")
             if "when" in changes or "when_kind" in changes:
                 when = normalize_when(when_kind, changes.get("when", row["when"]))
             else:
@@ -542,6 +653,8 @@ def delete(tid):
             if _get(con, tid) is None:
                 raise TriggerError("not_found", "no such trigger")
             con.execute("delete from triggers where id=?", (tid,))
+            con.execute("delete from hooks where trigger_id=?", (tid,))
+            _cache_set(tid, None)
             return True
         finally:
             con.close()
@@ -645,6 +758,8 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
         raise TriggerError("bad_request", "when_kind must be time, change, arrive, leave, wifi, motion or email")
     if not isinstance(when, dict):
         raise TriggerError("bad_request", "when must be an object")
+    if when_kind == "webhook":
+        raise TriggerError("not_allowed", "only Jordan can make a webhook trigger, in the app")
     if author == "rivia" and status == "active" and when_kind in KIND_SWITCH:
         raise TriggerError("not_allowed", "at level 3 I may add only time and change triggers, not place, Wi-Fi, "
                            "motion or email ones; I can suggest one for Jordan's approval")
@@ -828,6 +943,10 @@ def _due_sensed(row, snapshot, event, ts):
 
 def _due(row, snapshot, event, ts):
     when = row["when"]
+    if row["when_kind"] == "webhook":
+        # Fired only by on_hook() (the public address); the minute tick never fires one.
+        ids = event.get("ids") if isinstance(event, dict) and event.get("signal") == "webhook" else None
+        return isinstance(ids, (list, tuple)) and row["id"] in ids
     if row["when_kind"] == "email":
         # Fired only by core/rivia_mail_watch.py through on_email(); the minute tick never fires one.
         ids = event.get("ids") if isinstance(event, dict) and event.get("signal") == "email" else None
@@ -874,14 +993,15 @@ def _enqueue(row, ts, held=False, key=None):
     return rivia_speak.enqueue(topic=row["then_text"], why="trigger: %s%s" % (row["name"], " (held while driving)" if held else ""),
                                source="routine",
                                source_id="trigger:%d" % row["id"] if not key else "trigger:%d:%s" % (row["id"], key),
-                               now=ts, untrusted=row.get("when_kind") == "email",   # a stranger chose the moment (round 6 d)
+                               now=ts, untrusted=row.get("when_kind") in OUTSIDE_KINDS,   # someone else chose the moment
                                **({"once": True} if key else {}))   # one message, one item, however often it is delivered
 
 
-def evaluate(snapshot, event=None, now=None):
+def evaluate(snapshot, event=None, now=None, only=None):
     """Go through the active triggers and fire each one that is due. Returns the list of firings
     [{id, name, topic}]. Checks the cooldown and the daily caps (S4). Never raises. Does nothing while the
-    ctx or triggers switch is off (S3)."""
+    ctx or triggers switch is off (S3). only=(trigger id, address hash): consider just that webhook trigger, and only
+    if it still has exactly that address hash, checked inside the same transaction."""
     try:
         if not is_on():
             return []
@@ -901,6 +1021,9 @@ def evaluate(snapshot, event=None, now=None):
                     for row in _rows(con, "where status='active'"):
                         if total >= GLOBAL_DAILY_CAP:
                             break
+                        if only is not None and (row["id"] != only[0] or row["when_kind"] != "webhook" or not con.execute(
+                                "select 1 from hooks where trigger_id=? and digest=?", only).fetchone()):
+                            continue
                         try:
                             if not _due(row, snapshot, event, ts):
                                 continue
@@ -934,7 +1057,7 @@ def evaluate(snapshot, event=None, now=None):
         for row, held, fkey in consumed:
             try:   # T179: a routine that waits for this trigger gets one pending run; quick, never fails the trigger
                 import rivia_routines
-                rivia_routines.on_trigger_fired(row["id"], row["name"], from_email=row["when_kind"] == "email", now=ts,
+                rivia_routines.on_trigger_fired(row["id"], row["name"], from_email=row["when_kind"] in OUTSIDE_KINDS, now=ts,
                                               key=fkey)
             except Exception as exc:  # noqa: BLE001
                 _log("trigger %s: starting its routine failed (%s)" % (row["id"], type(exc).__name__))
@@ -995,6 +1118,29 @@ def on_email(ids, now=None, key=None):
         return evaluate(_snapshot(now), {"signal": "email", "ids": clean, "key": key}, now)
     except Exception as exc:  # noqa: BLE001
         _log("on_email failed (%s)" % type(exc).__name__)
+        return []
+
+
+def on_hook(tid, digest, now=None):
+    """The public address was called for webhook trigger tid. Nothing from the call is passed in: it only says "this
+    happened". Same path as every trigger (cooldown, daily caps, talk only; what it starts counts as outside text).
+    Does nothing while the ctx or triggers switch is off, the trigger is off, or agents are paused. Never raises."""
+    try:
+        if not is_on() or type(tid) is not int or not isinstance(digest, str):
+            return []
+        ts = _ts(now)
+        try:
+            import rivia_routines
+            if rivia_routines._paused(ts):   # the same pause check the routines use
+                return []
+        except Exception:  # noqa: BLE001
+            pass
+        # Only this trigger is looked at, and only while it still has this exact address hash (checked inside the
+        # firing transaction): a replaced or deleted address, or a reused id, fires nothing. Everything else waits for
+        # the normal tick.
+        return evaluate(_snapshot(now), {"signal": "webhook", "ids": [tid]}, now, only=(tid, digest))
+    except Exception as exc:  # noqa: BLE001
+        _log("on_hook failed (%s)" % type(exc).__name__)
         return []
 
 

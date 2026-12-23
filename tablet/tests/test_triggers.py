@@ -568,7 +568,7 @@ new_reset()
 import sqlite3
 os.remove(trg.db_path()) if os.path.exists(trg.db_path()) else None
 con = sqlite3.connect(trg.db_path())
-con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email'", "'time','change'"))
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email','webhook'", "'time','change'"))
 con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
             "values('Old','time','{\"at\": \"07:00\", \"days\": [\"mon\"]}','Hi','jordan','active',600,1,1)")
 con.commit()
@@ -578,7 +578,7 @@ ok(raises(trg.add, "N", "motion", {"to": "still"}, "Hi", now=CREATED) is None, "
 ok([t["name"] for t in trg.list_triggers()] == ["Old", "N"], "both rows are there")
 os.remove(trg.db_path())
 con = sqlite3.connect(trg.db_path())
-con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email'", "'time','change'"))
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email','webhook'", "'time','change'"))
 con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
             "values('Old','time','{}','Hi','jordan','active',600,1,1)")
 con.commit()
@@ -997,7 +997,7 @@ ok(r.get("ok") and r["status"] == "suggested", "level 2: she may suggest one")
 reset()
 SWITCHES["connector.gmail"] = True
 con = sqlite3.connect(trg.db_path())
-con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email'", "'time','change','arrive','leave','wifi','motion'"))
+con.executescript(trg.SCHEMA.replace("'time','change','arrive','leave','wifi','motion','email','webhook'", "'time','change','arrive','leave','wifi','motion'"))
 con.execute("insert into triggers(name, when_kind, \"when\", then_text, author, status, cooldown_s, created_at, armed_at) "
             "values('PhaseC','wifi','{\"name\": \"H\", \"on\": true}','Hi','jordan','active',600,1,1)")
 con.commit()
