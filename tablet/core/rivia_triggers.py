@@ -1093,8 +1093,8 @@ def on_hook(tid, now=None):
             return []
         ts = _ts(now)
         try:
-            import rivia_agent_pause
-            if rivia_agent_pause.is_paused(ts):
+            import rivia_routines
+            if rivia_routines._paused(ts):   # the same pause check the routines use
                 return []
         except Exception:  # noqa: BLE001
             pass
