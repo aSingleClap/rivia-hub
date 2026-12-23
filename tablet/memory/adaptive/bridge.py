@@ -102,7 +102,7 @@ RESULTS={
 }
 
 
-def context(his,mid,chat,now,room,record,delivery,result=None):
+def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown"):
     if not enabled() or not his: return "",False
     from rivia_memory_app import recall_on
     if not recall_on(): return "",False
@@ -126,7 +126,7 @@ def context(his,mid,chat,now,room,record,delivery,result=None):
     with Memory(path/"state.sqlite") as lab:
         text=lab.context(his,turn=mid if record else None,now=now,limit=max(0,budget-160) if budget>=450 else budget,delivery=delivery,
                          quiet=quiet,busy=busy,driving=rivia_speak._driving(now),
-                         stressed=stress.get("stressed") or stress.get("worked_up"),channel="unknown")
+                         stressed=stress.get("stressed") or stress.get("worked_up"),channel=channel)
     # lab.context has committed. Only this request can report its result. Old
     # clients still get a short, authoritative confirmation in the memory text.
     for status,message in RESULTS.items():

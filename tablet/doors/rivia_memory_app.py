@@ -328,13 +328,22 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
     try:
         his = ""
         chat_id = None
+        channel = "unknown"
         tcon = memory.today_open()
         try:
             if after:
-                r = tcon.execute("select text, at, chat_id from events where kind = 'message' and message_id = ?",
+                r = tcon.execute("select text, at, chat_id, meta from events where kind = 'message' and message_id = ?",
                                  (after,)).fetchone()
                 his = r[0] if r else ""
                 chat_id = r[2] if r else None
+                # Use the channel of this message, never a previous turn in the same chat.
+                if r and r[3] and bridge.enabled():
+                    try:
+                        meta = json.loads(r[3])
+                    except (ValueError, TypeError, RecursionError):
+                        meta = None
+                    if isinstance(meta, dict) and meta.get("channel") in ("voice", "text"):
+                        channel = meta["channel"]
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4)
                      if h["kind"] in ("message", "reply", "tool")] if his else []
             for h in today:
@@ -447,7 +456,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             health = ""
         delivery = set()
         result = {}
-        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result)
+        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
+                                         channel=channel)
         if result:
             out["adaptive_result"] = result
         if "calm" in delivery:

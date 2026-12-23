@@ -301,13 +301,14 @@ try:
 
     seq = {"n": 0}
 
-    def say(text, chat="managed", preview=False, mid=None):
+    def say(text, chat="managed", preview=False, mid=None, channel=None):
         seq["n"] += 1
         mid = mid or ("ad-%d" % seq["n"])
         st_w, r_w = http(BASE, "/phone/v1/turn/words", APP, {
             "message_id": mid,
             "text": text,
             "chat_id": chat,
+            **({"channel": channel} if channel else {}),
             "sent_at": int(time.time() * 1000),
         })
         assert st_w == 200 and r_w["ok"], (st_w, r_w)
@@ -398,6 +399,21 @@ try:
         ok(http(BASE, "/phone/v1/turn/reply", APP, msg)[0] == 200, "reply accepted for %s" % channel)
     with bridge.Memory(adaptive_dir() / "state.sqlite") as lab:
         ok(lab.metrics().get("tag_leak") == 1, "only the explicit text reply counts as a written tag leak")
+
+    # A repeated written tag mistake must never teach the voice channel to avoid voice cues.
+    say("A second written reply", channel="text")
+    tag_id = "assistant-typed-2"  # the Android app assigns its own reply ID
+    ok(http(BASE, "/phone/v1/turn/reply", APP, {
+        "message_id": tag_id, "text": "[softly] Another answer.", "chat_id": "managed",
+        "at": int(time.time() * 1000), "tool_only": False, "channel": "text"})[0] == 200,
+       "second written mistake logged")
+    typed, _ = say("How is it going?", channel="text")
+    spoken, _ = say("How is it going?", channel="voice")
+    hint = "Use plain text without voice tags"
+    ok(hint in typed["memory"]["text"], "written replies get the learned style hint")
+    ok(hint not in spoken["memory"]["text"], "voice replies never get a written-only style hint")
+    typed_again, _ = say("How is it going?", channel="text")
+    ok(hint in typed_again["memory"]["text"], "a voice turn does not change the next typed turn")
 
     # Say a fact
     say("Remember for project sky-boat: cobalt844")
