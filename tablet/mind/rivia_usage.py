@@ -42,7 +42,7 @@ create table if not exists phone_calls(
 """
 
 PHONE_FEATURES = ("text", "live", "read_aloud", "emotion", "private", "research", "image", "other")
-TABLET_FEATURES = ("flash_read", "dream", "reword", "risk_check", "embed", "other")
+TABLET_FEATURES = ("flash_read", "dream", "reword", "risk_check", "embed", "research", "other")
 FEATURES = PHONE_FEATURES + tuple(f for f in TABLET_FEATURES if f not in PHONE_FEATURES)
 # The module a tablet call comes from -> its feature, used when the caller doesn't name one.
 _MODULE_FEATURE = {"rivia_reading_flash": "flash_read", "rivia_dream": "dream", "rivia_expression": "reword",

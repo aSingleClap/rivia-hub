@@ -851,6 +851,32 @@ def _usage(res):
     return n("total_input_tokens", "input_tokens"), (n("total_output_tokens", "output_tokens") + n("total_thought_tokens"))
 
 
+def _has_usage(res):
+    """True when Google's answer carries token counts (a usage object with at least one whole-number count)."""
+    u = res.get("usage") if isinstance(res, dict) else None
+    if not isinstance(u, dict):
+        return False
+    return any(isinstance(u.get(k), int) and not isinstance(u.get(k), bool)
+               for k in ("total_input_tokens", "input_tokens", "total_output_tokens", "output_tokens",
+                         "total_thought_tokens"))
+
+
+def _record_usage(tin, tout):
+    """One row in body.db's model_calls for one paid Google interaction (plan, changed plan or run), the way the
+    dream records its calls. Numbers and the model name only, never any text. Never raises into the research flow."""
+    try:
+        import rivia_reading as reading
+        import rivia_usage as usage
+        con, own = reading._open(None)
+        try:
+            usage.record_call(con, AGENT, _now(), input_tokens=tin, output_tokens=tout, feature="research")
+        finally:
+            if own:
+                con.close()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("research usage not recorded (%s)", type(e).__name__)
+
+
 def _sources(res):
     out, seen = [], set()
 
@@ -879,6 +905,7 @@ def _absorb(rid, res, iid, state):
         return
     status = str(res.get("status") or "").strip().lower()
     now = _now()
+    moved = False  # True only when THIS call moved the row out of its waiting state (the once-only guard)
     with closing(_open()) as con:
         con.execute("begin immediate")
         try:
@@ -893,24 +920,24 @@ def _absorb(rid, res, iid, state):
                 tin, tout = _usage(res)
                 if state == "plan_polling":
                     if not text or partial:
-                        _upd(con, rid, state="failed", finished=now,
-                             note="Google sent back an empty or unfinished plan.")
+                        moved = bool(_upd(con, rid, state="failed", finished=now,
+                             note="Google sent back an empty or unfinished plan."))
                     else:
-                        _upd(con, rid, state="plan_ready", plan=text[:PLAN_MAX], plan_long=int(len(text) > PLAN_MAX),
-                             plan_edited=None, plan_stamp=_stamp())
+                        moved = bool(_upd(con, rid, state="plan_ready", plan=text[:PLAN_MAX], plan_long=int(len(text) > PLAN_MAX),
+                             plan_edited=None, plan_stamp=_stamp()))
                 elif not text:
-                    _upd(con, rid, state="failed", finished=now, tokens_in=tin, tokens_out=tout,
-                         note="Google finished but the report was empty. It may have been charged.")
+                    moved = bool(_upd(con, rid, state="failed", finished=now, tokens_in=tin, tokens_out=tout,
+                         note="Google finished but the report was empty. It may have been charged."))
                 else:
-                    _upd(con, rid, state="done", partial=int(partial), report=text[:REPORT_MAX],
+                    moved = bool(_upd(con, rid, state="done", partial=int(partial), report=text[:REPORT_MAX],
                          sources_json=json.dumps(_sources(res)), tokens_in=tin, tokens_out=tout, finished=now,
-                         note=PARTIAL_SAY if partial else None)
+                         note=PARTIAL_SAY if partial else None))
                     con.execute("insert into events(research_id,text,created) values(?,?,?)",
                                 (rid, "Your research is ready", now))
             elif status in ("failed", "cancelled"):
                 tin, tout = _usage(res)
                 note = ("Google stopped it (%s)." % status) + (" It may have been charged." if state != "plan_polling" else "")
-                _upd(con, rid, state="failed", note=note, finished=now, tokens_in=tin, tokens_out=tout)
+                moved = bool(_upd(con, rid, state="failed", note=note, finished=now, tokens_in=tin, tokens_out=tout))
             elif status not in WAITING:
                 name = status if re.fullmatch(r"[a-z_]{1,30}", status) else "odd"
                 LOG.warning("research: unknown status name %s kept as waiting", name)
@@ -918,6 +945,9 @@ def _absorb(rid, res, iid, state):
         except BaseException:
             _rollback(con)
             raise
+    # Committed: only the call that moved the row records, and only when Google's answer carried token counts.
+    if moved and _has_usage(res):
+        _record_usage(*_usage(res))
 
 
 def _poll(rid, now):

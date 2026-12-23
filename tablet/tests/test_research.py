@@ -1745,4 +1745,257 @@ finally:
     rs.ALLOWED_ORIGIN = "https://generativelanguage.googleapis.com"
     rs._transport = fake
 
+# ===== T227. paid steps show up in Usage (body.db model_calls, feature "research"), once per Google interaction =====
+import rivia_normal as normal_db
+import rivia_usage as usage_mod
+
+
+MARK = [0]  # last model_calls rowid seen; rowids only grow, and record_call prunes rows older than 31 days
+
+
+def usage_rows():
+    """Research rows written since the last mark_usage()."""
+    with closing(normal_db.db_open()) as con:
+        usage_mod.prepare(con)
+        return [tuple(r) for r in con.execute(
+            "select model, input_tokens, output_tokens, feature from model_calls where feature='research' "
+            "and rowid > ? order by rowid", (MARK[0],))]
+
+
+def mark_usage():
+    with closing(normal_db.db_open()) as con:
+        usage_mod.prepare(con)
+        MARK[0] = con.execute("select coalesce(max(rowid), 0) from model_calls").fetchone()[0]
+
+
+def new_usage_features():
+    """Feature of every model_calls row written since the last mark_usage()."""
+    with closing(normal_db.db_open()) as con:
+        usage_mod.prepare(con)
+        return [r[0] for r in con.execute("select feature from model_calls where rowid > ? order by rowid", (MARK[0],))]
+
+
+def screen_research():
+    v = usage_mod.usage_view(now=T[0])
+    return [f for f in v["features"] if f["feature"] == "research"][0]
+
+
+def no_usage(reply):
+    reply = dict(reply)
+    reply.pop("usage", None)
+    return reply
+
+
+advance(86400 * 40)
+finish_all()
+fake.script = {}
+mark_usage()
+
+# one row for the plan plus one row after a full run
+advance(86400 * 2)
+rid = new_card("Question for the usage of a full run")
+assert tap("approve_card", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+fake.script[iid] = model_reply("1. Search\n2. Compare", tin=111, tout=222)
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "plan_ready"
+assert usage_rows() == [(rs.AGENT, 111, 222, "research")], usage_rows()
+# polling again after the plan is ready adds nothing
+for _ in range(3):
+    advance(rs.POLL_S + 1)
+    rs.tick()
+assert len(usage_rows()) == 1
+assert tap("start", rid)["ok"]
+rs.tick()
+run_iid = row(rid)["interaction_id"]
+fake.script[run_iid] = {"id": run_iid, "status": "in_progress", "usage": {"total_input_tokens": 5, "total_output_tokens": 5}}
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "running" and len(usage_rows()) == 1, "a poll that leaves it waiting records nothing"
+fake.script[run_iid] = model_reply("Usage report", tin=1234, tout=5678)
+advance(rs.POLL_S + 1)
+threads = [threading.Thread(target=lambda: rs.tick()) for _ in range(6)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+assert state(rid) == "done"
+assert usage_rows() == [(rs.AGENT, 111, 222, "research"), (rs.AGENT, 1234, 5678, "research")], usage_rows()
+# repeated polls, a restart, and late or repeated absorbs of the same reply never add a second row
+for _ in range(3):
+    advance(rs.POLL_S + 1)
+    rs.tick()
+rs.recover(startup=True)
+rs.tick()
+rs._absorb(rid, model_reply("Usage report", tin=1234, tout=5678), run_iid, "running")
+rs._absorb(rid, model_reply("Usage report", tin=1234, tout=5678), run_iid, "done")
+assert len(usage_rows()) == 2, usage_rows()
+assert new_usage_features() == ["research", "research"], new_usage_features()
+scr = screen_research()
+assert scr["requests"] >= 2 and scr["input_tokens"] >= 111 + 1234 and scr["output_tokens"] >= 222 + 5678, scr
+finish_all()
+
+# two plan rows after a changed plan
+mark_usage()
+advance(86400 * 2)
+rid = new_card("Question for the usage of a changed plan")
+to_plan_ready(rid)
+assert len(usage_rows()) == 1
+assert tap("ask_changes", rid, text="Also compare brands")["state"] == "refine_allowed"
+rs.tick()
+iid = row(rid)["interaction_id"]
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "plan_polling" and len(usage_rows()) == 1
+fake.script[iid] = model_reply("1. Revised plan", tin=300, tout=400)
+advance(rs.POLL_S + 1)
+rs.tick()
+rs.tick()
+assert state(rid) == "plan_ready"
+assert usage_rows()[1:] == [(rs.AGENT, 300, 400, "research")], usage_rows()
+assert len(usage_rows()) == 2
+advance(rs.POLL_S + 1)
+rs.tick()
+rs.recover(startup=True)
+assert len(usage_rows()) == 2, "polling again or a restart after a changed plan adds nothing"
+assert tap("cancel", rid)["ok"]
+finish_all()
+
+# partial, failed and cancelled-by-Google runs record when counts are present
+mark_usage()
+advance(86400 * 2)
+rid = new_card("Question for the usage of a partial run")
+run_iid = to_running(rid)
+assert len(usage_rows()) == 1
+part = model_reply("Half a report", tin=50, tout=60)
+part["status"] = "incomplete"
+fake.script[run_iid] = part
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "done" and row(rid)["partial"] == 1
+assert usage_rows()[1:] == [(rs.AGENT, 50, 60, "research")]
+finish_all()
+
+mark_usage()
+advance(86400 * 2)
+rid = new_card("Question for the usage of a failed run")
+run_iid = to_running(rid)
+fake.script[run_iid] = {"id": run_iid, "status": "failed", "usage": {"total_input_tokens": 70, "total_output_tokens": 80}}
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "failed"
+assert usage_rows()[1:] == [(rs.AGENT, 70, 80, "research")], usage_rows()
+finish_all()
+
+mark_usage()
+advance(86400 * 2)
+rid = new_card("Question for the usage of a run Google cancelled")
+run_iid = to_running(rid)
+fake.script[run_iid] = {"id": run_iid, "status": "cancelled",
+                        "usage": {"input_tokens": 9, "output_tokens": 10, "total_thought_tokens": 3}}
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "failed"
+assert usage_rows()[1:] == [(rs.AGENT, 9, 13, "research")], usage_rows()
+finish_all()
+
+# "Check again" on a run that was given up on records once, and checking again after that adds nothing
+mark_usage()
+advance(86400 * 2)
+rid = new_card("Question for the usage of check again")
+run_iid = to_running(rid)
+advance(66 * 60)
+rs.tick()
+assert state(rid) == "late"
+advance(24 * 3600)
+rs.tick()
+assert state(rid) == "timed_out" and len(usage_rows()) == 1
+fake.script[run_iid] = model_reply("Found by check again", tin=21, tout=22)
+advance(7200)
+assert tap("check_again", rid)["ok"]
+rs.tick()
+assert state(rid) == "done"
+assert usage_rows()[1:] == [(rs.AGENT, 21, 22, "research")], usage_rows()
+assert tap("check_again", rid)["code"] == "wrong_state"
+rs._absorb(rid, model_reply("Found by check again", tin=21, tout=22), run_iid, "timed_out")
+rs.recover(startup=True)
+advance(7200)
+rs.tick()
+assert len(usage_rows()) == 2, usage_rows()
+finish_all()
+
+# no counts = no row (plan and run)
+mark_usage()
+advance(86400 * 2)
+rid = new_card("Question for the usage without counts")
+assert tap("approve_card", rid)["ok"]
+rs.tick()
+iid = row(rid)["interaction_id"]
+fake.script[iid] = no_usage(model_reply("1. Plan without counts"))
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "plan_ready" and len(usage_rows()) == 0
+assert tap("start", rid)["ok"]
+rs.tick()
+run_iid = row(rid)["interaction_id"]
+fake.script[run_iid] = dict(no_usage(model_reply("Report without counts")), usage={})
+advance(rs.POLL_S + 1)
+rs.tick()
+assert state(rid) == "done"
+assert len(usage_rows()) == 0 and new_usage_features() == [], "no token counts, no row"
+finish_all()
+
+# a failing body.db never breaks the run
+mark_usage()
+
+
+def broken_body(con):
+    raise sqlite3.OperationalError("body.db is broken for this test")
+
+
+advance(86400 * 2)
+rid = new_card("Question for the broken usage store")
+with patch("rivia_reading._open", broken_body):
+    assert tap("approve_card", rid)["ok"]
+    rs.tick()
+    iid = row(rid)["interaction_id"]
+    fake.script[iid] = model_reply("1. Plan while body.db fails")
+    advance(rs.POLL_S + 1)
+    rs.tick()
+    assert state(rid) == "plan_ready", row(rid)
+    assert tap("start", rid)["ok"]
+    rs.tick()
+    run_iid = row(rid)["interaction_id"]
+    fake.script[run_iid] = model_reply("Report while body.db fails")
+    advance(rs.POLL_S + 1)
+    rs.tick()
+assert state(rid) == "done" and row(rid)["report"] == "Report while body.db fails"
+assert len(rs.pending_events()) == 1
+assert len(usage_rows()) == 0, "nothing recorded while body.db failed"
+finish_all()
+
+# body.db that opens but refuses writes never breaks the run either
+advance(86400 * 2)
+rid = new_card("Question for the read-only usage store")
+
+
+def readonly_body(con):
+    c = sqlite3.connect(":memory:", isolation_level=None)
+    c.execute("pragma query_only=on")
+    return c, True
+
+
+with patch("rivia_reading._open", readonly_body):
+    to_plan_ready(rid)
+    assert tap("start", rid)["ok"]
+    rs.tick()
+    run_iid = row(rid)["interaction_id"]
+    fake.script[run_iid] = model_reply("Report with a read-only usage store")
+    advance(rs.POLL_S + 1)
+    rs.tick()
+assert state(rid) == "done"
+assert len(usage_rows()) == 0
+finish_all()
+
+
 print("research checks passed")
