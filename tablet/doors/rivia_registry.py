@@ -143,16 +143,11 @@ def check_myself() -> dict:
         tunnel = None
         tailscale = None
 
-    def _history_months():
-        import rivia_history
-        return rivia_history.get_settings()["months"]
-
     def _wave2():
         # Wave 2 parts: switch states only, no content.
         return {"notebooks": bool(toggles.runs("notebooks")), "health_data": bool(toggles.runs("health.data.on")),
                 "research": bool(toggles.runs("research.on")),
                 "files": bool(toggles.runs("connector.files")),
-                "history_months": _history_months(),
                 "plugins_on": sorted(n[len("plugin."):] for n in toggles.SWITCHES
                                      if n.startswith("plugin.") and toggles.runs(n))}
 
