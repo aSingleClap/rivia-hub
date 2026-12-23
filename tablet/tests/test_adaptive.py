@@ -10,7 +10,7 @@ Checks:
      correct it, edit/reject unsafe/stale ID on Memory screen, forget it, ask again, overload delivery tone, toggle off/on.
   4. Private chat: uses only request.state.is_private; private requests never reach adaptive code; Codex's duplicate
      /private text marker is removed while pre-existing mask.sqlite entries remain harmlessly enforced.
-  5. Hard rules: never writes Rivia's emotion state, no Gemini tool can switch it, never copies today.db, excluded from
+  5. Hard rules: never writes Rivia's emotion state, no Gemini tool can switch it, never copies today.db, included in
      Drive backup enumeration.
   6. Trigger priority: core/rivia_triggers surfaces too_many_waiting before daily_limit when both caps apply.
 
@@ -638,7 +638,7 @@ try:
     ok(st_li == 403 and r_li["code"] == "private", "image in already-known private chat rejected (403)")
 
     # =========================================================================
-    print("5. Hard rules: mood untouched, no Gemini tool, no today.db copy, excluded from Drive backup")
+    print("5. Hard rules: mood untouched, no Gemini tool, no today.db copy, included in Drive backup")
     # =========================================================================
     ok(emo.read() == mood_before, "adaptive workflow never modified Rivia's emotion state")
 
@@ -670,8 +670,10 @@ try:
 
     ok(not (adaptive_dir().stat().st_mode & 0o077), ".adaptive/ directory is private (0700)")
     names = gcal._backup_names()
-    ok(not any(any(tok in n for tok in ("adaptive", "state.sqlite", "mask.sqlite")) for n in names),
-       "adaptive stores are excluded from Drive backup enumeration")
+    ok("adaptive" in names and "adaptive-mask" in names
+       and gcal._drive_name("adaptive") == "rivia-adaptive.db"
+       and gcal._drive_name("adaptive-mask") == "rivia-adaptive-mask.db",
+       "adaptive stores are included in Drive backup enumeration")
 
     # =========================================================================
     print("6. Trigger priority fix: full waiting queue surfaces before daily_limit")

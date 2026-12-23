@@ -988,7 +988,12 @@ def upload_drive_file(path, *, name, file_id=None, token=None, parents=None, raw
 # Drive backup (core split): each part's DB goes to its own Drive file. A DB is uploaded when
 # its content changed since its last upload (a hash of its rows; the backup's own bookkeeping
 # rows, meta keys drive_*, are left out so recording an upload never causes another one).
-BACKUP_DBS = ("core", "emotion", "body", "auth")
+ADAPTIVE_DIR = ".adaptive"
+ADAPTIVE_DBS = {
+    "adaptive": "state.sqlite",
+    "adaptive-mask": "mask.sqlite",
+}
+BACKUP_DBS = ("core", "emotion", "body", "auth", "adaptive", "adaptive-mask")
 # Removed with Zones and scheduling (Dec 2026): never backed up again, even if a file is still around, and never sent
 # to the History Ledger as .bak copies (Jordan: no Ledger archive of scheduling or places data). Their last Drive
 # copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db, rivia-mailbox.db) stay exactly as they are.
@@ -999,6 +1004,7 @@ RETIRED_DBS = ("places", "scheduler", "approvals", "mailbox")
 RETIRED_APPS = ()
 DRIVE_NAMES = {"core": "rivia-core.db",
                "emotion": "rivia-emotion.db", "body": "rivia-body.db", "auth": "rivia-auth.db",
+               "adaptive": "rivia-adaptive.db", "adaptive-mask": "rivia-adaptive-mask.db",
                "code": "rivia-code.tar.gz", "secrets": "rivia-secrets.tar.gz", "logs": "rivia-logs.tar.gz",
                "app": "rivia-app.tar.gz", "embed-model": "rivia-embed-model.gguf", "restore": "RESTORE.md"}
 # Full backup (Jordan, Nov 23: "include everything, secrets too ... and the .bak-* copies"): every .db,
@@ -1117,8 +1123,25 @@ def _app_db_names():
     return _scan_app_dbs()[0]
 
 
+def _adaptive_ready(path):
+    """True when an adaptive store file exists as a regular file (no symlink or hardlink) inside a
+    non-symlink .adaptive folder. Never creates the folder or file."""
+    folder = os.path.dirname(path)
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return False
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    if any(os.path.islink(path + suf) for suf in ("-wal", "-shm", "-journal")):
+        return False
+    try:
+        return os.lstat(path).st_nlink == 1
+    except OSError:
+        return False
+
+
 def _top_backup_names():
-    """Top-level DBs to back up: the known parts, plus any other non-private/non-retired .db in ~/rivia."""
+    """Top-level DBs to back up: the known parts (including adaptive stores), plus any other
+    non-private/non-retired .db in ~/rivia."""
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
@@ -1146,6 +1169,8 @@ def _db_path(name):
     if name == "auth":
         import rivia_auth
         return rivia_auth.DB_PATH
+    if name in ADAPTIVE_DBS:
+        return os.path.join(_store().rivia_dir(), ADAPTIVE_DIR, ADAPTIVE_DBS[name])
     app_db = _parse_app_db(name)
     if app_db:
         return os.path.join(_connector_data_dir(app_db[0]), app_db[1] + ".db")
@@ -1153,13 +1178,17 @@ def _db_path(name):
 
 
 def _open_part_db(name):
-    """The DB to back up, or None when its file is gone (a missing DB is never created)."""
-    if not os.path.exists(_db_path(name)):
+    """The DB to back up, or None when its file is gone or refused (a missing DB is never created)."""
+    path = _db_path(name)
+    if name in ADAPTIVE_DBS:
+        if not _adaptive_ready(path):
+            return None
+    elif not os.path.exists(path):
         return None
     if name != "core":
-        # Read-only: a backup must not change emotion.db, body.db, auth.db or any other DB.
+        # Read-only: a backup must not change emotion.db, body.db, auth.db, adaptive stores or any other DB.
         import sqlite3
-        return sqlite3.connect("file:%s?mode=ro" % _db_path(name), uri=True, timeout=10)
+        return sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path, safe="/:"), uri=True, timeout=10)
     import rivia_tools
     return rivia_tools.open_db()
 
@@ -1188,6 +1217,7 @@ def _snapshot(con, name):
     dst = sqlite3.connect(tmp)
     con.backup(dst)
     dst.close()
+    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
     return path
 
@@ -1327,7 +1357,9 @@ backup keeps these files up to date. Older versions are in **Rivia (History Ledg
    ~/.cloudflared/config.yml, and `state/*` in ~/rivia.
 3. Unpack `rivia-secrets.tar.gz`: `secrets/rivia-dotdir/` goes to ~/.rivia, `secrets/cloudflared/`
    to ~/.cloudflared and `secrets/rivia-data/` to ~/rivia. Keep these files private (chmod 600).
-4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points),
+4. Copy each `rivia-<name>.db` to ~/rivia/<name>.db (`rivia-auth.db` goes where RIVIA_DB in .env points;
+   `rivia-adaptive.db` goes to ~/rivia/.adaptive/state.sqlite and `rivia-adaptive-mask.db` goes to
+   ~/rivia/.adaptive/mask.sqlite, folder chmod 700, files chmod 600),
    and each `rivia-app-<connector>-<db>.db` to ~/rivia/connectors/<connector>/<db>.db (folder chmod 700, file chmod 600).
 5. Put `rivia-embed-model.gguf` at ~/models/embed/bge-small-en-v1.5-q8_0.gguf, and each
    `images [Rivia-managed]/<day>_<sha256>.jpg` at ~/rivia/images/<day>/<sha256>.jpg.
@@ -1708,7 +1740,8 @@ def _drive_file_id(scon, name):
 
 
 def run_drive_backup(*, force=False, only=None, light=False):
-    """Back up all of Rivia to Drive: every .db (core, emotion, body, auth and any other .db in ~/rivia, except
+    """Back up all of Rivia to Drive: every .db (core, emotion, body, auth, the adaptive stores in
+    ~/rivia/.adaptive/state.sqlite and ~/rivia/.adaptive/mask.sqlite, and any other .db in ~/rivia, except
     the retired places, scheduler, approvals and mailbox DBs), each to its own file, plus rivia-code.tar.gz, rivia-secrets.tar.gz,
     rivia-logs.tar.gz, rivia-app.tar.gz, the embedding model and RESTORE.md, each when it changed since its
     last upload. New files go into the "Rivia (Live) [Rivia-managed]" folder, and files made before it existed

@@ -477,8 +477,9 @@ ok([u for u in fake.uploads if u["name"] == "RESTORE.md"] and b"today.db" not in
    "RESTORE.md names today.db only in its not-backed-up list")
 ok(fake.files[by_db["embed-model"]["drive_file_id"]]["content"] == open(MODEL, "rb").read(),
    "the embedding model goes up whole")
-ok(not os.path.exists(os.path.join(RIVIA, "emotion.db")) and not os.path.exists(os.path.join(RIVIA, "body.db")),
-   "a missing emotion.db or body.db is skipped, never created")
+ok(not os.path.exists(os.path.join(RIVIA, "emotion.db")) and not os.path.exists(os.path.join(RIVIA, "body.db"))
+   and not os.path.exists(os.path.join(RIVIA, ".adaptive")),
+   "a missing emotion.db, body.db or .adaptive folder is skipped, never created")
 ok(sorted(u["method"] for u in fake.uploads if u["name"] != "rivia-logs.tar.gz"
           and u.get("parents") == [live_id]) == ["POST"] * 7,
    "the other seven are created (POST) in the Live folder")
@@ -1036,6 +1037,270 @@ try:
     ok(connector_force["ok"] is True and "app/new_only/example" in {f["db"] for f in connector_force["files"]},
        "forced backup uploads the connector-only DB")
     check_private_notifications(connector_force, n_connector_force, "connector forced backup")
+
+    # ── adaptive memory: .adaptive/state.sqlite and .adaptive/mask.sqlite ──
+    import shutil
+    import stat
+    import rivia_toggles as _toggles
+
+    def _read_sqlite_rows(raw_bytes, query):
+        snap_fd, snap_path = tempfile.mkstemp(prefix="rivia-check-", suffix=".db", dir=TMP)
+        os.close(snap_fd)
+        try:
+            with open(snap_path, "wb") as fh:
+                fh.write(raw_bytes)
+            c = _sq.connect(snap_path)
+            try:
+                return c.execute(query).fetchall()
+            finally:
+                c.close()
+        finally:
+            if os.path.exists(snap_path):
+                os.remove(snap_path)
+
+    def _check_private_excluded(uploads_slice, label):
+        names = [u["name"] for u in uploads_slice]
+        ok(not any("today" in n.lower() or "dream" in n.lower() or "lines.db" in n.lower()
+                   or any(db in n.lower() for db in SENSING_DBS) for n in names),
+           "%s: today.db, dream_archive, context/ and notifications/lines.db never uploaded (%s)" % (label, names))
+        ok(not any(b"private words" in fake.files[u["id"]]["content"] for u in uploads_slice),
+           "%s: private day-log bytes never uploaded" % label)
+
+    _ad_dir = os.path.join(RIVIA, ".adaptive")
+    _ad_state = os.path.join(_ad_dir, "state.sqlite")
+    _ad_mask = os.path.join(_ad_dir, "mask.sqlite")
+
+    # Missing .adaptive folder + top-level ~/rivia/adaptive.db and adaptive-mask.db must not collide.
+    ok(not os.path.exists(_ad_dir) and g._open_part_db("adaptive") is None and g._open_part_db("adaptive-mask") is None,
+       "missing .adaptive folder is skipped quietly by _open_part_db")
+    ok(g._db_path("adaptive") == _ad_state and g._db_path("adaptive-mask") == _ad_mask,
+       "_db_path maps adaptive and adaptive-mask to .adaptive/state.sqlite and .adaptive/mask.sqlite")
+    ok(g._drive_name("adaptive") == "rivia-adaptive.db"
+       and g._drive_name("adaptive-mask") == "rivia-adaptive-mask.db",
+       "_drive_name maps adaptive parts to rivia-adaptive.db and rivia-adaptive-mask.db")
+    _top_ad = os.path.join(RIVIA, "adaptive.db")
+    _top_mask = os.path.join(RIVIA, "adaptive-mask.db")
+    for _p, _tag in ((_top_ad, "top-level-adaptive"), (_top_mask, "top-level-mask")):
+        _c = _sq.connect(_p)
+        _c.execute("create table decoy(v text)")
+        _c.execute("insert into decoy values (?)", (_tag,))
+        _c.commit()
+        _c.close()
+    _top_names = g._top_backup_names()
+    ok(_top_names.count("adaptive") == 1 and _top_names.count("adaptive-mask") == 1,
+       "top-level adaptive.db / adaptive-mask.db do not duplicate adaptive parts in _top_backup_names")
+    _n_ad0 = len(fake.uploads)
+    _ad_missing = g.run_drive_backup()
+    ok(_ad_missing["ok"] is True and _ad_missing["uploaded"] is False and len(fake.uploads) == _n_ad0,
+       "missing .adaptive folder skips adaptive parts and ignores top-level adaptive.db / adaptive-mask.db")
+    ok(not os.path.exists(_ad_dir), "missing .adaptive folder is never created by backup")
+
+    # Both files uploaded with right names and content, even while l9.adaptive switch is OFF
+    # and while top-level adaptive.db / adaptive-mask.db are still on disk.
+    ok(_toggles.runs("l9.adaptive") is False, "l9.adaptive is off by default during adaptive backup test")
+    os.makedirs(_ad_dir, mode=0o700)
+    _c = _sq.connect(_ad_state)
+    _c.execute("create table facts(topic text, value text)")
+    _c.execute("create table fact_terms(term text, topic text, primary key(term, topic)) without rowid")
+    _c.execute("insert into facts values ('tea', 'oolong')")
+    _c.execute("insert into fact_terms values ('oolong', 'tea')")
+    _c.commit()
+    _c.close()
+    os.chmod(_ad_state, 0o600)
+    _c = _sq.connect(_ad_mask)
+    _c.execute("create table masks(id text primary key) without rowid")
+    _c.execute("insert into masks values ('mask-v1')")
+    _c.commit()
+    _c.close()
+    os.chmod(_ad_mask, 0o600)
+
+    _ad_state_before = open(_ad_state, "rb").read()
+    _ad_mask_before = open(_ad_mask, "rb").read()
+    _n_ad1 = len(fake.uploads)
+    _ad_first = g.run_drive_backup()
+    ok(_ad_first["ok"] is True and _ad_first["uploaded"] is True,
+       "adaptive backup uploads when .adaptive stores exist (even with l9.adaptive off)")
+    _ad_by_db = {f["db"]: f for f in _ad_first["files"]}
+    ok(set(_ad_by_db) == {"adaptive", "adaptive-mask"},
+       "only adaptive and adaptive-mask upload: %s" % sorted(_ad_by_db))
+    ok(_ad_by_db["adaptive"]["name"] == "rivia-adaptive.db"
+       and _ad_by_db["adaptive-mask"]["name"] == "rivia-adaptive-mask.db",
+       "adaptive stores use Drive names rivia-adaptive.db and rivia-adaptive-mask.db")
+    _ad_fid = _ad_by_db["adaptive"]["drive_file_id"]
+    _mask_fid = _ad_by_db["adaptive-mask"]["drive_file_id"]
+    ok(fake.files[_ad_fid]["parents"] == [live_id] and fake.files[_mask_fid]["parents"] == [live_id],
+       "adaptive stores upload into the Live folder")
+    ok(_read_sqlite_rows(fake.files[_ad_fid]["content"], "select topic, value from facts") == [("tea", "oolong")]
+       and b"top-level-adaptive" not in fake.files[_ad_fid]["content"],
+       "rivia-adaptive.db has .adaptive/state.sqlite content, not top-level adaptive.db")
+    ok(_read_sqlite_rows(fake.files[_mask_fid]["content"], "select id from masks") == [("mask-v1",)]
+       and b"top-level-mask" not in fake.files[_mask_fid]["content"],
+       "rivia-adaptive-mask.db has .adaptive/mask.sqlite content, not top-level adaptive-mask.db")
+    ok(open(_ad_state, "rb").read() == _ad_state_before and open(_ad_mask, "rb").read() == _ad_mask_before,
+       "adaptive stores are opened read-only and unchanged on disk")
+    ok(stat.S_IMODE(os.stat(os.path.join(RIVIA, "backup", "adaptive.db")).st_mode) == 0o600
+       and stat.S_IMODE(os.stat(os.path.join(RIVIA, "backup", "adaptive-mask.db")).st_mode) == 0o600,
+       "adaptive local snapshots have mode 600")
+    _check_private_excluded(fake.uploads[_n_ad1:], "adaptive first backup")
+    os.remove(_top_ad)
+    os.remove(_top_mask)
+
+    # Unchanged on a second run = no new upload.
+    _n_ad2 = len(fake.uploads)
+    _ad_quiet = g.run_drive_backup()
+    ok(_ad_quiet["ok"] is True and _ad_quiet["uploaded"] is False and len(fake.uploads) == _n_ad2,
+       "unchanged adaptive stores trigger no second upload")
+
+    # Changed state.sqlite = PATCH same file id, old version to History Ledger; mask untouched.
+    _c = _sq.connect(_ad_state)
+    _c.execute("insert into facts values ('mug', 'ceramic')")
+    _c.commit()
+    _c.close()
+    _n_ad_cp = len(fake.copies)
+    _n_ad_up = len(fake.uploads)
+    _ad_chg = g.run_drive_backup()
+    ok(_ad_chg["ok"] is True and _ad_chg["uploaded"] is True
+       and [f["db"] for f in _ad_chg["files"]] == ["adaptive"]
+       and _ad_chg["files"][0]["drive_file_id"] == _ad_fid
+       and fake.uploads[-1]["method"] == "PATCH",
+       "changed state.sqlite updates rivia-adaptive.db via PATCH without touching mask")
+    ok(len(fake.copies) == _n_ad_cp + 1 and fake.copies[-1]["from"] == _ad_fid
+       and fake.copies[-1]["parents"] == [ledger_id]
+       and fake.copies[-1]["name"].startswith("rivia-adaptive.db (")
+       and [l["kind"] for l in _ad_chg["ledger"]] == ["previous version"],
+       "previous rivia-adaptive.db goes to the History Ledger before PATCH")
+    ok(("mug", "ceramic") in _read_sqlite_rows(fake.files[_ad_fid]["content"], "select topic, value from facts"),
+       "updated rivia-adaptive.db carries the new row")
+    _check_private_excluded(fake.uploads[_n_ad_up:], "adaptive state change")
+
+    # Changed mask.sqlite = PATCH same file id, old version to History Ledger; state untouched.
+    _c = _sq.connect(_ad_mask)
+    _c.execute("insert into masks values ('mask-v2')")
+    _c.commit()
+    _c.close()
+    _n_mk_cp = len(fake.copies)
+    _n_mk_up = len(fake.uploads)
+    _mk_chg = g.run_drive_backup()
+    ok(_mk_chg["ok"] is True and _mk_chg["uploaded"] is True
+       and [f["db"] for f in _mk_chg["files"]] == ["adaptive-mask"]
+       and _mk_chg["files"][0]["drive_file_id"] == _mask_fid
+       and fake.uploads[-1]["method"] == "PATCH",
+       "changed mask.sqlite updates rivia-adaptive-mask.db via PATCH without touching state")
+    ok(len(fake.copies) == _n_mk_cp + 1 and fake.copies[-1]["from"] == _mask_fid
+       and fake.copies[-1]["parents"] == [ledger_id]
+       and fake.copies[-1]["name"].startswith("rivia-adaptive-mask.db ("),
+       "previous rivia-adaptive-mask.db goes to the History Ledger before PATCH")
+    ok(sorted(r[0] for r in _read_sqlite_rows(fake.files[_mask_fid]["content"], "select id from masks"))
+       == ["mask-v1", "mask-v2"],
+       "updated rivia-adaptive-mask.db carries both mask entries")
+    _check_private_excluded(fake.uploads[_n_mk_up:], "adaptive mask change")
+
+    # Missing single file (mask.sqlite absent): skipped quietly, never created; state still backs up.
+    os.remove(_ad_mask)
+    _c = _sq.connect(_ad_state)
+    _c.execute("insert into facts values ('lamp', 'warm')")
+    _c.commit()
+    _c.close()
+    _one_missing = g.run_drive_backup()
+    ok(_one_missing["ok"] is True and [f["db"] for f in _one_missing["files"]] == ["adaptive"]
+       and not os.path.exists(_ad_mask),
+       "missing mask.sqlite is skipped quietly and never created while state.sqlite still backs up")
+
+    # Symlink file (.adaptive/state.sqlite -> today.db): refused and skipped; mask.sqlite and core.db still back up.
+    _c = _sq.connect(_ad_mask)
+    _c.execute("create table masks(id text primary key) without rowid")
+    _c.execute("insert into masks values ('mask-v3')")
+    _c.commit()
+    _c.close()
+    os.chmod(_ad_mask, 0o600)
+    os.remove(_ad_state)
+    os.symlink(_today_db, _ad_state)
+    touch_db("core", 201)
+    _n_sym_file = len(fake.uploads)
+    ok(g._open_part_db("adaptive") is None, "_open_part_db refuses symlinked state.sqlite")
+    _sym_file_run = g.run_drive_backup()
+    _sym_file_dbs = {f["db"] for f in _sym_file_run["files"]}
+    ok(_sym_file_run["ok"] is True and "adaptive" not in _sym_file_dbs
+       and {"adaptive-mask", "core"} <= _sym_file_dbs,
+       "symlinked state.sqlite is skipped while adaptive-mask and core.db still back up: %s" % sorted(_sym_file_dbs))
+    _check_private_excluded(fake.uploads[_n_sym_file:], "symlinked state.sqlite")
+
+    # Symlinked mask.sqlite is also refused and skipped while core.db still backs up.
+    os.unlink(_ad_state)
+    os.remove(_ad_mask)
+    os.symlink(_today_db, _ad_mask)
+    touch_db("core", 202)
+    _n_sym_mask = len(fake.uploads)
+    ok(g._open_part_db("adaptive-mask") is None, "_open_part_db refuses symlinked mask.sqlite")
+    _sym_mask_run = g.run_drive_backup()
+    _sym_mask_dbs = {f["db"] for f in _sym_mask_run["files"]}
+    ok(_sym_mask_run["ok"] is True and "adaptive-mask" not in _sym_mask_dbs and "core" in _sym_mask_dbs,
+       "symlinked mask.sqlite is skipped while core.db still backs up: %s" % sorted(_sym_mask_dbs))
+    _check_private_excluded(fake.uploads[_n_sym_mask:], "symlinked mask.sqlite")
+    os.unlink(_ad_mask)
+
+    # Hardlink file (.adaptive/state.sqlite hardlinked to today.db): refused and skipped when platform supports link().
+    _linked = False
+    if hasattr(os, "link"):
+        try:
+            os.link(_today_db, _ad_state)
+            _linked = True
+        except (AttributeError, OSError):
+            _linked = False
+    if _linked:
+        touch_db("core", 205)
+        _n_hl = len(fake.uploads)
+        ok(g._open_part_db("adaptive") is None, "_open_part_db refuses hardlinked state.sqlite")
+        _hl_run = g.run_drive_backup()
+        _hl_dbs = {f["db"] for f in _hl_run["files"]}
+        ok(_hl_run["ok"] is True and "adaptive" not in _hl_dbs and "core" in _hl_dbs,
+           "hardlinked state.sqlite is skipped while core.db still backs up: %s" % sorted(_hl_dbs))
+        _check_private_excluded(fake.uploads[_n_hl:], "hardlinked state.sqlite")
+        os.unlink(_ad_state)
+
+    # Symlinked .adaptive folder: both adaptive parts refused and skipped; core.db still backs up.
+    _real_ad_target = os.path.join(TMP, "adaptive-symlink-target")
+    os.makedirs(_real_ad_target, mode=0o700)
+    _c = _sq.connect(os.path.join(_real_ad_target, "state.sqlite"))
+    _c.execute("create table facts(topic text, value text)")
+    _c.execute("insert into facts values ('secret', 'via-symlink')")
+    _c.commit()
+    _c.close()
+    _c = _sq.connect(os.path.join(_real_ad_target, "mask.sqlite"))
+    _c.execute("create table masks(id text primary key) without rowid")
+    _c.execute("insert into masks values ('via-symlink')")
+    _c.commit()
+    _c.close()
+    shutil.rmtree(_ad_dir)
+    os.symlink(_real_ad_target, _ad_dir)
+    touch_db("core", 203)
+    _n_sym_dir = len(fake.uploads)
+    ok(g._open_part_db("adaptive") is None and g._open_part_db("adaptive-mask") is None,
+       "_open_part_db refuses symlinked .adaptive folder")
+    _sym_dir_run = g.run_drive_backup()
+    _sym_dir_dbs = {f["db"] for f in _sym_dir_run["files"]}
+    ok(_sym_dir_run["ok"] is True and "adaptive" not in _sym_dir_dbs and "adaptive-mask" not in _sym_dir_dbs
+       and "core" in _sym_dir_dbs,
+       "symlinked .adaptive folder skips both adaptive parts while core.db still backs up: %s" % sorted(_sym_dir_dbs))
+    _check_private_excluded(fake.uploads[_n_sym_dir:], "symlinked .adaptive folder")
+
+    # Remove symlink so folder is missing again: skipped quietly, never recreated.
+    os.unlink(_ad_dir)
+    touch_db("core", 204)
+    _n_gone = len(fake.uploads)
+    _gone_run = g.run_drive_backup()
+    ok(_gone_run["ok"] is True and [f["db"] for f in _gone_run["files"]] == ["core"]
+       and not os.path.exists(_ad_dir),
+       "removed .adaptive folder is skipped quietly and not recreated while core.db still backs up")
+    _check_private_excluded(fake.uploads[_n_gone:], "removed .adaptive folder")
+
+    # Restore text names both adaptive files, paths, and permissions (chmod 700 / chmod 600).
+    _ad_restore = g.restore_text()
+    ok("rivia-adaptive.db" in _ad_restore and "rivia-adaptive-mask.db" in _ad_restore,
+       "restore_text() names rivia-adaptive.db and rivia-adaptive-mask.db")
+    ok("~/rivia/.adaptive/state.sqlite" in _ad_restore and "~/rivia/.adaptive/mask.sqlite" in _ad_restore
+       and "folder chmod 700, files chmod 600" in _ad_restore,
+       "restore_text() gives both adaptive restore paths and chmod 700 / chmod 600")
 finally:
     g.RETIRED_APPS = _orig_retired_apps
 
