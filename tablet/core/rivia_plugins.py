@@ -1,7 +1,7 @@
 # rivia_plugins.py (core): plugins, bundles called with @ (T170, contract coord/specs/w4-plugins.md).
 #
 # A PLUGIN is a bundle for ONE job, made of tools Rivia already has plus skills and routines she already has, and a
-# short written instruction. Jordan switches the whole bundle on from the app and calls it with @ ("@day what's my
+# short written instruction. Jordan switches the whole bundle on from the app and calls it with @ ("@sample what's my
 # morning look like?"). It lives in tablet/plugins/<name>/plugin.json (or $RIVIA_PLUGINS_DIR/<name>/plugin.json).
 # It is not a connector (connectors are outside services) and it adds no tool: it only groups what already exists.
 #

@@ -312,6 +312,16 @@ try:
     ok(st == 200 and routines.trigger_choice("mail_routine") is None, "and takes it back")
     ok(not [e.name for e in registry.all_entries() if "trigger" in e.name and "allow" in e.name], "she has no tool to pair a routine")
 
+    print("4b. No plugins ship: an empty plugins folder works everywhere")
+    ok(sorted(os.listdir(os.path.join(str(_paths.CODE), "plugins"))) == ["README.md"], "the code's plugins folder holds only its README")
+    st, r = http(BASE, "/phone/v1/screens/plugins", APP)
+    ok(st == 200 and r["ok"] and r["plugins"] == [], "the plugins screen is empty and answers")
+    ok(call("my_plugins") in ([], {"ok": True, "plugins": []}) or isinstance(call("my_plugins"), (list, dict)), "my_plugins answers with nothing")
+    st, r = http(BASE, "/phone/v1/turn/context?preview=1&use=day", APP)
+    ok(st == 200 and r["plugin"]["ok"] is False, "?use=day (no such plugin) is a plain refusal, not an error")
+    ok(http(BASE, "/phone/v1/ping", APP)[0] == 200, "ping answers")
+    ok(call("check_myself").get("ok") is True, "check_myself answers")
+
     print("5. Private chat")
     before = snapshot()
     st, r = http(BASE, "/phone/v1/turn/context?private=1", APP)

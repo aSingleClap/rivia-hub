@@ -14,7 +14,7 @@
 #       palette) and touches nothing: no mood-line log, no last_used, no question shown, no Confirm result consumed, no
 #       wait for a Flash read, no database or file opened. Any query key beginning with "priv" counts as private.
 #
-# T170: GET /phone/v1/turn/context?use=day[,errands] (also repeated use=) is an @ mention of one or two plugins. The reply
+# T170: GET /phone/v1/turn/context?use=name[,name] (also repeated use=) is an @ mention of one or two plugins. The reply
 #       then also holds "plugins" (a list, one item per name, at most 2) and, when exactly one name was asked for, "plugin"
 #       (that same item): {"ok": true, "name", "label", "text",
 #       "needs": [...]}, text being the bundle's instructions and tool list for this reply only, at most 1,800 characters

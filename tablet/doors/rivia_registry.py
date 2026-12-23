@@ -980,7 +980,7 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="my_plugins",
-        description=("Read-only. Lists the plugins Jordan has switched on (a plugin is a bundle for one job, like @day): each "
+        description=("Read-only. Lists the plugins Jordan has switched on (a plugin is a bundle for one job, like @sample): each "
                      "with its name, label, what it is for, what it still needs and examples. Give a name to read that "
                      "plugin's instructions and tool list. A plugin only suggests an order and a tone; it never changes a "
                      "tool's level, skips a card or switches anything on."),

@@ -2,7 +2,7 @@
 
 A plugin groups tools Rivia already has, plus skills and routines she already has, with a short written instruction.
 Jordan switches the whole bundle on from the app (the plugins screen) and calls it by typing `@name` before his message,
-for example `@day what's my morning look like?`. It adds no tool and it is not a connector (connectors are outside services).
+for example `@sample what's my morning look like?`. It adds no tool and it is not a connector (connectors are outside services).
 
 ## Format
 
@@ -37,8 +37,8 @@ A bundle whose connector is off loads and shows `needs: calendar`; its tool then
 
 ## In a chat
 
-The app sends `GET /phone/v1/turn/context?use=day[,errands]` (at most 2). The reply gains `plugins` (and `plugin` for one
+The app sends `GET /phone/v1/turn/context?use=name[,name]` (at most 2). The reply gains `plugins` (and `plugin` for one
 name) with `text` for that reply only, or a plain reason (unknown, off, refused, private chat). In a call she reads the same
 block with her reading tool `my_plugins`. A private chat has no plugins.
 
-Shipped: `day` (events, reminders, important mail, when to leave) and `errands` (find stops, travel time, a calendar gap that fits).
+None ship yet: Jordan decides which bundles to add.
