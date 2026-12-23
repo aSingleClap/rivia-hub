@@ -430,22 +430,60 @@ def _parse_sleep_window(raw_start, raw_end, minutes: int, d: date, ts: float):
     )
 
 
-def _parse_sleep_sessions(raw_sessions, total_minutes: int, d: date, ts: float):
+def _merge_sleep_sessions(parsed):
+    """Two trackers (a watch and a phone) can record the same night: overlapping sessions become one, and the time
+    in the overlap is counted once (minutes never exceed the merged window)."""
+    parsed = sorted(parsed, key=lambda s: (s["start_ts"], s["end_ts"]))
+    groups = []
+    for item in parsed:
+        if groups and item["start_ts"] < groups[-1][-1]["_end"]:
+            groups[-1].append(dict(item, _end=max(item["end_ts"], groups[-1][-1]["_end"])))
+        else:
+            groups.append([dict(item, _end=item["end_ts"])])
+    merged = []
+    for grp in groups:
+        if len(grp) == 1:
+            one = dict(grp[0])
+            one.pop("_end", None)
+            merged.append(one)
+            continue
+        start = min(g["start_ts"] for g in grp)
+        end = max(g["end_ts"] for g in grp)
+        biggest = max(grp, key=lambda g: (g["minutes"], g["end_ts"]))
+        span_min = int((end - start) // 60)
+        minutes = max(biggest["minutes"], min(sum(g["minutes"] for g in grp), span_min))
+        minutes = min(max(minutes, MIN_SLEEP_MIN), MAX_SLEEP_MIN)
+        first = min(grp, key=lambda g: g["start_ts"])
+        last = max(grp, key=lambda g: g["end_ts"])
+        merged.append({"start": first["start"], "end": last["end"], "start_ts": start, "end_ts": end,
+                       "minutes": minutes, "stages": biggest["stages"]})
+    return merged
+
+
+def _parse_sleep_sessions(raw_sessions, total_minutes: int, d: date, ts: float, drops=None):
     if not isinstance(raw_sessions, list) or not raw_sessions or len(raw_sessions) > MAX_SLEEP_SESSIONS_PER_DAY:
         raise HealthValidationError("sleep sessions must be a list of 1 to %d sessions" % MAX_SLEEP_SESSIONS_PER_DAY)
     parsed = []
-    sum_minutes = 0
     for item in raw_sessions:
         if not isinstance(item, dict):
             raise HealthValidationError("each sleep session must be an object")
         if item.keys() - _SLEEP_SESSION_KEYS:
             raise HealthValidationError("unsupported sleep session field")
-        mins = item.get("minutes")
-        if type(mins) is not int or not (MIN_SLEEP_MIN <= mins <= MAX_SLEEP_MIN):
-            raise HealthValidationError("sleep minutes must be a whole number from %d to %d" % (MIN_SLEEP_MIN, MAX_SLEEP_MIN))
-        s_iso, e_iso, s_ts, e_ts, elapsed_min = _parse_sleep_window(item.get("start"), item.get("end"), mins, d, ts)
-        stages = _parse_stages(item.get("stages"), mins, elapsed_min)
-        sum_minutes += mins
+        try:
+            mins = item.get("minutes")
+            if type(mins) is not int or not (MIN_SLEEP_MIN <= mins <= MAX_SLEEP_MIN):
+                raise HealthValidationError("sleep minutes must be a whole number from %d to %d" % (MIN_SLEEP_MIN, MAX_SLEEP_MIN))
+            s_iso, e_iso, s_ts, e_ts, elapsed_min = _parse_sleep_window(item.get("start"), item.get("end"), mins, d, ts)
+            try:
+                stages = _parse_stages(item.get("stages"), mins, elapsed_min)
+            except HealthValidationError:
+                stages = None   # impossible stage numbers: keep the session, drop only its stages
+                if drops is not None:
+                    drops.append("stages")
+        except HealthValidationError:
+            if drops is not None:
+                drops.append("sleep session")   # this one session is impossible: drop it, keep the rest
+            continue
         parsed.append({
             "start": s_iso,
             "end": e_iso,
@@ -454,12 +492,10 @@ def _parse_sleep_sessions(raw_sessions, total_minutes: int, d: date, ts: float):
             "minutes": mins,
             "stages": stages,
         })
-    if sum_minutes > MAX_SLEEP_MIN or sum_minutes > total_minutes + 5:
-        raise HealthValidationError("sleep session minutes exceed sleep total")
-    return parsed
+    return _merge_sleep_sessions(parsed)
 
 
-def _parse_sleep(raw, d: date, ts: float):
+def _parse_sleep(raw, d: date, ts: float, drops=None):
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -475,17 +511,30 @@ def _parse_sleep(raw, d: date, ts: float):
     if has_start != has_end:
         raise HealthValidationError("sleep start and end must both be provided")
 
+    sessions = None
+    if raw.get("sessions") is not None:
+        sessions = _parse_sleep_sessions(raw["sessions"], minutes, d, ts, drops)
+        if not sessions:
+            return None   # every session was impossible
+        # With sessions, the night is judged by the sessions (overlaps merged); the day's total follows from them.
+        minutes = min(sum(x["minutes"] for x in sessions), MAX_SLEEP_MIN)
+
     start_iso = end_iso = None
     start_ts = end_ts = None
     elapsed_min = None
     if has_start:
-        start_iso, end_iso, start_ts, end_ts, elapsed_min = _parse_sleep_window(
-            raw["start"], raw["end"], minutes, d, ts
-        )
+        try:
+            start_iso, end_iso, start_ts, end_ts, elapsed_min = _parse_sleep_window(
+                raw["start"], raw["end"], minutes, d, ts
+            )
+        except HealthValidationError:
+            if sessions is None and drops is None:
+                raise
+            if drops is not None:
+                drops.append("sleep window")   # a window over 24 hours or out of line: drop the window, keep the rest
+            start_iso = end_iso = start_ts = end_ts = elapsed_min = None
 
-    sessions = None
-    if raw.get("sessions") is not None:
-        sessions = _parse_sleep_sessions(raw["sessions"], minutes, d, ts)
+    if sessions is not None:
         longest = max(sessions, key=lambda s: (s["minutes"], s["end_ts"]))
         main_minutes = longest["minutes"] if longest["minutes"] >= MAIN_SLEEP_MIN else None
         if start_iso is None:
@@ -494,7 +543,13 @@ def _parse_sleep(raw, d: date, ts: float):
     else:
         main_minutes = minutes if minutes >= MAIN_SLEEP_MIN else None
 
-    stages = _parse_stages(raw.get("stages"), minutes, elapsed_min)
+    try:
+        stages = _parse_stages(raw.get("stages"), minutes, elapsed_min)
+    except HealthValidationError:
+        if drops is None:
+            raise
+        drops.append("stages")
+        stages = None
     return {
         "start": start_iso,
         "end": end_iso,
@@ -521,66 +576,91 @@ def _canonical_exercise_type(raw) -> str:
     return "workout"
 
 
-def _parse_exercises(raw, d: date, ts: float) -> list[dict]:
+def _parse_exercises(raw, d: date, ts: float, drops=None) -> list[dict]:
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > MAX_EXERCISES_PER_DAY:
         raise HealthValidationError("exercises must be a list of at most %d sessions" % MAX_EXERCISES_PER_DAY)
-    out = []
+    found = []
     seen = set()
-    total_minutes = 0
+    midnight = datetime.combine(d, datetime.min.time(), tzinfo=rtime.TZ).timestamp()
     for item in raw:
         if not isinstance(item, dict):
             raise HealthValidationError("each exercise session must be an object")
         if item.keys() - _EXERCISE_KEYS:
             raise HealthValidationError("unsupported exercise field")
         kind = _canonical_exercise_type(item.get("type"))
-        minutes = item.get("minutes")
-        if type(minutes) is not int or not (1 <= minutes <= MAX_EXERCISE_MIN):
-            raise HealthValidationError("exercise minutes must be a whole number from 1 to %d" % MAX_EXERCISE_MIN)
-        start_ts, start_dt = _parse_timestamp(item.get("start"), "exercise.start")
-        if start_ts > ts + MAX_FUTURE_SKEW_S:
-            raise HealthValidationError("exercise start cannot be in the future")
-        end_ts = start_ts + minutes * 60
-        if end_ts > ts + MAX_FUTURE_SKEW_S:
-            raise HealthValidationError("exercise end cannot be in the future")
         try:
-            end_dt = datetime.fromtimestamp(end_ts, rtime.TZ)
-        except (ValueError, OverflowError, OSError):
-            raise HealthValidationError("exercise end is out of range") from None
-        start_day = start_dt.date()
-        end_day = end_dt.date()
-        valid_day = (start_day == d) or (start_day == d - timedelta(days=1) and end_day == d)
-        if not valid_day:
-            raise HealthValidationError("exercise start does not match day")
+            minutes = item.get("minutes")
+            if type(minutes) is not int or not (1 <= minutes <= MAX_EXERCISE_MIN):
+                raise HealthValidationError("exercise minutes must be a whole number from 1 to %d" % MAX_EXERCISE_MIN)
+            start_ts, start_dt = _parse_timestamp(item.get("start"), "exercise.start")
+            if start_ts > ts + MAX_FUTURE_SKEW_S:
+                raise HealthValidationError("exercise start cannot be in the future")
+            end_ts = start_ts + minutes * 60
+            if end_ts > ts + MAX_FUTURE_SKEW_S:
+                raise HealthValidationError("exercise end cannot be in the future")
+            try:
+                end_dt = datetime.fromtimestamp(end_ts, rtime.TZ)
+            except (ValueError, OverflowError, OSError):
+                raise HealthValidationError("exercise end is out of range") from None
+            start_day = start_dt.date()
+            end_day = end_dt.date()
+            valid_day = (start_day == d) or (start_day == d - timedelta(days=1) and end_day == d)
+            # The app rounds minutes: a session that ends up to 30 seconds short of midnight really crossed it and
+            # belongs to the day it was sent for.
+            if not valid_day and start_day == d - timedelta(days=1) and end_ts >= midnight - 30:
+                valid_day = True
+            if not valid_day:
+                raise HealthValidationError("exercise start does not match day")
+        except HealthValidationError:
+            if drops is None:
+                raise
+            drops.append("exercise")
+            continue
         dedup_key = (kind, start_ts, minutes)
         if dedup_key in seen:
             continue
         seen.add(dedup_key)
-        total_minutes += minutes
-        if total_minutes > MAX_EXERCISE_MIN:
-            raise HealthValidationError("total daily exercise minutes are out of range")
-        out.append({
-            "type": kind,
-            "start": start_dt.isoformat(timespec="seconds"),
-            "start_ts": start_ts,
-            "minutes": minutes,
-        })
-    out.sort(key=lambda e: (e["start_ts"], e["type"], e["minutes"]))
+        found.append({"type": kind, "start": start_dt.isoformat(timespec="seconds"), "start_ts": start_ts,
+                      "minutes": minutes, "_end": start_ts + minutes * 60})
+    # Overlapping sessions (two trackers): the time is counted once.
+    found.sort(key=lambda e: (e["start_ts"], e["type"], e["minutes"]))
+    merged = []
+    for e in found:
+        if merged and e["start_ts"] < merged[-1]["_end"]:
+            last = merged[-1]
+            end = max(last["_end"], e["_end"])
+            span = int(round((end - last["start_ts"]) / 60.0))
+            last["minutes"] = max(last["minutes"], e["minutes"], min(last["minutes"] + e["minutes"], span))
+            last["_end"] = max(end, last["start_ts"] + last["minutes"] * 60)
+        else:
+            merged.append(dict(e))
+    out = []
+    total_minutes = 0
+    for e in merged:
+        room = MAX_EXERCISE_MIN - total_minutes
+        if room <= 0:
+            if drops is not None:
+                drops.append("exercise")
+            continue
+        mins = min(e["minutes"], room)   # the day's total never goes over the day
+        total_minutes += mins
+        out.append({"type": e["type"], "start": e["start"], "start_ts": e["start_ts"], "minutes": mins})
     return out
 
 
-def _validate_day(raw, ts: float) -> dict:
+def _validate_day(raw, ts: float, drops=None) -> dict:
     if not isinstance(raw, dict):
         raise HealthValidationError("each day entry must be an object")
     if raw.keys() - _DAY_KEYS:
         raise HealthValidationError("unsupported health field")
     d = _parse_day(raw.get("day"), ts)
     steps = _parse_steps(raw.get("steps"))
-    sleep = _parse_sleep(raw.get("sleep"), d, ts)
+    sleep = _parse_sleep(raw.get("sleep"), d, ts, drops)
     resting_hr = _parse_hr(raw.get("resting_hr"), "resting_hr", MAX_RESTING_HR)
     avg_hr = _parse_hr(raw.get("avg_hr"), "avg_hr", MAX_AVG_HR)
-    exercises = _parse_exercises(raw.get("exercises"), d, ts)
+    exercises = _parse_exercises(raw.get("exercises"), d, ts, drops)
     return {
         "day": d.isoformat(),
         "steps": steps,
@@ -591,6 +671,11 @@ def _validate_day(raw, ts: float) -> dict:
     }
 
 
+class _Validated(list):
+    """The days that passed, plus how many pieces (days, sleep or exercise parts) were dropped as impossible."""
+    dropped = 0
+
+
 def _validate_days_batch(days, ts: float) -> list[dict]:
     if not isinstance(days, list):
         raise HealthValidationError("days must be a list")
@@ -598,10 +683,19 @@ def _validate_days_batch(days, ts: float) -> list[dict]:
         raise HealthValidationError("send at most %d days per call" % MAX_DAYS_PER_CALL)
     # Deduplicate same day within one batch: later entry wins (same semantics as sending again).
     by_day: dict[str, dict] = {}
+    dropped = 0
     for entry in days:
-        clean = _validate_day(entry, ts)
+        drops: list = []
+        try:
+            clean = _validate_day(entry, ts, drops)
+        except HealthValidationError:
+            dropped += 1   # one odd day never throws away the whole sync
+            continue
+        dropped += len(drops)
         by_day[clean["day"]] = clean
-    return [by_day[k] for k in sorted(by_day)]
+    out = _Validated(by_day[k] for k in sorted(by_day))
+    out.dropped = dropped
+    return out
 
 
 # ---------- writes (app_button only) ----------
@@ -621,7 +715,7 @@ def ingest_days(days, *, door, now=None) -> dict:
     today = _today_date(ts)
     cutoff = _retention_cutoff(today)
     kept = [d for d in validated if d["day"] >= cutoff]
-    expired_in_batch = len(validated) - len(kept)
+    expired_in_batch = len(validated) - len(kept) + getattr(validated, "dropped", 0)
 
     with _LOCK:
         if not is_on() or _DELETE_GEN != start_gen:

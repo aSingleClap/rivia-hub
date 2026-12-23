@@ -389,6 +389,19 @@ try:
     src = "".join(open(os.path.join(str(_paths.CODE), d, f), encoding="utf-8").read()
                   for d, f in (("core", "rivia_history.py"), ("doors", "rivia_history_app.py"), ("doors", "rivia_routines_app.py")))
     ok("rivia_emotion" not in src and "set_emotion" not in src, "none of the new modules touches her mood")
+    print("7. T215: reminders in the activity screen; big import and notebook parts fit")
+    st, scr = http(BASE, "/phone/v1/screens/activity", APP)
+    ok(st == 200 and scr["ok"] and "reminder" in scr["unavailable"],
+       "the activity screen through the real server: calendar not on, so 'reminder' is unavailable and the rest comes")
+    big = {"action": "x", "text": "a/" * 50000}   # about 100 KB
+    for route in ("import", "notebooks"):
+        st, _r = http(BASE, "/phone/v1/settings/" + route, APP, big)
+        ok(st != 413, "settings/%s takes a 100 KB body (not 413): %s" % (route, st))
+        st, _r = http(BASE, "/phone/v1/settings/" + route, APP, {"action": "x", "text": "a" * 170000})
+        ok(st == 413, "settings/%s over 160 KB is 413" % route)
+    st, _r = http(BASE, "/phone/v1/settings/email", APP, {"action": "label", "value": "a/" * 50000})
+    ok(st == 413, "other settings routes keep the 64 KB limit")
+
     print("\n%d checks passed" % COUNT["n"])
 finally:
     pass

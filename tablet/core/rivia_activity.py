@@ -19,6 +19,8 @@ import json
 import os
 import re
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
@@ -28,7 +30,9 @@ import rivia_builder as builder
 import rivia_connectors as connectors
 import rivia_followups as followups
 import rivia_routines as rt
+import rivia_rules as rules
 import rivia_store as store
+import rivia_taint as taint
 import rivia_time as rtime
 import rivia_triggers as triggers
 
@@ -37,6 +41,9 @@ OPEN_SCREENS = ("approvals", "job_log", "triggers", "followups", "reminders", "c
 DONE_DAYS = 7
 DONE_MAX = 50
 SCHEDULED_MAX = 30
+REMINDER_MAX = 5
+REMINDER_CACHE_S = 300   # his reminders are kept in memory this long
+REMINDER_WAIT_S = 2      # a slow Google read never holds the screen longer than this
 TITLE_MAX = 120
 DETAIL_MAX = 200
 TOOL_MAX_PER_LIST = 10
@@ -310,9 +317,70 @@ def _confirm_rows(now):
     return out
 
 
+_REMINDER_CACHE = {"at": None, "rows": []}
+_REMINDER_LOCK = threading.Lock()
+
+
+def _read_reminders(box):
+    """Runs on its own thread. Reads his reminder list through the calendar connector as background work
+    (origin "proactive", and no call-log row at all, so it is never her tool use) and (taint.no_mark, this thread only) never starts the
+    ten-minute rule; marks from other threads still count."""
+    try:
+        import rivia_registry as registry
+        with taint.no_mark(), rules.origin_context("proactive"):
+            entry = registry.entry_by_name("calendar_reminder_list")
+            if entry is None or entry.fn is None:
+                raise RuntimeError("no reminder list")
+            # the same guarded path as her door (switch, permission, rules), but no call-log row: a screen read leaves no trace
+            res = registry._wrap_entry_fn(entry, door="app", log_calls=False)(days=30)
+        if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("reminders"), list):
+            box["error"] = "reminder list not available"
+        else:
+            box["reminders"] = res["reminders"]
+    except Exception as exc:  # noqa: BLE001
+        box["error"] = type(exc).__name__
+    finally:
+        box["done"] = True
+
+
+def _reminder_rows(now):
+    """His next reminders (the Rivia Reminders calendar, through the calendar connector's own list): at most 5, soonest
+    first, kept 5 minutes. Calendar off, no permission or Google slower than 2 seconds: raises, so "reminder" goes
+    under "unavailable" and the rest of the screen still comes at once."""
+    out = _empty()
+    with _REMINDER_LOCK:
+        fresh = _REMINDER_CACHE["at"] is not None and 0 <= time.time() - _REMINDER_CACHE["at"] < REMINDER_CACHE_S
+        cached = list(_REMINDER_CACHE["rows"]) if fresh else None
+    if cached is None:
+        box = {}
+        worker = threading.Thread(target=_read_reminders, args=(box,), daemon=True)
+        worker.start()
+        worker.join(REMINDER_WAIT_S)
+        if not box.get("done") or "reminders" not in box:
+            raise RuntimeError("reminders not available")
+        cached = []
+        for r in box["reminders"]:
+            try:
+                start = datetime.fromisoformat(str(r["start"]).strip().replace("Z", "+00:00"))
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=rtime.TZ)
+                cached.append((start.timestamp(), r.get("id"), r.get("title"), bool(r.get("from_others"))))
+            except (KeyError, TypeError, ValueError):
+                continue
+        cached.sort(key=lambda t: (t[0], str(t[1])))
+        cached = cached[:REMINDER_MAX]
+        with _REMINDER_LOCK:
+            _REMINDER_CACHE["at"], _REMINDER_CACHE["rows"] = time.time(), list(cached)
+    for at, rid, title, from_others in cached:
+        out["scheduled"].append(_item("reminder", rid, title, "A reminder you set.", at, "scheduled", "reminders",
+                                      untrusted=from_others))
+    return out
+
+
 _SOURCE_FUNCS = (
     ("blueprints", _blueprints), ("goals", _goals), ("agent_jobs", _agent_job_rows), ("routines", _routine_rows),
     ("triggers", _trigger_rows), ("followups", _followup_rows), ("confirms", _confirm_rows),
+    ("reminder", _reminder_rows),
 )
 
 
@@ -360,7 +428,7 @@ def view(now=None):
 
 
 _GENERIC_SOURCE = {"goal": "goal", "blueprint": "blueprint", "agent_job": "agent job", "trigger": "trigger",
-                   "routine": "routine", "confirm": "action", "followup": "follow-up"}
+                   "routine": "routine", "reminder": "reminder", "confirm": "action", "followup": "follow-up"}
 
 
 def tool_my_activity(now=None):
@@ -376,5 +444,7 @@ def tool_my_activity(now=None):
                 item = dict(item, title="%s %s from outside text" % ("An" if kind[0] in "aeiou" else "A", kind),
                             detail="")
             kept.append(item)
+            if item["source"] == "reminder" and item["_u"]:
+                taint.mark("outside_text")   # a reminder somebody else made is outside text once SHE reads it
         full[key] = _strip(kept)
     return full

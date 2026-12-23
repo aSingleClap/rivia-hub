@@ -288,6 +288,15 @@ for bad in ("INBOX", "inbox", "Sent", "SPAM", "Trash", "IMPORTANT", "CATEGORY_UP
     ok(not gmail.valid_mail_label(bad), "label %r is refused" % (bad,))
 
 # =============================================================================
+reset(label_on=False)
+mw.set_settings(label="ForRivia ", door="app_button", now=NOW)
+ok(mw.get_settings()["label"] == "ForRivia", "a trailing space from a phone keyboard is trimmed before the label is checked")
+try:
+    mw.set_settings(label="   ", door="app_button", now=NOW)
+    ok(False, "a label of only spaces is still refused")
+except mw.MailWatchError:
+    ok(True, "a label of only spaces is still refused")
+
 print("3. Part B end to end: seeding, label, caps, restart, switches")
 # =============================================================================
 reset()

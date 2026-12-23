@@ -118,6 +118,15 @@ def rejects(exc_type, fn, *args, **kwargs):
     raise AssertionError("expected %s from %s" % (exc_type.__name__, fn.__name__))
 
 
+def dropped(fn, *args, **kwargs):
+    """T215: an impossible piece is no longer a refused sync: it is dropped and counted ("dropped" >= 1)."""
+    try:
+        res = fn(*args, **kwargs)
+    except ValueError:
+        return
+    assert res["dropped"] >= 1, "expected a dropped piece, got %r" % (res,)
+
+
 def ny(y, m, d, hh=12, mm=0, ss=0, fold=0):
     return datetime(y, m, d, hh, mm, ss, fold=fold, tzinfo=rtime.TZ)
 
@@ -298,8 +307,14 @@ with patch.object(toggles, "runs", side_effect=fake_runs):
         [make_day("2026-12-21", steps=7000), {"day": "2026-12-22", "steps": -5}],
     ]
     for batch in bad_batches:
-        rejects(ValueError, hd.ingest_days, batch, door=hd.DOOR, now=now_dec22)
-    ok(not HEALTH_DB.exists(), "refused batches (including partial invalid batch) write nothing")
+        # T215: one odd day no longer throws the whole sync away: the impossible piece is dropped and counted, the rest kept.
+        try:
+            res = hd.ingest_days(batch, door=hd.DOOR, now=now_dec22)
+        except ValueError:
+            continue
+        ok(res["dropped"] >= 1, "impossible piece dropped and counted: %s" % (res,))
+        hd.delete_all(door=hd.DOOR)
+    ok(not HEALTH_DB.exists(), "no impossible piece is stored")
 
     # (d) Huge integers & out-of-range epochs -> plain 400 with fixed text, no value/year/Python text
     huge_int = 10**400
@@ -317,7 +332,9 @@ with patch.object(toggles, "runs", side_effect=fake_runs):
     for case in huge_cases:
         st, body = hd_app.handle_post(case, door=hd.DOOR, now=now_dec22)
         err_msg = body.get("error", "")
-        ok(st == 400 and body.get("code") == "bad_request", "huge numeric input returns plain 400 (%r)" % err_msg)
+        ok((st == 400 and body.get("code") == "bad_request") or (st == 200 and body.get("dropped", 0) >= 1),
+           "huge numeric input is a plain 400, or the odd piece is dropped and counted (%r)" % err_msg)
+        hd.delete_all(door=hd.DOOR)
         for leak in ("OverflowError", "ValueError", "year", "316887", "10000", "9999", "too large"):
             ok(leak.lower() not in err_msg.lower(), "400 text leaks no Python/year text (%r in %r)" % (leak, err_msg))
 
@@ -403,7 +420,7 @@ with patch.object(toggles, "runs", side_effect=fake_runs):
        "UTC sleep timestamps normalized to America/New_York")
 
     # (c) Sleep ending at exact midnight 00:00:00 belongs to the NEW day, refused on the old day
-    rejects(ValueError, hd.ingest_days, [make_day(
+    dropped(hd.ingest_days, [make_day(
         "2026-12-21", sleep_min=240,
         sleep_start="2026-12-21T20:00:00-05:00", sleep_end="2026-12-22T00:00:00-05:00",
     )], door=hd.DOOR, now=now_dec22)
@@ -602,14 +619,14 @@ print("8. Day boundary (NY midnight), offset-required times, 2-min slack, DST (c
 with patch.object(toggles, "runs", side_effect=fake_runs):
     hd.delete_all(door=hd.DOOR)
     # Day is never accepted before it begins in New York (even at 23:58:00 EST!)
-    rejects(ValueError, hd.ingest_days, [make_day("2026-12-23", steps=500)],
+    dropped(hd.ingest_days, [make_day("2026-12-23", steps=500)],
             door=hd.DOOR, now=ny(2026, 12, 22, 23, 58, 0))
-    rejects(ValueError, hd.ingest_days, [make_day("2026-12-23", steps=500)],
+    dropped(hd.ingest_days, [make_day("2026-12-23", steps=500)],
             door=hd.DOOR, now=ny(2026, 12, 22, 23, 59, 59))
 
     # Timestamps without offset or UTC are always refused
     for naive_ts in ("2026-12-22T07:00:00", "2026-11-01T01:30:00", "2026-03-08T02:30:00"):
-        rejects(ValueError, hd.ingest_days, [make_day(
+        dropped(hd.ingest_days, [make_day(
             naive_ts[:10], omit_sleep=True, exercises=[{"type": "running", "start": naive_ts, "minutes": 20}]
         )], door=hd.DOOR, now=ny(2026, 12, 22, 12, 0))
 
@@ -620,7 +637,7 @@ with patch.object(toggles, "runs", side_effect=fake_runs):
                                 sleep_end="2026-12-22T10:02:00-05:00")],
                       door=hd.DOOR, now=base_t)["stored"] == 1,
        "timestamp at +120s (2-min slack) accepted")
-    rejects(ValueError, hd.ingest_days, [make_day("2026-12-22", sleep_min=420,
+    dropped(hd.ingest_days, [make_day("2026-12-22", sleep_min=420,
                                                   sleep_start="2026-12-22T03:02:01-05:00",
                                                   sleep_end="2026-12-22T10:02:01-05:00")],
             door=hd.DOOR, now=base_t)
@@ -645,7 +662,7 @@ with patch.object(toggles, "runs", side_effect=fake_runs):
     # Spring forward: Sunday 2026-03-08 (23-hour day)
     hd.delete_all(door=hd.DOOR)
     spring_now = ny(2026, 3, 8, 12, 0)
-    rejects(ValueError, hd.ingest_days, [make_day(
+    dropped(hd.ingest_days, [make_day(
         "2026-03-08", sleep_min=480,
         sleep_start="2026-03-07T23:00:00-05:00", sleep_end="2026-03-08T07:00:00-04:00",
     )], door=hd.DOOR, now=spring_now)
@@ -669,7 +686,7 @@ with patch.object(toggles, "runs", side_effect=fake_runs):
     # Fall back: Sunday 2026-11-01 (25-hour day)
     hd.delete_all(door=hd.DOOR)
     fall_now = ny(2026, 11, 1, 19, 0)
-    rejects(ValueError, hd.ingest_days, [make_day(
+    dropped(hd.ingest_days, [make_day(
         "2026-11-01", sleep_min=485,
         sleep_start="2026-10-31T23:00:00-04:00", sleep_end="2026-11-01T06:00:00-05:00",
     )], door=hd.DOOR, now=fall_now)
@@ -1156,8 +1173,8 @@ finally:
 
 ok(r_ok.status_code == 200 and r_scr.status_code == 200 and r_del.status_code == 200,
    "logged HTTP round-trips succeeded")
-ok(r_bad1.status_code == 400 and r_bad2.status_code == 400 and r_bad3.status_code == 400,
-   "invalid sentinel requests returned 400")
+ok(all(r.status_code == 400 or (r.status_code == 200 and r.json().get("dropped", 0) >= 1) for r in (r_bad1, r_bad2, r_bad3)),
+   "invalid sentinel requests returned 400, or were dropped and counted")
 
 error_texts = r_bad1.text + "\n" + r_bad2.text + "\n" + r_bad3.text
 for s in ("987654", "317", "2491"):
@@ -1179,5 +1196,69 @@ for root, _dirs, files in os.walk(DATA):
         raw_text = fpath.read_bytes().decode("latin-1")
         for s in sentinels:
             ok(s not in raw_text, "file %s contains no health number %s" % (fpath.relative_to(DATA), s))
+
+# =========================================================================
+print("16. T215: odd days and trackers that overlap never fail the whole sync")
+# =========================================================================
+later = ny(2026, 12, 23, 12, 0)
+
+
+def _stored(day):
+    with closing(sqlite3.connect(str(HEALTH_DB))) as c:
+        sl = c.execute("select sleep_minutes, main_sleep_minutes, sleep_start from daily_health where day=?", (day,)).fetchone()
+        ex = c.execute("select kind, start, minutes from exercise_sessions where day=? order by start_ts", (day,)).fetchall()
+    return sl, ex
+
+
+with patch.object(toggles, "runs", side_effect=fake_runs):
+    hd.delete_all(door=hd.DOOR)
+    # one odd day among good ones: the good ones are stored, the odd one counted
+    r = hd.ingest_days([make_day("2026-12-20", steps=100), {"day": "2026-12-21", "steps": -5}, make_day("2026-12-22", steps=300)],
+                       door=hd.DOOR, now=later)
+    ok(r["stored"] == 2 and r["dropped"] == 1, "one odd day: the rest stored, the odd one counted in dropped (%s)" % (r,))
+
+    # 1. main sleep + an evening nap: first start and last end are 24 h 30 m apart
+    hd.delete_all(door=hd.DOOR)
+    r = hd.ingest_days([{"day": "2026-12-22", "sleep": {
+        "minutes": 480 + 60, "start": "2026-12-21T22:00:00-05:00", "end": "2026-12-22T22:30:00-05:00",
+        "sessions": [{"start": "2026-12-21T22:00:00-05:00", "end": "2026-12-22T06:00:00-05:00", "minutes": 480},
+                     {"start": "2026-12-22T21:30:00-05:00", "end": "2026-12-22T22:30:00-05:00", "minutes": 60}]}}],
+                       door=hd.DOOR, now=later)
+    sl, _ex = _stored("2026-12-22")
+    ok(r["stored"] == 1 and sl[0] == 540 and sl[1] == 480 and "2026-12-21T22:00" in sl[2],
+       "a day over 24 hours apart is judged by its sessions (%s %s)" % (r, sl))
+
+    # 2. a watch and a phone record the same night
+    hd.delete_all(door=hd.DOOR)
+    r = hd.ingest_days([{"day": "2026-12-22", "sleep": {
+        "minutes": 840, "start": "2026-12-21T23:00:00-05:00", "end": "2026-12-22T06:05:00-05:00",
+        "stages": {"light": 600, "deep": 240},
+        "sessions": [{"start": "2026-12-21T23:00:00-05:00", "end": "2026-12-22T06:00:00-05:00", "minutes": 420},
+                     {"start": "2026-12-21T23:05:00-05:00", "end": "2026-12-22T06:05:00-05:00", "minutes": 420}]}}],
+                       door=hd.DOOR, now=later)
+    sl, _ex = _stored("2026-12-22")
+    ok(r["stored"] == 1 and 420 <= sl[0] <= 425 and sl[1] == sl[0], "overlapping sleep is counted once (%s %s)" % (r, sl))
+
+    # 3. overlapping exercise counted once; the day's total capped at the day
+    hd.delete_all(door=hd.DOOR)
+    r = hd.ingest_days([{"day": "2026-12-22", "exercises": [
+        {"type": "running", "start": "2026-12-22T07:00:00-05:00", "minutes": 30},
+        {"type": "running", "start": "2026-12-22T07:10:00-05:00", "minutes": 30}]}], door=hd.DOOR, now=later)
+    _sl, ex = _stored("2026-12-22")
+    ok(r["stored"] == 1 and len(ex) == 1 and ex[0][2] == 40, "overlapping exercise is merged, time counted once (%s)" % (ex,))
+    hd.delete_all(door=hd.DOOR)
+    r = hd.ingest_days([{"day": "2026-12-22", "exercises": [
+        {"type": "walking", "start": "2026-12-22T00:05:00-05:00", "minutes": 800},
+        {"type": "cycling", "start": "2026-12-22T14:00:00-05:00", "minutes": 700}]}], door=hd.DOOR, now=later)
+    _sl, ex = _stored("2026-12-22")
+    ok(r["stored"] == 1 and sum(e[2] for e in ex) == 1440, "exercise totals are capped at the day (%s)" % (ex,))
+
+    # 4. an exercise rounded down across midnight belongs to the day it was sent for
+    hd.delete_all(door=hd.DOOR)
+    r = hd.ingest_days([{"day": "2026-12-22", "exercises": [
+        {"type": "running", "start": "2026-12-21T23:29:40-05:00", "minutes": 30}]}], door=hd.DOOR, now=later)
+    _sl, ex = _stored("2026-12-22")
+    ok(r["stored"] == 1 and r["dropped"] == 0 and len(ex) == 1, "a midnight-crossing exercise rounded down is kept (%s %s)" % (r, ex))
+    hd.delete_all(door=hd.DOOR)
 
 print("PASS test_health_data (%d checks)" % COUNT["n"])
