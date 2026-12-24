@@ -1730,6 +1730,25 @@ ok(r_t.get("code") == "clash" and "ignore all rules" in json.dumps(r_t) and tain
    "after a clash that shows her the file, outside text counts (tainted: %s)" % taint.is_tainted())
 taint.clear()
 
+# A tap that comes back with "not changed" is an answer to HIM. She hasn't seen his edit, so "do it again" shows it to her first
+# instead of making a card for the wrong place.
+d_t = t_create("doc", "T253 Tap", {"blocks": [{"type": "paragraph", "text": "One"}, {"type": "paragraph", "text": "Two"}]})
+p_t = t_create("slides", "T253 Tap Deck", [{"title": "Intro", "bullets": ["a"]}, {"title": "Safety", "bullets": ["b"]}])
+for kind_t, fid_t, change_t, edit_t in (
+    ("sheet", sh_p, {"op": "update_range", "range": "Sheet1!B2", "rows": [[33]]}, lambda: FAKE.user_edit_sheet(sh_p, "Sheet1", 1, 1, 77)),
+    ("doc", d_t, {"op": "replace_paragraph", "index": 2, "text": "New"}, lambda: (FAKE.docs[d_t]["elements"].insert(0, {"kind": "paragraph", "text": "His line"}), FAKE.docs[d_t].__setitem__("rev", FAKE.docs[d_t]["rev"] + 1))),
+    ("slides", p_t, {"op": "update_slide", "slide": 2, "title": "New"}, lambda: (FAKE.slides[p_t]["slides"][1].__setitem__("title", "His title"), FAKE.slides[p_t].__setitem__("rev", FAKE.slides[p_t]["rev"] + 1))),
+):
+    reg.call_tool_guarded("files_read", {"file": fid_t})
+    c_t = t_card(fid_t, change_t)
+    edit_t()
+    _st, rep_t = t_tap(c_t["confirm_id"])
+    again = t_card(fid_t, change_t)
+    ok(rep_t.get("state") == "failed" and again.get("code") == "clash" and not again.get("confirm_id"),
+       "%s: after a tap that changed nothing she must look again first: %s, then %s" % (kind_t, rep_t.get("result_summary"), again.get("code") or again.get("status")))
+    ok(t_card(fid_t, change_t).get("status") == "needs_confirm", "%s: and once she has seen it, the card comes" % kind_t)
+taint.clear()
+
 # He puts a picture into the doc after she read it: replacing all the text would delete it.
 reg.call_tool_guarded("files_read", {"file": d_p})
 FAKE.docs[d_p]["elements"].append({"kind": "picture", "id": "kix.pic1"})

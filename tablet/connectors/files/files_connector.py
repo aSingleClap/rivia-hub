@@ -1532,8 +1532,10 @@ def _latest_doc(doc_data: dict) -> dict:
     return {"blocks": _number_doc_blocks(blocks), "text": text}
 
 
-def _doc_clash(rec: dict, doc_data: dict, msg: str) -> dict:
-    _db_set_seen_hash(rec["id"], _doc_hash(doc_data))
+def _doc_clash(rec: dict, doc_data: dict, msg: str, she_sees_it: bool = True) -> dict:
+    # At the tap only HE gets an answer: she has not seen his edit then and must look again before the next card.
+    if she_sees_it:
+        _db_set_seen_hash(rec["id"], _doc_hash(doc_data))
     return _fail(
         "clash", msg, untrusted=True, source="files", outside_text_notice=OUTSIDE_TEXT_NOTICE,
         revision_id=str(doc_data.get("revisionId") or ""), latest=_latest_doc(doc_data), link=rec["link"],
@@ -1565,7 +1567,8 @@ def _check_doc_seen(rec: dict, change: dict, doc_data: dict) -> dict | None:
     if base is None:
         return _doc_read_first(rec, doc_data)
     if base != cur:
-        return _doc_clash(rec, doc_data, "The document changed since I last read it, so I didn't overwrite it. I re-read the latest version — check it and try again.")
+        return _doc_clash(rec, doc_data, "The document changed since I last read it, so I didn't overwrite it. I re-read the latest version — check it and try again.",
+                          she_sees_it=_carried_hash(change) is None)
     return None
 
 
@@ -1693,7 +1696,7 @@ def _edit_doc(rec: dict, change: dict) -> dict:
             rev_id = str(fresh_data.get("revisionId") or "")
             continue
         if replacing:
-            return _doc_clash(rec, fresh_data, "The document changed while I was editing it, so I didn't overwrite it. I re-read the latest version — check it and try again.")
+            return _doc_clash(rec, fresh_data, "The document changed while I was editing it, so I didn't overwrite it. I re-read the latest version — check it and try again.", she_sees_it=False)
         return _fail(
             "clash",
             "The document changed while I was editing it, so I didn't overwrite it. I re-read the latest version — check it and try again.",
@@ -1739,13 +1742,14 @@ def _sheet_target(change: dict, op: str, rows: list[list], sheet_name: str) -> t
     return _format_a1_end(start_row, rows, sheet_name), None
 
 
-def _sheet_latest(file_id: str, target_range: str, default_sheet: str) -> dict:
+def _sheet_latest(file_id: str, target_range: str, default_sheet: str, she_sees_it: bool = True) -> dict:
     formula, rr, err = _sheet_values(file_id, target_range, "FORMULA")
     shown, _r2, err2 = _sheet_values(file_id, target_range, "FORMATTED_VALUE")
     if err is not None or err2 is not None:
         return {"range": target_range, "rows": []}
-    _db_add_sheet_read(file_id, target_range, default_sheet, formula)
-    _db_set_sheet_stale(file_id, False)
+    if she_sees_it:
+        _db_add_sheet_read(file_id, target_range, default_sheet, formula)
+        _db_set_sheet_stale(file_id, False)
     return {"range": rr, "rows": shown, "formulas": _sheet_formulas_map(rr, default_sheet, formula)}
 
 
@@ -1778,7 +1782,7 @@ def _check_sheet_seen(rec: dict, change: dict, target_range: str, default_sheet:
                 untrusted=True, source="files", outside_text_notice=OUTSIDE_TEXT_NOTICE, latest=latest, link=rec["link"],
             )
     if not _grids_equal(current, expected):
-        latest = _sheet_latest(file_id, target_range, default_sheet)
+        latest = _sheet_latest(file_id, target_range, default_sheet, she_sees_it=not isinstance(carried, dict))
         return _fail(
             "clash",
             "Those cells changed since I last read them, so I didn't overwrite them. I re-read the latest values — check them and try again.",
@@ -1872,8 +1876,9 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
     )
 
 
-def _slides_seen_fail(rec: dict, pres: dict, code: str, msg: str) -> dict:
-    _db_set_seen_hash(rec["id"], _slides_hash(pres))
+def _slides_seen_fail(rec: dict, pres: dict, code: str, msg: str, she_sees_it: bool = True) -> dict:
+    if she_sees_it:
+        _db_set_seen_hash(rec["id"], _slides_hash(pres))
     return _fail(code, msg, untrusted=True, source="files", outside_text_notice=OUTSIDE_TEXT_NOTICE,
                  latest={"slides": _slides_clean(pres)}, link=rec["link"])
 
@@ -1888,7 +1893,8 @@ def _check_slides_seen(rec: dict, change: dict, pres: dict) -> dict | None:
                                  "I haven't read these slides yet, so I won't replace anything in them. Here is the latest version — check it and tell me the change again.")
     if base != cur:
         return _slides_seen_fail(rec, pres, "clash",
-                                 "The slides changed since I last read them, so I didn't overwrite them. I re-read the latest version — check it and try again.")
+                                 "The slides changed since I last read them, so I didn't overwrite them. I re-read the latest version — check it and try again.",
+                                 she_sees_it=_carried_hash(change) is None)
     return None
 
 
@@ -2011,7 +2017,7 @@ def _edit_slides(rec: dict, change: dict) -> dict:
             continue
         if replacing:
             return _slides_seen_fail(rec, fresh, "clash",
-                                     "The slides changed while I was editing them, so I didn't overwrite them. I re-read the latest version — check them and try again.")
+                                     "The slides changed while I was editing them, so I didn't overwrite them. I re-read the latest version — check them and try again.", she_sees_it=False)
         return _fail(
             "clash",
             "The slides changed while I was editing them, so I didn't overwrite them. I re-read the latest version — check them and try again.",
