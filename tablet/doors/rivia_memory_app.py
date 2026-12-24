@@ -375,7 +375,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             more = 40 if gone else 0            # look further, so what's left out doesn't crowd out the rest
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4 + more, skip_web_note=True)
                      if h["kind"] in ("message", "reply", "tool") and not gone.hides(h["text"], h["id"])
-                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))] if his else []
+                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))][:TODAY_HITS_MAX + 4] if his else []
             for h in today:
                 # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
                 h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",

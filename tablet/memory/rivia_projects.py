@@ -16,6 +16,7 @@
 #     synced. Each keeps when he last touched it, and her context for one reply carries only the newest: his words there
 #     or his taps here (settle, identities). Her own nightly summary never stands against his words.
 #   - Standard library only (plus rivia_memory / rivia_store / baseline for HTTP).
+import functools
 import json
 import os
 import re
@@ -681,6 +682,7 @@ def delete_project(pid, now=None):
 
 # ---------- One project, one state: his taps here and his words in adaptive memory ----------
 
+@functools.lru_cache(maxsize=512)
 def _topic(text):
     """A project's name the way adaptive memory files it ("The Kiln project" is "kiln"), or None."""
     from adaptive import continuity

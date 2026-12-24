@@ -20,6 +20,7 @@
 #   - Layer 9's switch (l9, env master off RIVIA_MEMORY_LOG) is checked on every write. Off pauses logging; nothing
 #     here clears a table except the dream's own clearing (M4).
 #   - Standard library only.
+import functools
 import hashlib
 import json
 import os
@@ -707,12 +708,17 @@ _TINY = frozenset("""a all am an and any are as at be but by can did do for get 
     yes yet you am pm via per""".split())
 
 
+_PLAIN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
 def _plain_words(text):
-    t = unicodedata.normalize("NFKD", (text or "").replace("\u2019", "'")).lower()
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    return [re.sub(r"'s$|'", "", w) for w in re.findall(r"[^\W_]+(?:'[^\W_]+)*", t)]
+    t = (text or "").replace("\u2019", "'").lower()
+    if not t.isascii():
+        t = "".join(c for c in unicodedata.normalize("NFKD", t).lower() if not unicodedata.combining(c))
+    return [re.sub(r"'s$|'", "", w) if "'" in w else w for w in _PLAIN.findall(t)]
 
 
+@functools.lru_cache(maxsize=8192)
 def _root(word):
     """One word in its forms: cafe and cafes, party and parties, moved and moving."""
     for _ in range(2):
