@@ -54,8 +54,7 @@ def view(con=None, now=None, live=None):
     a = appraisal.view(con=con, now=now, tune=t, live=live)
     x = expression.view(con=con, now=now, tune=t)
     out = {"ok": True, "layer": 3, **a, "rewording": x, **asettings.view(),
-            "waits_on": ["Her replies only change once rewording is switched on, later and by hand. Until then this "
-                         "is what she would have done.",
+            "waits_on": ["Her replies aren't reworded until that is switched on, later and by hand.",
                          "Events from your messages ride on Step 7's Flash read, so they need the Gemini key on the "
                          "tablet and Step 7's word list.",
                          "Typed chat only: Live voice messages aren't copied to the tablet."]}

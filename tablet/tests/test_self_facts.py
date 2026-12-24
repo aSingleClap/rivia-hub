@@ -96,3 +96,18 @@ assert "routine on its own; it needs no trigger" in _desc["request_blueprint"]
 assert "never invent a screen or switch" in _desc["request_blueprint"]
 assert "Settings, Triggers, Add trigger" in _desc["my_triggers"]
 print("how-to facts ok")
+
+def test_self_facts_switched_off_clause():
+    # T247: the switched-off list is its own line (registry.switched_off_clause), never inside her self-description,
+    # which must stay under 3500 units.
+    clause = registry.self_facts_tools_clause()
+    assert "Off right now" not in clause and "Switched off right now" not in clause, \
+        f"self-description must not carry the switched-off list: {clause}"
+    off = registry.switched_off_clause()
+    # With no connectors or switches registered in a clean test env, switched-off features are named
+    assert off.startswith("Off right now: "), f"expected switched-off list: {off}"
+    assert "deep research" in off, f"expected deep research in switched-off list: {off}"
+    assert "never pretend" in off, f"expected anti-pretend rule: {off}"
+    print("switched-off clause ok")
+
+test_self_facts_switched_off_clause()

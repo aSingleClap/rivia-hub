@@ -365,9 +365,9 @@ with world():
     # ---------- budget used up ----------
     clean()
     BUDGET["ok"] = False
-    res = handoff.hand_off([job("think", [{"reason": "work it out"}])])
+    res = handoff.hand_off([job("think", [{"tool": "fake_read", "args": {}}, {"reason": "work it out"}])])
     finish_all()
-    ok(status_of(1) == "paused" and db_rows("select status from job_runs")[0][0] == "budget", "budget stops the model call")
+    ok(status_of(1) == "paused" and db_rows("select status from job_runs")[-1][0] == "budget", "budget stops the model call")
     ok(len(talk()) == 1 and "on hold" in talk()[0][0] and "done" not in talk()[0][0].lower(), "she says it is on hold")
     ok(handoff.my_handoffs()[0]["state"] == "on hold", "my_handoffs says on hold")
     handoff.sweep()
@@ -382,7 +382,11 @@ with world():
     clean()
     good = [job("x", read())]
     taint.mark("outside_text")
-    ok(handoff.hand_off(good)["code"] == "after_untrusted", "refused after outside text")
+    _r = handoff.hand_off(good)
+    ok(_r.get("ok") is True and _r.get("started") == [] and _r.get("waiting_for_his_ok") == ["x"]
+       and db_rows("select status, approved_at from jobs") == [("pending", None)] and CALLS == [],
+       "T247 A: after outside text a hand-off is filed and waits for his OK; nothing starts: %s" % _r)
+    clean()
     taint.clear()
     with patch.object(pause, "is_paused", return_value=True):
         ok(handoff.hand_off(good)["code"] == "agent_pause", "refused while agents are paused")
@@ -412,7 +416,11 @@ with world():
     sug = jobs.suggest("mine", read(), "I thought of it")
     ok(sug["status"] == "pending" and jobs.tick() == [] and CALLS == [], "a job she suggests still waits for him")
     taint.mark("outside_text")
-    ok(jobs.suggest("mine2", read(), "why")["code"] == "after_untrusted", "suggesting is refused after outside text")
+    _s2 = jobs.suggest("mine2", read(), "why")
+    ok(_s2.get("status") == "pending" and jobs.tick() == [] and CALLS == []
+       and any(p["name"] == "mine2" and p["why"].startswith("(after reading outside text)")
+               for p in jobs.screen()["pending"]),
+       "T247 A: after outside text a suggestion is filed, marked, and still waits for him: %s" % _s2)
     taint.clear()
     ok(jobs.screen()["pending"][0]["name"] == "mine", "it sits in his pending list")
 
@@ -445,7 +453,9 @@ with world():
        "the result keeps its outside-text mark")
     ok(mine[0]["result"].count("[END OUTSIDE TEXT]") == 1, "text cannot close the mark early")
     ok(taint.is_tainted(), "reading it starts the outside-text rule")
-    ok(handoff.hand_off(good)["code"] == "after_untrusted", "so no new job starts right after")
+    _r = handoff.hand_off(good)
+    ok(_r.get("started") == [] and _r.get("waiting_for_his_ok") == ["x"],
+       "T247 A: so no new job starts right after; it is filed and waits for his OK: %s" % _r)
     taint.clear()
     handoff.stop()
     res = handoff.hand_off([job("mail then act", [{"tool": "fake_mail"}, {"tool": "fake_act", "args": {}}])])
@@ -477,4 +487,15 @@ ok("single quick question" in _d and "on the spot" in _d, "hand_off text: one qu
 ok("weather" not in _d.lower(), "hand_off text no longer names the weather (she has no weather tool)")
 
 ok(handoff.join(5) and all(not t.is_alive() for t in handoff._THREADS), "no thread outlived the test")
+
+# T247 Part E repair: accept argsCode (JSON string) or JSON-string args on tool steps
+r_ac = jobs._steps([
+    {"tool": "check_myself", "argsCode": json.dumps({"start_date": "2026-12-25", "end_date": "2026-12-25"})},
+    {"tool": "check_myself", "args": json.dumps({"start_date": "2026-12-26"})},
+    {"reason": "summarize Friday and Saturday"},
+])
+ok(len(r_ac) == 3 and r_ac[0]["args"] == {"start_date": "2026-12-25", "end_date": "2026-12-25"},
+   "hand_off accepts argsCode JSON string on tool step")
+ok(r_ac[1]["args"] == {"start_date": "2026-12-26"}, "hand_off accepts JSON-string args on tool step")
+
 print("PASS %d checks: hand_off start, caps, hang-up, restart, cards, budget, refusals, outside text" % len(CHECKS))

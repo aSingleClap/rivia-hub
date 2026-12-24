@@ -179,14 +179,17 @@ for origin in ("goal", "routine", "agent", "trigger", "handoff", "hand-off", "an
     with rules.origin_context(origin):
         assert start("A perfectly fine question about moss")["code"] == "not_from_here", origin
 taint.mark("outside_text")
-assert start("A perfectly fine question about moss")["code"] == "after_untrusted"
+_rt = start("A perfectly fine question about moss")
+assert _rt["ok"] is True and _rt["state"] == "card" and _rt.get("after_outside_text") is True, _rt
+assert rs.screen()["items"][0]["note"] == "(after reading outside text)"
+assert fake.calls == [], "a card made after outside text sends nothing"
 taint.clear()
 ENABLED[0] = False
 assert start("A perfectly fine question about moss")["code"] == "disabled"
 ENABLED[0] = True
 for bad in (None, 5, "", "  ", "abc", "x" * 2001):
     assert start(bad)["code"] == "bad_request", repr(bad)
-assert len(rs.screen()["items"]) == before and fake.calls == []
+assert len(rs.screen()["items"]) == before + 1 and fake.calls == []  # T247 A: the card made after outside text
 
 # ===== 3. taps come from the app button only =====
 for door in ("admin", "gemini", "phone", None, "App_Button"):

@@ -1468,7 +1468,14 @@ def _edit_doc(rec: dict, change: dict) -> dict:
     skip_tables = existing_tables
     if op == "append":
         insert_at = max(1, end_index - 1)
-        reqs, tables_to_fill = _doc_block_requests(blocks, insert_at)
+        paras = _doc_paragraph_ranges(doc_data)
+        if paras and paras[-1][2].strip():
+            # In Google Docs, end_index - 1 sits before the last paragraph's trailing newline; insert a newline first
+            # so appended blocks start on their own line instead of sticking onto the last line.
+            reqs.append({"insertText": {"location": {"index": insert_at}, "text": "\n"}})
+            insert_at += 1
+        add_reqs, tables_to_fill = _doc_block_requests(blocks, insert_at)
+        reqs.extend(add_reqs)
     elif op == "replace_all":
         if end_index > 2:
             reqs.append({"deleteContentRange": {"range": {"startIndex": 1, "endIndex": end_index - 1}}})

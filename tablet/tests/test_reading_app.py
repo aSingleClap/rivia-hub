@@ -157,7 +157,7 @@ c.execute("insert into reading_patterns(situation, measure, direction, state, wo
 pid = c.execute("select id from reading_patterns").fetchone()[0]
 c.close()
 st, r = http("/phone/v1/settings/reading/pattern", APP, {"id": pid, "confirm": True, "note": "yep"})
-ok(st == 200 and r["pattern"]["state"] == "confirmed" and "changes nothing" in r["note"], "you confirm a guess")
+ok(st == 200 and r["pattern"]["state"] == "confirmed" and r["note"] == "a pattern he confirmed adds one short line to her next reply while it applies", "you confirm a guess")
 ok(http("/phone/v1/screens/reading", APP)[1]["patterns"][0]["state"] == "confirmed", "the card shows it confirmed")
 st, r = http("/phone/v1/settings/reading/pattern", APP, {"id": pid, "confirm": False})
 ok(st == 200 and r["pattern"]["state"] == "rejected", "and can change your mind")

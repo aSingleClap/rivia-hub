@@ -556,6 +556,19 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                     mcon.close()
         parts = [p for p in (self_facts_text, situation, health, proj_line, extra, sel_part, prof_part, hit_part,
                              today_part, q_part) if p]
+        # T247: one "Off right now: ..." line as its own piece, placed after her self-facts (last in the block, so the
+        # usual order self-facts, situation, projects, memories stays as it is). Only when the phone asked for 6000
+        # units or more (every app since v105) and it fits in what is left AFTER everything else was fitted, so
+        # nothing else moves or gets cut because of it. Older apps (4000) get exactly the block they got before.
+        if limit is not None and limit >= 6000 and parts and parts[0] == self_facts_text:
+            try:
+                import rivia_registry as registry
+                off_line = registry.switched_off_clause()
+            except Exception:  # noqa: BLE001
+                off_line = ""
+            if off_line and _units(off_line) + 2 <= room[0]:
+                parts.append(off_line)
+                room[0] -= _units(off_line) + 2
         out["text"] = "\n\n".join(parts)
         if t:
             out["counts"]["today"] = len(t)

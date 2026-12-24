@@ -1147,7 +1147,9 @@ taint.clear()
 read = {"tool": "weather_current"}
 proposal = dict(name="sky", steps=[read], why="weather")
 taint.mark("routine_note")
-ok(reg.call_tool_guarded("suggest_goal", proposal)["code"] == "after_untrusted", "taint blocks suggestion")
+sg_t = reg.call_tool_guarded("suggest_goal", proposal)
+ok(sg_t.get("ok") is True and sg_t.get("status") == "pending" and sg_t.get("after_outside_text") is True
+   and jobs.tick() == [], "T247 A: after outside text the suggestion is filed, pending, and never runs by itself")
 FAKE_NOW[0] += 601
 sg = reg.call_tool_guarded("suggest_goal", proposal)
 ok(sg["status"] == "pending" and jobs.tick() == [], "suggestion never runs by itself")

@@ -403,15 +403,14 @@ def _run_busy(con, exclude=None):
 def research_start(question, *, origin=None, private=None):
     """Make a cost card for a research question. Sends nothing to Google. The caller must say where the request came
     from (origin "chat") and that the chat is not private (private=False); anything else is refused. Also refused from
-    any goal, routine, trigger, hand-off or agent job, and after outside text."""
+    any goal, routine, trigger, hand-off or agent job. After outside text (T247 A) the card is made as always and
+    carries "(after reading outside text)"; nothing is sent before his taps."""
     if private is not False or _truthy(PRIVATE_CHECK):
         return _err("private_chat", "This is a private chat, or I can't tell, so I can't start research here.")
     if not isinstance(origin, str) or origin != "chat" or rivia_rules.current_origin() != "chat":
         return _err("not_from_here", "Research only starts when you ask me in a chat. I can't start it from a goal, "
                     "routine, trigger, hand-off or job.")
-    if rivia_taint.is_tainted():
-        return _err("after_untrusted", "I just read outside text, so I won't start paid research for a few minutes. "
-                    "Ask again in 10 minutes.")
+    after_outside = rivia_taint.is_tainted()
     if not rivia_toggles.runs(SWITCH):
         return _err("disabled", "Research is switched off.")
     if not isinstance(question, str):
@@ -432,15 +431,21 @@ def research_start(question, *, origin=None, private=None):
                 con.execute("rollback")
                 return _err("limit", problem)
             title = " ".join(q.split())[:60]
-            rid = con.execute("insert into research(created,question,title,state,version,created_stamp) "
-                              "values(?,?,?,'card',?,?)", (now, q, title, _ver(), _stamp())).lastrowid
+            rid = con.execute("insert into research(created,question,title,state,version,created_stamp,note) "
+                              "values(?,?,?,'card',?,?,?)",
+                              (now, q, title, _ver(), _stamp(),
+                               rivia_taint.AFTER_MARK if after_outside else None)).lastrowid
             con.execute("commit")
         except BaseException:
             _rollback(con)
             raise
-    return {"ok": True, "id": rid, "state": "card",
-            "say": "I made a card in your app showing exactly what would be sent to Google (%s). Nothing is sent "
-                   "until you tap it." % COST_TEXT}
+    out = {"ok": True, "id": rid, "state": "card",
+           "say": "I made a card in your app showing exactly what would be sent to Google (%s). Nothing is sent "
+                  "until you tap it." % COST_TEXT}
+    if after_outside:
+        out["after_outside_text"] = True
+        out["say"] += " The card is marked %s." % rivia_taint.AFTER_MARK
+    return out
 
 
 def _truthy(fn):

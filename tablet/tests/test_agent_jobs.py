@@ -129,12 +129,25 @@ assert rt._read_db_meta("agent_jobs_on") == "0"
 jobs.reconcile_switch()
 assert rt._read_db_meta("agent_jobs_on") == "1"
 
+def _drop(job_id, yesterday=False):
+    """Decline it, so it no longer waits in Approvals; yesterday=True also takes it out of today's limit."""
+    jobs.settings(dict(id=job_id, action="decline"), door="app_button")
+    if yesterday:
+        with closing(rt._open_rw()) as db, db:
+            db.execute("update agent_jobs set created=created-86400 where id=?", (job_id,))
+
+
 taint.mark("outside_text")
 entry = registry.entry_by_name("request_agent_job")
 assert entry.kind == "acts"
 assert registry.entry_by_name("my_agent_jobs").kind == "reads"
-assert registry.call_tool_guarded(entry.name, ARGS)["code"] == "after_untrusted"
-assert request()["code"] == "after_untrusted"
+for _req in (lambda: registry.call_tool_guarded(entry.name, ARGS), request):
+    _r = _req()
+    assert _r.get("ok") is True and _r.get("status") == "waiting_jordan" and _r.get("after_outside_text") is True, _r
+    _w = [j for j in jobs.waiting() if j["id"] == _r["id"]]
+    assert _w and _w[0]["risk"].get("after_outside_text") is True, _w
+    assert _w[0]["status_note"].startswith("(after reading outside text)"), _w
+    _drop(_r["id"], yesterday=True)   # declined and dated yesterday, so the counts and daily limit below stay as they were
 taint.clear()
 
 with patch.dict(sys.modules, {RISK_MODULE: None}):
@@ -265,7 +278,7 @@ with TestClient(app) as client:
     assert jobs.agent_scores()["codex"] == {"approved": 1, "rejected": 1}
     log = client.get(SCREEN, headers=headers).json()
     assert log == jobs.screen()
-    assert len(log["jobs"]) == 5
+    assert len(log["jobs"]) == 7  # T247 A: plus the 2 jobs filed after outside text, declined
     logged_decline = next(job for job in log["jobs"] if job["id"] == decline["id"])
     assert logged_decline["targets"] == ["tablet"]
     assert logged_decline["capabilities"] == ["repo.read"]
@@ -398,7 +411,6 @@ with patch.object(jobs.time, "time", return_value=tomorrow + 2 * 86400):
     for check, refusal, expected_route, expected_risk in (
         (risk_raises, "risk_failed", None, {"why": ["risk check failed: RuntimeError"]}),
         (risk_disables_jobs, "disabled", "auto", risk_result),
-        (risk_marks_taint, "after_untrusted", "auto", risk_result),
         (risk_changes_job, "changed", None, {}),
     ):
         with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=check)}):
@@ -412,6 +424,14 @@ with patch.object(jobs.time, "time", return_value=tomorrow + 2 * 86400):
         assert json.loads(risk_json) == dict(expected_risk, write_up=UNAVAILABLE)
         switch(True)
         taint.clear()
+
+    # T247 A: outside text read while the risk check ran: the job is filed and waits for his OK, not cancelled.
+    with patch.dict(sys.modules, {RISK_MODULE: SimpleNamespace(check_agent_job=risk_marks_taint)}):
+        _r = request()
+    assert _r.get("ok") is True and _r.get("status") == "waiting_jordan" and _r.get("after_outside_text") is True, _r
+    _drop(_r["id"])
+    switch(True)
+    taint.clear()
 
     with patch.object(jobs, "_risk") as check:
         assert request() == {"ok": False, "code": "daily_limit"}

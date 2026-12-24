@@ -878,9 +878,8 @@ def tool_add_note(notebook, text, now=None):
     and at most 20 a day. She can't change or delete anything else."""
     now = _now(now)
     try:
-        if taint.is_tainted(now):
-            return {"ok": False, "code": "after_untrusted", "say": "I just read outside text, so I won't add to a "
-                    "notebook for a few minutes."}
+        if taint.is_tainted(now) and not taint.said_himself(text):
+            return {"ok": False, "code": "after_untrusted", "say": taint.refused_say(now)}
         text = _clean(text, "text", NOTE_MAX)
         with _Tx() as con:
             nb = _find_notebook(con, notebook)
