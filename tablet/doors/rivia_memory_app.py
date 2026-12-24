@@ -105,15 +105,24 @@ SELF_CHARS = 900
 # Dec 18: raise the app's limit); the server accepts mem_max between TEXT_MAX and TEXT_MAX_HIGH.
 TEXT_MAX = 4000
 TEXT_MAX_HIGH = 8000
+# T265 (Dec 24): a fast live call. Google answers less than a second after he stops talking, so nothing can be looked up for the question he
+# just asked: everything she remembers comes along from the start (?live=1), and what he wrote lately in other chats.
+TEXT_MAX_LIVE = 16000
+LIVE_LATELY_MAX = 20
+LIVE_LATELY_S = 24 * 3600
+LIVE_LATELY_HEAD = "What he said to you lately in other chats (single lines; other things were said in between):\n"
+LIVE_TOLD_HEAD = "What he told you to remember, the newest first:\n"
+LIVE_SELF_HEAD = "More of what Jordan has told you about yourself:\n"
+LIVE_REST_HEAD = "More of what you remember about him:\n"
 
 
-def mem_limit(raw):
-    """The memory limit a phone asked for (?mem_max=), clamped to [TEXT_MAX, TEXT_MAX_HIGH]; None when absent/odd."""
+def mem_limit(raw, live=False):
+    """The memory limit a phone asked for (?mem_max=), clamped to [TEXT_MAX, TEXT_MAX_HIGH] (a live call: TEXT_MAX_LIVE); None when absent/odd."""
     try:
         v = int(str(raw).strip())
     except (TypeError, ValueError):
         return None
-    return max(TEXT_MAX, min(v, TEXT_MAX_HIGH))
+    return max(TEXT_MAX, min(v, TEXT_MAX_LIVE if live else TEXT_MAX_HIGH))
 # Dec 4 (Jordan: "yes add both before tonight's dream"): plain facts about her that are always true, so she never has
 # to guess how she's built. They go first in her memory block whenever recall (9.3) is on.
 # Refactor piece 9: the sentence listing her current tools is built from rivia_registry so it can't go stale.
@@ -336,9 +345,24 @@ def _earlier_today(hits, fits, beside=""):
     return next((head + lines for head in heads if fits(head + lines)), "")
 
 
-def context_view(after=None, now=None, record=True, limit=None, private=False):
+def _lately(tcon, gone, chat_id, now):
+    """What he said in the last day outside this chat, newest first: [(event id, line)]. Only when both chats are known."""
+    from adaptive import bridge
+    import rivia_memory as memory
+    today, out = memory._day(now), []
+    if not chat_id:
+        return out
+    for row, at, text in tcon.execute("select id, at, text from events where kind = 'message' and at > ? and chat_id <> ? "
+                                      "order by at desc, id desc", (now - LIVE_LATELY_S, chat_id)):
+        if len(out) < LIVE_LATELY_MAX and text not in (bridge.PRIVATE, bridge.COMMAND) and not gone.hides(text, row):
+            out.append((row, "- %s%s: %s" % ("" if memory._day(at) == today else "yesterday ", _clock(at), _cut(text))))
+    return out
+
+
+def context_view(after=None, now=None, record=True, limit=None, private=False, live=False, chat=None):
     """M5: the memory block for one reply. Never raises; {"ok", "on", "text", "counts"}; text "" when there's nothing
-    (or recall is off). record=False (a preview) changes nothing."""
+    (or recall is off). record=False (a preview) changes nothing. live: for a fast live call in the chat `chat`, with everything she
+    remembers instead of the usual selection."""
     if private:
         return {"ok": True, "on": True,
                 "text": "This is a private chat: you have no memories here and nothing is saved.",
@@ -372,6 +396,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                         channel = meta["channel"]
             # T243 (10): what he asked her to forget is left out of everything below, from this very reply on.
             gone = memory.forgotten(tcon)
+            lately = _lately(tcon, gone, chat_id or chat, now) if live else []
             more = 40 if gone else 0            # look further, so what's left out doesn't crowd out the rest
             today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4 + more, skip_web_note=True)
                      if h["kind"] in ("message", "reply", "tool") and not gone.hides(h["text"], h["id"])
@@ -488,7 +513,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         delivery = set()
         result = {}
         extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
-                                         channel=channel, hides=gone.hides if gone else None)
+                                         channel=channel, hides=gone.hides if gone else None, live=live)
         if result:
             out["adaptive_result"] = result
         if "calm" in delivery:
@@ -519,6 +544,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         today_part = _earlier_today(t, fits, extra) if t else ""
         if not today_part:
             t = []
+        if live and not record:
+            q = None                             # it comes with his first words, when it can be marked as shown
         self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
         selves = [p[1] for p in self_pairs]
         if selves:
@@ -530,6 +557,10 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         lines = [p[1] for p in prof_pairs]
         if lines:
             fits(prof_part := prof_head + "\n".join(lines))
+        lately_part, matched = "", {h["id"] for h in t}
+        kept = fit_lines(LIVE_LATELY_HEAD, [line for row, line in lately if row not in matched])
+        if kept:
+            fits(lately_part := LIVE_LATELY_HEAD + "\n".join(reversed(kept)))
         # T168: projects line goes after self-facts and situation, but is dropped BEFORE memories when space is short.
         if proj_line and not fits(proj_line):
             proj_line = ""
@@ -555,7 +586,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                 finally:
                     mcon.close()
         parts = [p for p in (self_facts_text, situation, health, proj_line, extra, sel_part, prof_part, hit_part,
-                             today_part, q_part) if p]
+                             today_part, lately_part, q_part) if p]
         # T247: one "Off right now: ..." line as its own piece, placed after her self-facts (last in the block, so the
         # usual order self-facts, situation, projects, memories stays as it is). Only when the phone asked for 6000
         # units or more (every app since v105) and it fits in what is left AFTER everything else was fitted, so
@@ -569,6 +600,21 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             if off_line and _units(off_line) + 2 <= room[0]:
                 parts.append(off_line)
                 room[0] -= _units(off_line) + 2
+        if live:
+            # Everything else she remembers, as far as there is room. (It doesn't count as used.)
+            shown = {p[0] for p in self_pairs + prof_pairs} | {h["id"] for h in kept_hits}
+            rest = [r for r in prof if r[0] not in shown]
+            for head, items in ((LIVE_TOLD_HEAD, bridge.standing(now, gone.hides if gone else None)),
+                                (LIVE_SELF_HEAD, ["- " + _cut(r[2]) for r in rest if r[1] == "self"]),
+                                (LIVE_REST_HEAD, ["- %s%s" % (_cut(r[2]), " (%s)" % r[4] if r[4] else "") for r in rest if r[1] != "self"])):
+                kept = []
+                for line in items:
+                    need = _units(line) + (1 if kept else _units(head) + 2)
+                    if need <= room[0]:
+                        kept.append(line)
+                        room[0] -= need
+                if kept:
+                    parts.append(head + "\n".join(kept))
         out["text"] = "\n\n".join(parts)
         if t:
             out["counts"]["today"] = len(t)
@@ -590,7 +636,7 @@ def store_meta(con, key, value=None):
     return value
 
 
-async def context_after(after=None, record=True, limit=None):
+async def context_after(after=None, record=True, limit=None, live=False, chat=None):
     """M5 recall for one reply: waits up to 1.5 s for after to reach today.db, then runs context_view in a thread."""
     import asyncio
     if after:
@@ -607,7 +653,7 @@ async def context_after(after=None, record=True, limit=None):
             if there:
                 break
             await asyncio.sleep(0.1)
-    return await asyncio.to_thread(context_view, after, None, record, limit)
+    return await asyncio.to_thread(context_view, after, None, record, limit, live=live, chat=chat)
 
 
 # ---------- M6 the memory screen ----------

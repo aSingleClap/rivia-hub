@@ -6,6 +6,8 @@
 #       - With ?after=<id>: one Flash wait and one day-log line, answering:
 #         {"ok": true, "line", "shadow", "style", "caution", "permissions", "read", "waited_ms", "memory": {...}, "actions": [...]}.
 #       - Without ?after: no waits; answers line_reply()'s fields plus "memory" and "actions".
+#       - live=1&chat=<chat id> (T265): a fast live call. "memory" holds everything she remembers instead of a selection (mem_max up to
+#         16000), because in a call nothing can be looked up between his question and her answer.
 #       - If one half raises, the other still answers 200 (failed line -> empty strings and read "error";
 #         failed memory -> {"ok": false, "code": "internal"}). Returns 500 only when both halves fail.
 #
@@ -204,9 +206,11 @@ async def _run_line(after):
     return await eapp.line_after(after)
 
 
-async def _run_memory(after, record, mem_max=None):
+async def _run_memory(after, record, mem_max=None, live=False, chat=None):
     import rivia_memory_app as mapp
-    return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max))
+    if not live:
+        return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max))
+    return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max, live=True), live=True, chat=chat)
 
 
 async def _run_actions(record):
@@ -246,7 +250,7 @@ async def context(request: Request):
                 record = False
         line_res, mem_res = await asyncio.gather(
             _run_line(after),
-            _run_memory(after, record, request.query_params.get("mem_max")),
+            _run_memory(after, record, request.query_params.get("mem_max"), request.query_params.get("live") == "1", request.query_params.get("chat")),
             return_exceptions=True,
         )
         for r in (line_res, mem_res):

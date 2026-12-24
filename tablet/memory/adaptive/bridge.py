@@ -150,13 +150,15 @@ def project_words():
     if not path or not (path/"state.sqlite").exists(): return {}
     with Memory(path/"state.sqlite") as lab: return lab.words()
 
-def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown",hides=None):
+def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown",hides=None,live=False):
+    """live: in a fast live call this comes after her answer and counts for the next one. So it never stands alone, and how to answer the
+    message it was made for is left out; the app has her say the result afterwards."""
     if not enabled() or not his: return "",False
     from rivia_memory_app import recall_on
     if not recall_on(): return "",False
     if his==COMMAND:
         his=_command(mid)
-        if not his: return "Memory command unavailable. Do not claim a saved change.",True
+        if not his: return "Memory command unavailable. Do not claim a saved change.",not live
     from rivia_memory import logging_on
     if not logging_on(): return "",False
     import rivia_speak, rivia_emotion_app, rivia_routines
@@ -183,10 +185,13 @@ def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown
     for status,message in RESULTS.items():
         if record and "result:"+status in delivery:
             if result is not None: result.update(status=status,message=message)
+            if live: return "",False
             return "The tablet processed this request. Reply exactly with this result.\n"+message,True
-    isolate=dated
+    isolate=dated and not live
     guide=""
-    if "disputed" in delivery:
+    if live:
+        pass
+    elif "disputed" in delivery:
         isolate=True
         guide="Do not guess or name a disputed value. "
         guide+=("Ask the clarification above in a single sentence." if "clarify" in delivery
@@ -206,6 +211,17 @@ def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown
             ids.update(served=mid,recall_chat=chat)
         _markers(ids,True)
     return text,isolate
+
+def standing(now,hides=None):
+    """For a live call: every fact and note that nobody disputes, newest first, as lines "topic: value (from, date)". Read only."""
+    path=folder() if enabled() else None
+    if not path or not (path/"state.sqlite").exists(): return []
+    with Memory(path/"state.sqlite") as lab:
+        rows=[e for e in lab.entries(now) if e[0]!="question"]
+        said=[e[:2] for e in rows]
+        return [f"- {topic}: {value} ({origin}, {stamp(at)})"
+                for family,topic,value,at,origin,*_ in sorted(rows,key=lambda e:-e[3])
+                if said.count((family,topic))==1 and not (hides and hides(f"{topic} {value}"))]
 
 def review(body,now):
     if not enabled() or not isinstance(body,dict): return
