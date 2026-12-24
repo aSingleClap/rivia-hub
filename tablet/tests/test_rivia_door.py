@@ -723,7 +723,9 @@ async def check_taint_on_non_app_acts():
 try:
     (cm0, mt0, mr0, tainted_after_reads, b_pre, r_pre, b_t0, r_t0, mt_t0,
      b_599, r_599, b_600, r_600) = asyncio.run(check_taint_on_non_app_acts())
-    expected_refusal = {"ok": False, "code": "after_untrusted", "say": reg.AFTER_UNTRUSTED_SAY}
+    # T247 A: the refusal sentence is plain and names the real minutes left (10 at t0, 1 at 9m59s).
+    expected_refusal = {"ok": False, "code": "after_untrusted", "say": taint.refused_say(1_765_600_000.0)}
+    expected_refusal_599 = {"ok": False, "code": "after_untrusted", "say": taint.refused_say(1_765_600_000.0 + 599.0)}
     ok(cm0.get("ok") is True and mt0.get("ok") is True and mr0.get("ok") is True and tainted_after_reads is False,
        "built-in reads (check_myself, my_tools, my_recent_tool_use) run and never start taint")
     ok(b_pre == {"ok": True, "did": "pre"} and r_pre.get("ok") is True and r_pre.get("data") == {"did": "pre"},
@@ -732,7 +734,7 @@ try:
        "while tainted, built-in and core.db row acts probes are refused with after_untrusted + say: %s / %s"
        % (b_t0, r_t0))
     ok(mt_t0.get("ok") is True, "built-in reads tool (my_tools) still runs while tainted")
-    ok(b_599 == expected_refusal and r_599 == expected_refusal,
+    ok(b_599 == expected_refusal_599 and r_599 == expected_refusal_599,
        "at 9m59s on fake clock, both non-app acts probes are still refused")
     ok(b_600 == {"ok": True, "did": "post"} and r_600.get("ok") is True and r_600.get("data") == {"did": "post"},
        "at 10m00s on fake clock, taint expires and both non-app acts probes run normally again")

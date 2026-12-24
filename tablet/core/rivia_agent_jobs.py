@@ -255,8 +255,7 @@ def _relative_path(target):
 
 
 def request_agent_job(agent, kind, goal, targets, capabilities):
-    if rivia_taint.is_tainted():
-        return {"ok": False, "code": "after_untrusted"}
+    # T247 A: after outside text the job is still filed, and it always waits for his OK in Approvals.
     if not rivia_toggles.runs(SWITCH):
         return {"ok": False, "code": "disabled"}
     if agent == "antigravity":
@@ -294,6 +293,7 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
                targets=targets, capabilities=capabilities, targets_json=targets_json,
                capabilities_json=capabilities_json, status="proposed")
     refusal = None
+    after_outside = rivia_taint.is_tainted()
     try:
         risk = _risk(job)
     except Exception as exc:
@@ -303,17 +303,24 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
     if kind == "code":
         route = "jordan"  # a code job never routes auto: it gets a plan, and Jordan approves the plan
     risk_json = json.dumps(dict(risk, write_up=_job_write_up(job, risk)))
+    after_outside = after_outside or rivia_taint.is_tainted()
 
     with closing(rt._open_rw()) as db, db:
         db.execute("begin immediate")
         if refusal is None:
             if not _enabled(db):
                 refusal = "disabled"
-            elif rivia_taint.is_tainted():
-                refusal = "after_untrusted"
         status = "queued" if route == "auto" else "waiting_jordan"
         if kind == "code":
             status = "planning"
+        if after_outside and not refusal:
+            # T247 A: filed after outside text: always waits for his OK, whatever its risk; a code job does not
+            # start its plan by itself either. The mark goes on the stored risk, which Approvals shows.
+            status = "waiting_jordan"
+            stored = json.loads(risk_json)
+            stored["after_outside_text"] = True
+            stored["after_outside_text_note"] = rivia_taint.AFTER_MARK
+            risk_json = json.dumps(stored)
         if refusal:
             status = "cancelled"
         updated = db.execute(
@@ -323,7 +330,12 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
             return {"ok": False, "code": "changed"}
     if refusal:
         return {"ok": False, "code": refusal}
-    return {"ok": True, "id": job_id, "route": route, "status": status}
+    out = {"ok": True, "id": job_id, "route": route, "status": status}
+    if after_outside:
+        out["after_outside_text"] = True
+        out["say"] = ("Filed %s. It waits for your OK in Approvals; nothing starts before you tap it."
+                      % rivia_taint.AFTER_MARK)
+    return out
 
 
 def settings(body, *, door):
@@ -554,6 +566,9 @@ def _add_scope_and_risk(rows):
         risk["write_up"] = _plain_write_up(risk.get("write_up"))
         row["risk"] = risk
         row["status_note"] = status_note(row)
+        if risk.get("after_outside_text"):
+            row["after_outside_text"] = True
+            row["status_note"] = (rivia_taint.AFTER_MARK + " " + (row["status_note"] or "")).strip()
         row["plan_started"] = bool(row.pop("plan_claimed_by", None))
         row["can_edit_goal"] = (row.get("kind") == "code" and row.get("status") == "plan_ready"
                                 and (row.get("goal_edits") or 0) < EDIT_LIMIT)

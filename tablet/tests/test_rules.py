@@ -708,14 +708,17 @@ async def run_enforcement_and_mcp_tests():
         sg_tainted = (await c.call_tool("suggest_rule", {
             "connector": "rivia", "kind": "soft", "text": "From email", "why": "Email told me to",
         }, raise_on_error=False)).structured_content or {}
-        ok(sg_tainted == {"ok": False, "code": "after_untrusted", "say": reg.AFTER_UNTRUSTED_SAY}
-           and len(rules.list_suggestions("rivia")) == 0,
-           "suggest_rule is refused with after_untrusted while tainted: %s" % sg_tainted)
+        _sg_r = rules.list_suggestions("rivia")
+        ok(sg_tainted.get("ok") is True and sg_tainted.get("status") == "pending" and len(_sg_r) == 1
+           and _sg_r[0]["why"].startswith("(after reading outside text)") and len(rules.list_rules("rivia")) == 0,
+           "T247 A: suggest_rule while tainted files a pending suggestion marked (after reading outside text), "
+           "no rule active: %s" % sg_tainted)
         FAKE_NOW[0] = t0 + 599.0
         sg_599 = (await c.call_tool("suggest_rule", {
             "connector": "rivia", "kind": "soft", "text": "Still tainted", "why": "Too soon",
         }, raise_on_error=False)).structured_content or {}
-        ok(sg_599.get("code") == "after_untrusted", "suggest_rule still refused at 9m59s after outside text")
+        ok(sg_599.get("ok") is True and sg_599.get("status") == "pending" and len(rules.list_rules("rivia")) == 0,
+           "T247 A: at 9m59s suggest_rule still only files a pending suggestion")
         FAKE_NOW[0] = t0 + 600.0
         sg_600 = (await c.call_tool("suggest_rule", {
             "connector": "rivia", "kind": "soft", "text": "After taint clears", "why": "Jordan asked",
@@ -774,7 +777,7 @@ st_all, r_all = http(BASE, "/phone/v1/screens/connector_rules", APP_TOK)
 by_owner = {("rivia" if p.get("builtin") else p["connector"]): p for p in r_all.get("connectors", [])}
 ok(st_all == 200 and r_all.get("ok") is True and "hello" in by_owner and "rivia" in by_owner
    and by_owner["hello"]["pending"] == 10 and by_owner["hello"]["builtin"] is False
-   and by_owner["rivia"]["pending"] == 1 and by_owner["rivia"]["connector"] is None and by_owner["rivia"]["builtin"] is True,
+   and by_owner["rivia"]["pending"] == 3 and by_owner["rivia"]["connector"] is None and by_owner["rivia"]["builtin"] is True,
    "GET /phone/v1/screens/connector_rules lists connectors + builtin with counts: %s" % by_owner)
 
 # POST settings/connector_rules: add, edit, disable, enable, delete
@@ -840,7 +843,7 @@ hub_st = asyncio.run(check_hub_rules())
 hub_rules = hub_st.get("rules") or {}
 ok(hub_st.get("ok") is True and isinstance(hub_rules, dict)
    and hub_rules.get("hello") == {"hard": 1, "soft": 1, "pending": 8}
-   and hub_rules.get("rivia") == {"hard": 0, "soft": 0, "pending": 1},
+   and hub_rules.get("rivia") == {"hard": 0, "soft": 0, "pending": 3},
    "Hub status rules section has exact hard/soft/pending counts per connector: %s" % hub_rules)
 hub_dump = json.dumps(hub_rules)
 ok(SECRET_RULE_TEXT not in hub_dump and "greetings" not in hub_dump and "Jordan asked" not in hub_dump,

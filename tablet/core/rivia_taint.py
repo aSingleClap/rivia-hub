@@ -110,3 +110,69 @@ def clear() -> None:
         _TAINT_AT = None
         _TAINT_SOURCE = None
         _NOTIFICATION_AT = None
+
+
+# ---------- T247 A: after outside text, a request waits for Jordan's tap ----------
+#
+# The rule stays: after outside text nothing acts by itself. What changes: a request is filed and waits for his tap
+# instead of being refused. Tools that only file something for him (a research card, an agent job, a hand-off, a goal,
+# rule or trigger suggestion) go through and mark what they filed with AFTER_MARK. Tools that change his own lists
+# right away (track_promise, close_followup, add_note) run only when he said it himself (said_himself).
+import math
+
+AFTER_MARK = "(after reading outside text)"
+WAITS_FOR_TAP = frozenset({"research_start", "request_agent_job", "hand_off", "suggest_goal", "suggest_rule",
+                           "suggest_trigger", "add_trigger"})
+OWN_WORDS_ONLY = frozenset({"track_promise", "close_followup", "add_note"})
+OWN_WORDS_SHARE = 2.0 / 3.0
+_WORD_RE = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+
+
+def minutes_left(now=None) -> int:
+    """Whole minutes left of the outside-text window (rounded up, at least 1 while it lasts); 0 when it is over."""
+    info = since(now)
+    if info is None:
+        return 0
+    left = info["expires_at"] - _now(now)
+    return max(1, int(math.ceil(left / 60.0 - 1e-9)))
+
+
+def refused_say(now=None) -> str:
+    """The plain refusal while something still can't be done on her own after outside text."""
+    n = minutes_left(now)
+    unit = "minute" if n == 1 else "minutes"
+    return ("I just read something from outside, like a web page or an email, so I can't do that on my own for "
+            "another %d %s. Tell me again in your own words and I'll do it." % (n, unit))
+
+
+def marked(text, mark=AFTER_MARK) -> str:
+    """text with the mark in front, once."""
+    text = "" if text is None else str(text)
+    return text if text.startswith(mark) else (mark + " " + text).strip()
+
+
+def _long_words(text) -> list:
+    return [w.lower() for w in _WORD_RE.findall(str(text or "")) if len(w) >= 4]
+
+
+def said_himself(text, *, now=None) -> bool:
+    """True when at least two thirds of the longer words (4 letters or more) of text stand in the messages Jordan
+    sent in this chat within the last 5 minutes. His messages are the ones the words route handed to
+    rivia_action_gate (memory only). Late copies don't count. When the recent messages come from more than one chat,
+    or carry no chat, it can't be told which chat this is: False. No longer words at all: False."""
+    words = _long_words(text)
+    if not words:
+        return False
+    try:
+        import rivia_action_gate as gate
+        ts = time.time() if now is None else float(now)
+        recent = [m for m in list(gate.RECENT_MESSAGES) if 0 <= ts - m[0] <= gate.RECENT_WINDOW_S and not m[4]]
+    except Exception:  # noqa: BLE001  can't read his messages: treat it as not said
+        return False
+    if not recent or any(m[1] is None for m in recent) or len({m[1] for m in recent}) != 1:
+        return False
+    said = set()
+    for m in recent:
+        said.update(w.lower() for w in _WORD_RE.findall(m[3]))
+    hits = sum(1 for w in words if w in said)
+    return hits >= OWN_WORDS_SHARE * len(words) - 1e-9

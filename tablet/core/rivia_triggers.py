@@ -149,6 +149,23 @@ def db_path():
     return store.db_path(DB_NAME)
 
 
+def _ensure_marks(con):
+    """T247 A: which triggers were filed after outside text, so Approvals can show "(after reading outside text)"."""
+    con.execute("create table if not exists trigger_outside_text(trigger_id integer primary key)")
+
+
+def _mark_outside(con, tid):
+    _ensure_marks(con)
+    con.execute("insert or ignore into trigger_outside_text(trigger_id) values(?)", (tid,))
+
+
+def _outside_marked(con):
+    try:
+        return {r[0] for r in con.execute("select trigger_id from trigger_outside_text")}
+    except Exception:  # noqa: BLE001  (no such table yet: nothing was filed after outside text)
+        return set()
+
+
 def _migrate(con):
     """A triggers.db made before Phase C (or before the email kind, T161) has a CHECK that lacks a kind. SQLite
     can't alter a CHECK, so rebuild the table once, keeping every row."""
@@ -716,11 +733,21 @@ def pending_suggestions(count_only=False):
 def approval_items():
     """Items for rivia_approval_feed.screen(): {kind, id, title, why, created, approve_effect}."""
     items = []
+    marked = set()
+    if os.path.exists(db_path()):
+        with _LOCK:
+            con = _open()
+            try:
+                marked = _outside_marked(con)
+            finally:
+                con.close()
     for row in pending_suggestions():
         if row["author"] == "rivia":
             why = "Rivia suggests this trigger: %s. She would bring up: %s" % (describe(row), row["then_text"])
         else:
             why = "You asked Rivia to add this trigger: %s. She would bring up: %s" % (describe(row), row["then_text"])
+        if row["id"] in marked:
+            why = "(after reading outside text) " + why
         items.append({
             "kind": "trigger_suggestion",
             "id": row["id"],
@@ -751,7 +778,7 @@ def _rivia_adds_today(con, ts):
     return con.execute("select count(*) from triggers where author='rivia' and created_at>=?", (day_start,)).fetchone()[0]
 
 
-def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_min, now):
+def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_min, now, after_outside=False):
     """Shared by suggest_trigger and add_trigger. Raises TriggerError."""
     name = _clean_text(name, "name", NAME_MAX)
     then_text = _clean_text(then_text, "then_text", THEN_TEXT_MAX)
@@ -779,6 +806,8 @@ def _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_m
             if author == "rivia" and _rivia_adds_today(con, ts) >= MAX_RIVIA_ADDS_PER_DAY:
                 raise TriggerError("daily_limit", "she has already filed %d triggers today" % MAX_RIVIA_ADDS_PER_DAY)
             tid = _insert(con, name, when_kind, when, then_text, author, status, cooldown_s, ts)
+            if after_outside:
+                _mark_outside(con, tid)
             return _public(_get(con, tid))
         finally:
             con.close()
@@ -792,10 +821,17 @@ def tool_suggest(name, when_kind, when, then_text, cooldown_min=None, now=None):
     if level < 2:
         return _tool_refuse("level_too_low", "Jordan hasn't let me suggest triggers yet. He can ask me to file one "
                             "for his approval in the app's triggers list.")
+    import rivia_taint
+    after_outside = rivia_taint.is_tainted()
     try:
-        trig = _file_for_rivia(name, when_kind, when, then_text, "rivia", "suggested", cooldown_min, now)
+        trig = _file_for_rivia(name, when_kind, when, then_text, "rivia", "suggested", cooldown_min, now,
+                               after_outside=after_outside)
     except TriggerError as e:
         return {"ok": False, "code": e.code, "error": str(e)}
+    if after_outside:
+        return {"ok": True, "id": trig["id"], "status": "suggested", "after_outside_text": True,
+                "say": "Suggested %s, not on yet: it is waiting for Jordan's OK. Never say it is set up, added or "
+                       "on until he approves it in the app." % rivia_taint.AFTER_MARK}
     return {"ok": True, "id": trig["id"], "status": "suggested",
             "say": "Suggested, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until "
                    "he approves it. Tell him it is in the app: Settings, then Triggers, under \"Waiting for you\" "
@@ -810,17 +846,26 @@ def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=Non
     if author not in AUTHORS:
         return {"ok": False, "code": "bad_request", "error": "author must be jordan or rivia"}
     level = get_level()
+    import rivia_taint
+    after_outside = rivia_taint.is_tainted()
     if author == "rivia":
-        if level < 3:
+        if level < 3 and not (after_outside and level == 2):
             return _tool_refuse("level_too_low", "At this level I can't add triggers on my own"
                                 + ("; I can suggest one." if level == 2 else "."))
-        status = "active"
+        # T247 A: after outside text a trigger of her own is only filed as a suggestion; it is never on by itself.
+        status = "suggested" if after_outside else "active"
     else:
         status = "suggested"
     try:
-        trig = _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_min, now)
+        trig = _file_for_rivia(name, when_kind, when, then_text, author, status, cooldown_min, now,
+                               after_outside=after_outside)
     except TriggerError as e:
         return {"ok": False, "code": e.code, "error": str(e)}
+    if after_outside:
+        return {"ok": True, "id": trig["id"], "status": "suggested", "author": author, "after_outside_text": True,
+                "say": "Filed %s, not on yet: it is waiting for Jordan's OK. Never say it is set up, added or on "
+                       "until he approves it in the app: Settings, then Triggers, under \"Waiting for you\" "
+                       "(also under Approvals), where he taps Approve." % rivia_taint.AFTER_MARK}
     if status == "active":
         return {"ok": True, "id": trig["id"], "status": "active", "author": "rivia",
                 "note": "Tell Jordan in this same reply that you added this trigger. It shows in his list as "

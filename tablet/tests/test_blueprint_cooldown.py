@@ -74,10 +74,12 @@ class BlueprintCooldownTest(unittest.TestCase):
         self.assert_filed_with_mark(False, None)
 
     def test_other_requests_still_refused_while_tainted(self):
+        # T247 A: after outside text these only file something that waits for Jordan; with no arguments they reach
+        # their own argument check instead of the old after_untrusted refusal.
         taint.mark("calendar")
         for name in ("suggest_rule", "suggest_goal", "request_agent_job"):
             with self.subTest(tool=name):
-                self.assertEqual(registry.call_tool_guarded(name)["code"], "after_untrusted")
+                self.assertNotEqual(registry.call_tool_guarded(name).get("code"), "after_untrusted")
 
     def test_agent_pause_still_blocks_blueprint(self):
         taint.mark("calendar")

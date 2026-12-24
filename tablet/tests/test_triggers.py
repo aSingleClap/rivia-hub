@@ -897,9 +897,14 @@ allowed_keys = {"id", "name", "when_kind", "when", "summary", "then_kind", "then
 ok(all(set(t) == allowed_keys for t in listing), "my_triggers shows labels only: %s" % sorted(listing[0]))
 taint.mark("routine_note")
 res = registry.call_tool_guarded("add_trigger", dict(REG_ARGS, name="After outside text", author="rivia"))
-ok(res.get("code") == "after_untrusted", "after outside text, add_trigger is refused like every acting tool")
+ok(res.get("ok") is True and res.get("status") == "suggested" and res.get("after_outside_text") is True,
+   "T247 A: after outside text, add_trigger of her own is only filed as a suggestion waiting for his OK: %s" % res)
 res = registry.call_tool_guarded("suggest_trigger", dict(REG_ARGS, name="After outside text"))
-ok(res.get("code") == "after_untrusted", "and so is suggest_trigger")
+ok((res.get("ok") is True and res.get("status") == "suggested" and res.get("after_outside_text") is True)
+   or res.get("code") == "daily_limit",
+   "T247 A: and suggest_trigger files a suggestion waiting for his OK (or stops at her daily limit): %s" % res)
+ok(not any(t["name"] == "After outside text" and t["status"] == "active" for t in trg.list_triggers()),
+   "no trigger filed after outside text is on")
 ok(registry.call_tool_guarded("my_triggers") is not None, "reading is still fine")
 taint.clear()
 CTX["update_calls"].clear()
@@ -925,7 +930,7 @@ ok(not any(w in src for w in ("shutil", "copyfile", "copy2", "rivia_gcal", "back
    "rivia_triggers.py copies nothing and imports no mood, skills or memory code")
 imports = sorted(set(re.findall(r"^\s*import (rivia_\w+)", src, re.M)))
 ok(set(imports) <= {"rivia_store", "rivia_time", "rivia_routines", "rivia_toggles", "rivia_context", "rivia_speak",
-                    "rivia_mail_watch"},
+                    "rivia_mail_watch", "rivia_taint"},
    "rivia_triggers only imports store, time, routines, toggles, context, speak and the mail watch: %s" % imports)
 app_src = open(app.__file__, encoding="utf-8").read()
 ok("rivia_emotion" not in app_src and "mood" not in app_src.lower(), "the phone door has no mood code")

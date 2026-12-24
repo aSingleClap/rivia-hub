@@ -329,6 +329,10 @@ def suggest_rule(
     A hard rule always wins over a skill or a request."""
     import rivia_rules as rules
 
+    import rivia_taint
+    # T247 A: after outside text the suggestion is still filed (pending) and carries the mark in its why.
+    if isinstance(why, str) and why.strip() and rivia_taint.is_tainted():
+        why = rivia_taint.marked(why.strip())[:300]
     try:
         item = rules.add_suggestion(connector, kind, text, why, check=check)
     except rules.RuleError as e:
@@ -1331,14 +1335,35 @@ def _practice_would_do(tool_name: str, call_args: dict) -> str:
     return "%s %s" % (tool_name, args_str)
 
 
-def _acting_pause_reply(entry):
+def _acting_pause_reply(entry, call_args=None):
     if entry.kind != "acts":
         return None
     if agent_pause.is_paused():
         return {"ok": False, "code": "agent_pause", "say": agent_pause.SAY}
     if entry.name != "request_blueprint" and taint.is_tainted():
-        return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+        # T247 A: after outside text nothing acts by itself, but a request waits for his tap. Tools that only file
+        # something for him go through; each files it as waiting and marks it "(after reading outside text)".
+        if entry.name in taint.WAITS_FOR_TAP:
+            return None
+        # track_promise, close_followup and add_note change his own lists right away: only when he said it himself.
+        if entry.name in taint.OWN_WORDS_ONLY and _his_own_words(entry.name, call_args):
+            return None
+        return {"ok": False, "code": "after_untrusted", "say": taint.refused_say()}
     return None
+
+
+def _his_own_words(name, call_args):
+    """For track_promise / add_note: the text she would write. For close_followup: the text of the item she would close."""
+    call_args = call_args or {}
+    if name == "close_followup":
+        try:
+            import rivia_followups as followups
+            text = followups.item_text(call_args.get("id"))
+        except Exception:  # noqa: BLE001
+            return False
+    else:
+        text = call_args.get("text")
+    return taint.said_himself(text)
 
 
 def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, log_calls: bool = True):
@@ -1389,7 +1414,7 @@ def _wrap_entry_fn(entry: ToolEntry, door: str, *, ignore_switch: bool = False, 
                     # Locked in real use: say so, so the practice log shows it would be refused for real.
                     practice_reply["locked"] = True
                 return practice_reply
-            pause_reply = _acting_pause_reply(live)
+            pause_reply = _acting_pause_reply(live, call_args)
             blocked_reply = _check_rules_for_entry(live, call_args, count=(pause_reply is None and not in_practice))
             if blocked_reply is not None:
                 return blocked_reply
@@ -1494,7 +1519,7 @@ def _wrap_row_tool(tool_obj, entry: ToolEntry, door: str):
                 except ImportError:
                     from fastmcp.tools.base import ToolResult
                 return ToolResult(content=json.dumps(practice_payload), structured_content=practice_payload)
-            pause_reply = _acting_pause_reply(live)
+            pause_reply = _acting_pause_reply(live, call_args)
             blocked_payload = _check_rules_for_entry(live, call_args, count=(pause_reply is None and not in_practice))
             if blocked_payload is not None:
                 try:

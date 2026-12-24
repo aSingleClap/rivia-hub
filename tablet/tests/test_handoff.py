@@ -382,7 +382,11 @@ with world():
     clean()
     good = [job("x", read())]
     taint.mark("outside_text")
-    ok(handoff.hand_off(good)["code"] == "after_untrusted", "refused after outside text")
+    _r = handoff.hand_off(good)
+    ok(_r.get("ok") is True and _r.get("started") == [] and _r.get("waiting_for_his_ok") == ["x"]
+       and db_rows("select status, approved_at from jobs") == [("pending", None)] and CALLS == [],
+       "T247 A: after outside text a hand-off is filed and waits for his OK; nothing starts: %s" % _r)
+    clean()
     taint.clear()
     with patch.object(pause, "is_paused", return_value=True):
         ok(handoff.hand_off(good)["code"] == "agent_pause", "refused while agents are paused")
@@ -412,7 +416,11 @@ with world():
     sug = jobs.suggest("mine", read(), "I thought of it")
     ok(sug["status"] == "pending" and jobs.tick() == [] and CALLS == [], "a job she suggests still waits for him")
     taint.mark("outside_text")
-    ok(jobs.suggest("mine2", read(), "why")["code"] == "after_untrusted", "suggesting is refused after outside text")
+    _s2 = jobs.suggest("mine2", read(), "why")
+    ok(_s2.get("status") == "pending" and jobs.tick() == [] and CALLS == []
+       and any(p["name"] == "mine2" and p["why"].startswith("(after reading outside text)")
+               for p in jobs.screen()["pending"]),
+       "T247 A: after outside text a suggestion is filed, marked, and still waits for him: %s" % _s2)
     taint.clear()
     ok(jobs.screen()["pending"][0]["name"] == "mine", "it sits in his pending list")
 
@@ -445,7 +453,9 @@ with world():
        "the result keeps its outside-text mark")
     ok(mine[0]["result"].count("[END OUTSIDE TEXT]") == 1, "text cannot close the mark early")
     ok(taint.is_tainted(), "reading it starts the outside-text rule")
-    ok(handoff.hand_off(good)["code"] == "after_untrusted", "so no new job starts right after")
+    _r = handoff.hand_off(good)
+    ok(_r.get("started") == [] and _r.get("waiting_for_his_ok") == ["x"],
+       "T247 A: so no new job starts right after; it is filed and waits for his OK: %s" % _r)
     taint.clear()
     handoff.stop()
     res = handoff.hand_off([job("mail then act", [{"tool": "fake_mail"}, {"tool": "fake_act", "args": {}}])])

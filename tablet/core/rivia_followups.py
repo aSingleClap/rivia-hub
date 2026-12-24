@@ -1002,8 +1002,9 @@ def tool_my_followups(*, now=None):
 
 def tool_track_promise(text, due_date="", *, now=None):
     """Record a promise Jordan clearly said he would do. Refused while tainted; max 10 new/day."""
-    if taint.is_tainted(routines._taint_now(now)):
-        return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+    if taint.is_tainted(routines._taint_now(now)) and not taint.said_himself(text):
+        # T247 A: after outside text only when he said it himself (two thirds of the longer words in his own message).
+        return {"ok": False, "code": "after_untrusted", "say": taint.refused_say(routines._taint_now(now))}
     if due_date is not None and not isinstance(due_date, str):
         return {"ok": False, "code": "bad_request", "error": "due_date must be a YYYY-MM-DD string or empty"}
     try:
@@ -1017,10 +1018,24 @@ def tool_track_promise(text, due_date="", *, now=None):
     }
 
 
+def item_text(fid):
+    """The text of one topic or promise, or None. Read-only (T247 A: checks whether he said it himself)."""
+    try:
+        fid = _clean_id(fid)
+    except FollowupError:
+        return None
+    if not _has_db_table():
+        return None
+    with closing(_open_rw()) as db:
+        row = _get(db, fid)
+    return row["text"] if row is not None else None
+
+
 def tool_close_followup(fid, how="done", *, now=None):
-    """Close an active topic or promise when Jordan says it is done or to drop it. Refused while tainted."""
-    if taint.is_tainted(routines._taint_now(now)):
-        return {"ok": False, "code": "after_untrusted", "say": AFTER_UNTRUSTED_SAY}
+    """Close an active topic or promise when Jordan says it is done or to drop it. While tainted, only when he said
+    it himself (T247 A)."""
+    if taint.is_tainted(routines._taint_now(now)) and not taint.said_himself(item_text(fid)):
+        return {"ok": False, "code": "after_untrusted", "say": taint.refused_say(routines._taint_now(now))}
     try:
         item = close(fid, how, now=now)
     except FollowupError as exc:

@@ -81,8 +81,6 @@ def _refusal(now):
         return _refuse("practice", "That was only practice, nothing was started.")
     if rivia_rules.current_origin() != "chat":
         return _refuse("not_asked", "Jobs only start when Jordan asks for them himself.")
-    if rivia_taint.is_tainted(now):
-        return _refuse("after_untrusted", "I just read outside text, so I won't start jobs for a few minutes.")
     if rivia_agent_pause.is_paused(now):
         return _refuse("agent_pause", rivia_agent_pause.SAY)
     if REQUIRE_PRESENCE and not rt.active(now):
@@ -108,6 +106,9 @@ def hand_off(jobs_list, *, now=None):
     refused = _refusal(ts)
     if refused:
         return refused
+    import rivia_taint
+    # T247 A: after outside text every job is filed as waiting for his OK, also a read-only one; none starts.
+    waits = rivia_taint.is_tainted(now)
     try:
         clean = _clean_jobs(jobs_list)
     except ValueError as exc:
@@ -120,16 +121,30 @@ def hand_off(jobs_list, *, now=None):
         acting = _acts(steps)
         body = dict(name=name, steps=steps, speak=False)
         try:
-            res = jobs._add(body, handoff=(batch, DAILY_CAP), steps=steps)
+            if waits:
+                res = jobs._add(dict(body, why=rivia_taint.AFTER_MARK + " Handed off; waits for your OK."),
+                                suggested=True, handoff=(batch, DAILY_CAP), steps=steps)
+            else:
+                res = jobs._add(body, handoff=(batch, DAILY_CAP), steps=steps)
         except jobs.DailyCap:
             made.append(dict(name=name, state="not_started", code="daily_cap"))
             break
         except ValueError as exc:
             made.append(dict(name=name, state="not_started", error=str(exc)))
             continue
-        made.append(dict(id=res["id"], name=name, state="started", needs_his_tap=acting))
-    kick()
+        if waits:
+            made.append(dict(id=res["id"], name=name, state="waiting_for_his_ok", needs_his_tap=True))
+        else:
+            made.append(dict(id=res["id"], name=name, state="started", needs_his_tap=acting))
+    if not waits:
+        kick()
     started = [m for m in made if m["state"] == "started"]
+    if waits:
+        waiting = [m for m in made if m["state"] == "waiting_for_his_ok"]
+        return {"ok": bool(made) and len(waiting) == len(made), "jobs": made, "started": [],
+                "waiting_for_his_ok": [m["name"] for m in waiting], "after_outside_text": True,
+                "say": "I just read something from outside, so none of these jobs starts by itself. Each one is filed "
+                       "%s in Approvals and waits for your OK. Tell Jordan that plainly." % rivia_taint.AFTER_MARK}
     return {"ok": bool(made) and all(m["state"] != "not_started" for m in made), "jobs": made,
             "started": [m["name"] for m in started],
             "needs_his_tap": [m["name"] for m in started if m["needs_his_tap"]],

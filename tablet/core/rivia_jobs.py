@@ -136,12 +136,17 @@ def _add(body, suggested=False, handoff=None, steps=None):
 
 def suggest(name, steps, why):
     import rivia_taint
-    if rivia_taint.is_tainted():
-        return {"ok": False, "code": "after_untrusted"}
+    # T247 A: after outside text the suggestion is still filed and waits for him; it carries the mark in its why.
+    after_outside = rivia_taint.is_tainted()
     try:
         if not isinstance(why, str) or not why.strip():
             raise ValueError("why is required")
-        return _add(dict(name=name, steps=steps, why=why), suggested=True)
+        if after_outside:
+            why = rivia_taint.marked(why)
+        res = _add(dict(name=name, steps=steps, why=why), suggested=True)
+        if after_outside and isinstance(res, dict) and res.get("ok"):
+            res = dict(res, after_outside_text=True)
+        return res
     except ValueError as exc:
         return {"ok": False, "code": "bad_job", "error": str(exc)}
 

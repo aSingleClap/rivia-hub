@@ -814,7 +814,8 @@ try:
 
             FAKE_NOW[0] = t0 + 599.0
             rb_599 = (await c.call_tool("suggest_rule", {}, raise_on_error=False)).structured_content or {}
-            ok(rb_599.get("code") == "after_untrusted", "other acting tools (suggest_rule) still refused at 9m59s: %s" % rb_599)
+            ok(rb_599.get("code") == "bad_request", "T247 A: at 9m59s suggest_rule is no longer refused for outside "
+               "text; it reaches its own argument check: %s" % rb_599)
 
             FAKE_NOW[0] = t0 + 600.0
             rb_600 = (await c.call_tool("suggest_rule", {}, raise_on_error=False)).structured_content or {}
