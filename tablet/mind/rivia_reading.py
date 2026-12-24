@@ -23,9 +23,10 @@
 #   7.7 pattern guesses repeats the code spots ("after HMC shifts your messages run about 40% shorter"). Guesses until
 #                       Jordan confirms or rejects them in the app. Only confirmed ones count.
 #   7.8 ask or not      code, not her, decides: weak signal = nothing; unclear = a question for her talk queue; a
-#                       confirmed pattern = she quietly fits her next reply to it. Daily cap. A question counts as asked
-#                       only once its talk item was really told; his next message within ANSWER_HOURS is the answer, and a
-#                       brush-off shelves that question. An answer changes nothing else.
+#                       confirmed pattern = she quietly fits her next reply to it. Daily cap, and one question a message.
+#                       A question counts as asked only once its talk item was really told; his next message within
+#                       ANSWER_HOURS is the answer. A brush-off shelves that question, a yes or a no keeps it away that
+#                       day. An answer changes nothing else. Switched off, a question that waits is dropped.
 #   7.9 second opinion  for personal messages (word list stand-in for Step 3's parked "personal disclosure" event), the
 #                       Flash read also says whether another reading is likely. If so, that's a reason to ask.
 #   7.10 her mood nudges uncertain valence only. His normal and patterns use the original scores.
@@ -843,8 +844,9 @@ def log_rows(con, since, kinds=None):
 
 
 def _asks(topic):
-    """What she'd ask for a topic (None without one). On a day off and at "other" times that's the same question."""
-    return question(*topic.split(":")) if topic else None
+    """What a topic's question says: a day off and "other" both say "today", so those two ask the same."""
+    sit, _, what = (topic or "").partition(":")
+    return WHEN.get(sit), what
 
 
 def shelved(con, topic, now, tune=None):
@@ -883,7 +885,7 @@ def switched_off(source_id):
     try:
         with open(toggles.log_path()) as f:
             changes = f.readlines()
-    except OSError:                      # no switch was ever changed
+    except (OSError, ValueError):        # no switch was ever changed, or the log can't be read
         return False
     for line in changes:
         try:
@@ -986,9 +988,9 @@ def _enqueue_checkin(q, sit, measure, direction, triggers, off, now, topic_key):
                 # One open question at a time: a held (ignored) one still counts until Jordan asks.
                 waiting = [sid for (sid,) in db.execute("select source_id from talk_queue where source = 'checkin' "
                                                         "and status = 'waiting'") if _is_question(sid)]
-                off = [sid for sid in waiting if switched_off(sid)]
-                speak.drop_waiting(source="checkin", source_ids=off, con=db)
-                if len(waiting) > len(off):
+                gone = [sid for sid in waiting if switched_off(sid)]
+                speak.drop_waiting(source="checkin", source_ids=gone, con=db)
+                if len(waiting) > len(gone):
                     db.execute("commit")
                     return False
                 speak.enqueue(
@@ -1082,7 +1084,7 @@ def judge(con, now=None, tune=None, message_id=None):
     q = question(sit, k, d)
     if last and (any(r.get("message_id") == message_id
                      for r in log_rows(con, last["at"] - FUTURE_TRUST_S, ("would_ask",)))
-                 or any(_asks(r["topic"]) == q for r in asked(con, last["at"]))):
+                 or any(_asks(r["topic"]) == _asks(topic) for r in asked(con, last["at"]))):
         # Judged before and after its quick read, and again when he edits it: still one question, counted once. And none
         # when she asked him the same after he sent this: his next message is the answer to that.
         return {"zone": "ambiguous", "asked": False, "why": "this message has had its question"}
@@ -1114,9 +1116,9 @@ def read_answer(text):
 
 
 def answer_last_ask(con, text, at, now, message_id=None):
-    """His next message within ANSWER_HOURS of a question she really asked is read as the answer and logged. It changes
-    nothing else: a brush-off only keeps that same question away (shelved). An edit of the message that answered (the
-    same `at`) replaces what the old words said."""
+    """His next message within ANSWER_HOURS of a question she really asked is read as the answer and logged. It only keeps
+    that same question away: a brush-off for some days (shelved), a yes or no for that day (answered_today). An edit of the
+    message that answered (the same `at`) replaces what the old words said."""
     asks = [r for r in asked(con, at - ANSWER_HOURS * 3600) if r["asked_at"] < at]
     if not asks:
         return None

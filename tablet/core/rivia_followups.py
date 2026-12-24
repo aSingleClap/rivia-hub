@@ -517,9 +517,10 @@ def _waiting_own_ids(db):
     return out
 
 
-def _forgotten_ids(db, gone):
-    """Topics and promises that carry something he asked her to forget after they were put on the list (rivia_speak.
-    forgotten). They aren't brought up, and nothing about them changes."""
+def _forgotten_ids(db, gone=None):
+    """Topics and promises that carry something he asked her to forget after they were put on the list (gone, see
+    rivia_speak.forgotten). They aren't brought up, and nothing about them changes."""
+    gone = speak.forgotten() if gone is None else gone
     return {r["id"] for r in _rows(db, "where status='active' and kind in ('topic','promise')")
             if gone.hides(r["text"], at=r["created_at"])}
 
@@ -614,9 +615,8 @@ def _refresh_waiting_checkins(db, ts):
     return dropped
 
 
-def waiting_deliverable(db, source_id, ts, gone):
-    """Read-only delivery gate for a waiting talk_queue follow-up item at ts (used by rivia_speak). gone: what he asked her
-    to forget."""
+def waiting_deliverable(db, source_id, ts, gone=None):
+    """Read-only delivery gate for a waiting talk_queue follow-up item at ts (used by rivia_speak)."""
     if db is None or not _has_table(db, "followups"):
         return True
     fid = _parse_followup_source_id(source_id)
@@ -635,11 +635,10 @@ def waiting_deliverable(db, source_id, ts, gone):
 
 
 def deliver_waiting(db, raw_rows, ts, gone=None):
-    """Validate, build live check-ins, drop stale/muted items, and count raises inside rivia_speak's transaction. A topic or
-    promise that carries something he asked her to forget (gone) stays waiting."""
+    """Validate, build live check-ins, drop stale/muted items, and count raises inside rivia_speak's transaction. What he
+    asked her to forget stays waiting."""
     if not raw_rows:
         return []
-    gone = speak.forgotten() if gone is None else gone
     aside = _forgotten_ids(db, gone)
     day = rtime.day_key(ts)
     _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
@@ -1297,7 +1296,7 @@ def _prune_firings(db, ts):
 def _has_due_items_in_db(db, kind_mutes, ts):
     if db is None or not _has_table(db, "followups"):
         return False
-    skip = _waiting_own_ids(db) | _forgotten_ids(db, speak.forgotten())
+    skip = _waiting_own_ids(db) | _forgotten_ids(db)
     rows = _rows(db, "where status='active' and kind in ('topic','promise')")
     return any(
         r["id"] not in skip
@@ -1496,7 +1495,7 @@ def _start_morning_checkin(*, now=None, from_turn=False, timeout=TICK_DB_TIMEOUT
 def _waiting_checkin_reserved_ids(db, ts, day):
     """IDs of topics/promises currently covered by a waiting or in-flight morning check-in, or that he asked her to
     forget."""
-    aside = _forgotten_ids(db, speak.forgotten())
+    aside = _forgotten_ids(db)
     reserved = set(aside)
     if _has_table(db, "talk_queue"):
         qrows = db.execute(
@@ -1551,7 +1550,7 @@ def tick(now=None):
             if _fired_total_today(ro, day) >= DAILY_FIRING_CAP:
                 return []
             _, kind_mutes, _ = _read_settings_and_mutes(ro, ts)
-            skip = _waiting_own_ids(ro) | _forgotten_ids(ro, speak.forgotten())
+            skip = _waiting_own_ids(ro) | _forgotten_ids(ro)
             candidates = _rows(ro, "where status='active' and kind in ('topic','promise')")
             has_due = any(
                 r["id"] not in skip
