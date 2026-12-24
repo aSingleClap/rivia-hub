@@ -48,8 +48,8 @@ def _clean_jobs(raw):
         raise ValueError("send 1 to %d jobs" % MAX_JOBS)
     out = []
     for i, item in enumerate(raw, 1):
-        if not isinstance(item, dict) or set(item) - {"name", "steps"}:
-            raise ValueError("job %d: send name and steps only" % i)
+        if not isinstance(item, dict) or set(item) - {"name", "steps", "thinking_only"}:
+            raise ValueError("job %d: send name, steps, and optional thinking_only only" % i)
         name = item.get("name")
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > NAME_MAX:
             raise ValueError("job %d: name must be 1 to %d characters" % (i, NAME_MAX))
@@ -57,8 +57,8 @@ def _clean_jobs(raw):
             steps = jobs._steps(item.get("steps"))
         except ValueError as exc:
             raise ValueError("job %d: %s" % (i, exc)) from exc
-        if not any("tool" in st for st in steps):
-            raise ValueError("job %d: include at least one reading tool step (not just a reason step)" % i)
+        if not any("tool" in st for st in steps) and not bool(item.get("thinking_only")):
+            raise ValueError("job %d: include at least one reading tool step, or set thinking_only=true if it is only thinking" % i)
         out.append((name.strip(), steps))
     return out
 

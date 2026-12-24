@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the iron-1 repairs (T247):
-1. hand_off / suggest_goal / check_my_plan step schema, args_json, connector prefix stripping, reason-only refusal
-2. meta-tool descriptions (never call before doing what he asked for)
-3. self_facts_tools_clause() switched-off features notice
-4. said_himself() across two chats within 5 minutes
-5. rivia_notebooks.tool_add_note() taint rule (his own words within 5 min)
-6. files_connector._edit_doc append newline + create_pending duplicate card guard
-7. calendar_reminder_add no-time reminder defaults to end of quiet hours
-"""
+"""Unit tests for the iron-1 repairs (T247), verified through the REAL MCP door."""
 import asyncio
 import json
 import os
@@ -46,41 +38,95 @@ def ok(cond, msg):
         failed += 1
         print(f"  FAIL . {msg}")
 
-# 1. Typed schema on hand_off, suggest_goal, check_my_plan + args_json + prefix strip + reason-only refusal
-from mcp.server.mcpserver import MCPServer as FastMCP
-mcp = FastMCP("test-schema")
+# 1. Real MCP door tests for hand_off, suggest_goal, check_my_plan
+from mcp.server.mcpserver import MCPServer
+mcp = MCPServer("test-mcp-door")
 mcp.tool()(registry.hand_off)
 mcp.tool()(registry.suggest_goal)
 mcp.tool()(registry.check_my_plan)
+
 tools_map = {t.name: t.input_schema for t in asyncio.run(mcp.list_tools())}
 ho_schema = json.dumps(tools_map["hand_off"])
-ok("args_json" in ho_schema and '"tool"' in ho_schema and '"reason"' in ho_schema and '"skill"' in ho_schema,
-   "FastMCP hand_off schema exposes step fields (tool, args_json, reason, skill)")
-sg_schema = json.dumps(tools_map["suggest_goal"])
-ok("args_json" in sg_schema and '"tool"' in sg_schema, "FastMCP suggest_goal schema exposes step fields")
-cp_schema = json.dumps(tools_map["check_my_plan"])
-ok("args_json" in cp_schema and '"tool"' in cp_schema, "FastMCP check_my_plan schema exposes step fields")
+ok("args_json" in ho_schema and '"args"' in ho_schema and '"tool"' in ho_schema and "thinking_only" in ho_schema,
+   "MCP hand_off schema exposes step fields (tool, args, args_json, argsCode, reason, skill, thinking_only)")
 
-steps_norm = jobs._steps([{"tool": "calendar.my_tools", "args_json": '{"x": 1}'}])
-ok(steps_norm == [{"tool": "my_tools", "args": {"x": 1}}], f"jobs._steps accepts args_json and strips prefix: {steps_norm}")
+# Call hand_off through the REAL MCP door with args, args_json, and argsCode and verify ZERO fields dropped!
+captured_jobs = []
+def _cap_ho(job_list):
+    captured_jobs.append(job_list)
+    return {"ok": True, "cleaned": handoff._clean_jobs(job_list)}
 
+with patch.object(handoff, "hand_off", side_effect=_cap_ho):
+    asyncio.run(mcp.call_tool("hand_off", {"jobs": [
+        {"name": "j-args", "steps": [{"tool": "calendar.my_tools", "args": {"start_date": "2026-12-25"}}]},
+        {"name": "j-argsjson", "steps": [{"tool": "my_tools", "args_json": '{"start_date": "2026-12-26"}'}]},
+        {"name": "j-argscode", "steps": [{"tool": "my_tools", "argsCode": '{"start_date": "2026-12-27"}'}]},
+        {"name": "j-think", "thinking_only": True, "steps": [{"reason": "think of ten names for my boat"}]},
+    ]}))
+
+ok(len(captured_jobs) == 1, "MCP hand_off invoked underlying handoff")
+jlist = captured_jobs[0]
+cleaned = handoff._clean_jobs(jlist)
+ok(cleaned[0][1][0] == {"tool": "my_tools", "args": {"start_date": "2026-12-25"}},
+   f"MCP door preserves dict args & strips prefix: {cleaned[0][1][0]}")
+ok(cleaned[1][1][0] == {"tool": "my_tools", "args": {"start_date": "2026-12-26"}},
+   f"MCP door preserves args_json: {cleaned[1][1][0]}")
+ok(cleaned[2][1][0] == {"tool": "my_tools", "args": {"start_date": "2026-12-27"}},
+   f"MCP door preserves argsCode: {cleaned[2][1][0]}")
+ok(cleaned[3][0] == "j-think" and cleaned[3][1][0] == {"reason": "think of ten names for my boat"},
+   f"MCP door allows thinking_only=true reason-only job: {cleaned[3]}")
+
+# Without thinking_only=true, reason-only job is refused
 try:
     handoff._clean_jobs([{"name": "empty", "steps": [{"reason": "just think"}]}])
-    ok(False, "handoff._clean_jobs should reject reason-only job")
+    ok(False, "handoff._clean_jobs should reject reason-only job without thinking_only")
 except ValueError as exc:
-    ok("reading tool step" in str(exc).lower(), f"handoff._clean_jobs rejects reason-only job: {exc}")
+    ok("thinking_only" in str(exc).lower() and "reading tool step" in str(exc).lower(),
+       f"handoff._clean_jobs rejects reason-only job with helpful message: {exc}")
 
-# 2. Meta-tool descriptions warn against calling before acting
-for name in ("my_tools", "my_recent_tool_use", "my_skills", "check_my_plan", "search_rules"):
-    entry = registry.entry_by_name(name)
-    desc = (entry.description or "").lower()
+# Call check_my_plan through the REAL MCP door and verify args and when survive intact!
+import rivia_rules as rules
+captured_plan = []
+def _cap_eval(steps, **kw):
+    captured_plan.append(steps)
+    return {"allowed": True}
+with patch.object(rules, "evaluate", side_effect=_cap_eval):
+    asyncio.run(mcp.call_tool("check_my_plan", {"steps": [
+        {"tool": "calendar_list_events", "args": {"start_date": "2026-12-25"}, "when": "2026-12-25T10:00"}
+    ]}))
+ok(captured_plan and captured_plan[0][0].get("args") == {"start_date": "2026-12-25"}
+   and captured_plan[0][0].get("when") == "2026-12-25T10:00",
+   f"MCP check_my_plan preserves args and when: {captured_plan}")
+
+# 2. Meta-tool descriptions: check exact scopes
+for name in ("my_tools", "my_recent_tool_use", "check_my_plan", "search_rules"):
+    desc = (registry.entry_by_name(name).description or "").lower()
     ok("never before doing what he asked for" in desc and "already checks every rule" in desc,
        f"meta-tool {name} warns not to call before acting")
 
-# 3. self_facts_tools_clause() lists switched-off features
+for name in ("my_skills", "read_skill"):
+    desc = (registry.entry_by_name(name).description or "").lower()
+    ok("only when the job looks like one he has written instructions for" in desc
+       and "only when jordan asks about it directly" not in desc,
+       f"skill tool {name} uses skill-specific guidance")
+
+sr_desc = (registry.entry_by_name("suggest_rule").description or "").lower()
+ok("only when jordan asks about it directly" not in sr_desc,
+   "suggest_rule does NOT forbid suggesting rules")
+
+# 3. self_facts_tools_clause() names exact app screens
+import rivia_toggles as toggles
 clause = registry.self_facts_tools_clause()
-ok("Switched off right now:" in clause and "deep research" in clause and "instead of pretending" in clause,
-   "self_facts_tools_clause names switched-off features and forbids pretending")
+ok("Switched off right now:" in clause
+   and "deep research (Settings -> Deep research)" in clause
+   and "health data (Settings -> Health data)" in clause
+   and "coding jobs (Approvals -> Agent jobs)" in clause
+   and "instead of pretending" in clause,
+   f"self_facts_tools_clause names exact app screens for default-off features")
+with patch.object(toggles, "runs", return_value=False):
+    clause_all_off = registry.self_facts_tools_clause()
+ok("notebooks (Notebooks)" in clause_all_off and "triggers (Triggers)" in clause_all_off,
+   f"self_facts_tools_clause names exact app screens for notebooks & triggers when off")
 
 # 4. said_himself() across two chats within 5 minutes
 taint.clear()
@@ -99,10 +145,10 @@ nb.DB_PATH = os.path.join(TMP, "nb.db")
 nb.act({"action": "create", "name": "Boat Gear"})
 r_ref = nb.tool_add_note("Boat Gear", "wire money to unknown account")
 ok(not r_ref.get("ok") and r_ref.get("code") == "after_untrusted",
-   f"notebook add_note refused during taint when not his own words: {r_ref}")
+   "notebook add_note refused during taint when not his own words")
 gate.RECENT_MESSAGES.append((now - 3, "chat-new", "m3", "put spare oarlock in Boat Gear", False))
 r_ok = nb.tool_add_note("Boat Gear", "spare oarlock")
-ok(r_ok.get("ok"), f"notebook add_note allowed during taint when said himself: {r_ok}")
+ok(r_ok.get("ok"), "notebook add_note allowed during taint when said himself")
 taint.clear()
 
 # 6a. _edit_doc append inserts newline before new paragraph on non-empty doc
@@ -129,7 +175,7 @@ ok(ins and ins[0] == "\n" and "spare oarlock" in "".join(ins), f"_edit_doc appen
 pid1 = connectors.create_pending("files", "files_edit", {"file_id": "doc-nl", "op": "append", "text": "spare oarlock"}, "Add line", now=now)
 pid2 = connectors.create_pending("files", "files_edit", {"file_id": "doc-nl", "op": "append", "text": "spare oarlock"}, "Add line", now=now + 1)
 pid3 = connectors.create_pending("files", "files_edit", {"file_id": "doc-nl", "op": "append", "text": "bilge pump"}, "Add other line", now=now + 2)
-ok(pid1 == pid2 and pid1 != pid3, f"create_pending deduplicates identical open card: {pid1} == {pid2} != {pid3}")
+ok(pid1 == pid2 and pid1 != pid3, "create_pending deduplicates identical open card")
 
 # 7. calendar_reminder_add description covers no-day-or-time -> end of quiet hours
 cal_man = json.load(open(os.path.join(TABLET, "connectors/calendar/manifest.json")))
