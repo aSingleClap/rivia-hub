@@ -1300,8 +1300,16 @@ def self_facts_tools_clause() -> str:
     if grouped:
         parts.append("tools for %s" % _join_phrases(grouped))
     clause = "right now you have %s." % " and ".join(parts)
-    listed_names = {e.name for e in all_listed}
+    return clause
+
+
+def switched_off_clause() -> str:
+    """T247: one short line naming the features that are switched off right now and the app screen where he turns
+    each one on, or "" when nothing is off. Kept OUT of her self-description (self_facts_tools_clause), which has a
+    3500-unit limit; context_view adds this line as its own piece, only when the phone asked for 6000 units or more
+    and the whole block still fits."""
     import rivia_toggles as toggles
+    listed_names = {e.name for e in listed_entries()}
     off_checks = [
         (not toggles.runs("research.on"), "deep research (Settings -> Deep research)"),
         (not toggles.runs("health.data.on"), "health data (Settings -> Health data)"),
@@ -1314,10 +1322,10 @@ def self_facts_tools_clause() -> str:
         (not any(n.startswith("files_") for n in listed_names), "files (Connectors)"),
     ]
     off_list = [label for is_off, label in off_checks if is_off]
-    if off_list:
-        clause += (" Switched off right now: %s. If he asks for one of those, tell him it is switched off and where "
-                   "to turn it on instead of pretending." % ", ".join(off_list))
-    return clause
+    if not off_list:
+        return ""
+    return ("Off right now: %s. If he asks for one of these, say it's off and where he turns it on; never pretend."
+            % ", ".join(off_list))
 
 
 # ---------- FastMCP door wiring with per-call switch filtering ----------

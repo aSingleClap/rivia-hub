@@ -114,19 +114,76 @@ sr_desc = (registry.entry_by_name("suggest_rule").description or "").lower()
 ok("only when jordan asks about it directly" not in sr_desc,
    "suggest_rule does NOT forbid suggesting rules")
 
-# 3. self_facts_tools_clause() names exact app screens
+# 3. switched_off_clause() names exact app screens, and her self-description no longer carries that sentence
 import rivia_toggles as toggles
 clause = registry.self_facts_tools_clause()
-ok("Switched off right now:" in clause
-   and "deep research (Settings -> Deep research)" in clause
-   and "health data (Settings -> Health data)" in clause
-   and "coding jobs (Approvals -> Agent jobs)" in clause
-   and "instead of pretending" in clause,
-   f"self_facts_tools_clause names exact app screens for default-off features")
+off = registry.switched_off_clause()
+ok("Off right now" not in clause and "Switched off right now" not in clause,
+   f"self_facts_tools_clause no longer carries the switched-off sentence")
+ok(off.startswith("Off right now: ")
+   and "deep research (Settings -> Deep research)" in off
+   and "health data (Settings -> Health data)" in off
+   and "coding jobs (Approvals -> Agent jobs)" in off
+   and "never pretend" in off,
+   f"switched_off_clause names exact app screens for default-off features")
 with patch.object(toggles, "runs", return_value=False):
-    clause_all_off = registry.self_facts_tools_clause()
-ok("notebooks (Notebooks)" in clause_all_off and "triggers (Settings -> Triggers)" in clause_all_off,
-   f"self_facts_tools_clause names exact app screens for notebooks & triggers when off")
+    off_all = registry.switched_off_clause()
+ok("notebooks (Notebooks)" in off_all and "triggers (Settings -> Triggers)" in off_all,
+   f"switched_off_clause names exact app screens for notebooks & triggers when off")
+class _Listed:
+    def __init__(self, name):
+        self.name = name
+with patch.object(toggles, "runs", return_value=True), \
+     patch.object(registry, "listed_entries",
+                  return_value=[_Listed(n) for n in ("calendar_list_events", "gmail_check_important",
+                                                     "maps_travel_time", "files_list")]):
+    off_none = registry.switched_off_clause()
+ok(off_none == "", f"switched_off_clause is empty when nothing is switched off: {off_none!r}")
+
+# 3b. context_view: the "Off right now" line is its own piece after her self-facts, only from 6000 units up,
+#     and only when it fits in what is left, so nothing else moves or gets cut.
+import rivia_memory as memory
+import rivia_memory_app as mapp
+toggles.set_switch("l9", True, door="app_button")
+_now = time.time()
+mcon = memory.memory_open()
+for i in range(40):
+    mcon.execute("insert into memories(kind, text, about, happened, confidence, status, created_at, updated_at) "
+                 "values ('fact', ?, 'jordan', '', 0.9, 'active', ?, ?)",
+                 ("Jordan detail number %d: " % i + "x" * 200, _now - 3600, _now - 3600))
+for i in range(10):
+    mcon.execute("insert into memories(kind, text, about, happened, confidence, status, created_at, updated_at) "
+                 "values ('self', ?, 'rivia', '', 0.9, 'active', ?, ?)",
+                 ("Self note %d: " % i + "y" * 150, _now - 3600, _now - 3600))
+mcon.commit()
+mcon.close()
+small = {lim: mapp.context_view(record=False, limit=lim)["text"] for lim in (None, 4000, 5999)}
+ok(all("Off right now" not in t for t in small.values()),
+   "below 6000 units (older apps, no mem_max or 4000) the block has no Off right now line")
+ok(small[None] == small[4000], "no mem_max and mem_max=4000 give the same block")
+ok(small[4000].startswith(mapp.self_facts()), "at 4000 her self-facts are first and unchanged")
+wide = mapp.context_view(record=False, limit=8000)["text"]
+pieces = wide.split("\n\n")
+ok(registry.switched_off_clause() and len(pieces) > 1 and pieces[-1] == registry.switched_off_clause()
+   and pieces[0] == mapp.self_facts(),
+   "at 8000 the Off right now line is its own piece after her self-facts (last, order of the rest kept)")
+without = "\n\n".join(pieces[:-1])
+room_before = 8000 - mapp._units(without)
+ok(mapp._units(registry.switched_off_clause()) + 2 <= room_before, "at 8000 the line only used room that was left")
+mem_lines = [ln for ln in without.split("\n") if ln.startswith("- ")]
+ok(mem_lines and all(ln in wide for ln in mem_lines), "at 8000 every memory line is still there with the Off right now line")
+ok(mapp._units(wide) <= 8000, "at 8000 the whole block stays within 8000 units")
+# When the room left is too small for the line, the block is exactly what it would be without it.
+with patch.object(registry, "switched_off_clause", return_value=""):
+    wide_without = mapp.context_view(record=False, limit=8000)["text"]
+ok(without == wide_without, "at 8000 the rest of the block is exactly the block without the Off right now line")
+tight_lim = mapp._units(wide_without) + 10
+if tight_lim >= 6000:
+    tight = mapp.context_view(record=False, limit=tight_lim)["text"]
+    base_tight = None
+    with patch.object(registry, "switched_off_clause", return_value=""):
+        base_tight = mapp.context_view(record=False, limit=tight_lim)["text"]
+    ok(tight == base_tight, "when the line would not fit in the room left, the block is unchanged (%d units)" % tight_lim)
 
 # 4. said_himself() across two chats within 5 minutes
 taint.clear()

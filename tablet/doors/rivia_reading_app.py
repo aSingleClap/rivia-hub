@@ -76,7 +76,7 @@ def handle_pattern(body, con=None, now=None):
         if own:
             con.close()
     return 200, {"ok": True, "pattern": p,
-                 "note": "in shadow a confirmed pattern is only logged; it changes nothing she says yet"}
+                 "note": "a pattern he confirmed adds one short line to her next reply while it applies"}
 
 
 async def _body(request):
