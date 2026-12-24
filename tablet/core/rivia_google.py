@@ -53,6 +53,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 HTTP_TIMEOUT = 10
 CONNECTOR_API_PREFIX = "https://www.googleapis.com/"
 CONNECTOR_CONNECT_TIMEOUT = 5
+CONNECTOR_FIRST_TRY_S = 2.5   # a good connection stands in 0.1 s; about 1 in 100 hangs and is tried again after this
 CONNECTOR_READ_TIMEOUT = 15
 CONNECTOR_TOTAL_BUDGET_S = 20.0
 CONNECTOR_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -807,12 +808,22 @@ _SHEETS_VALUES_GET_PARAMS = {
 _SHEETS_VALUES_PUT_PARAMS = {
     "valueInputOption": frozenset({"RAW", "USER_ENTERED"}),
     "includeValuesInResponse": frozenset({"true", "false"}),
+    # T253 note1: the formula view of what was written, in the write's own answer.
+    "responseValueRenderOption": frozenset({"FORMULA"}),
 }
 _SHEETS_VALUES_APPEND_PARAMS = {
     "valueInputOption": frozenset({"RAW", "USER_ENTERED"}),
     "insertDataOption": frozenset({"OVERWRITE", "INSERT_ROWS"}),
     "includeValuesInResponse": frozenset({"true", "false"}),
+    "responseValueRenderOption": frozenset({"FORMULA"}),
 }
+
+# T253 note1: the one Drive list the files connector may ask for (current names and trash of her own files).
+FILES_DRIVE_LIST_Q = ("mimeType = 'application/vnd.google-apps.document' or "
+                     "mimeType = 'application/vnd.google-apps.spreadsheet' or "
+                     "mimeType = 'application/vnd.google-apps.presentation'")
+FILES_DRIVE_LIST_FIELDS = "nextPageToken,files(id,name,trashed,modifiedTime,webViewLink)"
+FILES_DRIVE_LIST_PAGE_SIZE = "200"
 
 
 def _is_drive_path(path: str) -> bool:
@@ -947,6 +958,53 @@ def _check_enum_params(qitems, allowed_map) -> bool:
             return False
         seen.add(k)
     return True
+
+
+def _valid_drive_list_params(qitems) -> bool:
+    """Exactly q, fields and pageSize with the fixed values, and optionally one pageToken."""
+    want = {"q": FILES_DRIVE_LIST_Q, "fields": FILES_DRIVE_LIST_FIELDS, "pageSize": FILES_DRIVE_LIST_PAGE_SIZE}
+    seen = set()
+    for k, v in qitems:
+        if k in seen:
+            return False
+        seen.add(k)
+        if k == "pageToken":
+            if not v:
+                return False
+            continue
+        if k not in want or v != want[k]:
+            return False
+    return all(k in seen for k in want)
+
+
+def _files_db_ids() -> set:
+    """Every id in the files connector's files.db. Empty (fail-closed) when it can't be read."""
+    db_path = _files_db_path()
+    if not db_path:
+        return set()
+    con = None
+    try:
+        uri = "file:%s?mode=ro" % urllib.parse.quote(db_path, safe="/:")
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+        return {row[0] for row in con.execute("select id from files").fetchall() if isinstance(row[0], str)}
+    except Exception:  # noqa: BLE001
+        return set()
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _filter_drive_list(parsed):
+    """Drop every file from a Drive list answer whose id isn't in files.db (backups, older documents)."""
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("files"), list):
+        return parsed
+    owned = _files_db_ids()
+    out = dict(parsed)
+    out["files"] = [f for f in parsed["files"] if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"] in owned]
+    return out
 
 
 def _check_files_request(verb: str, u, qitems):
@@ -1090,6 +1148,12 @@ def _check_files_request(verb: str, u, qitems):
     if host == "www.googleapis.com":
         if "%" in path:
             return "bad_url", "percent-encoding is not allowed in Drive metadata path"
+        if parts == ["drive", "v3", "files"]:
+            if verb != "GET":
+                return "bad_method", "only GET is allowed on the Drive file list"
+            if not _valid_drive_list_params(qitems):
+                return "bad_url", "Drive list GET requires the exact files list query"
+            return None, None
         if len(parts) == 4 and parts[0] == "drive" and parts[1] == "v3" and parts[2] == "files":
             fid = parts[3]
             if verb != "GET":
@@ -1156,14 +1220,20 @@ def _scrub_secrets(obj, secret_values):
 
 
 def _connector_http(method, url, headers, data, connect_timeout=CONNECTOR_CONNECT_TIMEOUT, read_timeout=CONNECTOR_READ_TIMEOUT):
-    """Plain HTTPS request with separate connect (5 s) and read (15 s) timeouts."""
+    """Plain HTTPS request with separate connect (5 s) and read (15 s) timeouts. A connection that hangs is given up after
+    2.5 s and opened once more: nothing was sent by then, so that is safe for every method."""
     u = urllib.parse.urlsplit(url)
     target = u.path or "/"
     if u.query:
         target = "%s?%s" % (target, u.query)
-    conn = http.client.HTTPSConnection(u.hostname, 443, timeout=connect_timeout)
+    conn = http.client.HTTPSConnection(u.hostname, 443, timeout=min(CONNECTOR_FIRST_TRY_S, connect_timeout))
     try:
-        conn.connect()
+        try:
+            conn.connect()
+        except (TimeoutError, ConnectionError):
+            conn.close()
+            conn = http.client.HTTPSConnection(u.hostname, 443, timeout=connect_timeout)
+            conn.connect()
         if conn.sock is not None:
             conn.sock.settimeout(read_timeout)
         conn.request(method, target, body=data, headers=headers)
@@ -1227,6 +1297,7 @@ def connector_api_request(connector_name, method, url, *, params=None, body=None
             return _connector_err("bad_connector", "connector is not loaded")
 
         is_installed_files = connector_name == "files" and connectors.is_installed_connector("files")
+        u_req = _parse_connector_url(url) if is_installed_files else None
         pol_err, pol_msg = _check_connector_url_policy(connector_name, verb, url, params, is_installed_files)
         if pol_err is not None:
             return _connector_err(pol_err, pol_msg)
@@ -1359,6 +1430,9 @@ def connector_api_request(connector_name, method, url, *, params=None, body=None
             except ValueError:
                 parsed = None
         parsed = _scrub_secrets(parsed, secret_vals)
+        if is_installed_files and u_req is not None and u_req.hostname == "www.googleapis.com" \
+                and u_req.path == "/drive/v3/files":
+            parsed = _filter_drive_list(parsed)
         return int(status), parsed
     except Exception as e:  # noqa: BLE001
         return _connector_err("calendar_http", "Google request failed (%s)" % type(e).__name__)
