@@ -109,7 +109,7 @@ _ALLOWED_PACKAGES = frozenset({"email", "urllib"})   # only as the front of an a
 # until a person reviews it and adds it here.
 KIT_PUBLIC = frozenset({
     "ok", "fail", "now", "today", "switch_on", "google_request", "google_next_page", "maps_request",
-    "quiet_hours_end", "open_db", "read_text",
+    "quiet_hours_end", "open_db", "read_text", "own_google_file", "describe_script", "script_files",
 })
 # Builtins refused anywhere, even as a bare name.
 REFUSED_BUILTINS = frozenset({

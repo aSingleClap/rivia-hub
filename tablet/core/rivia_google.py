@@ -1298,7 +1298,12 @@ def connector_api_request(connector_name, method, url, *, params=None, body=None
 
         is_installed_files = connector_name == "files" and connectors.is_installed_connector("files")
         u_req = _parse_connector_url(url) if is_installed_files else None
-        pol_err, pol_msg = _check_connector_url_policy(connector_name, verb, url, params, is_installed_files)
+        if connector_name == "scripts":
+            import rivia_google_scripts as scripts_guard   # its own address and its own rules, the content included
+            pol_err, pol_msg = scripts_guard.check_call(verb, url, params, body,
+                                                        installed=connectors.is_installed_connector("scripts"))
+        else:
+            pol_err, pol_msg = _check_connector_url_policy(connector_name, verb, url, params, is_installed_files)
         if pol_err is not None:
             return _connector_err(pol_err, pol_msg)
 

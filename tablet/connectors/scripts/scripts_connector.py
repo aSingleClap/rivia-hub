@@ -38,6 +38,19 @@ USER_SWITCH_OFF_MSG = (
     "script.google.com/home/usersettings, wait a minute, then ask me again."
 )
 
+# What HE reads when his tap didn't work: one fixed sentence, never text from a file (max 160 characters).
+TAP_NOTES = {
+    "clash": "Not changed: the script was edited after I read it. Ask me to look again.",
+    "read_first": "Not changed: the script was edited after I read it. Ask me to look again.",
+    "his_switch_off": "Google's own switch for scripts is off. Turn it on at script.google.com/home/usersettings, then ask me again.",
+    "api_not_enabled": "Google's Apps Script isn't switched on for Rivia's project yet.",
+    "not_connected": "Google isn't connected. Sign in with Google in the app first.",
+    "file_gone": "I can't find that file in your Google Drive any more.",
+    "not_found": "That script or file isn't there any more.",
+    "empty": "The place for the script is ready, but the code didn't go in. Ask me to try again.",
+}
+TAP_NOTE_ELSE = "That didn't work: Google didn't take the script. Ask me to try again."
+
 TRIGGER_DESCRIPTIONS = {
     "onOpen": "when you open the file",
     "onEdit": "when you edit it",
@@ -68,6 +81,13 @@ def _fail(code: str, msg: str, **extra) -> dict:
     for k, v in extra.items():
         if k not in ("ok", "code", "error"):
             rep[k] = v
+    return rep
+
+
+def _for_the_tap(rep: dict) -> dict:
+    if rep.get("ok") is False and rep.get("status") != "needs_google_permission":
+        code = "empty" if rep.get("state") == "empty" else str(rep.get("code") or "")
+        rep.setdefault("tap_note", TAP_NOTES.get(code, TAP_NOTE_ELSE))
     return rep
 
 
@@ -423,7 +443,7 @@ def script_add_summary(file: str, what: str, code: str, chat_id: str = "") -> st
     return _build_card_summary("Add a script to", file, what, code)
 
 
-def script_change_summary(file: str, what: str, code: str) -> str:
+def script_change_summary(file: str, what: str, code: str, seen: str = "") -> str:
     return _build_card_summary("Change the script in", file, what, code)
 
 
@@ -447,8 +467,8 @@ def script_add_check(file: str, what: str, code: str, chat_id: str = "") -> dict
     return None
 
 
-def script_change_check(file: str, what: str, code: str) -> dict | None:
-    """Refuse everything that can be refused without Google for scripts_change. Returns None or kit.fail."""
+def _change_problem(file: str, what: str, code: str) -> dict | None:
+    """Everything about a change that can be refused without asking Google."""
     if _clean_what(what) is None:
         return _fail("bad_input", "Describe what the script does in one plain sentence (5 to 200 characters, no line breaks).")
     prob = kit.describe_script(code)["problem"]
@@ -461,6 +481,28 @@ def script_change_check(file: str, what: str, code: str) -> dict | None:
     if existing is None or existing["state"] != "ready":
         return _fail("no_script", "That file doesn't have a script yet. Use scripts_add to add one.")
     return None
+
+
+def script_change_check(file: str, what: str, code: str, seen: str = "") -> dict:
+    """Before the card: look at the script as it is now. He gets a card only for a change to what she has just seen, and the
+    card carries exactly that (`seen`; whatever she put there herself is replaced)."""
+    bad = _change_problem(file, what, code)
+    if bad is not None:
+        return bad
+    file_info, _err = _resolve_file(file)
+    existing = _db_get_by_file_id(file_info["id"])
+    cur_code, err = _code_now(existing)
+    if err is not None:
+        return err
+    not_seen = _not_seen(existing, file_info, cur_code)
+    if not_seen is not None:
+        return not_seen
+    new_names = kit.describe_script(code)["names"]
+    gone = [n for n in kit.describe_script(cur_code)["names"] if n not in new_names]
+    card = script_change_summary(file, what, code)
+    if gone:
+        card += (" Removes: %s" % ", ".join(gone))[:90].rstrip(", ") + "."
+    return {"ok": True, "args": {"file": file, "what": what, "code": code, "seen": _code_hash(cur_code)}, "card": card}
 
 
 # ---------- Tool 1: scripts_list ----------
@@ -477,6 +519,17 @@ def script_list() -> dict:
 
 # ---------- Tool 2: scripts_read ----------
 
+def _code_now(existing: dict) -> tuple[str, dict | None]:
+    """The code as it is in Google. A script that is gone there is forgotten here."""
+    status, data, err = _google_call("GET", "%s/%s/content" % (SCRIPT_PROJECTS_URL, existing["script_id"]))
+    if err is None:
+        return _code_in(data or {}), None
+    if status == 404:
+        _db_forget(existing["script_id"])
+        err = _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
+    return "", err
+
+
 def script_read(file: str) -> dict:
     """Read the current script code from Google for one file Rivia made; store its hash as seen."""
     file_info, ferr = _resolve_file(file)
@@ -485,26 +538,17 @@ def script_read(file: str) -> dict:
     existing = _db_get_by_file_id(file_info["id"])
     if existing is None:
         return _fail("no_script", "That file doesn't have a script yet. Use scripts_add to add one.")
-
-    script_id = existing["script_id"]
-    url = "%s/%s/content" % (SCRIPT_PROJECTS_URL, script_id)
-    status, data, err = _google_call("GET", url, timeout_s=READ_TIMEOUT_S)
+    code_text, err = _code_now(existing)
     if err is not None:
-        if status == 404:
-            _db_forget(script_id)
-            return _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
         return err
-
-    code_text = _code_in(data or {})
     facts = kit.describe_script(code_text)
-    _db_update_seen(script_id, _code_hash(code_text), file_info["title"])
-
+    _db_update_seen(existing["script_id"], _code_hash(code_text), file_info["title"])
     kind = file_info["kind"]
     return kit.ok(
         untrusted=True,
         source="scripts",
         outside_text_notice=OUTSIDE_TEXT_NOTICE,
-        script_id=script_id,
+        script_id=existing["script_id"],
         file_id=file_info["id"],
         kind=kind,
         title=file_info["title"],
@@ -522,6 +566,10 @@ def script_read(file: str) -> dict:
 
 def script_add(file: str, what: str, code: str, chat_id: str = "") -> dict:
     """Add one small Apps Script inside a file Rivia created, or fill an existing empty project."""
+    return _for_the_tap(_script_add(file, what, code, chat_id))
+
+
+def _script_add(file: str, what: str, code: str, chat_id: str) -> dict:
     pre = script_add_check(file, what, code, chat_id)
     if pre is not None:
         return pre
@@ -594,9 +642,11 @@ def script_add(file: str, what: str, code: str, chat_id: str = "") -> dict:
 
 # ---------- Tool 4: scripts_change ----------
 
-def _show_current(existing: dict, file_info: dict, code: str, why: str, msg: str) -> dict:
-    """Nothing written: hand her the code as it is in Google. That counts as having seen it."""
-    _db_update_seen(existing["script_id"], _code_hash(code), file_info["title"])
+def _show_current(existing: dict, file_info: dict, code: str, why: str, msg: str, at_the_tap: bool) -> dict:
+    """Nothing written: hand her the code as it is in Google. That counts as having seen it, but not at the tap: there only
+    HE gets an answer, and she must look again before the next card."""
+    if not at_the_tap:
+        _db_update_seen(existing["script_id"], _code_hash(code), file_info["title"])
     facts = kit.describe_script(code)
     return _fail(
         why,
@@ -612,36 +662,43 @@ def _show_current(existing: dict, file_info: dict, code: str, why: str, msg: str
     )
 
 
-def script_change(file: str, what: str, code: str) -> dict:
-    """Replace the script code in a file Rivia made, only if Google still holds what she last saw."""
-    pre = script_change_check(file, what, code)
-    if pre is not None:
-        return pre
+def _not_seen(existing: dict, file_info: dict, cur_code: str, seen: str = "") -> dict | None:
+    """None when the code in Google is what she knows. With a card that is what the card was made for."""
+    if seen:
+        known = _code_hash(cur_code) == seen
+    elif time.time() - existing["seen_at"] > SEEN_FOR_S:
+        return _show_current(existing, file_info, cur_code, "read_first",
+                             "Here is the script as it is now. Look at it first, then ask for the change again.", False)
+    else:
+        known = _code_hash(cur_code) == existing["seen_hash"]
+    if known:
+        return None
+    return _show_current(existing, file_info, cur_code, "clash",
+                         "The script was changed after I last read it, so I didn't overwrite it. Here is the current code: "
+                         "check it and ask for the change again.", at_the_tap=bool(seen))
 
+
+def script_change(file: str, what: str, code: str, seen: str = "") -> dict:
+    """Replace the script code in a file Rivia made, only if Google still holds what she last saw. Leave `seen` empty."""
+    return _for_the_tap(_script_change(file, what, code, seen))
+
+
+def _script_change(file: str, what: str, code: str, seen: str) -> dict:
+    bad = _change_problem(file, what, code)
+    if bad is not None:
+        return bad
     clean_what = _clean_what(what)
-    file_info, ferr = _resolve_file(file)
-    if ferr is not None:
-        return ferr
-    existing = _db_get_by_file_id(file_info["id"])      # there and ready: script_change_check made sure
+    file_info, _err = _resolve_file(file)
+    existing = _db_get_by_file_id(file_info["id"])
     script_id = existing["script_id"]
     kind = file_info["kind"]
     content_url = "%s/%s/content" % (SCRIPT_PROJECTS_URL, script_id)
-
-    st_g, cur_data, err_g = _google_call("GET", content_url, timeout_s=READ_TIMEOUT_S)
-    if err_g is not None:
-        if st_g == 404:
-            _db_forget(script_id)
-            return _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
-        return err_g
-
-    cur_code = _code_in(cur_data or {})
-    if time.time() - existing["seen_at"] > SEEN_FOR_S:
-        return _show_current(existing, file_info, cur_code, "read_first",
-                             "Here is the script as it is now. Look at it first, then ask for the change again.")
-    if _code_hash(cur_code) != existing["seen_hash"]:
-        return _show_current(existing, file_info, cur_code, "clash",
-                             "The script was changed after I last read it, so I didn't overwrite it. Here is the "
-                             "current code: check it and ask for the change again.")
+    cur_code, err = _code_now(existing)
+    if err is not None:
+        return err
+    not_seen = _not_seen(existing, file_info, cur_code, seen)
+    if not_seen is not None:
+        return not_seen
 
     st_p, stored, err_p = _google_call(
         "PUT",

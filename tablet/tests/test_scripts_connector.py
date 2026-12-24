@@ -218,73 +218,9 @@ class FakeAppsScript:
         }).encode()
 
 
-# ---------- Temporary test wiring until core knows "scripts" ----------
-
-def wire(fake_http):
-    """Put check_call in front of google requests, find_own_file on kit, and allow own_google_file in AST check."""
-    orig = {
-        "CONNECTOR_HTTP": google.CONNECTOR_HTTP,
-        "connector_api_request": google.connector_api_request,
-        "kit_google_api_request": kit._google_api_request,
-        "_check_connector_url_policy": google._check_connector_url_policy,
-        "KIT_PUBLIC": connectors.KIT_PUBLIC,
-        "own_google_file": getattr(kit, "own_google_file", None),
-        "has_own_google_file": hasattr(kit, "own_google_file"),
-    }
-
-    orig_req = orig["connector_api_request"]
-    orig_pol = orig["_check_connector_url_policy"]
-
-    def wrapped_policy(connector_name, verb, url, params, is_installed_files):
-        if connector_name == "scripts":
-            return None, None
-        return orig_pol(connector_name, verb, url, params, is_installed_files)
-
-    def wrapped_api_request(connector_name, method, url, *, params=None, body=None, scopes, timeout_s=None):
-        if connector_name == "scripts":
-            active = connectors.current_connector()
-            if active is None or active != "scripts":
-                return google._connector_err("wrong_connector", "google_request must be called from inside the matching connector tool")
-            if connectors.connector_google_scopes("scripts") is None:
-                return google._connector_err("bad_connector", "connector is not loaded")
-            err_code, err_msg = scripts_guard.check_call(
-                method,
-                url,
-                params,
-                body,
-                installed=connectors.is_installed_connector("scripts"),
-            )
-            if err_code is not None:
-                return google._connector_err(err_code, err_msg)
-        return orig_req(connector_name, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
-
-    google.CONNECTOR_HTTP = fake_http
-    google._check_connector_url_policy = wrapped_policy
-    google.connector_api_request = wrapped_api_request
-    kit._google_api_request = wrapped_api_request
-    kit.own_google_file = scripts_guard.find_own_file
-    kit.describe_script = scripts_guard.describe_code
-    kit.script_files = scripts_guard.script_files
-    connectors.KIT_PUBLIC = connectors.KIT_PUBLIC | frozenset({"own_google_file", "describe_script", "script_files"})
-    connectors._PUBLIC_CACHE.clear()
-
-    def unwire():
-        google.CONNECTOR_HTTP = orig["CONNECTOR_HTTP"]
-        google._check_connector_url_policy = orig["_check_connector_url_policy"]
-        google.connector_api_request = orig["connector_api_request"]
-        kit._google_api_request = orig["kit_google_api_request"]
-        connectors.KIT_PUBLIC = orig["KIT_PUBLIC"]
-        connectors._PUBLIC_CACHE.clear()
-        if orig["has_own_google_file"]:
-            kit.own_google_file = orig["own_google_file"]
-        elif hasattr(kit, "own_google_file"):
-            delattr(kit, "own_google_file")
-
-    return unwire
-
-
 FAKE = FakeAppsScript()
-UNWIRE = wire(FAKE)
+ORIG_HTTP = google.CONNECTOR_HTTP
+google.CONNECTOR_HTTP = FAKE
 
 try:
     save_fake_tokens([SCOPE_CAL_R, SCOPE_DRIVE_FILE, SCOPE_SCRIPT])
@@ -312,7 +248,7 @@ try:
     # =========================================================================
     scripts_folder = os.path.join(str(_paths.CODE), "connectors", "scripts")
     connectors.check_connector_imports(scripts_folder)
-    ok(True, "connectors/scripts passes AST allow-list with own_google_file wired")
+    ok(True, "connectors/scripts passes the loader's import check")
 
     loaded = {r["name"]: r for r in connectors.load_all()}
     ok("scripts" in loaded and loaded["scripts"]["ok"] is True, "scripts connector loads cleanly: %s" % loaded.get("scripts"))
@@ -874,7 +810,75 @@ try:
         connectors._CURRENT_CONNECTOR.reset(cv_s)
 
     # =========================================================================
-    print("8. No token or script code in any log (today.db, core.db)")
+    print("8. Before the card and at the tap")
+    # =========================================================================
+    def asked(tool, **args):
+        taint.clear()
+        return reg.call_tool_guarded(tool, args)
+
+    def card_he_sees(rep):
+        return next((p["summary"] for p in connectors.list_pending() if p["id"] == rep.get("confirm_id")), None)
+
+    def tapped(rep):
+        r = connectors.decide_pending(rep["confirm_id"], "confirm", door="app_button")[1]
+        taint.clear()
+        return r
+
+    def code_in_google():
+        return FAKE.projects[tr_id]["files"][1]["source"]
+
+    # What can never work is said at once; he never gets a card for it.
+    for label, rep, code in (
+        ("a file she didn't make", asked("scripts_add", file=FOREIGN_FILE_ID, what="Add a formula", code="function f() {}"), "not_found"),
+        ("code that reaches out", asked("scripts_add", file="Tracker", what="Send it away", code="function f() { MailApp.sendEmail('x'); }"), "bad_code"),
+        ("a second script in one file", asked("scripts_add", file="Budget", what="Another script", code="function f() {}"), "has_script"),
+        ("changing a script that isn't there", asked("scripts_change", file="Tracker", what="Change nothing", code="function f() {}"), "no_script"),
+    ):
+        ok(rep.get("code") == code and not rep.get("confirm_id"), "no card for %s: %s" % (label, rep.get("msg") or rep))
+
+    first = asked("scripts_add", file="Tracker", what="Count the rows", code="function rowsNow() { return 1; }\nfunction helper() {}")
+    ok(tapped(first).get("state") == "confirmed", "added after his tap")
+    tr_id = next(x["script_id"] for x in mod_scripts.script_list()["scripts"] if x["file_id"] == EMPTY_SHEET_ID)
+
+    # The card for a change says what goes away.
+    chg = asked("scripts_change", file="Tracker", what="Count twice", code="function rowsNow() { return 2; }\nfunction onOpen() {}")
+    ok("Removes: helper." in (card_he_sees(chg) or "") and "Runs by itself when you open the file." in card_he_sees(chg),
+       "his card names what is removed: %s" % card_he_sees(chg))
+    ok(len(card_he_sees(chg)) <= 400 and "Removes" not in chg["summary"], "what comes from the file is only on his card, not in her answer: %s" % chg["summary"])
+
+    # He edits the script between the card and his tap: his version stays, and he reads why in plain words.
+    FAKE.projects[tr_id]["files"][1]["source"] = "function rowsNow() { return 'mine'; }"
+    r_tap = tapped(chg)
+    ok(r_tap.get("state") == "failed" and "'mine'" in code_in_google(), "his edit stays: %s" % r_tap)
+    ok(r_tap.get("result_summary", "").startswith("Not changed: ") and "(" not in r_tap["result_summary"], "he reads a sentence, not a code: %s" % r_tap.get("result_summary"))
+
+    # He edits before she asks: no card, she gets the script as it is now, and that is outside text.
+    cl = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 3; }")
+    ok(cl.get("code") == "clash" and not cl.get("confirm_id") and "'mine'" in cl["latest"]["code"] and taint.is_tainted(), "no card over his edit: %s" % cl.get("code"))
+
+    # An old card never becomes right again by reading the file once more.
+    old_card = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 4; }")
+    FAKE.projects[tr_id]["files"][1]["source"] = "function rowsNow() { return 'mine again'; }"
+    asked("scripts_read", file="Tracker")
+    r_old = tapped(old_card)
+    ok(r_old.get("state") == "failed" and "'mine again'" in code_in_google(), "an old card doesn't write over what she has read since: %s" % r_old)
+    lie = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 5; }", seen="made-up")
+    ok(lie.get("status") == "needs_confirm" and tapped(lie).get("state") == "confirmed", "a 'seen' she makes up herself counts for nothing")
+
+    # Google's own switch is off: she says so before a card for a change, he reads it after the tap for a new one.
+    off = (403, {"error": {"code": 403, "message": "User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry.", "status": "PERMISSION_DENIED"}})
+    FAKE.next_error = off
+    ok(asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 6; }").get("code") == "his_switch_off", "his switch is off: no card for a change")
+    con_d = kit.open_db("scripts", "scripts.db")
+    con_d.execute("delete from scripts where file_id = ?", (EMPTY_SHEET_ID,))
+    con_d.close()
+    add_off = asked("scripts_add", file="Tracker", what="Count the rows", code="function rowsNow() { return 1; }")
+    FAKE.next_error = off
+    r_off = tapped(add_off)
+    ok("script.google.com/home/usersettings" in r_off.get("result_summary", ""), "he reads where the switch is: %s" % r_off.get("result_summary"))
+
+    # =========================================================================
+    print("9. No token or script code in any log (today.db, core.db)")
     # =========================================================================
     sensitive = [FAKE_ACCESS, FAKE_REFRESH, SECRET_CODE_1, SECRET_CODE_2, SECRET_CODE_3]
     for db_name in ("today.db", "core.db"):
@@ -887,7 +891,7 @@ try:
         for secret in sensitive:
             ok(secret not in dump, "no secret or script code %r in %s" % (secret[:24], db_name))
 finally:
-    UNWIRE()
+    google.CONNECTOR_HTTP = ORIG_HTTP
     shutil.rmtree(TMP, ignore_errors=True)
 
 print("\n%d checks, %d failed" % (CHECKS, len(FAILED)))
