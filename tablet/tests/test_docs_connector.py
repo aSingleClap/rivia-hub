@@ -121,6 +121,7 @@ class FakeGoogle:
         self.backups = {"backup_live_db_0001": "rivia-backup-2026-12-23.tgz"}
         self.gone = set()
         self.drive_down = False
+        self.list_page_size = None
 
     def _next_id(self, prefix):
         self.seq += 1
@@ -480,6 +481,34 @@ class FakeGoogle:
         # Gmail / Calendar pass-through for guard-unchanged tests
         if host == "www.googleapis.com" and (path.startswith("/gmail/") or path.startswith("/calendar/")):
             return 200, {}, json.dumps({"ok": True, "path": path}).encode()
+
+        # Drive list (T253 note1): her Docs, Sheets and Slides plus backup files of the same sign-in.
+        if host == "www.googleapis.com" and path == "/drive/v3/files":
+            if self.drive_down:
+                return 503, {}, json.dumps({"error": {"code": 503, "message": "backend error"}}).encode()
+            qs = urllib.parse.parse_qs(u.query)
+            items = []
+            for fid, d in self.docs.items():
+                items.append((fid, self.drive_names.get(fid, d["title"]), "application/vnd.google-apps.document",
+                              "https://docs.google.com/document/d/%s/edit" % fid))
+            for fid, d in self.sheets.items():
+                items.append((fid, self.drive_names.get(fid, d["title"]), "application/vnd.google-apps.spreadsheet",
+                              "https://docs.google.com/spreadsheets/d/%s/edit" % fid))
+            for fid, d in self.slides.items():
+                items.append((fid, self.drive_names.get(fid, d["title"]), "application/vnd.google-apps.presentation",
+                              "https://docs.google.com/presentation/d/%s/edit" % fid))
+            for fid, name in self.backups.items():
+                items.append((fid, name, "application/gzip", "https://drive.google.com/file/d/%s/view" % fid))
+            items = [it for it in items if it[0] not in self.gone]
+            size = self.list_page_size or int((qs.get("pageSize") or ["200"])[0])
+            start = int((qs.get("pageToken") or ["0"])[0])
+            page = items[start:start + size]
+            out = {"files": [{"id": fid, "name": name, "trashed": fid in self.trashed,
+                             "modifiedTime": "2026-12-22T15:00:00Z", "webViewLink": link}
+                            for fid, name, _mime, link in page]}
+            if start + size < len(items):
+                out["nextPageToken"] = str(start + size)
+            return 200, {}, json.dumps(out).encode()
 
         # Drive metadata
         if host == "www.googleapis.com" and path.startswith("/drive/v3/files/"):
@@ -1502,6 +1531,113 @@ except ValueError:
 # a connector without check_fn: card stays empty, list_pending shows the short summary
 _cal_tools = [n for n, r in connectors._TOOL_RUNNERS.items() if r.get("check_fn") is None and r.get("kind") == "acts"]
 ok(bool(_cal_tools), "there are acting tools without check_fn: %s" % _cal_tools[:5])
+
+# ---- T253 note1: the Drive list and responseValueRenderOption ----
+print("T253 note1. Drive list of her own files, formula view in the write answer")
+_LQ = ("mimeType = 'application/vnd.google-apps.document' or mimeType = 'application/vnd.google-apps.spreadsheet'"
+       " or mimeType = 'application/vnd.google-apps.presentation'")
+_LF = "nextPageToken,files(id,name,trashed,modifiedTime,webViewLink)"
+_LP = {"q": _LQ, "fields": _LF, "pageSize": "200"}
+_LURL = "https://www.googleapis.com/drive/v3/files"
+cv_f = connectors._CURRENT_CONNECTOR.set("files")
+cv_k = connectors._CURRENT_KIND.set("reads")
+try:
+    for extra, label in ((None, "without pageToken"), ({"pageToken": "2"}, "with pageToken")):
+        prm = dict(_LP, **(extra or {}))
+        n_before = len(FAKE.calls)
+        st_l, rep_l = google.connector_api_request("files", "GET", _LURL, params=prm, scopes=[SCOPE_DRIVE_FILE])
+        ids_l = [f.get("id") for f in (rep_l or {}).get("files", [])] if isinstance(rep_l, dict) else None
+        ok(st_l == 200 and len(FAKE.calls) == n_before + 1 and ids_l is not None,
+           "note1: exact Drive list %s passes (%s)" % (label, st_l))
+        ok(ids_l is not None and "backup_live_db_0001" not in ids_l and d6 in ids_l
+           and not any(i in FAKE.backups for i in ids_l),
+           "note1: a backup file in Google's list answer never reaches the connector (%s): %s" % (label, ids_l))
+    bad_lists = [
+        ("GET", dict(_LP, q=_LQ.replace("document", "documen")), "one changed character in q"),
+        ("GET", dict(_LP, q=_LQ + " "), "q with a trailing space"),
+        ("GET", dict(_LP, fields=_LF.replace("trashed", "trashe")), "one changed character in fields"),
+        ("GET", dict(_LP, fields=_LF + ",permissions"), "fields with permissions"),
+        ("GET", dict(_LP, pageSize="1000"), "pageSize 1000"),
+        ("GET", {k: v for k, v in _LP.items() if k != "q"}, "missing q"),
+        ("GET", dict(_LP, spaces="drive"), "extra param spaces"),
+        ("GET", dict(_LP, pageToken=""), "empty pageToken"),
+        ("POST", dict(_LP), "POST on the list"),
+    ]
+    for meth, prm, label in bad_lists:
+        n_before = len(FAKE.calls)
+        st_b, rep_b = google.connector_api_request("files", meth, _LURL, params=prm, scopes=[SCOPE_DRIVE_FILE])
+        ok(st_b == 0 and isinstance(rep_b, dict) and rep_b.get("ok") is False and len(FAKE.calls) == n_before,
+           "note1: Drive list refused before network: %s" % label)
+    n_before = len(FAKE.calls)
+    st_b, rep_b = google.connector_api_request(
+        "files", "GET", _LURL + "?" + urllib.parse.urlencode(dict(_LP, fields=_LF + ",owners")),
+        params=None, scopes=[SCOPE_DRIVE_FILE])
+    ok(st_b == 0 and len(FAKE.calls) == n_before, "note1: changed fields in the URL query is refused")
+    st_b, rep_b = google.connector_api_request(
+        "files", "GET", _LURL + "?" + urllib.parse.urlencode(_LP) + "&pageSize=200", params=None, scopes=[SCOPE_DRIVE_FILE])
+    ok(st_b == 0, "note1: a repeated pageSize is refused")
+
+    _PUT = "https://sheets.googleapis.com/v4/spreadsheets/%s/values/Sheet1!A1:B1" % sh1
+    _APP = "https://sheets.googleapis.com/v4/spreadsheets/%s/values/Sheet1!A1:append" % sh1
+    for meth, url, prm, want, label in (
+        ("PUT", _PUT, {"valueInputOption": "USER_ENTERED", "includeValuesInResponse": "true",
+                       "responseValueRenderOption": "FORMULA"}, True, "PUT with FORMULA"),
+        ("POST", _APP, {"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS",
+                        "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"}, True,
+         "append with FORMULA"),
+        ("PUT", _PUT, {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "FORMATTED_VALUE"}, False,
+         "PUT with FORMATTED_VALUE"),
+        ("POST", _APP, {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "UNFORMATTED_VALUE"}, False,
+         "append with UNFORMATTED_VALUE"),
+        ("PUT", _PUT, {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "FORMUL"}, False,
+         "PUT with one changed character"),
+        ("GET", _PUT, {"responseValueRenderOption": "FORMULA"}, False, "GET values with responseValueRenderOption"),
+    ):
+        n_before = len(FAKE.calls)
+        st_w, rep_w = google.connector_api_request("files", meth, url, params=prm,
+                                                   body={"values": [["a", "b"]]} if meth != "GET" else None,
+                                                   scopes=[SCOPE_DRIVE_FILE])
+        went = len(FAKE.calls) == n_before + 1
+        ok(went == want, "note1: %s %s" % (label, "passes" if want else "is refused"))
+finally:
+    connectors._CURRENT_KIND.reset(cv_k)
+    connectors._CURRENT_CONNECTOR.reset(cv_f)
+
+# the connector asks Drive once (the list), not once per file, and asks for the formula view on writes
+FAKE.calls.clear()
+reg.call_tool_guarded("files_list", {})
+_lists = [c for c in FAKE.calls if urllib.parse.urlsplit(c[1]).path == "/drive/v3/files"]
+_metas = [c for c in FAKE.calls if urllib.parse.urlsplit(c[1]).path.startswith("/drive/v3/files/")]
+ok(len(_lists) == 1 and not _metas, "note1: files_list asks Drive once with the list call (%d list, %d per-file)"
+   % (len(_lists), len(_metas)))
+FAKE.list_page_size = 2
+FAKE.calls.clear()
+lst_p = reg.call_tool_guarded("files_list", {})
+_lists = [c for c in FAKE.calls if urllib.parse.urlsplit(c[1]).path == "/drive/v3/files"]
+ok(1 < len(_lists) <= 3 and lst_p.get("ok") is True and any(f["id"] == d6 for f in lst_p["files"])
+   and not any(f["id"] in FAKE.backups for f in lst_p["files"]),
+   "note1: a paged Drive list is followed, at most 3 pages (%d)" % len(_lists))
+FAKE.list_page_size = 1
+FAKE.calls.clear()
+lst_q = reg.call_tool_guarded("files_list", {})
+_lists = [c for c in FAKE.calls if urllib.parse.urlsplit(c[1]).path == "/drive/v3/files"]
+ok(len(_lists) == 3 and lst_q.get("ok") is True, "note1: never more than 3 pages (%d)" % len(_lists))
+FAKE.list_page_size = None
+FAKE.calls.clear()
+reg.call_tool_guarded("files_read", {"file": sh1})
+cw = t_card(sh1, {"op": "update_range", "range": "Sheet1!B2", "rows": [[7]]})
+_st, repw = t_tap(cw["confirm_id"])
+_puts = [c for c in FAKE.calls if c[0] == "PUT" and "responseValueRenderOption=FORMULA" in c[1]
+         and "includeValuesInResponse=true" in c[1]]
+ok(repw.get("state") == "confirmed" and len(_puts) == 1,
+   "note1: the sheet PUT asks for the formula view in its answer: %s" % repw)
+FAKE.calls.clear()
+ca2 = t_card(sh1, {"op": "append_rows", "rows": [["Extra", 2]]})
+_st, repa2 = t_tap(ca2["confirm_id"])
+_apps = [c for c in FAKE.calls if c[0] == "POST" and c[1].split("?")[0].endswith(":append")
+         and "responseValueRenderOption=FORMULA" in c[1]]
+ok(repa2.get("state") == "confirmed" and len(_apps) == 1,
+   "note1: the sheet append asks for the formula view in its answer: %s" % repa2)
 
 google.CONNECTOR_HTTP = ORIG_HTTP
 shutil.rmtree(TMP, ignore_errors=True)

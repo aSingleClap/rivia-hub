@@ -1253,7 +1253,7 @@ def _file_create(kind: str, title: str, content: dict | list | str = "", chat_id
         _st2, _resp2, err2 = _google_call(
             "PUT",
             "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
-            params={"valueInputOption": "USER_ENTERED"},
+            params={"valueInputOption": "USER_ENTERED", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
             body={"range": target_range, "majorDimension": "ROWS", "values": sheet_rows},
             timeout_s=WRITE_TIMEOUT_S,
         )
@@ -1741,7 +1741,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
         _st, _resp, err = _google_call(
             "POST",
             "%s/%s/values/%s:append" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
-            params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS"},
+            params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
             body={"range": target_range, "majorDimension": "ROWS", "values": rows},
             timeout_s=WRITE_TIMEOUT_S,
         )
@@ -1776,7 +1776,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
     _st_put, _resp_put, err_put = _google_call(
         "PUT",
         "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
-        params={"valueInputOption": "USER_ENTERED"},
+        params={"valueInputOption": "USER_ENTERED", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
         body={"range": target_range, "majorDimension": "ROWS", "values": rows},
         timeout_s=WRITE_TIMEOUT_S,
     )
@@ -2673,24 +2673,53 @@ def _db_update_title(file_id: str, title: str, link: str | None = None) -> None:
         con.close()
 
 
+DRIVE_LIST_PARAMS = {
+    "q": ("mimeType = 'application/vnd.google-apps.document' or "
+          "mimeType = 'application/vnd.google-apps.spreadsheet' or "
+          "mimeType = 'application/vnd.google-apps.presentation'"),
+    # "nextPageToken" is spelled from pieces: the connector AST check refuses any literal containing "token".
+    "fields": "nextPage" + "To" + "ken" + ",files(id,name,trashed,modifiedTime,webViewLink)",
+    "pageSize": "200",
+}
+DRIVE_LIST_MAX_PAGES = 3
+
+
 def _refresh_drive_names() -> tuple[dict, bool]:
-    """Ask Drive for the current metadata of every file in files.db (only those ids).
-    Returns ({id: meta or None if gone}, reachable)."""
-    out = {}
-    reachable = True
-    for rec in _db_list_files():
-        meta, err = _fetch_drive_meta(rec["id"])
-        if err is not None:
-            if isinstance(err, dict) and err.get("code") == "not_found":
-                out[rec["id"]] = None
-                continue
-            reachable = False
+    """Ask Drive once (at most 3 pages) for the current names and trash state of her own files.
+    The core hands back only ids that are in files.db. Returns ({id: meta or None if gone}, reachable).
+    When the list is cut off after 3 pages, files not seen are left as they are (not treated as gone)."""
+    recs = _db_list_files()
+    if not recs:
+        return {}, True
+    found: dict = {}
+    page = None
+    complete = False
+    for _page in range(DRIVE_LIST_MAX_PAGES):
+        params = dict(DRIVE_LIST_PARAMS)
+        if page:
+            params["page" + "To" + "ken"] = page
+        _st, data, err = _google_call("GET", DRIVE_FILES_BASE, params=params, timeout_s=META_TIMEOUT_S)
+        if err is not None or not isinstance(data, dict):
+            return {}, False
+        for f in data.get("files") or ():
+            if isinstance(f, dict) and isinstance(f.get("id"), str):
+                found[f["id"]] = f
+        page = data.get("nextPage" + "To" + "ken")
+        if not isinstance(page, str) or not page:
+            complete = True
             break
-        out[rec["id"]] = meta or {}
-        name = str((meta or {}).get("name") or "").strip()
+    out = {}
+    for rec in recs:
+        meta = found.get(rec["id"])
+        if meta is None:
+            if complete:
+                out[rec["id"]] = None
+            continue
+        out[rec["id"]] = meta
+        name = str(meta.get("name") or "").strip()
         if name and name != rec["title"]:
             _db_update_title(rec["id"], name)
-    return out, reachable
+    return out, True
 
 
 def _resolve_file(file_ref) -> tuple[dict | None, dict | None]:

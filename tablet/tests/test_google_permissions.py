@@ -790,4 +790,56 @@ allout = OUT.getvalue() + text + "".join(json.dumps(x) for x in notices()) + jso
 leaks = [s for s in SECRETS_SEEN + [EMAIL, CID, CSEC] if s and s != reply.get("app_token") and s in allout]
 ok(not leaks, "no code, token, client id, secret or email in any reply, log or notice")
 ok(reply["app_token"] not in OUT.getvalue(), "the app token is not in the log")
+# ── T253 note1: the files rules allow exactly the Drive list of her own files and FORMULA on sheet writes ──
+import sqlite3 as _sq
+_lq = ("mimeType = 'application/vnd.google-apps.document' or mimeType = 'application/vnd.google-apps.spreadsheet'"
+       " or mimeType = 'application/vnd.google-apps.presentation'")
+_lf = "nextPageToken,files(id,name,trashed,modifiedTime,webViewLink)"
+_lp = {"q": _lq, "fields": _lf, "pageSize": "200"}
+_lurl = "https://www.googleapis.com/drive/v3/files"
+
+
+def _pol(meth, url, params=None):
+    return google._check_connector_url_policy("files", meth, url, params, True)[0]
+
+
+ok(_pol("GET", _lurl, _lp) is None, "note1: the exact Drive list is allowed")
+ok(_pol("GET", _lurl, dict(_lp, pageToken="abc")) is None, "note1: the exact Drive list with a pageToken is allowed")
+for _prm, _label in ((dict(_lp, q=_lq.replace("presentation", "presentatio")), "one changed character in q"),
+                     (dict(_lp, fields=_lf.replace("modifiedTime", "modifiedTim")), "one changed character in fields"),
+                     (dict(_lp, pageSize="201"), "another pageSize"),
+                     ({k: v for k, v in _lp.items() if k != "fields"}, "no fields"),
+                     (dict(_lp, corpora="allDrives"), "an extra param")):
+    ok(_pol("GET", _lurl, _prm) is not None, "note1: Drive list refused: %s" % _label)
+ok(_pol("POST", _lurl, _lp) is not None, "note1: POST on the Drive list is refused")
+ok(_pol("GET", _lurl + "/some_file_id_1", _lp) is not None, "note1: the per-file metadata call keeps its own exact fields")
+_fdir = os.path.join(os.environ["RIVIA_DIR"], "connectors", "files")
+os.makedirs(_fdir, exist_ok=True)
+_fc = _sq.connect(os.path.join(_fdir, "files.db"))
+_fc.execute("create table if not exists files(id text primary key, kind text)")
+_fc.execute("insert or replace into files values ('own_doc_0001', 'doc')")
+_fc.execute("insert or replace into files values ('own_sheet_0001', 'sheet')")
+_fc.commit()
+_fc.close()
+_ans = google._filter_drive_list({"files": [{"id": "own_doc_0001", "name": "Mine"},
+                                            {"id": "backup_live_0001", "name": "rivia-backup.tgz"},
+                                            {"id": "older_doc_0001", "name": "Old"}], "nextPageToken": "x"})
+ok([f["id"] for f in _ans["files"]] == ["own_doc_0001"] and _ans.get("nextPageToken") == "x"
+   and "backup" not in json.dumps(_ans) and "Old" not in json.dumps(_ans),
+   "note1: a foreign id in Google's list answer never comes through, not even its name: %s" % _ans)
+for _meth, _url, _prm, _want in (
+        ("PUT", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1",
+         {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "FORMULA"}, None),
+        ("PUT", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1",
+         {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "FORMATTED_VALUE"}, "bad"),
+        ("POST", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1:append",
+         {"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS",
+          "responseValueRenderOption": "FORMULA"}, None),
+        ("POST", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1:append",
+         {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "UNFORMATTED_VALUE"}, "bad")):
+    _got = _pol(_meth, _url, _prm)
+    ok((_got is None) == (_want is None), "note1: sheet %s responseValueRenderOption=%s %s (%s)"
+       % ("PUT" if _meth == "PUT" else "append", _prm["responseValueRenderOption"],
+          "allowed" if _want is None else "refused", _got))
+
 print("test_google_permissions: all passed")
