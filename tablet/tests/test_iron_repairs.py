@@ -240,5 +240,138 @@ rem_desc = next(t["description"] for t in cal_man["tools"] if t["name"] == "cale
 ok("NO day or time at all" in rem_desc and "do NOT ask when" in rem_desc and "end of his quiet hours" in rem_desc,
    "calendar_reminder_add defaults no-time reminders to end of quiet hours instead of asking")
 
+# 8. T247: my_talk_queue tells her what to do with what waits, and says plainly when nothing is waiting
+tq_entry = next(e for e in registry.all_entries() if e.name == "my_talk_queue")
+tq_desc = tq_entry.description.lower()
+ok(all(w in tq_desc for w in ("every time, name and date", "good morning", "first event and its time",
+                              "promise that's due", "the topic", "never leave one out")),
+   "my_talk_queue description: tell him each one with every time, name and date; a good morning with first event and its time, the promise due and the topic; never leave one out")
+ok(all(w in tq_desc for w in ("never call it a check-in", "a queue", "an item", "never say 'check in'",
+                              "only tell him what is in this answer", "cut off")),
+   "my_talk_queue description: never call it a check-in, a queue or an item")
+with patch.object(registry, "my_talk_queue", return_value=[]):
+    empty_door = registry.call_tool_guarded("my_talk_queue", {})
+    empty_direct = registry.my_talk_queue()
+ok(isinstance(empty_door, dict) and empty_door.get("result") == []
+   and empty_door.get("say") == "Nothing is waiting. Tell him so; don't make anything up.",
+   "my_talk_queue on the door with nothing waiting returns result=[] plus the plain 'Nothing is waiting' line")
+ok(empty_direct == [], "registry.my_talk_queue() still returns the plain empty list for code that reads the list")
+waiting_rows = [{"id": 7, "topic": "Morning check-in: First up: Dentist at 10:30 AM", "source": "reminder"}]
+with patch.object(registry, "my_talk_queue", return_value=waiting_rows):
+    full_door = registry.call_tool_guarded("my_talk_queue", {})
+ok(full_door == {"result": waiting_rows},
+   "my_talk_queue on the door returns {\"result\": rows} (a dict, never a bare list) while something waits")
+
+# 9. T247 (PR 182 fix): every tool on the real MCP door answers with structuredContent that is an object,
+#    the only shape the phone app accepts (TabletMcpClient.extractStructuredContent: structuredContent if it is an
+#    object, else a content text that starts with "{"; anything else is "Missing structuredContent").
+import inspect
+from fastmcp import FastMCP, Client
+import rivia_connectors as _connectors
+_connectors.load_all()
+
+
+def app_extract_structured_content(result):
+    """The app's reading, exactly: TabletMcpClient.extractStructuredContent (v120 to v122)."""
+    sc = result.get("structuredContent")
+    if isinstance(sc, dict):
+        return sc
+    for item in result.get("content") or []:
+        if not isinstance(item, dict):
+            continue
+        text = (item.get("text") or "").strip()
+        if text.startswith("{"):
+            try:
+                v = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(v, dict):
+                return v
+    return None
+
+
+def sim_old_reading(result):
+    """How rivia-talk's supervisor read an answer before: json.loads of the joined text, so a bare list got through."""
+    out = result.get("structuredContent")
+    if out is None:
+        texts = [c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text"]
+        try:
+            out = json.loads("".join(texts))
+        except Exception:  # noqa: BLE001
+            out = {"text": "".join(texts)}
+    return out
+
+
+door = FastMCP("t247-structured-door")
+registry.install_on(door, door="app")
+door_tools = {t.name: t for t in asyncio.run(door._list_tools())}
+registry_names = [e.name for e in registry.all_entries()]
+ok(len(registry_names) >= 32 and set(registry_names) <= set(door_tools),
+   f"every tool in the registry ({len(registry_names)}) is installed on the MCP door ({len(door_tools)} installed)")
+
+
+async def _call_raw(name, args):
+    async with Client(door) as c:
+        r = await c.call_tool_mcp(name, args)
+        return r.model_dump(by_alias=True, mode="json")
+
+
+bad_schema, bad_return, called, bad_call = [], [], [], []
+for name in registry_names:
+    t = door_tools.get(name)
+    if t is None:
+        bad_schema.append(name + " (not installed)")
+        continue
+    schema = t.output_schema
+    if not (isinstance(schema, dict) and schema.get("type") == "object"):
+        bad_schema.append(name)
+    entry = registry.entry_by_name(name)
+    if (t.parameters or {}).get("required") or []:
+        # Tools with arguments: the declared return type decides whether FastMCP sends structuredContent.
+        if entry is not None and entry.fn is not None:
+            if inspect.signature(entry.fn).return_annotation is inspect.Signature.empty:
+                bad_return.append(name)
+        continue
+    called.append(name)
+    try:
+        raw = asyncio.run(_call_raw(name, {}))
+    except Exception as ex:  # noqa: BLE001
+        bad_call.append(f"{name} (raised {type(ex).__name__})")
+        continue
+    if not isinstance(raw.get("structuredContent"), dict) or app_extract_structured_content(raw) is None:
+        bad_call.append(name)
+
+# my_talk_queue again while something waits: this is the case that came back as a bare list
+waiting_rows2 = [{"id": 8, "topic": "Morning check-in: First up: Dentist at 10:30 AM", "source": "reminder"}]
+with patch.object(registry, "my_talk_queue", return_value=waiting_rows2):
+    raw_full = asyncio.run(_call_raw("my_talk_queue", {}))
+with patch.object(registry, "my_talk_queue", return_value=[]):
+    raw_empty = asyncio.run(_call_raw("my_talk_queue", {}))
+
+ok(not bad_schema, "every registry tool declares an output schema that is an object"
+   + (f" (bad: {bad_schema})" if bad_schema else ""))
+ok(not bad_return, "every registry tool with arguments declares a return type"
+   + (f" (missing: {bad_return})" if bad_return else ""))
+ok(len(called) >= 10 and not bad_call,
+   f"every registry tool without arguments ({len(called)} called through the real MCP door) answers with "
+   "structuredContent that is an object, which the app accepts" + (f" (bad: {bad_call})" if bad_call else ""))
+ok(isinstance(raw_full.get("structuredContent"), dict) and raw_full["structuredContent"] == {"result": waiting_rows2}
+   and app_extract_structured_content(raw_full) == {"result": waiting_rows2},
+   "my_talk_queue through the real MCP door, something waiting: structuredContent {\"result\": rows}, accepted by the app")
+ok(isinstance(raw_empty.get("structuredContent"), dict)
+   and raw_empty["structuredContent"] == {"result": [], "say": registry.NOTHING_WAITING_SAY},
+   "my_talk_queue through the real MCP door, nothing waiting: structuredContent {\"result\": [], \"say\": ...}")
+ok((door_tools["my_talk_queue"].output_schema or {}).get("type") == "object",
+   "my_talk_queue declares an object output schema on the door")
+
+# The app refuses what the old simulated phone let through: a bare list as text, no structuredContent.
+bare_list = {"content": [{"type": "text", "text": json.dumps(waiting_rows2)}], "isError": False}
+ok(app_extract_structured_content(bare_list) is None and isinstance(sim_old_reading(bare_list), list),
+   "a bare list answer (no structuredContent) is refused by the app's reading, though the old simulated phone read it")
+ok(app_extract_structured_content({"content": [], "structuredContent": waiting_rows2}) is None,
+   "structuredContent that is a list is refused by the app's reading")
+ok(app_extract_structured_content({"content": [{"type": "text", "text": "{\"ok\": true}"}]}) == {"ok": True},
+   "a content text that starts with { is accepted by the app's reading, as in the app")
+
 print(f"\n{passed}/{passed + failed} iron-1 repair checks passed")
 sys.exit(0 if failed == 0 else 1)
