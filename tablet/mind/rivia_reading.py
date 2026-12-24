@@ -842,11 +842,22 @@ def log_rows(con, since, kinds=None):
     return [r for r in out if kinds is None or r["kind"] in kinds]
 
 
+def _asks(topic):
+    """What she'd ask for a topic (None without one). On a day off and at "other" times that's the same question."""
+    return question(*topic.split(":")) if topic else None
+
+
 def shelved(con, topic, now, tune=None):
     t = _tune(tune)
     since = now - t["shelve_days"] * 86400
-    return any(r["topic"] == topic and r.get("answer") == "brushed_off"
+    return any(_asks(r["topic"]) == _asks(topic) and r.get("answer") == "brushed_off"
                for r in log_rows(con, since, ("answer",)))
+
+
+def answered_today(con, topic, now):
+    """He already said yes or no to this question today."""
+    return any(_asks(r["topic"]) == _asks(topic) and r.get("answer") in ("yes", "no") and _day(r["at"]) == _day(now)
+               for r in log_rows(con, now - 2 * 86400, ("answer",)))
 
 
 # A 7.8 question lives in two places: its would_ask row here, and its item in her talk queue (rivia_speak), which is
@@ -1041,13 +1052,16 @@ def judge(con, now=None, tune=None, message_id=None):
         k, d = "valence", "down" if (mood_of(last or {})["valence"] or 0) < 0 else "up"
     topic = "%s:%s:%s" % (sit, k, d)
     q = question(sit, k, d)
-    if last and any(r.get("message_id") == message_id
-                    for r in log_rows(con, last["at"] - FUTURE_TRUST_S, ("would_ask",))):
-        # Judged before and after its quick read, and again when he edits it: still one question, counted once.
+    if last and (any(r.get("message_id") == message_id
+                     for r in log_rows(con, last["at"] - FUTURE_TRUST_S, ("would_ask",)))
+                 or any(_asks(r["topic"]) == q for r in asked(con, last["at"]))):
+        # Judged before and after its quick read, and again when he edits it: still one question, counted once. And none
+        # when she asked him the same after he sent this: his next message is the answer to that.
         return {"zone": "ambiguous", "asked": False, "why": "this message has had its question"}
-    if shelved(con, topic, now, t):
-        _log(con, "skip_ask", now, {"why": "you brushed this off within %g days" % t["shelve_days"],
-                                    "question": q, "triggers": triggers}, sit, topic)
+    away = ("you brushed this off within %g days" % t["shelve_days"] if shelved(con, topic, now, t) else
+            "you answered this today" if answered_today(con, topic, now) else None)
+    if away:
+        _log(con, "skip_ask", now, {"why": away, "question": q, "triggers": triggers}, sit, topic)
         return {"zone": "ambiguous", "asked": False, "why": "shelved"}
     if asks_today(con, now) >= t["asks_per_day"]:
         _log(con, "skip_ask", now, {"why": "today's %d questions are used up" % t["asks_per_day"],

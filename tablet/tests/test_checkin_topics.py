@@ -18,6 +18,7 @@ Verifies:
  13. An answer changes nothing else: not her mood, not his patterns. A resend or an edit never leaves two answers.
  14. The view says which questions she really asked. A question held over from yesterday counts toward today's limit.
  15. One unclear message is judged twice (before and after the quick read) but gives one question, which counts once.
+ 16. After a yes or a no the same question (the same words) doesn't come back that day.
 
 Throwaway temp HOME/RIVIA_DIR/RIVIA_DOTDIR/RIVIA_DB/RIVIA_ADMIN_TOKEN_PATH for the whole run.
     python test_checkin_topics.py
@@ -572,5 +573,38 @@ second, said = life.sit(UNCLEAR, QUEUE, clock="2026-12-14 14:00")
 ok(second["talk"]["waiting"] == 1 and len(told_topics(said)) == 1, "after a restart the day's second question is still there for another one")
 third, card = life.sit(UNCLEAR, ["page", "reading"], clock="2026-12-14 16:00")
 ok(third["talk"]["waiting"] == 0 and "used up" in card["skipped_asks"][-1]["why"], "a third stays unasked: two a day is still the limit")
+
+# ── 16. After a yes or a no the same question is quiet for the rest of that day ──
+print("16. answered yes or no: not the same question again that day")
+for answer in ("yeah kinda", "nope"):
+    life = checkin_life()
+    _, said, after = life.sit(UNCLEAR, QUEUE, ["turn", "A", answer, {"read": True}], clock="2026-12-14 10:00")
+    ok(len(told_topics(said)) == 1 and after["talk"]["waiting"] == 0, "%r: she asks, and his answer brings no new question" % answer)
+    again, card = life.sit(UNCLEAR, ["page", "reading"], clock="2026-12-14 15:00")
+    ok(again["talk"]["waiting"] == 0 and card["skipped_asks"][-1]["why"] == "you answered this today",
+       "%r: after a restart the same question stays away, and the card says why" % answer)
+    next_day, back = life.sit(UNCLEAR, QUEUE, clock="2026-12-15 10:00")
+    ok(next_day["talk"]["waiting"] == 1 and told_topics(back) == told_topics(said), "%r: the next day it may come up again" % answer)
+
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 9, 30)
+with patch.object(rd, "CALENDAR", side_effect=OSError("calendar down")):
+    rd.take({"message_id": "c1", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+    speak.read_waiting(now=at + 60)
+    # sent before she asked, read after it (a spoken message arrives late)
+    rd.take({"message_id": "c2", "text": "ugh annoying", "sent_at": (at + 50) * 1000}, con=con, now=at + 70, tune=T, lex=LEX)
+    rd.take({"message_id": "c3", "text": "yes", "sent_at": (at + 90) * 1000}, con=con, now=at + 90, tune=T, lex=LEX)
+ok([r["answer"] for r in rd.log_rows(con, 0, ("answer",))] == ["yes"] and [r["status"] for r in talk_rows()] == ["told"],
+   "a message from just before she asked doesn't queue the same question again behind his answer")
+at = ts(2026, 12, 14, 15, 0)
+rd.take({"message_id": "c4", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+topics = {r["topic"] for r in rd.log_rows(con, 0, ("would_ask", "skip_ask"))}
+ok(topics == {"other:valence:down", "day_off:valence:down"} and not [r for r in talk_rows() if r["status"] == "waiting"],
+   "the calendar is back, so it's a day off now: her words would be the same, so it's the same question")
+con.execute("update reading_log set topic = null")        # what deleting that day in History leaves behind
+rd.take({"message_id": "c5", "text": HEAVY, "sent_at": (at + 60) * 1000}, con=con, now=at + 60, tune=T, lex=LEX)
+ok(rd.message(con, "c5") is not None, "a day deleted in History doesn't stop her reading")
+con.close()
 
 print("\n%d checks passed" % COUNT["n"])
