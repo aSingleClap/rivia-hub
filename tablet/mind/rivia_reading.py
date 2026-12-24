@@ -1,6 +1,7 @@
 # rivia_reading.py: Rivia reading Jordan by what he does, not what he says he feels (emotion spec, Step 7).
-# DRAFT, Nov 24, not installed. Shadow only: everything here works things out and logs them. Nothing reaches her
-# replies, nothing moves her mood, and she never writes any of it.
+# Everything here works things out and logs them. Two things reach her: a 7.8 question goes in her talk queue
+# (rivia_speak), and a pattern he confirmed becomes one short line for her next reply (adjust_line). Nothing here moves
+# her mood, and she never writes any of it.
 #
 # Jordan's decisions (Nov 24):
 #   Situations come from his calendar, read-only ("Your calendar"). Giant is dropped ("Drop giant"): only HMC shifts
@@ -21,8 +22,10 @@
 #   7.4 how far off     the last few messages against his normal there: normal, a bit off, or well off.
 #   7.7 pattern guesses repeats the code spots ("after HMC shifts your messages run about 40% shorter"). Guesses until
 #                       Jordan confirms or rejects them in the app. Only confirmed ones count.
-#   7.8 ask or not      code, not her, decides: weak signal = nothing; unclear = she would ask; a confirmed pattern =
-#                       she would quietly adjust. Daily cap, brush-off shelves a topic. In shadow it only logs.
+#   7.8 ask or not      code, not her, decides: weak signal = nothing; unclear = a question for her talk queue; a
+#                       confirmed pattern = she quietly fits her next reply to it. Daily cap. A question counts as asked
+#                       only once its talk item was really told; his next message within ANSWER_HOURS is the answer, and a
+#                       brush-off shelves that question. An answer changes nothing else.
 #   7.9 second opinion  for personal messages (word list stand-in for Step 3's parked "personal disclosure" event), the
 #                       Flash read also says whether another reading is likely. If so, that's a reason to ask.
 #   7.10 her mood nudges uncertain valence only. His normal and patterns use the original scores.
@@ -57,11 +60,13 @@ BIT_OFF = 1.0                 # 7.4 further from normal than his usual swing = a
 WELL_OFF = 2.0                # 7.4 twice his usual swing = well off
 PATTERN_DAYS = 10             # 7.7 seen on this many separate days before it's shown as a guess
 PATTERN_DIFF = 0.30           # 7.7 a situation has to differ by this much (30%) from his other times
-ASKS_PER_DAY = 2              # 7.8 at most this many would-be questions a day
+ASKS_PER_DAY = 2              # 7.8 at most this many questions a day
 SHELVE_DAYS = 7               # 7.8 a brushed-off topic is left alone this long
 STRONG_VALENCE = 0.5          # 7.8 with little data, only a reading this strong is worth a question
 MIXED_FLASH_MIN = 0.33        # 7.8 the word list and Flash "disagree a lot" when they point opposite ways and Flash
                               #     rated at least 1 on its -3..3 scale
+ANSWER_HOURS = 3.0            # 7.8 his next message this soon after she asked is read as the answer (fixed, not a card)
+ADJUST_FRESH_S = 15 * 60      # 7.8 a confirmed pattern fits her reply only this long after his last message (fixed)
 
 # 7.10: halfway is enough for a single source unless there is an explicit ambiguity signal.
 LOW_CONFIDENCE = 0.5  # (fixed, not a card)
@@ -93,6 +98,19 @@ MEASURES = {
 }
 WHEN = {"before_shift": "before your shift", "after_shift": "since your shift", "day_off": "today", "other": "today"}
 
+# 7.8 what she's told when a pattern he confirmed is happening now (adjust_line), most useful first. Only how he writes.
+# Nothing for how his words read (valence, arousal): she never matches his energy (8.9), so there's nothing to fit.
+ADJUST = (
+    ("words", "down", "Shorter messages are", "Match that"),
+    ("words", "up", "Longer messages are", "Match that"),
+    ("terse", "up", "Clipped messages are", "Match that"),
+    ("terse", "down", "Fuller messages are", "Match that"),
+    ("gap_min", "up", "Slower replies are", "Match his pace"),
+    ("gap_min", "down", "Quicker replies are", "Match his pace"),
+    ("correction", "up", "Correcting you more is", "Take it in stride"),
+)
+ADJUST_WHEN = {"before_shift": "before a shift", "after_shift": "after a shift", "day_off": "on a day off"}
+
 # 7.1 what he says about how he is. Starts with "I'm" (or "I am", "feeling"), so "I'm not tired" doesn't match,
 # and a question ("am I tired?") is skipped. These are the answer key, not a guess.
 SAID = (
@@ -117,13 +135,13 @@ PERSONAL = (r"i feel\b", r"i'?ve been feeling", r"my (?:son|daughter|kid|kids|ba
             r"\bdepressed\b", r"\banxious\b", r"\bscared\b", r"\bworried about\b", r"\bpersonal\b",
             r"\bbreak ?up\b", r"\bdivorce\b", r"\bcustody\b")
 
-# 7.8 his answer to a question she asked (only once asking leaves shadow; in shadow she never asks).
+# 7.8 his answer to a question she really asked (answer_last_ask).
 BRUSH = (r"\bi'?m fine\b", r"\bdrop it\b", r"\bnot now\b", r"\bleave it\b", r"\bwhatever\b", r"\bdon'?t worry about "
          r"it\b", r"\bit'?s nothing\b", r"\bforget it\b", r"\bnever ?mind\b", r"\bmove on\b")
 YES = (r"^\s*(?:yes|yeah|yep|yup|ya|correct|right|you'?re right|kinda|a bit|a little)\b",)
 NO = (r"^\s*(?:no|nope|nah|not really|wrong)\b",)
 
-# 7.8 wording rules. Written now, in force only when asking leaves shadow (never injected in shadow).
+# 7.8 wording rules, shown on the Layer 7 card. question() below keeps to them.
 WORDING_RULES = [
     "Say what you saw, never what he feels: \"you've been quieter than usual since your shift. Am I reading that "
     "right?\", never \"you seem anxious\".",
@@ -453,9 +471,9 @@ def take(body, con=None, now=None, tune=None, lex=None):
         con.execute("delete from reading_messages where at < ?", (now - t["keep_days"] * 86400,))
         con.execute("delete from reading_log where at < ?", (now - t["keep_days"] * 86400,))
         _apply_tint(con, mid, now, t)
-        answer_last_ask(con, text, at, now)
         import rivia_toggles as toggles
-        if toggles.runs("l7.8"):         # 7.8 switched off: nothing judged, no would-be questions logged
+        if toggles.runs("l7.8"):         # 7.8 switched off: no answer read, nothing judged, no question logged
+            answer_last_ask(con, text, at, now, mid)
             judge(con, now=now, tune=t, message_id=mid)
         return message(con, mid)
     finally:
@@ -769,6 +787,45 @@ def decide_pattern(con, pattern_id, confirm, *, door, note=None, now=None):
     return next(p for p in patterns(con) if p["id"] == pattern_id)
 
 
+# ---------- 7.8 fitting a pattern he confirmed ----------
+
+def _fit(confirmed, sit):
+    """The one line for the patterns he confirmed in this situation, or "". When he confirmed both directions of one
+    measure, his newest answer counts."""
+    newest = {}
+    for p in sorted(confirmed, key=lambda p: (p["decided_at"] or 0, p["id"])):
+        if p["situation"] == sit:
+            newest[p["measure"]] = p["direction"]
+    for measure, direction, what, do in ADJUST:
+        if sit in ADJUST_WHEN and newest.get(measure) == direction:
+            return "%s normal for him right now, %s. %s without mentioning it." % (what, ADJUST_WHEN[sit], do)
+    return ""
+
+
+def adjust_line(con=None, now=None):
+    """7.8: at most one short line for her next reply when a pattern he confirmed is happening now: it's normal for him,
+    match it, don't mention it. "" when 7.8 or Layer 7 is off, when his last message isn't recent or was in another
+    situation, and on any error. Reads only."""
+    now = time.time() if now is None else now
+    try:
+        import rivia_toggles as toggles
+        if not toggles.runs("l7.8"):
+            return ""
+        con, own = _open(con)
+        try:
+            prepare(con)
+            r = con.execute("select at, situation from reading_messages order by at desc limit 1").fetchone()
+            if not r or now - r[0] > ADJUST_FRESH_S:
+                return ""
+            return _fit(patterns(con, "confirmed"), r[1])
+        finally:
+            if own:
+                con.close()
+    except Exception as e:  # noqa: BLE001  (never in the way of a reply)
+        print("rivia: no line for a confirmed pattern (%s)" % type(e).__name__, file=sys.stderr)
+        return ""
+
+
 # ---------- 7.8 ask or not ----------
 
 def _log(con, kind, at, row, situation=None, topic=None):
@@ -792,10 +849,49 @@ def shelved(con, topic, now, tune=None):
                for r in log_rows(con, since, ("answer",)))
 
 
+# A 7.8 question lives in two places: its would_ask row here, and its item in her talk queue (rivia_speak), which is
+# linked by source_id "<topic>:<time>". Only the queue knows whether she ever said it.
+
+def _question_id(topic, at):
+    return "%s:%d" % (topic, int(at))
+
+
+def _is_question(source_id):
+    """True for a 7.8 question's talk item. Other lines share the source 'checkin' (agent jobs) and are never one."""
+    return isinstance(source_id, str) and source_id.split(":", 1)[0] in SITUATIONS
+
+
+def _talk_items():
+    """{source_id: (status, told_at)} of the 7.8 questions in her talk queue. Never raises."""
+    try:
+        import rivia_speak as speak
+        return {sid: st for sid, st in speak.item_states("checkin").items() if _is_question(sid)}
+    except Exception as e:  # noqa: BLE001  (the queue being unreadable must never break reading)
+        print("rivia: talk queue unreadable, so no question counts as asked (%s)" % type(e).__name__, file=sys.stderr)
+        return {}
+
+
+def asked(con, since):
+    """The questions she really asked since `since`, oldest first: would_ask rows whose own talk item was told, each
+    with "asked_at". One still waiting, dropped or never queued isn't here."""
+    out = []
+    for sid, (status, told_at) in _talk_items().items():
+        topic, _, t = sid.rpartition(":")
+        if status != "told" or told_at is None or told_at < since or not t.isdigit():
+            continue
+        r = con.execute("select id, at, situation, topic from reading_log where kind = 'would_ask' and topic = ? and "
+                        "at >= ? and at < ? order by id limit 1", (topic, int(t), int(t) + 1)).fetchone()
+        if r:
+            out.append({"id": r[0], "at": r[1], "situation": r[2], "topic": r[3], "asked_at": told_at})
+    return sorted(out, key=lambda r: (r["asked_at"], r["id"]))
+
+
 def asks_today(con, now):
+    """Questions that count toward today's limit: each one 7.8 came up with today, and each one from an earlier day
+    that she only got to ask today."""
     day = _day(now)
-    return sum(1 for r in log_rows(con, now - 86400, ("would_ask",)) if r.get("day", _day(r["at"])) == day
-               and _day(r["at"]) == day)
+    today = sum(1 for r in log_rows(con, now - 86400, ("would_ask",)) if _day(r["at"]) == day)
+    return today + sum(1 for r in asked(con, now - 86400) if _day(r["asked_at"]) == day and _day(r["at"]) != day)
 
 
 _TRIGGER_WHY = {
@@ -843,7 +939,7 @@ def _enqueue_checkin(q, sit, measure, direction, triggers, off, now, topic_key):
         why = _checkin_why(sit, measure, direction, triggers, off)
         if not topic or not why:
             return False
-        source_id = "%s:%d" % (topic_key, int(now))
+        source_id = _question_id(topic_key, now)
         import rivia_routines as routines
         import rivia_speak as speak
         db = routines._open_rw()
@@ -851,12 +947,9 @@ def _enqueue_checkin(q, sit, measure, direction, triggers, off, now, topic_key):
             db.execute(speak.SCHEMA)
             db.execute("begin immediate")
             try:
-                waiting = db.execute(
-                    # One open check-in at a time: a held (ignored) one still counts until Jordan asks.
-                    "select 1 from talk_queue where source = 'checkin' "
-                    "and status = 'waiting' limit 1"
-                ).fetchone()
-                if waiting is not None:
+                # One open question at a time: a held (ignored) one still counts until Jordan asks.
+                if any(_is_question(sid) for (sid,) in db.execute(
+                        "select source_id from talk_queue where source = 'checkin' and status = 'waiting'")):
                     db.execute("commit")
                     return False
                 speak.enqueue(
@@ -886,8 +979,8 @@ def question(sit, measure, direction):
 
 
 def judge(con, now=None, tune=None, message_id=None):
-    """7.8: code decides, from objective signals, whether she'd do nothing, ask, or quietly adjust. Logs it.
-    Shadow: nothing reaches her replies, and she never actually asks."""
+    """7.8: code decides, from objective signals, whether to do nothing, ask, or quietly adjust. Logs it. A question
+    goes in her talk queue, one at a time; she asks it when she next gets to speak up."""
     now = time.time() if now is None else now
     t = _tune(tune)
     prepare(con)
@@ -930,15 +1023,17 @@ def judge(con, now=None, tune=None, message_id=None):
         v = mood_of(last)["valence"]
         strong = v is not None and v <= -t["strong_valence"]
     if confirmed:
-        _log(con, "would_adjust", now, {"patterns": [p["words"] for p in confirmed],
-                                        "note": "she'd quietly fit her replies to this, without saying so"}, sit)
+        line = _fit(confirmed, sit)
+        _log(con, "would_adjust", now, {"patterns": [p["words"] for p in confirmed], "line": line, "note":
+                                        "her next reply is told to fit this, without saying so" if line else
+                                        "nothing to fit: she never matches how his words read"}, sit)
     if not off and not strong and "other_reading" not in triggers and "mixed_signals" not in triggers:
         _log(con, "read", now, {"zone": "weak", "read": rn, "triggers": triggers}, sit)
         return {"zone": "weak", "triggers": triggers}
     if off and not triggers:
         _log(con, "read", now, {"zone": "confirmed", "read": rn}, sit)
         return {"zone": "confirmed"}
-    # Ambiguous: she would ask. Pick what to ask about: the furthest-off measure, else his mood words.
+    # Ambiguous: a question. Pick what to ask about: the furthest-off measure, else his mood words.
     if off:
         k = max(off, key=lambda x: abs(off[x]["distance"]))
         d = off[k]["direction"]
@@ -954,8 +1049,8 @@ def judge(con, now=None, tune=None, message_id=None):
         _log(con, "skip_ask", now, {"why": "today's %d questions are used up" % t["asks_per_day"],
                                     "question": q, "triggers": triggers}, sit, topic)
         return {"zone": "ambiguous", "asked": False, "why": "cap"}
-    _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn, "sent": False,
-                                 "note": "shadow: logged only, she didn't ask"}, sit, topic)
+    _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn,
+                                 "note": "goes in her talk queue; asked only once she has said it"}, sit, topic)
     _enqueue_checkin(q, sit, k, d, triggers, off, now, topic)
     return {"zone": "ambiguous", "asked": True, "question": q, "triggers": triggers}
 
@@ -972,20 +1067,26 @@ def read_answer(text):
     return None
 
 
-def answer_last_ask(con, text, at, now):
-    """If she actually asked (never in shadow: "sent" is always False), his next message is read as the answer and
-    logged; it updates nothing else."""
-    asks = [r for r in log_rows(con, at - 3 * 3600, ("would_ask",)) if r.get("sent") and r["at"] < at]
+def answer_last_ask(con, text, at, now, message_id=None):
+    """His next message within ANSWER_HOURS of a question she really asked is read as the answer and logged. It changes
+    nothing else: a brush-off only keeps that same question away (shelved). An edit of the message that answered (the
+    same `at`) replaces what the old words said."""
+    asks = [r for r in asked(con, at - ANSWER_HOURS * 3600) if r["asked_at"] < at]
     if not asks:
         return None
     last = asks[-1]
-    done = [r for r in log_rows(con, last["at"], ("answer",)) if r.get("ask_id") == last["id"]]
-    if done:
-        return None
+    if con.execute("select 1 from reading_messages where at > ? and at < ? and message_id is not ?",
+                   (last["asked_at"], at, message_id)).fetchone():
+        return None                      # he has said something else since she asked: this isn't the answer
+    for r in log_rows(con, last["asked_at"], ("answer",)):
+        if r.get("ask_id") == last["id"]:
+            if r.get("said_at") != at:
+                return None
+            con.execute("delete from reading_log where id = ?", (r["id"],))
     ans = read_answer(text)
     if ans is None:
         return None
-    _log(con, "answer", now, {"ask_id": last["id"], "answer": ans}, last.get("situation"), last.get("topic"))
+    _log(con, "answer", now, {"ask_id": last["id"], "answer": ans, "said_at": at}, last["situation"], last["topic"])
     return ans
 
 
@@ -996,6 +1097,31 @@ def _open(con):
         return con, False
     import rivia_normal as normal_db
     return normal_db.db_open(), True
+
+
+ASK_STATES = {"asked": "she asked you this", "waiting": "waiting for a good moment to ask",
+              "not_asked": "she never got to ask this"}
+
+
+def _asks_view(log, items):
+    """The would_ask rows with what really happened to each question ("sent", "asked_at", "state", "note"), whatever an
+    older row says about itself. The state also rides in "triggers": the phone's reading client passes only a question's
+    time, words and triggers on to the card. A message is judged again after its Flash read, so the same question twice
+    within two minutes is one question."""
+    out = []
+    for r in log:
+        if r["kind"] != "would_ask" or not r.get("question"):
+            continue
+        status, told_at = items.get(_question_id(r["topic"], r["at"]), (None, None))
+        state = "asked" if status == "told" else "waiting" if status == "waiting" else "not_asked"
+        row = {**r, "sent": state == "asked", "asked_at": told_at if state == "asked" else None, "state": state,
+               "note": ASK_STATES[state], "triggers": [*(r.get("triggers") or []), state]}
+        if out and out[-1]["question"] == r["question"] and r["at"] - out[-1]["at"] <= 120:
+            if out[-1]["state"] == "not_asked":
+                out[-1] = row
+            continue
+        out.append(row)
+    return out
 
 
 def view(con=None, now=None, tune=None):
@@ -1019,7 +1145,7 @@ def view(con=None, now=None, tune=None):
     _, lex_problem = lexicon()
     checks = [r for r in log if r["kind"] == "check"]
     return {
-        "ok": True, "layer": 7, "shadow": True,
+        "ok": True, "layer": 7, "shadow": False,
         "note": None if any(n["messages"] for n in norms.values()) else
         "nothing read yet: Step 7 reads the copies of your typed Rivia messages (Step 6), and none have arrived",
         "situations": [{"id": s, "words": w, "messages": norms[s]["messages"],
@@ -1030,9 +1156,9 @@ def view(con=None, now=None, tune=None):
                        for s, w in SITUATIONS.items()],
         "now": rn,
         "patterns": pats, "new_patterns": found,
-        "would_ask": [r for r in log if r["kind"] == "would_ask"][-10:],
+        "would_ask": _asks_view(log, _talk_items())[-10:],
         "skipped_asks": [r for r in log if r["kind"] == "skip_ask"][-10:],
-        "would_adjust": [r for r in log if r["kind"] == "would_adjust"][-5:],
+        "would_adjust": [r for r in log if r["kind"] == "would_adjust" and r.get("line")][-5:],
         "checks": {"total": len(checks), "agree": sum(1 for r in checks if r.get("agree") is True),
                    "disagree": sum(1 for r in checks if r.get("agree") is False), "recent": checks[-10:]},
         "scores": {"word_list": "off" if lex_problem else "on", "word_list_problem": lex_problem,
@@ -1047,7 +1173,7 @@ def view(con=None, now=None, tune=None):
 
 def main(argv=None):
     v = view()
-    print("Step 7 (shadow): reading you")
+    print("Step 7: reading you")
     if v["note"]:
         print("  " + v["note"])
     for s in v["situations"]:
@@ -1058,7 +1184,7 @@ def main(argv=None):
     for p in v["patterns"]:
         print("  pattern %d [%s]: %s" % (p["id"], p["state"], p["words"]))
     for r in v["would_ask"][-3:]:
-        print("  would have asked: %s" % r["question"])
+        print("  question (%s): %s" % (r["note"], r["question"]))
     return 0
 
 

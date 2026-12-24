@@ -209,7 +209,11 @@ class ConversationTests(unittest.TestCase):
         check("Please remember that the cover is linen for booklet.", "n", "saved")
         check("Note for booklet: indigo paper", "n", "corrected")
         check("Note for booklet: indigo paper", "n", "unchanged")
-        check("Note for receipt: avoid ink", "n", "unchanged")
+        # T243 (3): an edited message is followed, also to another topic; what it said before goes.
+        check("Note for receipt: avoid ink", "n", "saved")
+        self.assertNotIn("indigo", self.lab.context("What about booklet?"))
+        check("Note for booklet: indigo paper", "n", "saved")
+        self.assertNotIn("avoid ink", self.lab.context("What about receipt?"))
         check("Correct note for booklet: lime card", "c", "corrected")
         check("Forget note for booklet.", "c", "unchanged")
         check("Forget note for booklet.", None, None)
@@ -275,6 +279,129 @@ class ConversationTests(unittest.TestCase):
         self.lab.put("birch", "Oar is blue", "Grok")
         self.assertIn("teal", self.lab.context("birch"))
         self.assertNotIn("blue", str(self.lab.inspect("birch")))
+
+    def told(self, words, event, now, said=None):
+        """One real turn. Returns the receipt it leaves ("saved", "blocked"...) or None."""
+        delivery = set()
+        self.lab.context(words, turn=event, now=now, said=said, delivery=delivery)
+        return next((d[7:] for d in delivery if d.startswith("result:")), None)
+
+    def test_a_later_remember_lifts_a_forget_and_nothing_older_does(self):
+        self.assertEqual(self.told("Remember for project cedar: Chart A", "old", day(0)), "saved")
+        self.assertEqual(self.told("Forget project cedar.", "bye", day(1)), "forgotten")
+        # A passing mention, in every form the engine learns from, changes nothing.
+        for i, mention in enumerate(["We talked about cedar and Chart A.", "For cedar, diagrams helped.",
+                                     "When I start cedar, I usually sort charts.", "Checkpoint for cedar: Chart A | Chart B",
+                                     "Open question for cedar: Which chart?"]):
+            self.assertIsNone(self.told(mention, f"mention{i}", day(2)), mention)
+        self.assertEqual(self.lab.context("What about cedar charts?", now=day(2)), "")
+        # His own "remember", said after the forget, opens the topic again.
+        self.assertEqual(self.told("Remember for project cedar: Chart C", "new", day(3)), "saved")
+        self.assertIn("Chart C", self.lab.context("cedar", now=day(3)))
+        self.assertNotIn("Chart A", self.lab.context("cedar history", now=day(3)))
+        self.assertIsNone(self.told("For cedar, diagrams helped.", "after", day(4)))
+        self.assertTrue(self.lab.db.execute("select 1 from observations where topic='cedar'").fetchone(),
+                        "once lifted, the topic learns again")
+
+    def test_older_messages_retries_and_replays_never_lift_a_forget(self):
+        self.told("Remember for project cedar: Chart A", "old", day(0))
+        self.told("Forget project cedar.", "bye", day(5))
+        self.assertEqual(self.told("Remember for project cedar: Chart A", "old", day(6)), "unchanged", "a retry")
+        self.assertEqual(self.told("Remember for project cedar: Chart B", "late", day(6), said=day(4)), "blocked",
+                         "said before the forget, delivered after it")
+        self.assertEqual(self.told("Correction for cedar: Chart B", "late2", day(6), said=day(4)), "blocked")
+        self.assertEqual(self.told("Remember that Chart B works for cedar.", "late3", day(6), said=day(4)), "blocked")
+        self.assertEqual(self.told("Remember for project cedar: Chart B", "late", day(7)), "unchanged",
+                         "and retrying that one later doesn't either")
+        self.assertEqual(self.lab.context("cedar", now=day(7)), "")
+        self.told("Remember for project cedar: Chart C", "new", day(8))
+        self.told("Forget project cedar.", "bye2", day(9))
+        for event in ("old", "late", "new"):
+            self.assertEqual(self.told("Remember for project cedar: Chart C", event, day(10)), "unchanged",
+                             "a forget after the lift holds against every earlier message")
+        self.assertEqual(self.told("Forget project cedar.", "bye", day(11)), "unchanged")
+        self.assertEqual(self.lab.context("cedar", now=day(11)), "")
+
+    def test_an_edited_message_is_followed(self):
+        """T243 (3): the phone keeps the ID of a message he edits."""
+        facts = lambda: sorted(r[0] for r in self.lab.db.execute("select value from facts"))  # noqa: E731
+        self.assertIsNone(self.told("Remeber for project cedar: Chart A", "typo", day(0)))
+        self.assertIsNone(self.told("Remeber for project cedar: Chart A", "typo", day(0)), "a retry asks for nothing either")
+        self.assertEqual(self.told("Remember for project cedar: Chart A", "typo", day(0)), "saved", "the typo put right counts")
+        self.assertEqual(self.told("Remember for project cedar: Chart A", "typo", day(0)), "unchanged", "once")
+        self.told("Remember for project cedar: Chart B", "other", day(0))
+        self.assertEqual(self.told("Remember for project ceder: Chart C", "topic", day(0)), "saved")
+        self.assertEqual(self.told("Remember for project elm: Chart C", "topic", day(0)), "saved", "the topic put right too")
+        self.assertEqual(self.lab.db.execute("select count(*) from facts where topic='ceder'").fetchone()[0], 0)
+        self.assertEqual(facts(), ["Chart A", "Chart B", "Chart C"])
+        self.assertIsNone(self.told("How are you?", "typo", day(0)))
+        self.assertEqual(facts(), ["Chart B", "Chart C"], "a request edited away takes back its own fact, not another message's")
+        self.assertIn("Chart B", self.lab.context("cedar", now=day(0)))
+        self.told("Note for elm: tall", "note", day(0))
+        self.told("Good morning.", "note", day(0))
+        self.assertNotIn("tall", self.lab.context("What about elm?", now=day(0)))
+        self.assertEqual(self.told("Forget project elm.", "topic", day(0)), "unchanged", "still no forgetting by an edit")
+        self.assertIn("Chart C", facts())
+        self.assertIsNone(self.told("Thinking about elm.", "bye", day(1)))
+        self.assertEqual(self.told("Forget project elm.", "bye", day(1)), "forgotten", "unless it asked for nothing before")
+
+    def test_a_project_has_one_newest_state(self):
+        ask = lambda n: self.lab.context("How is the kite going?", now=day(n))  # noqa: E731
+        self.told("Checkpoint for kite: spool chosen | cut the tail", "c1", day(1))
+        self.told("Remember for project kite: the frame is ash", "r1", day(1))
+        self.told("Open question for kite: Which knot?", "q1", day(1))
+        self.told("Finish project kite.", "f1", day(2))
+        x = ask(2)
+        self.assertIn("kite \u00b7 finished", x)
+        self.assertIn("User stated earlier (kite): the frame is ash", x)
+        for gone in ("cut the tail", "spool chosen", "Which knot"):
+            self.assertNotIn(gone, x)
+        self.assertIn("spool chosen", self.lab.context("kite history", now=day(2)), "asked for the history, it's all there")
+        self.told("Checkpoint for kite: tail torn | sew it", "late", day(3), said=day(1.5))
+        self.assertIn("kite \u00b7 finished", ask(3))
+        self.assertNotIn("sew it", ask(3), "an older checkpoint that arrives late doesn't reopen it")
+        self.told("Checkpoint for kite: second kite started | buy paper", "c2", day(4))
+        self.assertIn("buy paper", ask(4))
+        self.assertNotIn("kite \u00b7 finished", ask(4))
+        self.told("Finish project kite.", "f2", day(5), said=day(3.5))
+        self.assertIn("buy paper", ask(5), "and an older finish that arrives late doesn't close it")
+        self.told("Checkpoint for kite: Done.", "c3", day(6))
+        self.assertIn("kite \u00b7 finished", ask(6))
+
+    def test_every_way_to_say_remember_lifts_every_kind_of_forget(self):
+        for i, (forget, remember, ask, want) in enumerate([
+            ("Forget my favorite game.", "Please remember my favourite game is shogi.", "What is my favorite game?", "shogi"),
+            ("Forget project origami.", "Remember that paper517 works for origami.", "What about origami?", "paper517"),
+            ("Forget project ibis.", "Keep in mind for ibis that feathers are blue.", "What about ibis?", "feathers are blue"),
+            ("Forget project finch.", "Correction for finch: lilac485", "What about finch?", "lilac485"),
+        ]):
+            self.assertIn(self.told(forget, f"f{i}", day(1)), ("absent", "forgotten"))
+            self.assertIn(self.told(remember, f"r{i}", day(2)), ("saved", "corrected"), remember)
+            self.assertIn(want, self.lab.context(ask, now=day(2)))
+        # Forgotten on the Memory screen: the same rule, against the time of his tap.
+        self.told("Remember for project swallow: teal", "s1", day(3))
+        item = next(m for m in self.lab.screen(day(4))[0] if m["about"] == "swallow")
+        self.assertEqual(self.lab.change(item["id"], "forget", None, day(4)), 200)
+        self.assertEqual(self.told("Remember for project swallow: teal", "s2", day(5), said=day(3.5)), "blocked")
+        self.assertEqual(self.told("Remember for project swallow: copper", "s3", day(5)), "saved")
+
+    def test_a_forget_from_before_times_were_kept(self):
+        """A store written by the previous version knows only THAT a topic was forgotten, not when."""
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "old.sqlite"
+            with Lab(path) as old:
+                old.forget("cedar")
+                old.db.execute("insert into forgotten_facts values('swallow')")
+                old.db.execute("drop table block_times")
+            wrote = os.path.getmtime(path)
+            self.lab = Lab(path)
+            for topic in ("cedar", "swallow"):
+                self.assertEqual(self.told(f"Remember for project {topic}: Chart A", "older" + topic, wrote + 60,
+                                           said=wrote - 60), "blocked", "can't be shown to be later than the forget")
+                self.assertEqual(self.told(f"Remember for project {topic}: Chart B", "newer" + topic, wrote + 90), "saved")
+            self.assertEqual(self.lab.db.execute("pragma user_version").fetchone()[0], 4,
+                             "the previous version still opens this store")
+            self.lab.close()
 
     def test_edited_turn_is_not_ignored_or_counted_twice(self):
         self.lab.context("Remember for project cedar: Chart A", turn="a")

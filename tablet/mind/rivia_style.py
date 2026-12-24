@@ -605,9 +605,17 @@ def line_sentence(row):
 
 
 def for_line(con=None, now=None):
-    """8.10: the style sentence for her next reply, or "" (switched off, nothing recent, or nothing to add). Never
-    raises. Reads body.db only; never his text (the logged row has none)."""
+    """How to word her next reply: the style sentence (8.10), then 7.8's one line for a pattern he confirmed, or "".
+    Each has its own switch. The phone drops the whole text when it's over LINE_MAX, so without room for both the style
+    sentence goes alone. Never raises. Reads body.db only; never his text."""
     now = time.time() if now is None else now
+    style, fit = _style_line(con, now), reading.adjust_line(con, now)
+    both = " ".join(x for x in (style, fit) if x)
+    return both if len(both) <= LINE_MAX else style
+
+
+def _style_line(con, now):
+    """8.10: the style sentence, or "" (switched off, nothing recent, or nothing to add)."""
     try:
         if not line_on():
             return ""
@@ -663,9 +671,8 @@ def view(con=None, now=None, tune=None):
         "reactions": learnings[-10:],
         "bits_cooling": len(bits),
         "fixed_rules": FIXED_RULES,
-        "waits_on": ["Her replies only change once Step 3's rewording pass is live (parked). Until then this is "
-                     "what she would have done.",
-                     "Learning and the joke cooldown stay empty until her replies are actually styled.",
+        "waits_on": ["Her style goes with each reply as one line while 8.10 is on.",
+                     "The joke cooldown stays empty until her replies are reworded (3.6).",
                      "Your energy is judged against your normal from Step 7, so it needs enough typed messages "
                      "in a situation first. Until then only what you say (\"I'm stressed\") counts."],
     }

@@ -192,6 +192,19 @@ def has_waiting(*, source=None, source_id=None, con=None):
         return row is not None
 
 
+def item_states(source):
+    """{source_id: (status, told_at)} of one source's talk items, so whoever queued an item can see whether it was ever
+    really told. Reads only; {} when there's no queue yet (never creates routines.db)."""
+    db = routines._open_ro()
+    if db is None:
+        return {}
+    with closing(db):
+        if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
+            return {}
+        return {sid: (status, told_at) for sid, status, told_at in db.execute(
+            "select source_id, status, told_at from talk_queue where source=? order by id", (source,))}
+
+
 def drop_waiting(*, source=None, source_id=None, source_ids=None, con=None):
     """Mark matching waiting talk_queue rows as 'dropped'. Returns rowcount without creating routines.db."""
     if source is None and source_id is None and source_ids is None:

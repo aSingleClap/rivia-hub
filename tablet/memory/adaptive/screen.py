@@ -1,7 +1,7 @@
 """Existing app-only Memory screen. Opaque, negative Android Ints name revisions."""
 import hashlib
 import json
-from .continuity import Lab, clean, key, stamp
+from .continuity import Lab, clean, stamp
 
 def digest(*values):
     return hashlib.sha256(json.dumps(values,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
@@ -20,11 +20,9 @@ class Memory(Lab):
         return super()._fact_blocked(k) or bool(self.db.execute(
             "select 1 from forgotten_facts where topic=?",(k,)).fetchone())
 
-    def correct(self,topic,value,**options):
-        clean(value)
-        with self.atomic():
-            self.db.execute("delete from forgotten_facts where topic=?",(key(topic),))
-            return super().correct(topic,value,**options)
+    def _unblock(self,k):
+        super()._unblock(k)
+        self.db.execute("delete from forgotten_facts where topic=?",(k,))
 
     def entries(self,now):
         facts={}
@@ -103,6 +101,7 @@ class Memory(Lab):
                     self.db.execute("insert or ignore into corrected values(?)",(topic,))
                 elif action=="forget" and not remaining:
                     self.db.execute("insert or ignore into forgotten_facts values(?)",(topic,))
+                    self._block_time(topic,now)
                 elif action=="delete" and not remaining:
                     self.db.execute("delete from corrected where topic=?",(topic,))
             self.db.execute("delete from screen_ids where id=?",(-number,))

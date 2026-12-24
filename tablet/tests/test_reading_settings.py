@@ -89,4 +89,8 @@ os.remove(rs.path())
 v = rs.view()
 ok(v["layers"][0]["layer"] == 7 and v["notes"] and v["locked"], "the card's data in /phone/v1/screens/progress's shape")
 
+notes = " ".join(rs.NOTES["7.8"])
+ok("%g hours" % rd.ANSWER_HOURS in notes and "shadow" not in notes.lower() and "never actually asks" not in notes,
+   "the 7.8 note says what really happens, with the code's own number")
+
 print("\n%d checks passed" % COUNT["n"])

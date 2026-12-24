@@ -333,4 +333,31 @@ ok(st.for_line(c8, now=now8 + 60) == "" and not st.styled_now(), "8.10 off: no s
 tg.set_switch("l8.line", True, door="app_button", note="test")
 ok(st.styled_now(), "8.10 on: her replies count as styled, so 8.7 can learn")
 
+print("7.8's line for a pattern he confirmed goes with the style sentence")
+c9 = db()
+rd.prepare(c9)
+t9 = now8
+c9.execute("insert into reading_messages(message_id, at, day, situation, words, terse, correction, received) "
+           "values('m9', ?, ?, 'after_shift', 3, 1, 0, ?)", (t9, rd._day(t9), t9))
+ok(st.for_line(c9, now=t9 + 5) == "", "nothing confirmed: nothing added")
+c9.execute("insert into reading_patterns(situation, measure, direction, state, words, size, days_seen, found_at, "
+           "updated_at, decided_by, decided_at) values('after_shift','words','down','confirmed','w',-5,12,0,0,'app_button',1)")
+fit = rd.adjust_line(c9, now=t9 + 5)
+ok(fit and st.for_line(c9, now=t9 + 5) == fit, "on its own when her style adds nothing")
+st._log(c9, "line", t9, dict(base_row, style="deadpan", strength=2, line="x"), "m9", styled=True)
+both = st.for_line(c9, now=t9 + 5)
+ok(both.startswith("Sound deadpan and brief (2 of 3).") and both.endswith(fit) and len(both) <= st.LINE_MAX,
+   "after the style sentence: " + both)
+st._log(c9, "line", t9 + 1, dict(base_row, style="dry", strength=3, sass=True, warmth=1, phase="easing", energy="easing",
+                                 him={"worked_up": True, "stressed": True, "signals": ["cursing"]}, line="x"), "m9", styled=True)
+full = st.for_line(c9, now=t9 + 5)
+ok(fit not in full and "never match his energy" in full and len(full) <= st.LINE_MAX,
+   "no room (the phone drops anything longer than %d): her style stays whole, the pattern line waits" % st.LINE_MAX)
+tg.set_switch("l8.line", False, door="app_button", note="test")
+ok(st.for_line(c9, now=t9 + 5) == fit, "8.10 off: only 7.8's own line, on its own switch")
+tg.set_switch("l7.8", False, door="app_button", note="test")
+ok(st.for_line(c9, now=t9 + 5) == "", "and 7.8 off too: nothing")
+tg.set_switch("l7.8", True, door="app_button", note="test")
+tg.set_switch("l8.line", True, door="app_button", note="test")
+
 print("\n%d checks passed" % COUNT["n"])

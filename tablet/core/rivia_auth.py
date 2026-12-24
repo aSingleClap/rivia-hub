@@ -31,6 +31,7 @@ replies; the bearer token is still what grants access. Never put "*" or "null" i
   python rivia_auth.py revoke-all                # voids every token, including the stored admin token
   python rivia_auth.py status
 """
+from contextlib import closing
 from contextvars import ContextVar
 import hashlib
 import hmac
@@ -218,14 +219,18 @@ def token_fits_path(client_id, path) -> bool:
 def db():
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     c = sqlite3.connect(DB_PATH, timeout=5, isolation_level=None)
-    c.execute("pragma journal_mode=wal")
+    try:
+        c.execute("pragma journal_mode=wal")
+    except BaseException:
+        c.close()
+        raise
     return c
 
 
 def init_db():
     # auth.db from before the core split also holds codes, failures and registrations (the bot
     # OAuth flow); they are left in place, unused.
-    with db() as c:
+    with closing(db()) as c, c:
         c.executescript(
             """
             create table if not exists clients(client_id text primary key,
@@ -243,7 +248,7 @@ def decode(token, kind):
         return None
     if claims.get("kind") != kind:
         return None
-    with db() as c:
+    with closing(db()) as c, c:
         row = c.execute("select revoked from tokens where jti=?", (claims["jti"],)).fetchone()
     return claims if row and row[0] == 0 else None
 
@@ -376,7 +381,7 @@ def mint_door_token(kind, days=None):
         raise SystemExit("days must be at least 1")
     init_db()
     now = int(time.time())
-    with db() as c:
+    with closing(db()) as c, c:
         c.execute("insert or ignore into clients values(?,?,?,?)", (client_id, "[]", label, now))
         old = c.execute("update tokens set revoked=1 where client_id=? and revoked=0", (client_id,)).rowcount
         jti = secrets.token_urlsafe(16)
@@ -397,7 +402,7 @@ def _cli():
         print(f"RIVIA_JWT_KEY='{secrets.token_hex(32)}'")
     elif cmd == "revoke-all":
         init_db()
-        with db() as c:
+        with closing(db()) as c, c:
             n = c.execute("update tokens set revoked=1 where revoked=0").rowcount
         clear_admin_token_file()
         print(f"Revoked {n} tokens and cleared the stored admin token. Sign in again in the app "
@@ -424,7 +429,7 @@ def _cli():
                   % (info["path"], info["days"], info["revoked"]))
     elif cmd == "status":
         init_db()
-        with db() as c:
+        with closing(db()) as c, c:
             print("live tokens:", c.execute("select count(*) from tokens where revoked=0 and expires>?",
                                             (time.time(),)).fetchone()[0])
         print("browser origins (CORS):", ", ".join(cors_origins()) or "none (CORS off)")

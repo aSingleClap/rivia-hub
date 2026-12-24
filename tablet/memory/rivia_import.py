@@ -698,6 +698,10 @@ def _read_part(con, iid, src, part, text, calls_before, now):
         elif r in ("instructions", "secrets"):
             dropped[r] += 1
     mem_words = [(mid, t, _words(t)) for mid, t in con.execute("select id, text from memories where status = 'active'")]
+    # He may paste the same text again: a line he kept (also in other words) or skipped before isn't new either.
+    mem_words += [(mid, t, _words(t)) for mid, t in con.execute(
+        "select m.id, i.text from import_items i left join memories m on m.id = i.memory_id and m.status = 'active' "
+        "where i.state = 'rejected' or (i.state = 'accepted' and m.id is not null)")]
     have = {re.sub(r"\W+", " ", t.casefold()).strip() for (t,) in
             con.execute("select text from import_items where import_id = ?", (iid,))}
     plan = []
@@ -760,8 +764,9 @@ def screen(now=None):
         for (iid,) in con.execute("select id from imports order by created_at desc limit ?", (IMPORTS_KEPT,)).fetchall():
             s = _summary(con, iid)
             items = []
-            for r in con.execute("select i.id, i.text, i.kind, i.about, i.state, i.known, i.known_id, m.text "
-                                 "from import_items i left join memories m on m.id = i.known_id "
+            for r in con.execute("select i.id, coalesce(kept.text, i.text), i.kind, i.about, i.state, i.known, i.known_id, "
+                                 "m.text from import_items i left join memories m on m.id = i.known_id "
+                                 "left join memories kept on kept.id = i.memory_id "
                                  "where i.import_id = ? order by i.id", (iid,)):
                 items.append({"id": r[0], "text": r[1], "kind": r[2], "about": r[3], "state": r[4],
                               "known": bool(r[5]), "known_text": r[7] if r[5] else None})
@@ -806,8 +811,9 @@ def _decide(con, item_id, now, text=None, kind=None, about=None, accept=True):
     mid = cur.lastrowid
     con.execute("insert into changes(at, door, memory_id, action, note) values (?,?,?,?,?)",
                 (now, "app_screen", mid, "saved", "import:%s" % row[5]))
-    con.execute("update import_items set state = 'accepted', text = ?, kind = ?, about = ?, memory_id = ?, decided_at = ? "
-                "where id = ?", (t, k, a, mid, now, item_id))
+    # The item keeps its first wording, so the same line is recognized when he pastes it again; screen() shows the memory.
+    con.execute("update import_items set state = 'accepted', kind = ?, about = ?, memory_id = ?, decided_at = ? "
+                "where id = ?", (k, a, mid, now, item_id))
     return mid
 
 
@@ -824,6 +830,12 @@ def decide(body, now=None):
             if con.in_transaction:
                 con.execute("rollback")
             raise
+        if action == "undo_import":      # today's own lines may still say what these memories said
+            import rivia_memory as memory
+            for (text,) in con.execute("select m.text from import_items i join memories m on m.id = i.memory_id where "
+                                       "i.import_id = ? and m.status = 'forgotten' and m.updated_at = ?",
+                                       (body["import_id"], now)).fetchall():
+                memory.put_away(text)
         return reply
     finally:
         con.close()
