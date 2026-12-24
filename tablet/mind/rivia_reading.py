@@ -1041,6 +1041,10 @@ def judge(con, now=None, tune=None, message_id=None):
         k, d = "valence", "down" if (mood_of(last or {})["valence"] or 0) < 0 else "up"
     topic = "%s:%s:%s" % (sit, k, d)
     q = question(sit, k, d)
+    if last and any(r.get("message_id") == message_id
+                    for r in log_rows(con, last["at"] - FUTURE_TRUST_S, ("would_ask",))):
+        # Judged before and after its quick read, and again when he edits it: still one question, counted once.
+        return {"zone": "ambiguous", "asked": False, "why": "this message has had its question"}
     if shelved(con, topic, now, t):
         _log(con, "skip_ask", now, {"why": "you brushed this off within %g days" % t["shelve_days"],
                                     "question": q, "triggers": triggers}, sit, topic)
@@ -1049,7 +1053,7 @@ def judge(con, now=None, tune=None, message_id=None):
         _log(con, "skip_ask", now, {"why": "today's %d questions are used up" % t["asks_per_day"],
                                     "question": q, "triggers": triggers}, sit, topic)
         return {"zone": "ambiguous", "asked": False, "why": "cap"}
-    _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn,
+    _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn, "message_id": message_id,
                                  "note": "goes in her talk queue; asked only once she has said it"}, sit, topic)
     _enqueue_checkin(q, sit, k, d, triggers, off, now, topic)
     return {"zone": "ambiguous", "asked": True, "question": q, "triggers": triggers}
@@ -1106,8 +1110,7 @@ ASK_STATES = {"asked": "she asked you this", "waiting": "waiting for a good mome
 def _asks_view(log, items):
     """The would_ask rows with what really happened to each question ("sent", "asked_at", "state", "note"), whatever an
     older row says about itself. The state also rides in "triggers": the phone's reading client passes only a question's
-    time, words and triggers on to the card. A message is judged again after its Flash read, so the same question twice
-    within two minutes is one question."""
+    time, words and triggers on to the card. The same question twice within two minutes shows as one."""
     out = []
     for r in log:
         if r["kind"] != "would_ask" or not r.get("question"):

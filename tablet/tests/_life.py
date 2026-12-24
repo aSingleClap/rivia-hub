@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 SITTING = r'''
-import datetime as dt, json, os, re, socket, sys, threading, time, urllib.error, urllib.request
+import asyncio, datetime as dt, json, os, re, socket, sys, threading, time, urllib.error, urllib.request
 REAL, SHIFT = time.time, [0.0]
 time.time = lambda: REAL() + SHIFT[0]
 class Clock(dt.datetime):                          # datetime.now follows the made-up clock too
@@ -22,8 +22,10 @@ dt.datetime = Clock
 import _paths
 _paths.add_code_to_path()
 import uvicorn
+from fastmcp import Client
 import baseline, rivia_auth as ra, rivia_connectors as connectors, rivia_dream as dream, rivia_import as imp, rivia_line_wait as lw
-import rivia_memory as memory, rivia_projects as projects, rivia_reading as rd, rivia_server as rs, rivia_tools as tools
+import rivia_followups as followups, rivia_memory as memory, rivia_projects as projects, rivia_reading as rd
+import rivia_reading_flash as flash, rivia_server as rs, rivia_speak as speak, rivia_tools as tools
 
 MODEL, SEEN = json.loads(sys.argv[2]), []
 
@@ -57,8 +59,10 @@ def reader(kind, text):
             "dropped_instructions": 0, "dropped_secrets": 0}
 
 def model(method, url, body, api_key, timeout=None):
-    kind = {dream.INSTRUCTION: "night", projects.INSTRUCTION: "projects", imp.INSTRUCTION: "import"}.get(
-        (body or {}).get("system_instruction"))
+    asked = (body or {}).get("system_instruction")
+    kind = {dream.INSTRUCTION: "night", projects.INSTRUCTION: "projects", imp.INSTRUCTION: "import"}.get(asked)
+    if "tone" in MODEL and asked in (flash.RATER, flash.RATER_PLAIN):      # the quick read of one message: his made-up tone
+        return {"status": "completed", "outputs": [{"type": "text", "text": json.dumps(MODEL["tone"])}], "usage": {}}
     if kind is None or MODEL.get("down"):
         raise OSError("no network in tests")
     text = body["input"][0]["content"]
@@ -66,7 +70,7 @@ def model(method, url, body, api_key, timeout=None):
     return {"status": "completed", "steps": [{"type": "model_output", "content": [
         {"type": "text", "text": json.dumps(reader(kind, text))}]}], "usage": {}}
 
-baseline.HTTP, rd.CALENDAR = model, lambda a, b: []
+baseline.HTTP, baseline.PACER, rd.CALENDAR = model, baseline.Pacer(0), lambda a, b: []
 APP = [None]
 
 def clock(day=None):
@@ -95,14 +99,22 @@ def http(path, body=None):
     except urllib.error.HTTPError as e:
         raise SystemExit("%s: %d %s" % (path, e.code, e.read().decode()))
 
-def words(chat, text, **extra):
+def words(chat, text, read=False, **extra):
     mid = extra.pop("mid", None) or "h%d" % time.time_ns()
     body = {"message_id": mid, "text": text, "sent_at": int(time.time() * 1000), **extra}
     if chat:
         body["chat_id"] = chat
     http("turn/words", body)
+    while read and not lw.is_done(mid):            # read=True: her quick read of it is really over
+        time.sleep(0.01)
     lw.mark_done(mid)
     return mid
+
+def tool(name, args):
+    async def call():
+        async with Client("http://127.0.0.1:%d/rivia/v1/mcp" % port, auth=APP[0]) as c:
+            return (await c.call_tool(name, args, raise_on_error=False)).structured_content
+    return asyncio.run(call())
 
 def she(chat, text):
     body = {"message_id": "r%d" % time.time_ns(), "text": text, "at": int(time.time() * 1000), "tool_only": False}
@@ -125,6 +137,14 @@ for step, *a in json.loads(sys.argv[1]):
         out.append(http("turn/context?mem_max=%s&after=%s" % (8000, mid)))
     elif step == "at4000":             # the same, on a phone with the old limit
         out.append(http("turn/context?after=" + words(*a))["memory"]["text"])
+    elif step == "phone":              # what the phone says about itself: headphones, app open...
+        out.append(http("turn/presence", dict(dict(live=False, audio_on=False, headphones=True), **a[0]))["ok"])
+    elif step == "tool":               # one of her own tools, through her own door
+        out.append(tool(a[0], a[1] if len(a) > 1 else {}))
+    elif step == "minute":             # the follow-ups' part of the per-minute timer, at the clock's time
+        out.append([f["topic"] for f in followups.tick()])
+    elif step == "queue":              # a line some part of her wants to tell him: topic, why, source, source id
+        out.append(speak.enqueue(*a))
     elif step == "she":                # her finished reply
         out.append(she(*a))
     elif step == "private":
@@ -172,7 +192,8 @@ print("OUT " + json.dumps(out))
 
 class Life:
     def __init__(self, adaptive, **model):
-        """model: the fake model's rules ("night", "projects", "import"), "down", and "clock" (New York time)."""
+        """model: the fake model's rules ("night", "projects", "import"), "tone" (its quick read of every message), "down",
+        and "clock" (New York time)."""
         self.tmp, self.model = tempfile.TemporaryDirectory(prefix="rivia-life-"), model      # gone when the test ends
         self.dir = self.tmp.name
         self.env = dict(os.environ, HOME=self.dir, RIVIA_DIR=self.dir, RIVIA_HOME=self.dir,

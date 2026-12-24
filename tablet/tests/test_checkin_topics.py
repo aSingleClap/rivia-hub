@@ -17,6 +17,7 @@ Verifies:
  12. Only his NEXT message, only within 3 hours of her asking, only when it was sent after she asked.
  13. An answer changes nothing else: not her mood, not his patterns. A resend or an edit never leaves two answers.
  14. The view says which questions she really asked. A question held over from yesterday counts toward today's limit.
+ 15. One unclear message is judged twice (before and after the quick read) but gives one question, which counts once.
 
 Throwaway temp HOME/RIVIA_DIR/RIVIA_DOTDIR/RIVIA_DB/RIVIA_ADMIN_TOKEN_PATH for the whole run.
     python test_checkin_topics.py
@@ -530,5 +531,46 @@ reset_talk_queue()
 v = rd.view(con=con, now=d2 + 4 * 3600, tune=T)["would_ask"]
 ok(all(r["sent"] is False and r["state"] == "not_asked" for r in v), "no talk item for it: not asked")
 con.close()
+
+# ── 15. One message gives at most one question, and it counts once ──
+# From here on also through the phone's own routes and her own tool door; every sit() is a new server on the same folder.
+print("15. one unclear message is one question, before and after the quick read")
+from _life import Life  # noqa: E402
+
+
+def checkin_life():
+    life = Life(False, tone={"valence": -3, "arousal": 1, "dominance": 0, "other_reading": False})
+    Path(life.dir, "none").write_text(LEXF.read_text(encoding="utf-8"), encoding="utf-8")   # where a Life looks for the word list
+    return life
+
+
+UNCLEAR = ["turn", "A", HEAVY, {"read": True}]     # he sends it, and both her reads of it are over
+QUEUE = ["tool", "my_talk_queue"]                  # she reads what waits, and tells him
+
+
+def told_topics(answer):
+    return [r["topic"] for r in answer["result"]]
+
+
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 12, 0)
+one = {"message_id": "o1", "text": HEAVY, "sent_at": at * 1000}
+rd.take(dict(one), con=con, now=at, tune=T, lex=LEX)
+speak.read_waiting(now=at + 1)
+rd.store_flash(con, "o1", {"v": -0.9, "a": 0.2, "d": -0.2}, "ok", now=at + 3, tune=T)
+ok(len(rd.log_rows(con, 0, ("would_ask",))) == 1 and rd.asks_today(con, at + 3) == 1 and len(talk_rows()) == 1,
+   "she asked before the quick read came back: that read doesn't ask again, and the question counts once")
+rd.take(dict(one, text="ugh annoying wrong ugh"), con=con, now=at + 60, tune=T, lex=LEX)
+ok(rd.asks_today(con, at + 60) == 1 and len(talk_rows()) == 1, "nor does an edit of the same message")
+con.close()
+
+life = checkin_life()
+first, said = life.sit(UNCLEAR, QUEUE, clock="2026-12-14 12:00")
+ok(first["talk"]["waiting"] == 1 and len(told_topics(said)) == 1, "an unclear message: one question, and she asks it")
+second, said = life.sit(UNCLEAR, QUEUE, clock="2026-12-14 14:00")
+ok(second["talk"]["waiting"] == 1 and len(told_topics(said)) == 1, "after a restart the day's second question is still there for another one")
+third, card = life.sit(UNCLEAR, ["page", "reading"], clock="2026-12-14 16:00")
+ok(third["talk"]["waiting"] == 0 and "used up" in card["skipped_asks"][-1]["why"], "a third stays unasked: two a day is still the limit")
 
 print("\n%d checks passed" % COUNT["n"])
