@@ -343,6 +343,16 @@ try:
     ok(connectors._tool_mode("scripts_add") == 1 and connectors._tool_mode("scripts_change") == 1,
        "after unlock, acting tools start at mode 1 (Confirm card)")
 
+    # Always a card: even with the level "always", a script waits for his tap.
+    import rivia_action_gate as gate
+    import rivia_skills as skills
+    ok(skills.hard("tool:scripts_add") and skills.hard("tool:scripts_change"), "both script tools ask every time (not on the reviewed list)")
+    gate.set_tool("scripts_add", "always", door="app_button")
+    lvl = reg.call_tool_guarded("scripts_add", {"file": "Budget", "what": "Add a TAXED formula", "code": "function TAXED(x){return x;}"})
+    ok(lvl.get("status") == "needs_confirm", "with the level set to always it still shows a card: %s" % lvl.get("status"))
+    connectors.decide_pending(lvl["confirm_id"], "decline", door="app_button")
+    gate.set_tool("scripts_add", "default", door="app_button")
+
     def confirm_tool(tool, args):
         card = reg.call_tool_guarded(tool, args)
         ok(card.get("ok") is True and card.get("status") == "needs_confirm" and card.get("confirm_id"),

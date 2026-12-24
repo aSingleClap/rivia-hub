@@ -54,6 +54,13 @@ REVIEWED_ACTING_TOOLS = {   # connector -> its reviewed acting tools; applies on
         "files_create", "files_edit",
     }),
 }
+# Shipped acting tools kept off that list on purpose, so rivia_skills.hard() stays true for them: a card every single time,
+# whatever their level, rule or goal says. Scripts (Dec 24): what a script will do can't be read off its arguments.
+ALWAYS_ASK_TOOLS = {
+    "scripts": frozenset({
+        "scripts_add", "scripts_change",
+    }),
+}
 
 # T155 (Dec 22): FIRST FILTER only (a word list is never the proof; REVIEWED_ACTING_TOOLS and the kit's read-only rule are).
 # Tool names or app may register, one list per hard limit. Spending money, bulk or account

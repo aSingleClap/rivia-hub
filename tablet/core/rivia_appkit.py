@@ -68,6 +68,11 @@ from rivia_google import (
     dot_dir as _dot_dir,
     note_clock as _note_clock,
 )
+from rivia_google_scripts import (   # for the Scripts connector: her own files, and the rules for a script inside one
+    describe_code as describe_script,
+    find_own_file as own_google_file,
+    script_files,
+)
 from rivia_time import day_key as _day_key, dt as _dt, now_s as _now_s
 from rivia_toggles import runs as _runs
 

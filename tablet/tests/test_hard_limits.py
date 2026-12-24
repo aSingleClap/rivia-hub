@@ -1081,9 +1081,12 @@ for mf in Path(_paths.CODE, "connectors").glob("*/manifest.json"):
         if t["kind"] == "acts":
             shipped_acts.add(t["name"])
 reviewed_all = set().union(*trust.REVIEWED_ACTING_TOOLS.values())
-ok(shipped_acts == reviewed_all and set(trust.REVIEWED_ACTING_TOOLS) == {"calendar", "files"},
-   "REVIEWED_ACTING_TOOLS (connector -> tools) == the acting tools in the shipped manifests: %s vs %s"
-   % (sorted(shipped_acts), sorted(reviewed_all)))
+always_ask = set().union(*trust.ALWAYS_ASK_TOOLS.values())
+ok(shipped_acts == reviewed_all | always_ask and not reviewed_all & always_ask
+   and set(trust.REVIEWED_ACTING_TOOLS) == {"calendar", "files"},
+   "REVIEWED_ACTING_TOOLS plus ALWAYS_ASK_TOOLS (connector -> tools) == the acting tools in the shipped manifests: %s vs %s"
+   % (sorted(shipped_acts), sorted(reviewed_all | always_ask)))
+ok(always_ask == {"scripts_add", "scripts_change"}, "only the two script tools are kept off the reviewed list: %s" % sorted(always_ask))
 ok(all(not skills.hard("tool:" + n) or n in ("calendar_delete_event", "calendar_reminder_delete")
        for n in reviewed_all), "only the two calendar deletes are hard among the reviewed tools (as before)")
 

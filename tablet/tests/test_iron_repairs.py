@@ -136,7 +136,7 @@ class _Listed:
 with patch.object(toggles, "runs", return_value=True), \
      patch.object(registry, "listed_entries",
                   return_value=[_Listed(n) for n in ("calendar_list_events", "gmail_check_important",
-                                                     "maps_travel_time", "files_list")]):
+                                                     "maps_travel_time", "files_list", "scripts_list")]):
     off_none = registry.switched_off_clause()
 ok(off_none == "", f"switched_off_clause is empty when nothing is switched off: {off_none!r}")
 
