@@ -775,9 +775,20 @@ import rivia_connectors_app as capp
 payload = capp._screen_with_permissions()
 ok(set(payload) == {"ok", "connectors", "pending_count", "missing_permissions", "missing_scopes", "needed_scopes",
                    "connectors_checked", "google_signed_in"}, "the connectors screen has exactly its old fields plus the new ones")
-ok(set(payload["missing_scopes"]) == {GMAIL, CALW} and payload["needed_scopes"] and payload["connectors_checked"] is True,
+ok({x for g in payload["missing_permissions"] for x in g["scopes"]} == {GMAIL, CALW} and payload["connectors_checked"] is True,
    "and names every missing scope in full")
+ok(payload["missing_scopes"] == payload["needed_scopes"] and {GMAIL, CALW} < set(payload["needed_scopes"]), "the app asks Google for all that are needed")
 ok([g["connector"] for g in payload["missing_permissions"]] == ["calendar", "gmail"], "by connector")
+
+# ── one permission is added later: the app asks Google for its base set plus missing_scopes, and Google gives what was asked for, no more ──
+save(BASE + " " + GMAIL)           # Gmail was there, calendar changes came later
+shown = capp._screen_with_permissions()
+ok([g["connector"] for g in shown["missing_permissions"]] == ["calendar"], "he sees the one that is missing")
+SCOPES_BY_KIND["asked"] = " ".join(dict.fromkeys((BASE + " " + " ".join(shown["missing_scopes"])).split()))
+r = signin("asked")
+ok(r["kept"] is False and {GMAIL, CALW} <= set(saved()["scope"].split()), "he approves it, and it is really there, beside the ones he had")
+ok(r["missing_permissions"] == [] and capp._screen_with_permissions()["missing_scopes"] == [], "nothing is asked for any more")
+save(BASE)
 import rivia_admin as admin
 gs = admin._google_status()
 ok(gs["signed_in"] is True and gs["needs_relogin"] is True and len(gs["missing_permissions"]) == 2,
