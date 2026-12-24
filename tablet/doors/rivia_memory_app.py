@@ -346,12 +346,14 @@ def _earlier_today(hits, fits, beside=""):
 
 
 def _lately(tcon, gone, chat_id, now):
-    """What he said in the last day outside this chat, newest first: [(event id, line)]."""
+    """What he said in the last day outside this chat, newest first: [(event id, line)]. Only when both chats are known."""
     from adaptive import bridge
     import rivia_memory as memory
     today, out = memory._day(now), []
-    for row, at, text in tcon.execute("select id, at, text from events where kind = 'message' and at > ? and (chat_id is null or chat_id <> ?) "
-                                      "order by at desc, id desc", (now - LIVE_LATELY_S, chat_id or "")):
+    if not chat_id:
+        return out
+    for row, at, text in tcon.execute("select id, at, text from events where kind = 'message' and at > ? and chat_id <> ? "
+                                      "order by at desc, id desc", (now - LIVE_LATELY_S, chat_id)):
         if len(out) < LIVE_LATELY_MAX and text not in (bridge.PRIVATE, bridge.COMMAND) and not gone.hides(text, row):
             out.append((row, "- %s%s: %s" % ("" if memory._day(at) == today else "yesterday ", _clock(at), _cut(text))))
     return out

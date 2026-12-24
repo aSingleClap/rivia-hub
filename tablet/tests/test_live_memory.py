@@ -97,6 +97,9 @@ part = text.split(mapp.LIVE_LATELY_HEAD, 1)[1].split("\n\n", 1)[0].strip().split
 ok(part == ["- 9:05 AM: The plumber is called Dave.", "- 11:30 AM: I moved the dentist to Friday."],
    "what he wrote today in other chats, with its time, in the order of the day; nothing of this chat, of hers, of a tool or private: %s" % part)
 ok(mapp.LIVE_LATELY_HEAD not in mapp.context_view(None, now=NOW, record=False, limit=8000)["text"], "an ordinary reply looks it up instead")
+say("message", "This one came without a chat.", 14, 20, "n1", None)
+ok("came without a chat" not in mapp.context_view(None, now=NOW, record=False, limit=16000, live=True, chat="call")["text"], "a line whose chat nobody knows isn't called another chat")
+ok(mapp.LIVE_LATELY_HEAD not in mapp.context_view(None, now=NOW, record=False, limit=16000, live=True)["text"], "and when the call's own chat isn't known, nothing is")
 night = mapp.context_view(None, now=NOW + 10 * 3600, record=False, limit=16000, live=True, chat="call")["text"]
 ok("- yesterday 11:30 AM: I moved the dentist to Friday." in night, "after midnight it says that it was yesterday")
 ok("dentist" not in mapp.context_view(None, now=NOW + 30 * 3600, record=False, limit=16000, live=True, chat="call")["text"], "older lines stay out")
@@ -147,6 +150,12 @@ v = tell("Remember for project lantern: copper", 15, 6, "d5")
 ok(v["adaptive_result"]["status"] == "conflict" and "lantern: teal" not in v["text"] and "lantern: copper" not in v["text"], "two accounts: she isn't given one as the truth")
 v = tell("Forget project lantern", 15, 7, "d6")
 ok(v["adaptive_result"]["status"] == "forgotten" and "lantern:" not in v["text"] and "- swan: oak keel" in v["text"], "forgotten is gone at once, the rest stays")
+# Grok Bot's review (T267): two notes that disagree were both listed as something he told her to remember.
+tell("Note for project garden: he prefers mornings", 15, 7, "d7")
+ok("- project garden: he prefers mornings" in mapp.context_view(None, now=at(15, 8), record=False, limit=16000, live=True, chat="call")["text"], "one note is something she knows")
+v = tell("Note for project garden: he prefers evenings", 15, 8, "d8")
+start = mapp.context_view(None, now=at(15, 9), record=False, limit=16000, live=True, chat="call")["text"]
+ok("prefers mornings" not in start and "prefers evenings" not in start and "- swan: oak keel" in start, "two notes that disagree stay out, like in an ordinary reply")
 toggles.set_switch("l9.adaptive", False, door="app_button")
 ok("oak keel" not in mapp.context_view(None, now=at(15, 8), record=False, limit=16000, live=True)["text"], "switched off: nothing of it")
 

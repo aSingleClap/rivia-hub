@@ -218,10 +218,10 @@ def standing(now,hides=None):
     if not path or not (path/"state.sqlite").exists(): return []
     with Memory(path/"state.sqlite") as lab:
         rows=[e for e in lab.entries(now) if e[0]!="question"]
-        facts=[topic for family,topic,*_ in rows if family=="fact"]
+        said=[e[:2] for e in rows]
         return [f"- {topic}: {value} ({origin}, {stamp(at)})"
                 for family,topic,value,at,origin,*_ in sorted(rows,key=lambda e:-e[3])
-                if (family!="fact" or facts.count(topic)==1) and not (hides and hides(f"{topic} {value}"))]
+                if said.count((family,topic))==1 and not (hides and hides(f"{topic} {value}"))]
 
 def review(body,now):
     if not enabled() or not isinstance(body,dict): return
