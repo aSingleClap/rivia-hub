@@ -532,6 +532,42 @@ def _as_she_means_it(change: dict) -> dict:
     return out
 
 
+_PART_KEY = re.compile(r"^(?:part|col|column|cell|value|field)?[_ ]?(\d{1,3})$", re.IGNORECASE)
+
+
+def _row_lists(rows: list) -> list:
+    """Rows she wrote as text ('["Gas", 40]', '[Gas, 40]') or as numbered parts ({"part_0": "Gas", "part_1": 40}) as real lists. Text only
+    when every row looks like that: a single "[urgent]" is a cell. Anything else stays as it is."""
+    rows = [_parse_maybe_json(r) for r in rows]
+    if rows and all(isinstance(r, str) and r.strip().startswith("[") and r.strip().endswith("]") for r in rows):
+        rows = [[c.strip().strip("\"'") for c in _split_outside_brackets(r.strip()[1:-1])] for r in rows]
+    out = []
+    for r in rows:
+        keys = {k: _PART_KEY.match(str(k)) for k in r} if isinstance(r, dict) else {}
+        if keys and all(keys.values()):
+            r = [r[k] for k in sorted(keys, key=lambda k: int(keys[k].group(1)))]
+        out.append(r)
+    return out
+
+
+def _split_outside_brackets(text: str) -> list[str]:
+    """At commas, but not inside a formula's brackets or in quotes."""
+    parts, depth, quote, start = [], 0, "", 0
+    for i, ch in enumerate(text):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch == '"':
+            quote = ch
+        elif ch in "({":
+            depth += 1
+        elif ch in ")}":
+            depth -= 1
+        elif ch == "," and depth <= 0:
+            parts.append(text[start:i])
+            start = i + 1
+    return parts + [text[start:]]
+
+
 def _rows_as_she_means_them(change: dict) -> None:
     for name in _ROW_NAMES:
         if "rows" not in change and name in change:
@@ -542,8 +578,7 @@ def _rows_as_she_means_them(change: dict) -> None:
     if not isinstance(rows, list):
         rows = [rows]
     numbers, plain = [], []
-    for r in rows:
-        r = _parse_maybe_json(r)
+    for r in _row_lists(rows):
         if isinstance(r, dict):
             numbers.append(r.get("row"))
             r = next((r[k] for k in ("rows",) + _ROW_NAMES if isinstance(r.get(k), list)), r)
@@ -686,7 +721,7 @@ def _normalize_sheet_rows(content, default_sheet: str = "Sheet1") -> tuple[str |
     norm_rows: list[list] = []
     cells = 0
     total_chars = 0
-    for r in raw_rows:
+    for r in _row_lists(raw_rows):
         if not isinstance(r, list):
             return None, None, 0, "Each row in sheet content must be a list of cell values."
         out_row = []

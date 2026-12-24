@@ -1521,17 +1521,27 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
     return [{"summary": _decided_summary(r[1], r[2], r[3]), "state": r[2]} for r in rows]
 
 
+# What she is told about a card that changed nothing. It stands first: the app cuts the line off after 120 characters, and "he declined '...'"
+# alone made her say the card was still waiting (T261).
+_GONE = {
+    "declined": "he tapped Cancel: nothing was changed and this card is gone",
+    "expired": "nobody tapped in time: nothing was changed and this card is gone",
+}
+
+
 def _decided_summary(summary: str, state: str, result_json) -> str:
-    """T253: a failed action whose tool gave a tap_note gets it in brackets behind its summary."""
-    if state != "failed" or not result_json:
-        return summary
-    try:
-        res = json.loads(result_json)
-    except ValueError:
-        return summary
-    note = res.get("tap_note") if isinstance(res, dict) else None
+    """One decided action for turn/context: its summary, with what happened in front when it wasn't done."""
+    for mark in TAINT_SUMMARY_PREFIXES.values():        # that note is for him, on the card
+        summary = summary.removeprefix(mark)
+    note = _GONE.get(state)
+    if state == "failed" and result_json:
+        try:
+            res = json.loads(result_json)
+        except ValueError:
+            res = None
+        note = res.get("tap_note") if isinstance(res, dict) else None      # T253: one fixed sentence from the connector
     if isinstance(note, str) and note.strip():
-        return "%s (%s)" % (summary, note.strip())
+        return "(%s) %s" % (note.strip(), summary)
     return summary
 
 
