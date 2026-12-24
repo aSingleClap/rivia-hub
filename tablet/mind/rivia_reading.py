@@ -23,9 +23,10 @@
 #   7.7 pattern guesses repeats the code spots ("after HMC shifts your messages run about 40% shorter"). Guesses until
 #                       Jordan confirms or rejects them in the app. Only confirmed ones count.
 #   7.8 ask or not      code, not her, decides: weak signal = nothing; unclear = a question for her talk queue; a
-#                       confirmed pattern = she quietly fits her next reply to it. Daily cap. A question counts as asked
-#                       only once its talk item was really told; his next message within ANSWER_HOURS is the answer, and a
-#                       brush-off shelves that question. An answer changes nothing else.
+#                       confirmed pattern = she quietly fits her next reply to it. Daily cap, and one question a message.
+#                       A question counts as asked only once its talk item was really told; his next message within
+#                       ANSWER_HOURS is the answer. A brush-off shelves that question, a yes or a no keeps it away that
+#                       day. An answer changes nothing else. Switched off, a question that waits is dropped.
 #   7.9 second opinion  for personal messages (word list stand-in for Step 3's parked "personal disclosure" event), the
 #                       Flash read also says whether another reading is likely. If so, that's a reason to ask.
 #   7.10 her mood nudges uncertain valence only. His normal and patterns use the original scores.
@@ -842,11 +843,23 @@ def log_rows(con, since, kinds=None):
     return [r for r in out if kinds is None or r["kind"] in kinds]
 
 
+def _asks(topic):
+    """What a topic's question says: a day off and "other" both say "today", so those two ask the same."""
+    sit, _, what = (topic or "").partition(":")
+    return WHEN.get(sit), what
+
+
 def shelved(con, topic, now, tune=None):
     t = _tune(tune)
     since = now - t["shelve_days"] * 86400
-    return any(r["topic"] == topic and r.get("answer") == "brushed_off"
+    return any(_asks(r["topic"]) == _asks(topic) and r.get("answer") == "brushed_off"
                for r in log_rows(con, since, ("answer",)))
+
+
+def answered_today(con, topic, now):
+    """He already said yes or no to this question today."""
+    return any(_asks(r["topic"]) == _asks(topic) and r.get("answer") in ("yes", "no") and _day(r["at"]) == _day(now)
+               for r in log_rows(con, now - 2 * 86400, ("answer",)))
 
 
 # A 7.8 question lives in two places: its would_ask row here, and its item in her talk queue (rivia_speak), which is
@@ -861,11 +874,36 @@ def _is_question(source_id):
     return isinstance(source_id, str) and source_id.split(":", 1)[0] in SITUATIONS
 
 
+def switched_off(source_id):
+    """True for a 7.8 question that waited when 7.8 or Layer 7 was switched off: it's dropped for good, also when the
+    switch is on again by now (the switches' own log says when it was off). Never raises."""
+    if not _is_question(source_id):
+        return False
+    import rivia_toggles as toggles
+    if not toggles.runs("l7.8"):
+        return True
+    try:
+        with open(toggles.log_path()) as f:
+            changes = f.readlines()
+    except (OSError, ValueError):        # no switch was ever changed, or the log can't be read
+        return False
+    for line in changes:
+        try:
+            r = json.loads(line)
+            if r["at"] >= int(source_id.rpartition(":")[2]) and any(
+                    c["what"] in ("l7", "l7.8") and c["new"] is False for c in r["changes"]):
+                return True
+        except (ValueError, KeyError, TypeError):      # a damaged line says nothing
+            pass
+    return False
+
+
 def _talk_items():
     """{source_id: (status, told_at)} of the 7.8 questions in her talk queue. Never raises."""
     try:
         import rivia_speak as speak
-        return {sid: st for sid, st in speak.item_states("checkin").items() if _is_question(sid)}
+        return {sid: ("dropped", None) if st[0] == "waiting" and switched_off(sid) else st
+                for sid, st in speak.item_states("checkin").items() if _is_question(sid)}
     except Exception as e:  # noqa: BLE001  (the queue being unreadable must never break reading)
         print("rivia: talk queue unreadable, so no question counts as asked (%s)" % type(e).__name__, file=sys.stderr)
         return {}
@@ -948,8 +986,11 @@ def _enqueue_checkin(q, sit, measure, direction, triggers, off, now, topic_key):
             db.execute("begin immediate")
             try:
                 # One open question at a time: a held (ignored) one still counts until Jordan asks.
-                if any(_is_question(sid) for (sid,) in db.execute(
-                        "select source_id from talk_queue where source = 'checkin' and status = 'waiting'")):
+                waiting = [sid for (sid,) in db.execute("select source_id from talk_queue where source = 'checkin' "
+                                                        "and status = 'waiting'") if _is_question(sid)]
+                gone = [sid for sid in waiting if switched_off(sid)]
+                speak.drop_waiting(source="checkin", source_ids=gone, con=db)
+                if len(waiting) > len(gone):
                     db.execute("commit")
                     return False
                 speak.enqueue(
@@ -1041,15 +1082,22 @@ def judge(con, now=None, tune=None, message_id=None):
         k, d = "valence", "down" if (mood_of(last or {})["valence"] or 0) < 0 else "up"
     topic = "%s:%s:%s" % (sit, k, d)
     q = question(sit, k, d)
-    if shelved(con, topic, now, t):
-        _log(con, "skip_ask", now, {"why": "you brushed this off within %g days" % t["shelve_days"],
-                                    "question": q, "triggers": triggers}, sit, topic)
+    if last and (any(r.get("message_id") == message_id
+                     for r in log_rows(con, last["at"] - FUTURE_TRUST_S, ("would_ask",)))
+                 or any(_asks(r["topic"]) == _asks(topic) for r in asked(con, last["at"]))):
+        # Judged before and after its quick read, and again when he edits it: still one question, counted once. And none
+        # when she asked him the same after he sent this: his next message is the answer to that.
+        return {"zone": "ambiguous", "asked": False, "why": "this message has had its question"}
+    away = ("you brushed this off within %g days" % t["shelve_days"] if shelved(con, topic, now, t) else
+            "you answered this today" if answered_today(con, topic, now) else None)
+    if away:
+        _log(con, "skip_ask", now, {"why": away, "question": q, "triggers": triggers}, sit, topic)
         return {"zone": "ambiguous", "asked": False, "why": "shelved"}
     if asks_today(con, now) >= t["asks_per_day"]:
         _log(con, "skip_ask", now, {"why": "today's %d questions are used up" % t["asks_per_day"],
                                     "question": q, "triggers": triggers}, sit, topic)
         return {"zone": "ambiguous", "asked": False, "why": "cap"}
-    _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn,
+    _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn, "message_id": message_id,
                                  "note": "goes in her talk queue; asked only once she has said it"}, sit, topic)
     _enqueue_checkin(q, sit, k, d, triggers, off, now, topic)
     return {"zone": "ambiguous", "asked": True, "question": q, "triggers": triggers}
@@ -1068,9 +1116,9 @@ def read_answer(text):
 
 
 def answer_last_ask(con, text, at, now, message_id=None):
-    """His next message within ANSWER_HOURS of a question she really asked is read as the answer and logged. It changes
-    nothing else: a brush-off only keeps that same question away (shelved). An edit of the message that answered (the
-    same `at`) replaces what the old words said."""
+    """His next message within ANSWER_HOURS of a question she really asked is read as the answer and logged. It only keeps
+    that same question away: a brush-off for some days (shelved), a yes or no for that day (answered_today). An edit of the
+    message that answered (the same `at`) replaces what the old words said."""
     asks = [r for r in asked(con, at - ANSWER_HOURS * 3600) if r["asked_at"] < at]
     if not asks:
         return None
@@ -1106,8 +1154,7 @@ ASK_STATES = {"asked": "she asked you this", "waiting": "waiting for a good mome
 def _asks_view(log, items):
     """The would_ask rows with what really happened to each question ("sent", "asked_at", "state", "note"), whatever an
     older row says about itself. The state also rides in "triggers": the phone's reading client passes only a question's
-    time, words and triggers on to the card. A message is judged again after its Flash read, so the same question twice
-    within two minutes is one question."""
+    time, words and triggers on to the card. The same question twice within two minutes shows as one."""
     out = []
     for r in log:
         if r["kind"] != "would_ask" or not r.get("question"):

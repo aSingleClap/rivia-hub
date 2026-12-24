@@ -207,4 +207,43 @@ ok("the glaze is white" in out[2] and "the hull is green" in out[5] and "the yar
    and sorted(out[9]) == ["the glaze is white", "the hull is green"], "a changed request, a typo put right, a request edited away: %r" % out[9])
 end("edited messages: what adaptive memory holds", out[9])
 
+# ================ 7. forgotten in plain words, with adaptive memory on: also after the night ================
+KEPT = [["he", "A", t] for t in (
+    "Remember for project kiln: the glaze is blue", "Checkpoint for kiln: shelves sanded | fire the first bowl",
+    "Remember for project pottery: the clay is from Oakdale", "Checkpoint for pottery: bowl thrown | trim the foot",
+    "Remember for project vase: the rim is not dry", "Checkpoint for vase: base cut | fire it at Oakdale",
+    "Remember that my favorite color is teal.", "Remember for project loom: the yarn is red", "Remember for project boat: the hull is green")]
+FORGET = [["he", "B", t] for t in (
+    "Forget about the kiln.", "Forget about Oakdale.", "forget about the loom, please", "Remember for project loom: the wool is grey",
+    "Forget about the boat.", "Actually, remember the boat.")]
+NOTES = [["he", "B", t] for t in (
+    "Note for vase: Tom has the mould", "Note for pottery: the wheel squeaks", "Forget the note about the vase.",
+    "Forget the project.", "Forget that note.")]
+ASK = [["he", "C", q] for q in ("How is the kiln going, and which glaze did I pick?", "How is the pottery going, and where is the clay from?",
+                                "How is the vase?", "What is my favorite color?", "Which yarn did I pick for the loom?",
+                                "What about the boat and its hull?")]
+life = Life(True, night=[])
+life.sit(["switch", "l9.dream", True], ["switch", "l9.dream_live", True], *KEPT, clock="2026-12-14 18:00")
+life.sit(*FORGET, clock="2026-12-14 20:00")
+_, failed = life.sit(["model", "down"], ["night"], clock="2026-12-15 03:35")
+evening = life.sit(*NOTES, *ASK, clock="2026-12-15 18:00")[len(NOTES):]
+night, log = life.sit(["night"], ["day log"], clock="2026-12-16 03:35")
+ok(failed[0] == "failed" and night[0] == "ok" and log == [], "a night that fails, then one that goes well and clears the day log")
+morning = life.sit(*ASK, clock="2026-12-16 09:00")
+for when, (kiln, pottery, vase, color, loom, boat) in (("after the failed night", evening), ("after the good one", morning)):
+    ok(not [x for x in ("glaze is blue", "shelves sanded", "first bowl") if x in told(kiln)], "%s: nothing of the kiln: %r" % (when, told(kiln)))
+    ok("Oakdale" not in told(pottery + vase) and "the wheel squeaks" in pottery and "trim the foot" in pottery,
+       "%s: the pottery, without Oakdale" % when)
+    ok("Tom has the mould" not in told(vase), "%s: the note about the vase is forgotten" % when)
+    ok("teal" in color and "the hull is green" in boat, "%s: what he didn't ask for, or took back, is there" % when)
+    ok("the wool is grey" in loom and "yarn is red" not in told(loom), "%s: what he asked her to keep after that stays" % when)
+ok("the rim is not dry" in vase, "for good only what surely is it: the note he meant, not what else he said about the vase")
+end("forgotten in plain words: the evening before the good night, and the morning after", *evening, *morning)
+page, _, _ = life.sit(["screen"], ["he", "C", "Checkpoint for kiln: new shelves are in | paint the door"],
+                      ["he", "C", "Remember for project kiln: the glaze is white"], clock="2026-12-16 10:00")
+ok(sorted(page) == sorted(["the wheel squeaks", "teal", "the wool is grey", "the hull is green", "the rim is not dry"]),
+   "the memory page says the same: %r" % page)
+again, = life.sit(["he", "D", "Which glaze did I pick for the kiln, and what is next?"], clock="2026-12-16 12:00")
+ok("the glaze is white" in again and "paint the door" in again and "blue" not in again, "and he can start on the kiln again")
+
 print("test_memory_life: %d checks passed" % COUNT["n"])

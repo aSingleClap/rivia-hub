@@ -17,6 +17,9 @@ Verifies:
  12. Only his NEXT message, only within 3 hours of her asking, only when it was sent after she asked.
  13. An answer changes nothing else: not her mood, not his patterns. A resend or an edit never leaves two answers.
  14. The view says which questions she really asked. A question held over from yesterday counts toward today's limit.
+ 15. One unclear message is judged twice (before and after the quick read) but gives one question, which counts once.
+ 16. After a yes or a no the same question (the same words) doesn't come back that day.
+ 17. Switching 7.8 or Layer 7 off drops the question that waits (not an agent-job line), also when it's on again after.
 
 Throwaway temp HOME/RIVIA_DIR/RIVIA_DOTDIR/RIVIA_DB/RIVIA_ADMIN_TOKEN_PATH for the whole run.
     python test_checkin_topics.py
@@ -530,5 +533,116 @@ reset_talk_queue()
 v = rd.view(con=con, now=d2 + 4 * 3600, tune=T)["would_ask"]
 ok(all(r["sent"] is False and r["state"] == "not_asked" for r in v), "no talk item for it: not asked")
 con.close()
+
+# ── 15. One message gives at most one question, and it counts once ──
+# From here on also through the phone's own routes and her own tool door; every sit() is a new server on the same folder.
+print("15. one unclear message is one question, before and after the quick read")
+from _life import Life  # noqa: E402
+
+
+def checkin_life():
+    life = Life(False, tone={"ugh": -3})
+    Path(life.dir, "none").write_text(LEXF.read_text(encoding="utf-8"), encoding="utf-8")   # where a Life looks for the word list
+    return life
+
+
+UNCLEAR = ["turn", "A", HEAVY, {"read": True}]     # he sends it, and both her reads of it are over
+QUEUE = ["tool", "my_talk_queue"]                  # she reads what waits, and tells him
+
+
+def told_topics(answer):
+    return [r["topic"] for r in answer["result"]]
+
+
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 12, 0)
+one = {"message_id": "o1", "text": HEAVY, "sent_at": at * 1000}
+rd.take(dict(one), con=con, now=at, tune=T, lex=LEX)
+speak.read_waiting(now=at + 1)
+rd.store_flash(con, "o1", {"v": -0.9, "a": 0.2, "d": -0.2}, "ok", now=at + 3, tune=T)
+ok(len(rd.log_rows(con, 0, ("would_ask",))) == 1 and rd.asks_today(con, at + 3) == 1 and len(talk_rows()) == 1,
+   "she asked before the quick read came back: that read doesn't ask again, and the question counts once")
+rd.take(dict(one, text="ugh annoying wrong ugh"), con=con, now=at + 60, tune=T, lex=LEX)
+ok(rd.asks_today(con, at + 60) == 1 and len(talk_rows()) == 1, "nor does an edit of the same message")
+con.close()
+
+life = checkin_life()
+first, said = life.sit(UNCLEAR, QUEUE, clock="2026-12-14 12:00")
+ok(first["talk"]["waiting"] == 1 and len(told_topics(said)) == 1, "an unclear message: one question, and she asks it")
+second, said = life.sit(UNCLEAR, QUEUE, clock="2026-12-14 14:00")
+ok(second["talk"]["waiting"] == 1 and len(told_topics(said)) == 1, "after a restart the day's second question is still there for another one")
+third, card = life.sit(UNCLEAR, ["page", "reading"], clock="2026-12-14 16:00")
+ok(third["talk"]["waiting"] == 0 and "used up" in card["skipped_asks"][-1]["why"], "a third stays unasked: two a day is still the limit")
+
+# ── 16. After a yes or a no the same question is quiet for the rest of that day ──
+print("16. answered yes or no: not the same question again that day")
+life, asked_before = checkin_life(), None
+for day, answer in (("14", "yeah kinda"), ("15", "nope")):
+    _, said, after = life.sit(UNCLEAR, QUEUE, ["turn", "A", answer, {"read": True}], clock="2026-12-%s 10:00" % day)
+    ok(len(told_topics(said)) == 1 and asked_before in (None, told_topics(said)) and after["talk"]["waiting"] == 0,
+       "%r: a new day, so she may ask it, and his answer brings no new question" % answer)
+    again, card = life.sit(UNCLEAR, ["page", "reading"], clock="2026-12-%s 15:00" % day)
+    ok(again["talk"]["waiting"] == 0 and card["skipped_asks"][-1]["why"] == "you answered this today",
+       "%r: after a restart the same question stays away, and the card says why" % answer)
+    asked_before = told_topics(said)
+
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 9, 30)
+with patch.object(rd, "CALENDAR", side_effect=OSError("calendar down")):
+    rd.take({"message_id": "c1", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+    speak.read_waiting(now=at + 60)
+    # sent before she asked, read after it (a spoken message arrives late)
+    rd.take({"message_id": "c2", "text": "ugh annoying", "sent_at": (at + 50) * 1000}, con=con, now=at + 70, tune=T, lex=LEX)
+    rd.take({"message_id": "c3", "text": "yes", "sent_at": (at + 90) * 1000}, con=con, now=at + 90, tune=T, lex=LEX)
+ok([r["answer"] for r in rd.log_rows(con, 0, ("answer",))] == ["yes"] and [r["status"] for r in talk_rows()] == ["told"],
+   "a message from just before she asked doesn't queue the same question again behind his answer")
+at = ts(2026, 12, 14, 15, 0)
+rd.take({"message_id": "c4", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+topics = {r["topic"] for r in rd.log_rows(con, 0, ("would_ask", "skip_ask"))}
+ok(topics == {"other:valence:down", "day_off:valence:down"} and not [r for r in talk_rows() if r["status"] == "waiting"],
+   "the calendar is back, so it's a day off now: her words would be the same, so it's the same question")
+con.execute("update reading_log set topic = null")        # what deleting that day in History leaves behind
+rd.take({"message_id": "c5", "text": HEAVY, "sent_at": (at + 60) * 1000}, con=con, now=at + 60, tune=T, lex=LEX)
+ok(rd.message(con, "c5") is not None, "a day deleted in History doesn't stop her reading")
+con.close()
+
+# ── 17. Switched off, a waiting question is gone for good; an agent-job line with the same source stays ──
+print("17. 7.8 or Layer 7 switched off drops the question that waits, and only that")
+JOB_LINE, state = JOB[0], lambda card: card["would_ask"][-1]["state"]  # noqa: E731
+for switch in ("l7.8", "l7"):
+    off, on = ["switch", switch, False], ["switch", switch, True]
+    # he switches it off: nothing in her count, and only the job's line when she reads the queue after a restart
+    life = checkin_life()
+    before, _, _, counted = life.sit(UNCLEAR, ["queue", *JOB], off, ["turn", "A", "plan work"], clock="2026-12-14 12:00")
+    ok(before["talk"]["waiting"] == 1 and counted["talk"]["waiting"] == 1, "%s off: her question isn't counted, the job's line is" % switch)
+    said, card, _, later, again = life.sit(QUEUE, ["page", "reading"], on, ["turn", "A", "plan work"], QUEUE, clock="2026-12-14 12:30")
+    ok(told_topics(said) == [JOB_LINE] and state(card) == "not_asked", "%s off, after a restart: she tells the job's line only" % switch)
+    ok(later["talk"]["waiting"] == 0 and told_topics(again) == [], "%s on again: the old question doesn't come back" % switch)
+    if switch == "l7":
+        continue
+    # off and on again before anything looked at the queue
+    life = checkin_life()
+    life.sit(UNCLEAR, ["queue", *JOB], off, on, clock="2026-12-14 12:00")
+    card, turn, new, said = life.sit(["page", "reading"], ["turn", "A", "plan work"], UNCLEAR, QUEUE, clock="2026-12-14 12:30")
+    ok(turn["talk"]["waiting"] == 1 and state(card) == "not_asked", "%s off and on in one go: gone all the same" % switch)
+    ok(new["talk"]["waiting"] == 2 and told_topics(said)[0] == JOB_LINE and len(told_topics(said)) == 2,
+       "%s: and it doesn't stand in the way of a new one" % switch)
+
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 12, 0)
+rd.take({"message_id": "h1", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+speak.acknowledge("ignored", [talk_rows()[0]["id"]], now=at + 5)
+ok(speak._summary(at + 6) == (0, 1), "he ignored it: held until he asks")
+toggles.set_switch("l7.8", False, door="app_button", now=at + 10)
+ok(speak._summary(at + 11) == (0, 0), "switched off: a held one goes too")
+with open(toggles.log_path(), "a") as f:
+    f.write('{"at": 17\nnot json\n')
+toggles.set_switch("l7.8", True, door="app_button", now=at + 20)
+ok(speak._summary(at + 21) == (0, 0), "also with a damaged line in the switches' log")
+con.close()
+reset_talk_queue()
 
 print("\n%d checks passed" % COUNT["n"])

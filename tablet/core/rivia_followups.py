@@ -517,6 +517,14 @@ def _waiting_own_ids(db):
     return out
 
 
+def _forgotten_ids(db, gone=None):
+    """Topics and promises that carry something he asked her to forget after they were put on the list (gone, see
+    rivia_speak.forgotten). They aren't brought up, and nothing about them changes."""
+    gone = speak.forgotten() if gone is None else gone
+    return {r["id"] for r in _rows(db, "where status='active' and kind in ('topic','promise')")
+            if gone.hides(r["text"], at=r["created_at"])}
+
+
 def _checkin_meta_row(db, cid):
     if db is None or not _has_table(db, "followup_checkins"):
         return None
@@ -529,7 +537,7 @@ def _checkin_meta_row(db, cid):
     return {"day": r[0], "cal_label": r[1], "cal_untrusted": bool(r[2]), "created_at": r[3]}
 
 
-def _build_checkin_live(db, cid, ts, *, exclude_ids=None):
+def _build_checkin_live(db, cid, ts, *, exclude_ids=None, gone=None):
     """Build a waiting morning check-in from live DB state at ts.
     Returns (text, why, untrusted_bool, used_rows) or (None, None, False, []) if nothing is left."""
     checkin_on, kind_mutes, _ = _read_settings_and_mutes(db, ts)
@@ -549,7 +557,10 @@ def _build_checkin_live(db, cid, ts, *, exclude_ids=None):
         if rtime.day_key(frow["created_at"]) != day:
             return None, None, False, []
         cal_label, cal_untrusted = None, False
-    skip = _waiting_own_ids(db)
+    gone = speak.forgotten() if gone is None else gone
+    if cal_label and gone.hides(cal_label):
+        cal_label = None
+    skip = _waiting_own_ids(db) | _forgotten_ids(db, gone)
     if exclude_ids:
         skip = skip | set(exclude_ids)
     rows = _rows(db, "where status='active' and kind in ('topic','promise')")
@@ -604,7 +615,7 @@ def _refresh_waiting_checkins(db, ts):
     return dropped
 
 
-def waiting_deliverable(db, source_id, ts):
+def waiting_deliverable(db, source_id, ts, gone=None):
     """Read-only delivery gate for a waiting talk_queue follow-up item at ts (used by rivia_speak)."""
     if db is None or not _has_table(db, "followups"):
         return True
@@ -615,18 +626,21 @@ def waiting_deliverable(db, source_id, ts):
     if frow is None or frow["status"] != "active":
         return False
     if frow["kind"] == "checkin":
-        text, _, _, _ = _build_checkin_live(db, fid, ts)
+        text, _, _, _ = _build_checkin_live(db, fid, ts, gone=gone)
         return bool(text)
     _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
-    if _row_muted(frow, kind_mutes, ts):
+    gone = speak.forgotten() if gone is None else gone
+    if _row_muted(frow, kind_mutes, ts) or gone.hides(frow["text"], at=frow["created_at"]):
         return False
     return _topic_due(frow, ts) if frow["kind"] == "topic" else _promise_due(frow, ts)
 
 
-def deliver_waiting(db, raw_rows, ts):
-    """Validate, build live check-ins, drop stale/muted items, and count raises inside rivia_speak's transaction."""
+def deliver_waiting(db, raw_rows, ts, gone=None):
+    """Validate, build live check-ins, drop stale/muted items, and count raises inside rivia_speak's transaction. What he
+    asked her to forget stays waiting."""
     if not raw_rows:
         return []
+    aside = _forgotten_ids(db, gone)
     day = rtime.day_key(ts)
     _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
     other_rows = []
@@ -654,6 +668,8 @@ def deliver_waiting(db, raw_rows, ts):
 
     # 2. Regular follow-up topics & promises (deliver before check-ins so check-ins don't duplicate them)
     for qrow, fid in regular_rows:
+        if fid in aside:
+            continue
         frow = _get(db, fid)
         deliverable = (
             frow is not None
@@ -694,7 +710,7 @@ def deliver_waiting(db, raw_rows, ts):
         if frow is None or frow["status"] != "active":
             db.execute("update talk_queue set status='dropped' where id=?", (qrow["id"],))
             continue
-        text, why, untrusted, used_rows = _build_checkin_live(db, cid, ts)
+        text, why, untrusted, used_rows = _build_checkin_live(db, cid, ts, gone=gone)
         if not text:
             db.execute("update talk_queue set status='dropped' where id=?", (qrow["id"],))
             db.execute("update followups set status='dropped', done_at=? where id=?", (ts, cid))
@@ -1281,7 +1297,7 @@ def _prune_firings(db, ts):
 def _has_due_items_in_db(db, kind_mutes, ts):
     if db is None or not _has_table(db, "followups"):
         return False
-    skip = _waiting_own_ids(db)
+    skip = _waiting_own_ids(db) | _forgotten_ids(db)
     rows = _rows(db, "where status='active' and kind in ('topic','promise')")
     return any(
         r["id"] not in skip
@@ -1478,8 +1494,10 @@ def _start_morning_checkin(*, now=None, from_turn=False, timeout=TICK_DB_TIMEOUT
 # ---------- per-minute tick and app-open hooks ----------
 
 def _waiting_checkin_reserved_ids(db, ts, day):
-    """IDs of topics/promises currently covered by a waiting or in-flight morning check-in."""
-    reserved = set()
+    """IDs of topics/promises currently covered by a waiting or in-flight morning check-in, or that he asked her to
+    forget."""
+    aside = _forgotten_ids(db)
+    reserved = set(aside)
     if _has_table(db, "talk_queue"):
         qrows = db.execute(
             "select source_id from talk_queue "
@@ -1497,7 +1515,7 @@ def _waiting_checkin_reserved_ids(db, ts, day):
                 reserved.add(u["id"])
     if _is_checkin_in_flight(day):
         _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
-        skip = _waiting_own_ids(db)
+        skip = _waiting_own_ids(db) | aside
         rows = _rows(db, "where status='active' and kind in ('topic','promise')")
         for kind, fn in (("promise", _promise_due), ("topic", _topic_due)):
             first = next(
@@ -1533,7 +1551,7 @@ def tick(now=None):
             if _fired_total_today(ro, day) >= DAILY_FIRING_CAP:
                 return []
             _, kind_mutes, _ = _read_settings_and_mutes(ro, ts)
-            skip = _waiting_own_ids(ro)
+            skip = _waiting_own_ids(ro) | _forgotten_ids(ro)
             candidates = _rows(ro, "where status='active' and kind in ('topic','promise')")
             has_due = any(
                 r["id"] not in skip

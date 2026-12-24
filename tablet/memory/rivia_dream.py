@@ -674,6 +674,11 @@ def run(now=None, manual=False):
             # M4 live: save first (one transaction, moves META_UPTO), then archive and clear. A failure saves nothing.
             try:
                 counts["live"] = apply_live(result, g, now)
+                try:   # adaptive memory forgets it too, before the day log with his request is cleared
+                    from adaptive import bridge
+                    bridge.forget(g["forgotten"])
+                except Exception as e:  # noqa: BLE001
+                    _log("adaptive memory couldn't forget what he asked (%s)" % type(e).__name__)
                 counts["settle"] = settle()
                 try:   # 9.5: index the new memories for search by meaning (a failure only means word matching)
                     import rivia_embed as embed

@@ -354,6 +354,18 @@ class Lab(growth.Development):
             self._block_time(k,time.time() if at is None else at)
             return removed
 
+    def forget_lines(self,which):
+        """Forget single lines for good: those for which which(what it is, its words, when he said it) is true. The rest of
+        the topic stays."""
+        with self.atomic():
+            for table,what,text in (("facts","'fact'","value"),("episodes","'checkpoint'","outcome||' '||next_step"),
+                                    ("observations","kind","detail"),("unresolved","'question'","question")):
+                for row,kind,topic,words,at in self.db.execute(f"select rowid,{what},topic,{text},at from {table}").fetchall():
+                    if which(kind,f"{topic} {self._show(topic)} {words}",at):
+                        self.db.execute(f"delete from {table} where rowid=?",(row,))
+            self.db.execute("delete from fact_terms")
+            for fact in self.db.execute("select topic,value from facts").fetchall(): self._index_fact(*fact)
+
     def correct(self,topic,value,*,at=None):
         k=self._key(topic)
         clean(value)
