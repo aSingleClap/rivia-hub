@@ -263,3 +263,212 @@ try:
 finally:
     _sys.modules.pop("rivia_context", None)
 print("situation line checks ok")
+
+
+# ================================================================================================================
+# T243 (9 and 10): through the real routes. A Life is one made-up tablet folder; every sitting is a new server process,
+# so there's a restart between them. Nothing real is reached: no key, no calendar, no network but loopback.
+# ================================================================================================================
+import json  # noqa: E402
+import re  # noqa: E402
+import secrets  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+SITTING = r'''
+import json, os, socket, sys, threading, time, urllib.error, urllib.request
+import _paths
+_paths.add_code_to_path()
+import uvicorn
+import baseline, rivia_auth as ra, rivia_line_wait as lw, rivia_memory as memory, rivia_projects as projects
+import rivia_reading as rd, rivia_server as rs, rivia_tools as tools
+
+def no_network(*a, **k):
+    raise RuntimeError("no network in tests")
+baseline.HTTP, rd.CALENDAR = no_network, lambda a, b: []
+APP = ra.mint_door_token("app", 1)["token"]
+tools.reset_install()
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+server = uvicorn.Server(uvicorn.Config(rs.public_app(), host="127.0.0.1", port=port, log_level="error"))
+threading.Thread(target=server.run, daemon=True).start()
+while not server.started:
+    time.sleep(0.02)
+
+def http(path, body=None):
+    q = urllib.request.Request("http://127.0.0.1:%d/phone/v1/%s" % (port, path),
+                               data=None if body is None else json.dumps(body).encode())
+    q.add_header("authorization", "Bearer " + APP)
+    q.add_header("content-type", "application/json")
+    try:
+        with urllib.request.urlopen(q, timeout=20) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise SystemExit("%s: %d %s" % (path, e.code, e.read().decode()))
+
+def words(chat, text, **extra):
+    mid = extra.pop("mid", None) or "h%d" % time.time_ns()
+    body = {"message_id": mid, "text": text, "sent_at": int(time.time() * 1000), **extra}
+    if chat:
+        body["chat_id"] = chat
+    http("turn/words", body)
+    lw.mark_done(mid)
+    return mid
+
+out = []
+for step, *a in json.loads(sys.argv[1]):
+    time.sleep(0.004)
+    if step == "switch":
+        out.append(http("settings/toggles", {"id": a[0], "on": a[1]})["ok"])
+    elif step == "he":                 # he writes in a chat; what her context for that reply says
+        mid = words(*a[:2], **(a[2] if len(a) > 2 else {}))
+        out.append(http("turn/context?mem_max=%s&after=%s" % (8000, mid))["memory"]["text"])
+    elif step == "at4000":             # the same, on a phone with the old limit
+        out.append(http("turn/context?after=" + words(*a))["memory"]["text"])
+    elif step == "she":                # her finished reply
+        body = {"message_id": "r%d" % time.time_ns(), "text": a[1], "at": int(time.time() * 1000), "tool_only": False}
+        if a[0]:
+            body["chat_id"] = a[0]
+        out.append(http("turn/reply", body)["ok"])
+    elif step == "private":
+        words(None, a[0], private=True)
+        out.append(http("turn/context?private=1&mem_max=8000"))
+    elif step == "memory":
+        con = memory.memory_open()
+        con.execute("insert into memories(kind, text, about, confidence, created_at, updated_at) values (?,?,?,0.9,1,1)", a)
+        con.close()
+        out.append(True)
+    elif step == "question":
+        con = memory.memory_open()
+        con.execute("insert into questions(text, why, priority, created_at, expires_at) values (?,'',1,1,?)",
+                    (a[0], time.time() + 9e5))
+        con.close()
+        out.append(True)
+    elif step == "project":
+        out.append(bool(projects.add_project(a[0], summary=a[1])))
+    elif step == "day log":            # what the nightly run will read
+        con = memory.today_open()
+        out.append([list(r) for r in con.execute("select kind, text, meta from events order by at, id")])
+        con.close()
+    elif step == "screen":
+        out.append([m["text"] for m in http("screens/memory/items")["memories"]])
+server.should_exit = True
+print("OUT " + json.dumps(out))
+'''
+
+
+class Life:
+    def __init__(self, adaptive):
+        self.dir = tempfile.mkdtemp(prefix="rivia-life-")
+        self.env = dict(os.environ, HOME=self.dir, RIVIA_DIR=self.dir, RIVIA_HOME=self.dir,
+                        RIVIA_DOTDIR=os.path.join(self.dir, "dot"), RIVIA_DB=os.path.join(self.dir, "auth.db"),
+                        RIVIA_ADMIN_TOKEN_PATH=os.path.join(self.dir, "dot", "admin"), RIVIA_JWT_KEY=secrets.token_hex(32),
+                        RIVIA_GOOGLE_TOKEN_PATH=os.path.join(self.dir, "dot", "g.json"), RIVIA_SIGNIN_CHECK="0",
+                        RIVIA_NRC_LEXICON=os.path.join(self.dir, "none"), RIVIA_BODY_COLLECTOR="0", RIVIA_DREAM="0",
+                        RIVIA_ROUTINES="0", RIVIA_DRIFT_WEEKLY="0", RIVIA_TRUST_KILL="0")
+        self.env.pop("GEMINI_API_KEY", None)
+        os.makedirs(self.env["RIVIA_DOTDIR"], mode=0o700)
+        self.sit(["switch", "l9", True], ["switch", "l9.adaptive", adaptive])
+
+    def sit(self, *steps):
+        """One server process: do these steps, then stop it. Returns each step's outcome."""
+        r = subprocess.run([sys.executable, "-c", SITTING, json.dumps(steps)], capture_output=True, text=True,
+                           cwd=os.path.dirname(os.path.abspath(__file__)), env=self.env, timeout=180)
+        out = [ln for ln in r.stdout.splitlines() if ln.startswith("OUT ")]
+        assert r.returncode == 0 and out, (r.stdout[-500:], r.stderr[-2500:])
+        return json.loads(out[0][4:])
+
+
+def earlier(text):
+    """The Earlier today part of a memory block: (head, lines)."""
+    if "Earlier today (word for word):" not in text:
+        return "", []
+    part = text.split("Earlier today (word for word):", 1)[1].split("\n\n", 1)[0].strip("\n").split("\n")
+    lines = [ln for ln in part if ln.startswith("- ") or ln == "(...)"]
+    return "\n".join(ln for ln in part if ln not in lines), lines
+
+
+# ---- 9. a line from another chat says so -----------------------------------------------------------------------
+
+def re_time(line):
+    return re.match(r"- \d{1,2}:\d\d [AP]M, in another chat, (?:he|you) said: ", line) is not None
+
+
+NOTE = 'A line marked "in another chat" was not said in this chat.'
+for adaptive in (False, True):
+    life = Life(adaptive)
+    life.sit(["he", "A", "My dog is called Biscuit."], ["she", "A", "Biscuit is a great name for a dog."],
+             ["he", "B", "My favourite colour is teal."], ["she", "B", "Teal, a lovely colour."],
+             ["he", None, "My bike is a Falcon."])
+    # the tablet restarts here
+    in_a, same_chat, no_chat, bike, before, private, after = life.sit(
+        ["he", "A", "Did I tell you my favourite colour in this chat?"], ["he", "A", "What is my dog called?"],
+        ["he", None, "And what is my favourite colour, by the way?"], ["he", "A", "Which bike do I have?"],
+        ["day log"], ["private", "Did I tell you my favourite colour in this chat?"], ["day log"])
+    head, lines = earlier(in_a)
+    colour = [ln for ln in lines if "teal" in ln.lower()]
+    ok(len(colour) == 2 and all(re_time(ln) for ln in colour) and any("he said: My favourite" in ln for ln in colour)
+       and any("you said: Teal" in ln for ln in colour),
+       "asked in A about what he said in B: still recalled, marked right after the time (adaptive %s): %r" % (adaptive, lines))
+    ok(NOTE in head, "and the head says what the mark means")
+    head, lines = earlier(same_chat)
+    dog = [ln for ln in lines if "Biscuit" in ln]
+    ok(dog and not any("another chat" in ln for ln in dog) and NOTE not in head,
+       "a line from this very chat has no mark, and the head stays short (adaptive %s)" % adaptive)
+    ok(any("teal" in ln.lower() for ln in earlier(no_chat)[1]) and "another chat" not in no_chat,
+       "his chat isn't known: no mark (adaptive %s)" % adaptive)
+    ok(any("Falcon" in ln and "another chat" not in ln for ln in earlier(bike)[1]),
+       "a line whose chat isn't known: no mark (adaptive %s)" % adaptive)
+    ok(private["private"] is True and private["memory"]["text"] == "This is a private chat: you have no memories here and "
+       "nothing is saved." and after == before, "a private chat: nothing changes there (adaptive %s)" % adaptive)
+
+# The mark never costs a phone its memory block: it stays within the limit, with the full head and the short one.
+marked = [{"id": 1, "at": at(9, 0), "kind": "message", "text": "x" * 400, "elsewhere": True},
+          {"id": 2, "at": at(9, 1), "kind": "tool", "text": "searched the web", "elsewhere": True}]
+ok(mapp.earlier_today_lines(marked).split("\n")[1] == "- 9:01 AM, in another chat, you did: searched the web",
+   "a tool line is marked the same way")
+mcon = memory.memory_open()
+mcon.execute("delete from questions")
+mcon.commit()
+mcon.close()
+con = memory.today_open()
+memory.add_event(con, "message", "The cello lesson moved to noon.", at=at(16, 0), message_id="z1", chat_id="chat-1")
+memory.add_event(con, "message", "When is the cello lesson?", at=at(16, 5), message_id="z2", chat_id="chat-2")
+con.commit()
+con.close()
+facts_units = mapp._units(mapp.self_facts())
+
+
+def recalled_at(asked, quote, extra=""):
+    """Every limit (past her self-facts) at which `quote` is recalled; checks each size on the way."""
+    from adaptive import bridge
+    real, sizes = bridge.context, set()
+    bridge.context = lambda *a, **k: (extra, False)      # adaptive memory's own lines, when there are any
+    try:
+        for spare in range(0, 1500, 5):
+            got = mapp.context_view(asked, now=at(18, 40), record=False, limit=facts_units + spare)["text"]
+            assert mapp._units(got) <= facts_units + spare, (spare, mapp._units(got))
+            assert (", in another chat, he said: " in got) == bool(re.search(
+                r"was not said in this chat|means not said in this chat|Not from this chat", got)), got[-400:]
+            if quote in got:
+                sizes.add(spare)
+    finally:
+        bridge.context = real
+    return sizes
+
+
+con = memory.today_open()
+memory.add_event(con, "message", "When is the cello lesson?", at=at(16, 7), message_id="z3", chat_id="chat-1")
+for n, (hour, chat) in enumerate(((17, "chat-1"), (17, "chat-1"), (18, "chat-1"))):
+    memory.add_event(con, "message", "Zebra fact number %d about stripes." % n, at=at(hour, n), message_id="s%d" % n, chat_id=chat)
+memory.add_event(con, "message", "Tell me about zebra stripes", at=at(18, 30), message_id="z4", chat_id="chat-1")
+memory.add_event(con, "message", "Tell me about zebra stripes", at=at(18, 31), message_id="z5", chat_id="chat-2")
+con.commit()
+con.close()
+for beside in ("", "Personal context.\n- Keep it concise, answer first."):
+    for same_chat, other_chat_, quote, what in (("z3", "z2", "The cello lesson moved", "one line"),
+                                                ("z4", "z5", "Zebra fact number 0", "three lines")):
+        here, there = recalled_at(same_chat, quote, beside), recalled_at(other_chat_, quote, beside)
+        ok(here and here <= there, "%s from another chat: recalled at every size where the same words from this chat are, "
+           "always with the explanation%s" % (what, " (beside adaptive guidance)" if beside else ""))

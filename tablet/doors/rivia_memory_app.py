@@ -294,21 +294,46 @@ EARLIER_TODAY_HEAD = (
     "(Each line starts with its time. A (...) line means other talk happened in between, so never say one line came "
     "right after another across it, and don't add anything the lines don't say. Give the times when they help.)\n"
 )
+# A single timed quote has no gap markers to explain.
+EARLIER_TODAY_SHORT = "Earlier today (word for word):\n(One timed line. Never infer what came before or after.)\n"
+# T243 (9): asked "did I tell you in this chat", she said yes about a line from another chat. Used only when a line is
+# marked. The tight heads make up for the marks, so a block that fitted without them still fits with them.
+OTHER_CHAT_NOTE = "(A line marked \"in another chat\" was not said in this chat.)\n"
+OTHER_CHAT_TIGHT = (
+    "Earlier today (word for word):\n"
+    "(Timed lines. (...) is a gap: never call lines back to back across it, and don't add to them. "
+    "\"In another chat\" means not said in this chat.)\n"
+)
+OTHER_CHAT_SHORT = "Earlier today (word for word):\n(Not from this chat. Add nothing.)\n"
 
 
 def earlier_today_lines(hits):
     """T122 (B1): the 'Earlier today' lines in day order, each with its time; a '(...)' line sits between two lines
     that were not next to each other in the day log, so she never takes them for back to back. "pos" (the row's place
-    in the day log by time, set by context_view) decides adjacency; without it, the row id does."""
+    in the day log by time, set by context_view) decides adjacency; without it, the row id does. A line from a chat known
+    to be another one than he's writing in ("elsewhere", set by context_view) says so right after its time."""
     out, prev = [], None
     for h in sorted(hits, key=lambda x: (float(x["at"]), x["id"])):
         place = h.get("pos", h["id"])
         if prev is not None and abs(place - prev) != 1:
             out.append("(...)")
         who = "He said" if h["kind"] == "message" else ("You did" if h["kind"] == "tool" else "You said")
+        if h.get("elsewhere"):
+            who = "in another chat, " + who[0].lower() + who[1:]
         out.append("- %s, %s: %s" % (_clock(h["at"]), who, _cut(h["text"])))
         prev = place
     return "\n".join(out)
+
+
+def _earlier_today(hits, fits, beside=""):
+    """The whole block with the fullest head that still fits, or "". A single line may use the short head beside adaptive
+    guidance (`beside`), so both are kept when there's little room."""
+    marked = any(h.get("elsewhere") for h in hits)
+    heads = [EARLIER_TODAY_HEAD + OTHER_CHAT_NOTE, OTHER_CHAT_TIGHT] if marked else [EARLIER_TODAY_HEAD]
+    if len(hits) == 1 and (marked or beside):
+        heads.append(OTHER_CHAT_SHORT if marked else EARLIER_TODAY_SHORT)
+    lines = earlier_today_lines(hits)
+    return next((head + lines for head in heads if fits(head + lines)), "")
 
 
 def context_view(after=None, now=None, record=True, limit=None, private=False):
@@ -352,6 +377,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                 # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
                 h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",
                                         (h["at"], h["at"], h["id"])).fetchone()[0]
+                in_chat = tcon.execute("select chat_id from events where id = ?", (h["id"],)).fetchone()[0]
+                h["elsewhere"] = bool(chat_id and in_chat and in_chat != chat_id)
         finally:
             tcon.close()
         mcon = memory.memory_open()
@@ -481,12 +508,9 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             out["counts"]["meaning"] = sum(1 for h in kept_hits if h.get("by_meaning"))
         if hit_lines:
             fits(hit_part := hit_head + "\n".join(hit_lines))
-        if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
-            # A single timed quote has no gap markers to explain. Keep both
-            # the guidance and the quote when adaptive context leaves little room.
-            short_head = "Earlier today (word for word):\n(One timed line. Never infer what came before or after.)\n"
-            if not (extra and len(t) == 1 and fits(today_part := short_head + earlier_today_lines(t))):
-                today_part, t = "", []
+        today_part = _earlier_today(t, fits, extra) if t else ""
+        if not today_part:
+            t = []
         self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
         selves = [p[1] for p in self_pairs]
         if selves:
