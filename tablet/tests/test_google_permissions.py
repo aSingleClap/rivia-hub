@@ -842,4 +842,58 @@ for _meth, _url, _prm, _want in (
        % ("PUT" if _meth == "PUT" else "append", _prm["responseValueRenderOption"],
           "allowed" if _want is None else "refused", _got))
 
+# Dec 24: on the tablet's line about 1 in 100 secure connections hangs before anything is sent. Such a call used to end in
+# "timeout" for him; it is tried once more, and the request itself is still sent exactly once.
+class _Line:
+    """Stands in for http.client.HTTPSConnection: `plan` says what each connect() does."""
+    plan, made = [], []
+
+    def __init__(self, host, port, timeout=None):
+        self.timeout, self.sock, self.sent, self.closed = timeout, None, 0, False
+        _Line.made.append(self)
+
+    def connect(self):
+        step = _Line.plan.pop(0)
+        if step is not None:
+            raise step
+
+    def request(self, *a, **k):
+        self.sent += 1
+
+    def getresponse(self):
+        class R:
+            status = 200
+            def read(self): return b"{}"
+            def getheaders(self): return []
+            def getheader(self, n, d=None): return d
+        return R()
+
+    def close(self):
+        self.closed = True
+
+
+def _call_with(plan):
+    _Line.plan, _Line.made = list(plan), []
+    real = google.http.client.HTTPSConnection
+    google.http.client.HTTPSConnection = _Line
+    try:
+        return google._connector_http("PUT", "https://docs.googleapis.com/v1/documents/x", {}, b"{}")[0]
+    except Exception as e:  # noqa: BLE001
+        return type(e).__name__
+    finally:
+        google.http.client.HTTPSConnection = real
+
+
+import ssl
+_got = _call_with([TimeoutError("handshake"), None])
+ok(_got == 200 and len(_Line.made) == 2 and sum(x.sent for x in _Line.made) == 1 and _Line.made[0].closed and _Line.made[0].timeout < google.CONNECTOR_CONNECT_TIMEOUT,
+   "a connection that hangs is given up early and tried once more; the request goes out once: %s, %d lines, first %ss"
+   % (_got, len(_Line.made), _Line.made[0].timeout))
+_got = _call_with([None])
+ok(_got == 200 and len(_Line.made) == 1, "a good connection is used at once")
+_got = _call_with([TimeoutError(), TimeoutError()])
+ok(_got == "TimeoutError" and len(_Line.made) == 2 and all(x.closed and not x.sent for x in _Line.made), "two in a row are an error as before: %s" % _got)
+_got = _call_with([ssl.SSLCertVerificationError("wrong certificate"), None])
+ok(_got == "SSLCertVerificationError" and len(_Line.made) == 1, "a wrong certificate is never tried again: %s" % _got)
+
 print("test_google_permissions: all passed")

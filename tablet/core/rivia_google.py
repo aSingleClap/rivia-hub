@@ -53,6 +53,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 HTTP_TIMEOUT = 10
 CONNECTOR_API_PREFIX = "https://www.googleapis.com/"
 CONNECTOR_CONNECT_TIMEOUT = 5
+CONNECTOR_FIRST_TRY_S = 2.5   # a good connection stands in 0.1 s; about 1 in 100 hangs and is tried again after this
 CONNECTOR_READ_TIMEOUT = 15
 CONNECTOR_TOTAL_BUDGET_S = 20.0
 CONNECTOR_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -1219,14 +1220,20 @@ def _scrub_secrets(obj, secret_values):
 
 
 def _connector_http(method, url, headers, data, connect_timeout=CONNECTOR_CONNECT_TIMEOUT, read_timeout=CONNECTOR_READ_TIMEOUT):
-    """Plain HTTPS request with separate connect (5 s) and read (15 s) timeouts."""
+    """Plain HTTPS request with separate connect (5 s) and read (15 s) timeouts. A connection that hangs is given up after
+    2.5 s and opened once more: nothing was sent by then, so that is safe for every method."""
     u = urllib.parse.urlsplit(url)
     target = u.path or "/"
     if u.query:
         target = "%s?%s" % (target, u.query)
-    conn = http.client.HTTPSConnection(u.hostname, 443, timeout=connect_timeout)
+    conn = http.client.HTTPSConnection(u.hostname, 443, timeout=min(CONNECTOR_FIRST_TRY_S, connect_timeout))
     try:
-        conn.connect()
+        try:
+            conn.connect()
+        except (TimeoutError, ConnectionError):
+            conn.close()
+            conn = http.client.HTTPSConnection(u.hostname, 443, timeout=connect_timeout)
+            conn.connect()
         if conn.sock is not None:
             conn.sock.settimeout(read_timeout)
         conn.request(method, target, body=data, headers=headers)
