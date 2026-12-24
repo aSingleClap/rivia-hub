@@ -286,7 +286,15 @@ try:
     gate.set_tool("scripts_add", "always", door="app_button")
     lvl = reg.call_tool_guarded("scripts_add", {"file": "Budget", "what": "Add a TAXED formula", "code": "function TAXED(x){return x;}"})
     ok(lvl.get("status") == "needs_confirm", "with the level set to always it still shows a card: %s" % lvl.get("status"))
+    # T261/T264: after Cancel she looked into the file ("Is it in there now?") and said the card was still waiting.
+    look = reg.call_tool_guarded("scripts_read", {"file": "Budget"})
+    ok("card" in look.get("last_card", "") and "waiting for his tap" in look["last_card"] and "Add a script" in look["last_card"], "while a card waits, looking says so: %s" % look.get("last_card"))
     connectors.decide_pending(lvl["confirm_id"], "decline", door="app_button")
+    look = reg.call_tool_guarded("scripts_read", {"file": "Budget"})
+    ok("tapped Cancel" in look.get("last_card", "") and "no card is waiting" in look["last_card"], "after Cancel, looking says that nothing waits any more: %s" % look.get("last_card"))
+    ok("last_card" not in reg.call_tool_guarded("files_list", {}), "another connector's cards aren't mentioned")
+    late = connectors._last_card("scripts", now=time.time() + 31 * 60)
+    ok(late is None, "half an hour later it's old news: %s" % late)
     gate.set_tool("scripts_add", "default", door="app_button")
 
     def confirm_tool(tool, args):

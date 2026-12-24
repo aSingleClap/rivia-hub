@@ -8,8 +8,10 @@
 #     function in a variable of unknown origin, a parameter, a list or an object; no text that turns into code
 #   - x[key]: the key is provably a number, or x is a plain {} of the script itself. So no method can be picked by a made-up name
 #   - an "=" in a text is a formula, stands complete right inside setFormula/setValue(s), and fetches nothing from the web
-# What stays possible: code that computes the letters of a web formula out of other letters. A model doesn't write that by accident, he
-# has to tap the card first, and Google Sheets itself asks before such a formula may reach the web.
+# What stays possible: code that computes the letters of a web formula out of other letters, or copies a cell in which such a formula already
+# stands as text. A model doesn't write that by accident, he has to tap the card first, and Google Sheets itself asks before such a formula
+# may reach the web.
+# The reader itself was compared with node's own JavaScript parser (T264): wherever both can read a program, they have to see the same words.
 # Google's own locks stay on top: the one permission for that single file and the closed list of web addresses (rivia_google_scripts.py).
 # Anything the reader doesn't understand is refused, with a sentence that says how to write it. Pure functions: no files, no network.
 from __future__ import annotations
@@ -114,6 +116,9 @@ _LIST_METHODS = _words("getValues getDisplayValues getBackgrounds getFontColors 
                        "replaceAll padStart padEnd repeat join toFixed getDisplayValue getA1Notation getName getResponseText")
 
 _CLEARS_RE = re.compile(r"(?:clear|delete|remove)[A-Z]?|(?:clear|remove)\Z")
+_ALSO_CLEARS = _words("moveTo merge mergeAcross mergeVertically")      # in a sheet: leaves its old place empty; keeps only one cell
+_WRITES = _words("setValue setValues setFormula setFormulas setFormulaR1C1 setFormulasR1C1 setText setNote setNotes replaceText replaceAllText "
+                 "replaceAllWith replaceWith")
 _FORMULA_METHODS = _words("setFormula setFormulas setFormulaR1C1 setFormulasR1C1 setValue setValues appendRow whenFormulaSatisfied")
 _NUMBER_METHODS = _words("indexOf lastIndexOf findIndex findLastIndex search getRow getColumn getLastRow getLastColumn getNumRows getNumColumns getMaxRows "
                          "getMaxColumns getHeight getWidth getRowIndex getColumnIndex getFrozenRows getFrozenColumns getIndex getTime getDate getDay "
@@ -135,7 +140,7 @@ _SIGNS = ("...", "===", "!==", "**=", "&&=", "||=", "??=", ">>>", "=>", "==", "!
           "%=", "&=", "|=", "^=", "<<", ">>", "**", *"{}()[];,<>+-*/%&|^!~?:=.")
 _ASSIGN = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "**=", "&&=", "||=", "??=", "&=", "|=", "^="})
 _OPENS, _CLOSES = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
-_BEFORE_PATTERN = _words("return typeof case in of throw else do new instanceof")
+_SOMETIMES_KEYWORDS = _words("of let yield await delete void")      # a name in one place, a keyword in another; or never allowed, but a keyword
 # Signs that change what a reader sees: other line ends (code after them would hide in a comment), zero-width and direction marks.
 _HIDDEN_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad؜᠎​-‏ -‮⁠-⁯﻿￹-￻]")
 
@@ -145,10 +150,10 @@ class _No(Exception):
 
 
 class _Tok:
-    __slots__ = ("kind", "text", "nl", "pair")
+    __slots__ = ("kind", "text", "nl", "pair", "after_dot")
 
-    def __init__(self, kind: str, text: str, nl: bool):
-        self.kind, self.text, self.nl, self.pair = kind, text, nl, -1
+    def __init__(self, kind: str, text: str, nl: bool, after_dot: bool = False):
+        self.kind, self.text, self.nl, self.pair, self.after_dot = kind, text, nl, -1, after_dot
 
     def __eq__(self, sign):              # t == "(": this sign, never a text or name that looks like it
         return self.kind == "sign" and self.text == sign
@@ -173,7 +178,7 @@ def _tokenize(src: str) -> list[_Tok]:
 
     def add(kind: str, text: str) -> None:
         nonlocal nl
-        t = _Tok(kind, text, nl)
+        t = _Tok(kind, text, nl, bool(out) and out[-1].kind == "sign" and out[-1].text in (".", "?."))
         nl = False
         if kind == "sign" and text in _OPENS:
             open_signs.append(len(out))
@@ -289,7 +294,8 @@ def _tokenize(src: str) -> list[_Tok]:
 
 
 def _ends_operand(t: _Tok) -> bool:
-    return t.kind in ("number", "text", "pattern") or t.kind == "name" and t.text not in _KEYWORDS or t.kind == "sign" and t.text in _CLOSES
+    # x.return and x.of are values like any other: after a dot no word is a keyword.
+    return t.kind in ("number", "text", "pattern") or t.kind == "name" and (t.after_dot or t.text not in _KEYWORDS) or t.kind == "sign" and t.text in _CLOSES
 
 
 def _pattern_may_start(out: list[_Tok]) -> bool:
@@ -297,9 +303,10 @@ def _pattern_may_start(out: list[_Tok]) -> bool:
     if not out:
         return True
     t = out[-1]
-    if t.kind == "sign" and t.text in ("++", "--", "}") or t == ")" and t.pair > 0 and out[t.pair - 1].text in ("if", "while", "for", "switch", "catch"):
+    if (t.kind == "sign" and t.text in ("++", "--", "}") or t == ")" and t.pair > 0 and out[t.pair - 1].text in ("if", "while", "for", "switch", "catch", "with")
+            or t.kind == "name" and (t.text in _SOMETIMES_KEYWORDS or t.after_dot and t.text in _KEYWORDS)):      # x.return / 2: nobody needs it
         raise _No("The code can't be read for certain at a /; put the search pattern into a variable first.")
-    return not _ends_operand(t) or t.kind == "name" and t.text in _BEFORE_PATTERN
+    return not _ends_operand(t)
 
 
 # ---------- the rules ----------
@@ -678,7 +685,7 @@ class _Code:
                           % (w, "; write your own helpers as plain functions" if w in self.keys else ""))
             if base == "Object" and not (w in ("keys", "values", "entries") and self.only_own_object(i + 1)):
                 raise _No("Script code may use only Object.keys, .values and .entries, with a {...} of its own.")
-            self.clears = self.clears or bool(_CLEARS_RE.match(w))
+            self.clears = self.clears or bool(_CLEARS_RE.match(w)) or w in _ALSO_CLEARS and self.kind != "doc" or w in _WRITES and self.writes_nothing(i + 1)
             return
         if w == "prototype":
             raise _No("Script code may not use .prototype. To see whether something is a date, write x instanceof Date.")
@@ -692,6 +699,14 @@ class _Code:
             return
         if not (of_own_object or w in self.keys or w in _PROPERTIES or _CONSTANT_RE.match(w)):
             raise _No("Script code may not use .%s: it isn't one of the things a script may do inside its own file." % w)
+
+    def writes_nothing(self, i: int) -> bool:
+        """setValue(""), setValues([["", null]]), replaceText("x", ""): the call whose ( is at i empties what is there."""
+        args = self.arguments(i)
+        if not args:
+            return False
+        what = self.t[slice(*args[-1])]
+        return all(t.kind == "text" and not t.text or t.kind == "name" and t.text in ("null", "undefined") or t.kind == "sign" and t.text in "[]()," for t in what)
 
     def only_own_object(self, i: int) -> bool:
         a = self.arguments(i)

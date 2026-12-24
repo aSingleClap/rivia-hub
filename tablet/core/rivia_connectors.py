@@ -1523,6 +1523,7 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
 
 # What she is told about a card that changed nothing. It stands first: the app cuts the line off after 120 characters, and "he declined '...'"
 # alone made her say the card was still waiting (T261).
+LAST_CARD_S = 30 * 60
 _GONE = {
     "declined": "he tapped Cancel: nothing was changed and this card is gone",
     "expired": "nobody tapped in time: nothing was changed and this card is gone",
@@ -1543,6 +1544,29 @@ def _decided_summary(summary: str, state: str, result_json) -> str:
     if isinstance(note, str) and note.strip():
         return "(%s) %s" % (note.strip(), summary)
     return summary
+
+
+def _last_card(connector_name: str, now=None) -> str | None:
+    """How his last card of this connector stands, for half an hour, in one sentence for a tool that looks something up. After "Ask him to
+    tap Confirm" in the talk she went on saying that the card waits, although turn/context had told her about his Cancel (T261, T264)."""
+    if not _core_has_pending_table():
+        return None
+    ts = _now(now)
+    con = _pending_open()
+    try:
+        row = con.execute("select state, summary, coalesce(decided_at, created_at), expires_at from connector_pending where connector = ? "
+                          "order by created_at desc, rowid desc limit 1", (connector_name,)).fetchone()
+    finally:
+        con.close()
+    if row is None or ts - row[2] > LAST_CARD_S:
+        return None
+    about = row[1]
+    for mark in TAINT_SUMMARY_PREFIXES.values():
+        about = about.removeprefix(mark)
+    if row[0] == "pending" and row[3] > ts:
+        return "A card is waiting for his tap: %s" % about[:160]
+    state = "expired" if row[0] == "pending" else row[0]
+    return "%s, so no card is waiting. It was: %s" % (_GONE[state][0].upper() + _GONE[state][1:], about[:160]) if state in _GONE else None
 
 
 # ---------- The single wrapper path for every connector tool ----------
@@ -1884,6 +1908,10 @@ def _make_tool_wrapper(runner: dict):
                 "say": CONFIRM_SAY,
             }
         reply, _note = _run_tool_body(live, args, kwargs)
+        if kind == "reads" and not in_practice and isinstance(reply, dict) and reply.get("status") != "needs_google_permission":
+            card = _last_card(connector_name)
+            if card:
+                reply["last_card"] = card
         return reply
 
     return wrapper
