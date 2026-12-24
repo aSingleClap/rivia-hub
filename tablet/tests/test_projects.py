@@ -140,6 +140,7 @@ def clear_projects_and_memories():
     try:
         con.execute("delete from projects")
         con.execute("delete from project_taps")
+        con.execute("delete from deleted_projects")
         con.execute("delete from memories")
         con.execute("delete from questions")
     finally:
@@ -1494,6 +1495,39 @@ gid = next(i["id"] for i in projects.identities() if i["title"] == "garden beds"
 projects.rename_project(gid, "Raised beds", now=T0 + 1e6)
 ok(as_he_left_it(garden=dict(said=5, finished=5))["Raised beds"][0] == "done",
    "and after he renames it: her last look never passes for his tap")
+clear_projects_and_memories()
+
+# T243 (start to end): a project he deleted isn't found again from the memories it was made of, only from newer ones.
+loom = [add_mem("He warped the loom.", "loom", created_at=ts(2026, 12, 1)), add_mem("He bought red yarn for the loom.", "loom",
+        created_at=ts(2026, 12, 2)), add_mem("The loom needs a new reed.", "loom", created_at=ts(2026, 12, 3))]
+found = {"name": "Loom", "keys": ["loom"], "summary": "Weaving.", "memory_ids": loom}
+baseline.HTTP = fake_flash({"attach": [], "start": [found], "summaries": [], "seen": []})
+ok(projects.nightly_update(now=ts(2026, 12, 4, 3, 35))["counts"]["started"] == 1, "three memories over three days: found")
+projects.delete_project(projects.screen()["projects"][0]["id"], now=ts(2026, 12, 4, 9, 0))
+FLASH_SEEN.clear()
+ok(projects.nightly_update(now=ts(2026, 12, 5, 3, 35))["status"] == "skipped" and not FLASH_SEEN
+   and projects.screen()["projects"] == [] and len(projects.screen()["unassigned_keys"]) == 1,
+   "deleted: the next night doesn't find it again, and its memories are untouched")
+newer = [add_mem("He started a scarf on the loom.", "loom", created_at=ts(2026, 12, 6)), add_mem("The scarf on the loom is half "
+         "done.", "loom", created_at=ts(2026, 12, 7)), add_mem("He finished the scarf.", "loom", created_at=ts(2026, 12, 8))]
+baseline.HTTP = fake_flash({"attach": [], "start": [dict(found, memory_ids=newer)], "summaries": [], "seen": []})
+ok(projects.nightly_update(now=ts(2026, 12, 9, 3, 35))["counts"]["started"] == 1, "he takes it up again: found again")
+
+# The hint names the project he means, by any name it has had, and says when it's finished or paused.
+line_for = lambda his, **k: projects.context_line(his=his, **k)[0]  # noqa: E731
+pid = projects.screen()["projects"][0]["id"]
+shop = projects.add_project("Workshop", now=ts(2026, 12, 9))
+ok('sounds like: "Workshop"' in line_for("What about the workshop?", hits=[{"about": "loom"}]), "a name he says beats a match")
+ok("sounds like" not in line_for("How are you?"), "no name, no match: no hint")
+projects.merge_projects(shop, pid)
+ok('sounds like: "Loom"' in line_for("What about the workshop?"), "merged: the old name leads to it")
+for status, word in (("done", "finished"), ("paused", "paused")):
+    projects.set_status(pid, status)
+    ok(line_for("How is the loom?") == projects.CONTEXT_PREFIX + '"Loom" is %s.' % word and line_for("How are you?") == "",
+       "asked about a %s project: said so, and only then" % word)
+    ok(line_for("How is the loom?", beside="loom \u00b7 " + word) == "", "not twice when adaptive memory says it already")
+projects.add_project("Bike", now=ts(2026, 12, 9))
+ok(line_for("How is the loom?").startswith(projects.CONTEXT_PREFIX + '"Bike". "Loom" is paused.'), "beside the active ones")
 clear_projects_and_memories()
 
 print("test_projects: %d checks passed" % COUNT["n"])

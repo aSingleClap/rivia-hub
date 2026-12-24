@@ -48,6 +48,7 @@ META_UPTO = "dream_upto"          # M4: the log is read and saved up to this tim
 ARCHIVE_NIGHTS = 3
 QUESTION_DAYS = 7
 META_WAIT = "dream_waited_night"
+OFF_PAGE = " [he took this off the Memory page]"
 
 INSTRUCTION = (
     "You are Rivia's memory, working while she sleeps. Rivia is an AI companion; Jordan is the man she talks with. "
@@ -67,7 +68,8 @@ INSTRUCTION = (
     "- When the log shows a memory is outdated or wrong, put it in replaces with its memory_id and the corrected "
     "fact. When it only adds detail, put it in updates. When he asked her to forget something, put the matching "
     "memory in forgets and make no new memory from those messages. When he asked her to remember something, make "
-    "it a memory.\n"
+    "it a memory. A line marked [he took this off the Memory page] says something he corrected or removed there "
+    "himself since: make no memory of it and don't change one back to it.\n"
     "- confidence is 0 to 1: how sure the log makes you.\n"
     "- Every new memory, update, replacement, forget and question lists source_event_ids: the [numbers] of the log "
     "lines it came from.\n"
@@ -188,6 +190,7 @@ def gather(cutoff):
             meta_obj = json.loads(r[5] or "{}") or {}
             ev.append({"id": r[0], "at": r[1], "kind": r[2], "chat": r[3] or "", "text": r[4],
                        "order": meta_obj.get("order"), "meta": meta_obj})
+        gone = memory.forgotten(con)
     finally:
         con.close()
     con = memory.memory_open()
@@ -200,7 +203,8 @@ def gather(cutoff):
               for r in con.execute("select id, text, why from questions where status = 'open' order by id")]
     finally:
         con.close()
-    return {"events": ev, "memories": mems, "questions": qs, "moods": moods(ev[0]["at"] if ev else cutoff, cutoff)}
+    return {"events": ev, "memories": mems, "questions": qs, "moods": moods(ev[0]["at"] if ev else cutoff, cutoff),
+            "forgotten": gone}
 
 
 def moods(start, end, limit=40):
@@ -262,7 +266,7 @@ def prompt_text(g):
                          (e["id"], local(e["at"]).strftime("%b %d %H:%M")))
             continue
         if e["kind"] == "tool":
-            mark = " [outside text]" if _is_untrusted_event(e) else ""
+            mark = (" [outside text]" if _is_untrusted_event(e) else "") + (OFF_PAGE if memory.PUT_AWAY in meta else "")
             lines.append("[%d] %s Rivia used %s%s: %s [tool: %s]" % (e["id"], local(e["at"]).strftime("%b %d %H:%M"),
                                                           _tool_connector_label(meta), mark,
                                                           " ".join(e["text"].split()), meta.get("tool", "")))
@@ -272,6 +276,8 @@ def prompt_text(g):
         tag = " (order: %s)" % e["order"] if e["order"] else ""
         if e["kind"] == "reply" and meta.get("after_untrusted") is True:
             tag += " [after reading outside text]"
+        if memory.PUT_AWAY in meta:
+            tag += OFF_PAGE
         chat = " (chat %s)" % e["chat"][:6] if e["chat"] else ""
         lines.append("[%d] %s %s%s%s: %s" % (e["id"], t.strftime("%b %d %H:%M"), who, chat, tag,
                                             " ".join(e["text"].split())))
@@ -478,6 +484,17 @@ def check(result, g):
     return p
 
 
+def leave_out_forgotten(result, g):
+    """The same for what he asked her to forget: a new memory of it, made from what was said before he asked, is left out
+    and the report says so. The model is told not to make one; this is for the night it does."""
+    gone, at_of = g["forgotten"], {e["id"]: e["at"] for e in g["events"]}
+    for key, label in (("new", "new memory"), ("updates", "memory update"), ("replaces", "memory replacement")):
+        kept = [it for it in result[key] if not gone.refuses(it["text"], {i: at_of[i] for i in it["source_event_ids"]})]
+        result["report"] += ["Skipped %s: he asked her to forget it, or took it off the Memory page." % label] * (
+            len(result[key]) - len(kept))
+        result[key] = kept
+
+
 # ---------- the call ----------
 
 def _call(b, api_key):
@@ -629,6 +646,7 @@ def run(now=None, manual=False):
         )
         if skipped_untrusted:
             counts["skipped_untrusted"] = skipped_untrusted
+        leave_out_forgotten(result, g)
         for k in LISTS:
             counts[k] = len(result[k])
         # Skill tree (Dec 4): each grade gets its line's time, so the evidence log can key it to that moment.

@@ -409,7 +409,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             raw_hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX + more)
                         if not gone.hides("%s %s" % (h["text"], h["about"] or ""))] if his else []
             hits = [h for h in raw_hits if h["id"] not in used][:HITS_MAX]
-            proj_hits = list(raw_hits)
+            about = memory.names_in(his)
+            proj_hits = [h for h in raw_hits if about & memory.names_in("%s %s" % (h["text"], h["about"] or ""))]
             # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
             if his:
                 try:
@@ -501,7 +502,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         proj_line, proj_count = "", 0
         try:
             import rivia_projects as projects
-            proj_line, proj_count = projects.context_line(hits=proj_hits, hides=gone.hides)
+            proj_line, proj_count = projects.context_line(hits=proj_hits, hides=gone.hides, his=his, beside=extra)
         except Exception:  # noqa: BLE001
             pass
         if "?" in extra:
@@ -637,7 +638,8 @@ def handle_item(body, now=None):
     con = memory.memory_open()
     try:
         con.execute("begin immediate")
-        if not con.execute("select 1 from memories where id = ?", (body["id"],)).fetchone():
+        said = con.execute("select text from memories where id = ?", (body["id"],)).fetchone()
+        if not said:
             con.execute("rollback")
             return 404, {"ok": False, "code": "unknown", "error": "no such memory"}
         if body["action"] == "forget":
@@ -652,6 +654,7 @@ def handle_item(body, now=None):
         con.execute("commit")
     finally:
         con.close()
+    memory.put_away(said[0], text if body["action"] == "edit" else None)    # today's own lines still say it
     return 200, {"ok": True, "id": body["id"], "action": body["action"]}
 
 

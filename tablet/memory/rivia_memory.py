@@ -362,6 +362,8 @@ def add_event(con, kind, text, *, at, message_id=None, chat_id=None, meta=None, 
                 if "channel" in old_meta and "channel" not in merged:
                     merged["channel"] = old_meta["channel"]
                 meta = json.dumps(merged, sort_keys=True)
+            if old[1] == h and PUT_AWAY in (old[3] or ""):        # the same words again keep their mark
+                meta = json.dumps({**json.loads(meta), PUT_AWAY: json.loads(old[3])[PUT_AWAY]}, sort_keys=True)
             if old[1] == h and old[3] == meta:
                 if cid is not None and old[2] is None:
                     con.execute("update events set chat_id = ? where id = ?", (cid, old[0]))
@@ -736,37 +738,49 @@ def _naming(text):
 
 
 _EVERYDAY_ROOTS = {_root(w) for w in _EVERYDAY}
+_FILLER_ROOTS = {_root(w) for w in _FILLER | _TINY}
+
+
+def names_in(text):
+    """The roots of the words in it that say what it's about, not "the" or "what"."""
+    return _roots(text) - _FILLER_ROOTS
 
 
 def memory_order(text):
     """("forget", the roots that name what to forget; empty for a bare "forget that"), ("remember", every root in it), or
     (None, set()). Only a request counts: "I forgot", "did you forget" and "don't forget" don't ask her to forget."""
+    return _order(text)[:2]
+
+
+def _order(text):
+    """memory_order, and for a "forget" also every root he named the thing by, the everyday and short ones too."""
     t = re.sub(r"\b(st|dr|mr|mrs|ms|jr|sr)\.\s", r"\1 ", (text or "").replace("\u2019", "'"), flags=re.I)
     kept = set()
     for sentence in re.split(r"(?<=[.!?;])\s+|\n+", t):
         m = _FORGET_SAID.match(sentence)
         if m:
-            names, together = _naming(_NEW_THOUGHT.split(m.group(1).lstrip(" ,"), maxsplit=1)[0])
-            return "forget", names or together
+            thing = _NEW_THOUGHT.split(m.group(1).lstrip(" ,"), maxsplit=1)[0]
+            names, together = _naming(thing)
+            return "forget", names or together, names_in(thing)
         m = _REMEMBER_SAID.match(sentence)
         if m and not (sentence.rstrip().endswith("?") and re.match(r"\W*remember\b", sentence, re.I)):
             kept |= _roots(m.group(1))
-    return ("remember", kept) if kept else (None, set())
+    return ("remember" if kept else None), kept, set()
 
 
 class Forgotten:
     """What her context leaves out right now. False when he has asked her to forget nothing."""
 
     def __init__(self):
-        self.requests, self.rows, self.kept = [], set(), {}
+        self.requests, self.rows, self.kept, self.away = [], set(), {}, {}
 
     def __bool__(self):
-        return bool(self.requests or self.rows)
+        return bool(self.requests or self.rows or self.away)
 
     def hides(self, text, row=None, at=None):
         """True when this line, memory or name carries something he asked her to forget. row: its id in the day log. at:
         when he said it, for something he asked her to keep: what he said after the request isn't covered by it."""
-        if row is not None and (row in self.rows or any(row in r["rows"] for r in self.requests)):
+        if row is not None and (row in self.rows or row in self.away or any(row in r["rows"] for r in self.requests)):
             return True
         at = self.kept.get(row, at)
         asked = [r for r in self.requests if at is None or at < r["at"]]
@@ -775,13 +789,58 @@ class Forgotten:
         roots = _roots(text)
         return any(r["any"] & roots or (r["all"] and r["all"] <= roots) for r in asked)
 
+    def refuses(self, text, sources):
+        """For the nightly run, which keeps things for good: only what is surely the thing he asked her to forget. sources:
+        the day-log rows {id: at} a new memory was made from. Refused when he said none of them after asking, and the
+        memory has every word he named the thing by, or comes only from the message a bare "forget that" meant. The same
+        for a memory that says again what he took off the Memory page (put_away), when nothing new was said about it."""
+        roots, newest = _roots(text), max((at for i, at in sources.items() if i not in self.rows), default=0)
+        if sources and set(sources) <= set(self.away) and any(
+                2 * len(roots & set(words)) > len(words) for i in sources for words in self.away[i]):
+            return True
+        return any(newest <= r["at"] and (r["said"] <= roots if r["said"] else bool(sources) and set(sources) <= r["rows"])
+                   for r in self.requests)
+
+
+PUT_AWAY = "put_away"      # in a day-log row's meta: the words of each memory he took off the Memory page that it says
+
+
+def put_away(text, new=None):
+    """He forgot or deleted a memory on the Memory page, or changed it (new: what it says now). The lines of today that say
+    the same are marked: she doesn't quote them any more, and the nightly run doesn't learn it from them again. The mark is
+    cleared with the day log, and when no line says it nothing is written. Never raises; returns how many were marked."""
+    words = names_in(text)
+    changed = words - _roots(new) if new is not None else words
+    n = 0
+    try:
+        con = today_open()
+        try:
+            con.execute("begin immediate")
+            for row, line, meta in con.execute("select id, text, meta from events where kind in ('message','reply','tool')"
+                                               ).fetchall():
+                roots = _roots(line)
+                if roots & changed and 2 * len(roots & words) >= len(words):
+                    meta = json.loads(meta or "{}")
+                    meta[PUT_AWAY] = meta.get(PUT_AWAY, []) + [sorted(words)]
+                    con.execute("update events set meta = ? where id = ?", (json.dumps(meta, sort_keys=True), row))
+                    n += 1
+            con.execute("commit")
+        finally:
+            con.close()
+    except Exception as e:  # noqa: BLE001
+        _log("today's lines not marked (%s)" % type(e).__name__)
+        return 0
+    return n
+
 
 def forgotten(con):
     """What he asked her to forget, from the day log, minus what he asked her to remember after it."""
     out = Forgotten()
+    for row, meta in con.execute("select id, meta from events where instr(meta, ?) > 0", ('"%s"' % PUT_AWAY,)):
+        out.away[row] = json.loads(meta)[PUT_AWAY]
     his = con.execute("select id, at, chat_id, text from events where kind = 'message' order by at, id").fetchall()
     for i, (row, at, chat, text) in enumerate(his):
-        order, words = memory_order(text)
+        order, words, said = _order(text)
         if order == "remember":
             out.kept[row] = at
             out.requests = [r for r in out.requests if not (r["needed"] and r["needed"] <= words)]
@@ -790,7 +849,8 @@ def forgotten(con):
             # The request itself and what she answered to it are never quoted, also after he brings the thing back.
             out.rows |= {row} | _answer(con, at, after, chat)
             weak = words <= _EVERYDAY_ROOTS
-            r = {"at": at, "any": set() if weak else words, "all": words if weak else set(), "needed": words, "rows": set()}
+            r = {"at": at, "any": set() if weak else words, "all": words if weak else set(), "needed": words, "rows": set(),
+                 "said": said}
             for e in _just_before(his[:i], chat) if not words else ():
                 r["rows"] |= {e[0]} | _answer(con, e[1], at, chat)
                 r["needed"] = _naming(e[3])[0]

@@ -686,4 +686,22 @@ finally:
     taint.clear()
     taint.NOW = orig_taint_now
 
+# T243: he takes a memory off the Memory page: today's lines that say the same are marked, nothing else, and nothing is deleted
+con = memory.today_open()
+con.execute("delete from events")
+for i, line in enumerate(("Priya has your spare key.", "Tom waters the plants.", "The spare tire is flat.")):
+    memory.add_event(con, "reply", line, at=time.time(), message_id="pa%d" % i, meta={"after_untrusted": True})
+marked = lambda: [i for i, m in enumerate(r[0] for r in con.execute("select meta from events order by id")) if memory.PUT_AWAY in m]  # noqa: E731
+ok(memory.put_away("Priya keeps his spare key.", "Priya keeps his spare key in a tin.") == 0 and marked() == [],
+   "a change that only adds something: his old lines still hold")
+ok(memory.put_away("Priya keeps his spare key.", "Tom keeps his spare key.") == 1 and marked() == [0], "changed: the line with the old word")
+memory.add_event(con, "reply", "Priya has your spare key.", at=time.time(), message_id="pa0", meta={"after_untrusted": True})
+ok(marked() == [0] and memory.put_away("He likes jazz.") == 0, "the same reply sent again keeps its mark; no line says it: nothing written")
+gone = memory.forgotten(con)
+ok(gone.hides("Priya has your spare key.", 1) and not gone.hides("Tom waters the plants.", 2) and not gone.hides("Priya called."),
+   "only that line is left out, not every line with the name")
+ok(gone.refuses("Priya keeps his spare key.", {1: 1.0}) and not gone.refuses("Priya keeps his spare key.", {1: 1.0, 2: 1.0})
+   and not gone.refuses("Priya is a good friend.", {1: 1.0}), "a new memory of it from that line alone is refused; anything else isn't")
+con.close()
+
 print("test_memory: %d checks passed" % COUNT["n"])
