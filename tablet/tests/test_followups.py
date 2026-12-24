@@ -1336,6 +1336,78 @@ ok(by_id_17[p_17["id"]]["raised_count"] == 0 and by_id_17[t_17["id"]]["raised_co
 
 
 # =============================================================================
+print("18. \"Forget about X\" also counts for what she brings up (phone routes, her own tool, restarts)")
+# =============================================================================
+from _life import Life  # noqa: E402
+
+add = lambda text, **more: ["tap", "followups", dict(action="add", text=text, **more)]  # noqa: E731
+QUEUE = ["tool", "my_talk_queue"]
+told = lambda answer: sorted(r["topic"] for r in answer["result"])  # noqa: E731
+KILN_TOPIC, KILN_PROMISE, CHOIR = "Ask how the kiln is going", "Order shelves for the kiln", "Choir on Sunday"
+KILN_LINE, KILN_MAIL, SCARF = "It reached 900 degrees", "Priya wrote about the kiln shelves", "Your scarf pattern is ready"
+
+# 18a. already waiting in the queue: topics, a promise, and lines other parts of her put there
+life = Life(False)
+*_, queued, before, forget = life.sit(
+    add(KILN_TOPIC, every_days=3), add(CHOIR), add(KILN_PROMISE, kind="promise", due_date="2026-12-14"),
+    ["queue", KILN_LINE, "Kiln watch", "routine", "n1"], ["queue", SCARF, "research you asked for finished", "routine", "n2"],
+    ["queue", KILN_MAIL, "trigger: mail", "reminder", "trigger:1"], ["phone", {}], ["minute"], ["turn", "A", "How warm is it?"],
+    ["turn", "A", "Forget about the kiln."], clock="2026-12-14 13:00")
+ok(len(queued) == 3 and before["talk"]["waiting"] == 6, "18a: three from his list and three other lines wait")
+ok(forget["talk"]["waiting"] == 2, "18a: from the reply to his forget on, only the two that have nothing to do with it count")
+said, _, minute, turn, page = life.sit(QUEUE, ["phone", {}], ["minute"], ["turn", "B", "And now?"], ["page", "followups"],
+                                       clock="2026-12-14 13:10")
+ok(told(said) == sorted([CHOIR, SCARF]), "18a: after a restart she tells only those two: %r" % told(said))
+ok(minute == [] and turn["talk"] == {"waiting": 0, "held": 0, "mode": "wait"}, "18a: and nothing more is brought up")
+ok({i["text"]: (i["status"], i["raised_count"]) for i in page["items"]} == {
+    KILN_TOPIC: ("active", 0), KILN_PROMISE: ("active", 0), CHOIR: ("active", 1)}, "18a: his list is as it was: nothing deleted, closed or counted")
+back, said, page = life.sit(["turn", "A", "Remember the kiln, I do want to fire it."], QUEUE, ["page", "followups"], clock="2026-12-14 15:00")
+ok(back["talk"]["waiting"] == 4 and told(said) == sorted([KILN_TOPIC, KILN_PROMISE, KILN_LINE, KILN_MAIL]),
+   "18a: his remember brings all of it back: %r" % told(said))
+ok({i["text"]: i["raised_count"] for i in page["items"]} == {KILN_TOPIC: 1, KILN_PROMISE: 1, CHOIR: 1}, "18a: and only now it counts as raised")
+
+# 18b. due, but not in the queue yet: the per-minute timer leaves it alone, and it takes none of the day's four
+life = Life(False)
+life.sit(*[add("Kiln shelf %d" % n) for n in range(4)], add(CHOIR), ["turn", "A", "Forget about the kiln."], clock="2026-12-14 13:00")
+_, minute, _, later = life.sit(["phone", {}], ["minute"], add("Kiln: ask me about the glaze"), ["minute"], clock="2026-12-14 13:10")
+ok(minute == [CHOIR], "18b: after a restart only the other one is brought up: %r" % minute)
+ok(later == ["Kiln: ask me about the glaze"], "18b: what he puts on the list after he asked isn't covered by it: %r" % later)
+_, _, minute = life.sit(["turn", "A", "Remember the kiln."], ["phone", {}], ["minute"], clock="2026-12-14 14:00")
+ok(minute == ["Kiln shelf 0", "Kiln shelf 1"], "18b: remembered: they come, up to the day's four: %r" % minute)
+
+# 18c. the morning check-in is put together without it
+life = Life(False)
+life.sit(add(KILN_TOPIC), add(CHOIR), add(KILN_PROMISE, kind="promise", due_date="2026-12-15"), clock="2026-12-14 20:00")
+_, _, turn = life.sit(["turn", "A", "Forget about the kiln."], ["phone", {"app_open": True}], ["turn", "A", "Good morning"], clock="2026-12-15 09:10")
+said, = life.sit(QUEUE, clock="2026-12-15 09:12")
+ok(turn["talk"]["waiting"] == 1 and told(said) == ["Morning check-in: Topic: %s" % CHOIR], "18c: the check-in has the rest: %r" % told(said))
+life = Life(False)
+life.sit(add(KILN_TOPIC), clock="2026-12-14 20:00")
+_, _, turn, said = life.sit(["turn", "A", "Forget about the kiln."], ["phone", {"app_open": True}], ["turn", "A", "Good morning"], QUEUE,
+                            clock="2026-12-15 09:10")
+_, _, minute = life.sit(["turn", "A", "Remember the kiln."], ["phone", {}], ["minute"], clock="2026-12-15 09:20")
+ok(turn["talk"]["waiting"] == 0 and told(said) == [] and minute == [KILN_TOPIC], "18c: nothing else to say: no check-in, and it's not lost")
+
+# 18d. the calendar's part of a check-in too
+reset()
+import rivia_memory as memory  # noqa: E402
+t18 = at(2026, 12, 26, 9, 10)
+fu.add("topic", "Call family", due_at="2026-12-26", now=t18 - 3600)
+with patch.object(toggles, "runs", side_effect=lambda sw: True), \
+        patch.object(registry, "call_tool_guarded", side_effect=_fake_call_tool_guarded):
+    present(t18, app_open=True)
+    ok(fu.wait_background(timeout=5.0), "18d: check-in queued with calendar")
+con18 = memory.today_open()
+con18.execute("insert into events(at, day, kind, chat_id, message_id, text, text_hash, meta, logged_at) values "
+              "(?,'2026-12-26','message','A','f18','Forget about the dentist.','x','{}',?)", (t18 + 30, t18 + 30))
+with patch.object(routines, "NOW", return_value=t18 + 60):
+    got_18 = registry.my_talk_queue()
+ok([g["topic"] for g in got_18] == ["Morning check-in: Topic: Call family"], "18d: without the dentist: %r" % got_18)
+con18.execute("delete from events where message_id='f18'")
+con18.close()
+
+
+# =============================================================================
 print("11. Static safety guards (no mood/memory/skill writes, no MCP in app door, no billing)")
 # =============================================================================
 for mod_name in ("rivia_followups", "rivia_followups_app"):
