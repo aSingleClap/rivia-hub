@@ -671,9 +671,8 @@ def view(con=None, now=None, tune=None):
         "reactions": learnings[-10:],
         "bits_cooling": len(bits),
         "fixed_rules": FIXED_RULES,
-        "waits_on": ["Her replies only change once Step 3's rewording pass is live (parked). Until then this is "
-                     "what she would have done.",
-                     "Learning and the joke cooldown stay empty until her replies are actually styled.",
+        "waits_on": ["Her style goes with each reply as one line while 8.10 is on.",
+                     "The joke cooldown stays empty until her replies are reworded (3.6).",
                      "Your energy is judged against your normal from Step 7, so it needs enough typed messages "
                      "in a situation first. Until then only what you say (\"I'm stressed\") counts."],
     }
