@@ -379,9 +379,9 @@ try:
     import rivia_memory_app as _mapp
     _orig_after, _seen = _mapp.context_after, []
 
-    async def _spy(after=None, record=True, limit=None, **more):
+    async def _spy(after=None, record=True, limit=None):
         _seen.append(limit)
-        return await _orig_after(after, record=record, limit=limit, **more)
+        return await _orig_after(after, record=record, limit=limit)
     _mapp.context_after = _spy
     try:
         for q_s in ("", "&mem_max=8000", "&mem_max=99999", "&mem_max=100", "&mem_max=abc"):

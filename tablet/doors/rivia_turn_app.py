@@ -208,7 +208,9 @@ async def _run_line(after):
 
 async def _run_memory(after, record, mem_max=None, live=False, chat=None):
     import rivia_memory_app as mapp
-    return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max, live), live=live, chat=chat)
+    if not live:
+        return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max))
+    return await mapp.context_after(after, record=record, limit=mapp.mem_limit(mem_max, live=True), live=True, chat=chat)
 
 
 async def _run_actions(record):
