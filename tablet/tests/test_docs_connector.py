@@ -1660,9 +1660,15 @@ sh_p = t_create("sheet", "T253 Prices", {"sheet_name": "Sheet1", "rows": [["Item
 reg.call_tool_guarded("files_read", {"file": sh_p})
 
 
+LAST_ARGS = {}
+
+
 def t_card_text(fid, change):
     """What HE sees for this change, or her answer when no card is made. The card is declined again."""
     c = t_card(fid, change)
+    LAST_ARGS.clear()
+    if c.get("confirm_id"):
+        LAST_ARGS.update(t_pending_args(c["confirm_id"])[0])
     if not c.get("confirm_id"):
         return "no card: %s" % json.dumps(c, ensure_ascii=False)[:300]
     shown = t_shown(c["confirm_id"])
@@ -1758,6 +1764,75 @@ ok(r_pic.get("code") == "clash", "a picture he added counts as a change: %s" % (
 reg.call_tool_guarded("files_read", {"file": d_p})
 text = t_card_text(d_p, {"op": "replace_all", "text": "All new"})
 ok("1 picture" in text, "the card says that a picture goes too: %s" % text)
+taint.clear()
+
+# ---- T261: what came up in the conversations of Dec 24, 9:20 AM ----
+# Rows she sent as text or as numbered parts: three tries for one sheet, two for one price.
+taint.clear()
+for label, rows in (
+    ("lists as text", ['["Item", "Cost"]', '["Gas", 40]', '["Total", "=SUM(B2:B2)"]']),
+    ("lists as text without quotes", ["[Item, Cost]", "[Gas, 40]", "[Total, =IF(B2>10,SUM(B2:B2),0)]"]),
+    ("numbered parts", [{"part_0": "Item", "part_1": "Cost"}, {"part_0": "Gas", "part_1": 40}, {"part_1": "=SUM(B2:B2)", "part_0": "Total"}]),
+):
+    fid_r = t_create("sheet", "T261 %s" % label, {"rows": rows})
+    seen_r = (reg.call_tool_guarded("files_read", {"file": fid_r}) if fid_r else {}).get("rows") or []
+    ok(len(seen_r) == 3 and seen_r[0] == ["Item", "Cost"] and seen_r[1] == ["Gas", "40"] and seen_r[2][0] == "Total" and len(seen_r[2]) == 2,
+       "a new sheet from %s: %s" % (label, seen_r))
+taint.clear()
+reg.call_tool_guarded("files_read", {"file": sh_p})
+text = t_card_text(sh_p, {"op": "replace_rows", "rows": [{"part_0": "Food", "part_1": 30}], "start_row": 2})
+ok("B2: 77 -> 30" in text, "one price as numbered parts, at the first try: %s" % text)
+text = t_card_text(sh_p, {"op": "append_rows", "rows": ["Toll", "[urgent]"]})
+ok("Add 1 row: Toll, [urgent]" in text, "a cell that only looks like a list stays a cell: %s" % text)
+# T262 (review): reading her loosely must never put something into other cells than she means.
+text = t_card_text(sh_p, {"op": "update_range", "range": "B2:B3", "rows": ["[urgent]", "[later]"]})
+ok("B2: 77 -> [urgent]" in text and "B3: 40 -> [later]" in text, "cells in brackets keep them, also when there are two: %s" % text)
+text = t_card_text(sh_p, {"op": "append_rows", "rows": ["['a, b', 3]"]})
+ok("Add 1 row: a, b, 3" in text and len(json.loads(LAST_ARGS["change"])["rows"][0] if isinstance(LAST_ARGS["change"], str) else LAST_ARGS["change"]["rows"][0]) == 2,
+   "a comma inside single quotes doesn't split a cell: %s %s" % (text, LAST_ARGS))
+text = t_card_text(sh_p, {"op": "append_rows", "rows": ["[it's here, 3, 'open]"]})
+ok(text.startswith("no card"), "a list that can't be read for certain is refused: %s" % text[:120])
+for sent, why in (
+    ({"op": "update_range", "range": "B2:B3", "rows": ["a", "b", "c"]}, "three values for two cells of one column"),
+    ({"op": "update_range", "range": "B2:B3", "rows": [["a", "b"], ["c", "d"]]}, "two columns for one"),
+    ({"op": "update_range", "range": "A2:B2", "rows": [["a", "b"], ["c", "d"]]}, "two rows for one"),
+):
+    c_w = t_card(sh_p, sent)
+    ok(c_w.get("code") == "bad_input" and "B2" in str(c_w.get("msg")) and not c_w.get("confirm_id"), "%s: refused, nothing beside the range: %s" % (why, str(c_w.get("msg"))[:170]))
+text = t_card_text(sh_p, {"op": "update_range", "range": "Sheet1!A2", "rows": [["Food", "31"]]})
+ok("B2: 77 -> 31" in text, "from a single start cell a row may go on to the right: %s" % text)
+wrong = t_card(sh_p, {"op": "append_rows", "rows": [{"Item": "Toll", "Price": 12}]})
+ok(wrong.get("code") == "bad_input", "names that aren't numbered are not guessed: %s" % wrong.get("code"))
+
+# After his Cancel she said the card was still waiting: all she got was "he declined '...'", cut off after 120 characters. What happened
+# has to stand first.
+def told_after(decision, change, between=None):
+    connectors.consume_decided_actions(record=True)
+    taint.mark(taint.DEFAULT_SOURCE)
+    c = t_card(sh_p, change)
+    if between:
+        between()
+    connectors.decide_pending(c["confirm_id"], decision, door="app_button")
+    return connectors.consume_decided_actions(record=True)[-1]
+
+
+reg.call_tool_guarded("files_read", {"file": sh_p})
+price = {"op": "update_range", "range": "Sheet1!B2", "rows": [["31"]]}
+said = told_after("decline", price)
+ok(said["state"] == "declined" and "nothing was changed" in said["summary"][:120] and "card is gone" in said["summary"][:120] and "T253 Prices" in said["summary"][:120],
+   "after Cancel: %s" % said["summary"][:120])
+ok("(after reading" not in said["summary"], "without the note that is only for him: %s" % said["summary"][:60])
+
+
+def he_types():
+    FAKE.sheets[sh_p]["values"]["Sheet1"][1][1] = 88
+
+
+said = told_after("confirm", price, between=he_types)
+ok(said["state"] == "failed" and "Not changed: the file was edited after I read it" in said["summary"][:120], "after a tap that changed nothing: %s" % said["summary"][:120])
+reg.call_tool_guarded("files_read", {"file": sh_p})
+said = told_after("confirm", price)
+ok(said["state"] == "confirmed" and said["summary"].startswith("Edit Google Sheet"), "after a tap that worked: %s" % said["summary"][:120])
 taint.clear()
 
 google.CONNECTOR_HTTP = ORIG_HTTP

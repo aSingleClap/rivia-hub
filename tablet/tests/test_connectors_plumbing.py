@@ -593,9 +593,9 @@ try:
     st_pv, r_pv = http(BASE, "/phone/v1/turn/context?preview=1", APP_TOK)
     expected_actions = [
         {"summary": "Add hello mark 'dentist-tue'", "state": "confirmed"},
-        {"summary": "Add hello mark 'skip-this'", "state": "declined"},
-        {"summary": "Add hello mark 'too-late'", "state": "expired"},
-        {"summary": "Add hello mark 'direct-expire'", "state": "expired"},
+        {"summary": "(he tapped Cancel: nothing was changed and this card is gone) Add hello mark 'skip-this'", "state": "declined"},
+        {"summary": "(nobody tapped in time: nothing was changed and this card is gone) Add hello mark 'too-late'", "state": "expired"},
+        {"summary": "(nobody tapped in time: nothing was changed and this card is gone) Add hello mark 'direct-expire'", "state": "expired"},
         {"summary": "Add hello mark 'secret-fail-arg'", "state": "failed"},
     ]
     ok(st_pv == 200 and r_pv.get("actions") == expected_actions,
@@ -1523,14 +1523,19 @@ try:
            "reply-driven taint forces mode-2 connector acting tool to Confirm")
         http(BASE, "/phone/v1/settings/connectors/confirm", APP_TOK, {"id": m_dyn_t["confirm_id"], "decision": "decline"})
 
-        # Reply with untrusted=True but ok=False must NOT start taint
+        # T253: a refusal can carry text from a file or an email too (clash, read_first). It says so with untrusted=True and counts.
         connectors.clear_taint()
         connectors._TOOL_RUNNERS["with_tests_echo"]["fn"] = lambda word="ok": {
             "ok": False, "code": "bad_input", "untrusted": True, "source": "calendar_invite"
         }
         r_dyn_fail = asyncio.run(call_rivia("with_tests_echo", {"word": "err"}))
-        ok(r_dyn_fail.get("ok") is False and connectors.is_tainted() is False,
-           "failed reply (ok=False) with untrusted=True does NOT start taint")
+        ok(r_dyn_fail.get("ok") is False and connectors.is_tainted() is True,
+           "a refusal that carries outside text (untrusted=True) starts taint")
+        connectors.clear_taint()
+        connectors._TOOL_RUNNERS["with_tests_echo"]["fn"] = lambda word="ok": {"ok": False, "code": "bad_input"}
+        r_dyn_plain = asyncio.run(call_rivia("with_tests_echo", {"word": "err"}))
+        ok(r_dyn_plain.get("ok") is False and connectors.is_tainted() is False,
+           "a plain failure without outside text does NOT start taint")
 
         # 9e. Phone taint route POST /phone/v1/settings/connectors/taint (512-byte cap, app token only, never clears)
         orig_taint_now = taint.NOW

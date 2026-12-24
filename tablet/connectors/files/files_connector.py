@@ -532,6 +532,51 @@ def _as_she_means_it(change: dict) -> dict:
     return out
 
 
+_PART_KEY = re.compile(r"^(?:part|col|column|cell|value|field)?[_ ]?(\d{1,3})$", re.IGNORECASE)
+
+
+def _row_lists(rows: list) -> list:
+    """Rows she wrote as text ('["Gas", 40]', '[Gas, 40]') or as numbered parts ({"part_0": "Gas", "part_1": 40}) as real lists. Text only
+    when every row looks like a list of several cells: "[urgent]" is a cell. Anything else stays as it is."""
+    rows = [_parse_maybe_json(r) for r in rows]
+    if rows and all(isinstance(r, str) and r.strip().startswith("[") and r.strip().endswith("]") and "," in r for r in rows):
+        rows = [_list_from_text(r.strip()) for r in rows]
+    out = []
+    for r in rows:
+        keys = {k: _PART_KEY.match(str(k)) for k in r} if isinstance(r, dict) else {}
+        if keys and all(keys.values()):
+            r = [r[k] for k in sorted(keys, key=lambda k: int(keys[k].group(1)))]
+        out.append(r)
+    return out
+
+
+def _list_from_text(text: str):
+    """'[Gas, 40]' or "['a, b', 3]" as a list of cells. Commas inside quotes and inside a formula's brackets don't count. When a quote is never
+    closed it isn't clear where the cell ends: then it is no row at all, and the change is refused with the right shape."""
+    cells, inner, i = [], text[1:-1], 0
+    while True:
+        while i < len(inner) and inner[i] == " ":
+            i += 1
+        quote = inner[i] if i < len(inner) and inner[i] in "'\"" else ""
+        if quote:
+            end = inner.find(quote, i + 1)
+            rest = inner[end + 1:].lstrip(" ") if end > 0 else "?"
+            if rest and not rest.startswith(","):
+                return {"unclear": text}
+            cells.append(inner[i + 1:end])
+            i = len(inner) - len(rest)
+        else:
+            start, depth, in_text = i, 0, False
+            while i < len(inner) and (inner[i] != "," or depth > 0 or in_text):
+                in_text ^= inner[i] == '"'
+                depth += (inner[i] in "({") - (inner[i] in ")}")
+                i += 1
+            cells.append(inner[start:i].strip())
+        if i >= len(inner):
+            return cells
+        i += 1
+
+
 def _rows_as_she_means_them(change: dict) -> None:
     for name in _ROW_NAMES:
         if "rows" not in change and name in change:
@@ -542,16 +587,15 @@ def _rows_as_she_means_them(change: dict) -> None:
     if not isinstance(rows, list):
         rows = [rows]
     numbers, plain = [], []
-    for r in rows:
-        r = _parse_maybe_json(r)
+    for r in _row_lists(rows):
         if isinstance(r, dict):
             numbers.append(r.get("row"))
             r = next((r[k] for k in ("rows",) + _ROW_NAMES if isinstance(r.get(k), list)), r)
         plain.append(r)
     if plain and not any(isinstance(r, (list, dict)) for r in plain):
-        # a flat list: down the column when the range is one column of that length, else one row
+        # a flat list: down the column when the range is one column, else one row
         r1, c1, r2, c2 = _parse_cells(_split_sheet_range(str(change.get("range") or ""), "Sheet1")[1])
-        down = c1 is not None and c1 == c2 and r1 is not None and r2 is not None and r2 - r1 + 1 == len(plain) > 1
+        down = None not in (r1, c1, r2, c2) and c1 == c2 and r2 > r1 and len(plain) > 1
         plain = [[v] for v in plain] if down else [plain]
     if "start_row" not in change and numbers and all(isinstance(n, int) for n in numbers):
         if numbers != list(range(numbers[0], numbers[0] + len(plain))):
@@ -686,7 +730,7 @@ def _normalize_sheet_rows(content, default_sheet: str = "Sheet1") -> tuple[str |
     norm_rows: list[list] = []
     cells = 0
     total_chars = 0
-    for r in raw_rows:
+    for r in _row_lists(raw_rows):
         if not isinstance(r, list):
             return None, None, 0, "Each row in sheet content must be a list of cell values."
         out_row = []
@@ -1731,10 +1775,20 @@ def _sheet_target(change: dict, op: str, rows: list[list], sheet_name: str) -> t
         target_range = str(change.get("range") or "").strip()
         if not target_range or not _A1_RANGE_RE.match(target_range):
             return None, _fail("bad_input", "update_range requires a valid A1 'range' (e.g. 'Sheet1!A2:C3').")
-        if "!" not in target_range:
-            sh, cells = _split_sheet_range(target_range, sheet_name)
-            if cells:
-                target_range = "%s!%s" % (sheet_name, cells)
+        cells = _split_sheet_range(target_range, sheet_name)[1]
+        tab = target_range.rsplit("!", 1)[0] if "!" in target_range else sheet_name
+        r1, c1, r2, c2 = _parse_cells(cells)
+        if r1 is not None and c1 is not None:
+            # From here on the range is exactly what gets written: that is compared with what she saw, and stands on his card (T262).
+            tall, wide = max(1, len(rows)), max((len(r) for r in rows), default=1) or 1
+            if ":" in cells and (r2 is not None and tall > r2 - r1 + 1 or c2 is not None and wide > c2 - c1 + 1):
+                return None, _fail("bad_input", "%d row(s) with up to %d cell(s) don't fit into %s. Name the whole range they go into, or only its first cell."
+                                   % (tall, wide, cells))
+            first = "%s%d" % (_col_index_to_letters(c1), r1)
+            last = "%s%d" % (_col_index_to_letters(c1 + wide - 1), r1 + tall - 1)
+            cells = first if first == last else "%s:%s" % (first, last)
+        if cells:
+            target_range = "%s!%s" % (tab, cells)
         return target_range, None
     start_row = change.get("start_row")
     if not isinstance(start_row, int) or isinstance(start_row, bool) or start_row < 1:
