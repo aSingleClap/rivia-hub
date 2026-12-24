@@ -240,5 +240,26 @@ rem_desc = next(t["description"] for t in cal_man["tools"] if t["name"] == "cale
 ok("NO day or time at all" in rem_desc and "do NOT ask when" in rem_desc and "end of his quiet hours" in rem_desc,
    "calendar_reminder_add defaults no-time reminders to end of quiet hours instead of asking")
 
+# 8. T247: my_talk_queue tells her what to do with what waits, and says plainly when nothing is waiting
+tq_entry = next(e for e in registry.all_entries() if e.name == "my_talk_queue")
+tq_desc = tq_entry.description.lower()
+ok(all(w in tq_desc for w in ("every time, name and date", "good morning", "first event and its time",
+                              "promise that's due", "the topic", "never leave one out")),
+   "my_talk_queue description: tell him each one with every time, name and date; a good morning with first event and its time, the promise due and the topic; never leave one out")
+ok(all(w in tq_desc for w in ("never call it a check-in", "a queue", "an item", "never say 'check in'",
+                              "only tell him what is in this answer", "cut off")),
+   "my_talk_queue description: never call it a check-in, a queue or an item")
+with patch.object(registry, "my_talk_queue", return_value=[]):
+    empty_door = registry.call_tool_guarded("my_talk_queue", {})
+    empty_direct = registry.my_talk_queue()
+ok(isinstance(empty_door, dict) and empty_door.get("result") == []
+   and empty_door.get("say") == "Nothing is waiting. Tell him so; don't make anything up.",
+   "my_talk_queue on the door with nothing waiting returns result=[] plus the plain 'Nothing is waiting' line")
+ok(empty_direct == [], "registry.my_talk_queue() still returns the plain empty list for code that reads the list")
+waiting_rows = [{"id": 7, "topic": "Morning check-in: First up: Dentist at 10:30 AM", "source": "reminder"}]
+with patch.object(registry, "my_talk_queue", return_value=waiting_rows):
+    full_door = registry.call_tool_guarded("my_talk_queue", {})
+ok(full_door == waiting_rows, "my_talk_queue on the door returns the waiting list unchanged while something waits")
+
 print(f"\n{passed}/{passed + failed} iron-1 repair checks passed")
 sys.exit(0 if failed == 0 else 1)

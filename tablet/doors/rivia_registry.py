@@ -493,10 +493,23 @@ def add_trigger(
 
 
 # Notes from untrusted tools start the 10-minute outside-text taint inside read_waiting_notes().
+NOTHING_WAITING_SAY = "Nothing is waiting. Tell him so; don't make anything up."
+
+
 def my_talk_queue() -> list[dict]:
     """Read waiting topics when Jordan asks and mark them told."""
     import rivia_speak
     return rivia_speak.read_waiting()
+
+
+def talk_queue_for_door():
+    """What Rivia's door hands her for my_talk_queue (T247). The list itself is unchanged while something waits.
+    When nothing is waiting, she gets a plain line instead of an empty list, so she says so and makes nothing up.
+    Code that reads the list directly (registry.my_talk_queue) is not changed."""
+    rows = my_talk_queue()
+    if isinstance(rows, list) and not rows:
+        return {"result": [], "say": NOTHING_WAITING_SAY}
+    return rows
 
 
 # ---- Wishlist 5+29: follow-ups (topics, promises, morning check-in, mutes) ----
@@ -836,12 +849,21 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="my_talk_queue",
-        description="When Jordan asks what you wanted to talk about, read waiting topics and mark them told.",
+        description=(
+            "When Jordan asks what you wanted to talk about, or you speak up by yourself, read what is waiting for him "
+            "and mark it told. Tell him each one now, in everyday words, with every time, name and date it carries. "
+            "A morning check-in is a good morning with his first event and its time, the promise that's due and the "
+            "topic. Never call it a check-in, a queue or an item, never say 'check in', and never leave one out. "
+            "Only tell him what is in this answer: never say something was cut off or left over from earlier, and "
+            "never bring up anything that is not listed here. If the answer says nothing is waiting, tell him so in "
+            "one plain sentence; don't make anything up, don't guess that something slipped or was left over from "
+            "earlier, and don't call it a queue."
+        ),
         label="Self",
         switch=None,
         kind="reads",
         time_budget_s=5,
-        fn=my_talk_queue,
+        fn=talk_queue_for_door,
         summary="waiting talk topics",
     ),
     ToolEntry(
