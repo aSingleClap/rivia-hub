@@ -263,7 +263,9 @@ def wire(fake_http):
     google.connector_api_request = wrapped_api_request
     kit._google_api_request = wrapped_api_request
     kit.own_google_file = scripts_guard.find_own_file
-    connectors.KIT_PUBLIC = connectors.KIT_PUBLIC | frozenset({"own_google_file"})
+    kit.describe_script = scripts_guard.describe_code
+    kit.script_files = scripts_guard.script_files
+    connectors.KIT_PUBLIC = connectors.KIT_PUBLIC | frozenset({"own_google_file", "describe_script", "script_files"})
     connectors._PUBLIC_CACHE.clear()
 
     def unwire():
@@ -441,7 +443,11 @@ try:
     # =========================================================================
     print("3. read_first, scripts_read (fenced + taint), scripts_change, and clash")
     # =========================================================================
-    # Calling scripts_change BEFORE scripts_read must fail with read_first and return current code (zero PUTs)
+    # She last had this code in front of her more than half an hour ago (another chat, say): scripts_change must hand her the
+    # current code first and write nothing, or she would replace his script with the part she happens to think of.
+    con_old = kit.open_db("scripts", "scripts.db")
+    con_old.execute("update scripts set seen_at = seen_at - 1860 where file_id = ?", (SHEET_ID,))
+    con_old.close()
     cv_s = connectors._CURRENT_CONNECTOR.set("scripts")
     cv_k = connectors._CURRENT_KIND.set("acts")
     try:
@@ -451,9 +457,8 @@ try:
         ok(rf["ok"] is False and rf["code"] == "read_first" and puts_after == puts_before
            and rf.get("untrusted") is True and rf.get("source") == "scripts"
            and "outside text" in (rf.get("outside_text_notice") or "").lower()
-           and SECRET_CODE_1 in (rf.get("current_code") or "")
            and SECRET_CODE_1 in ((rf.get("latest") or {}).get("code") or ""),
-           "scripts_change before reading fails with read_first, zero PUTs, returns fenced current code")
+           "scripts_change long after she last saw the code: read_first, zero PUTs, returns fenced current code")
 
         # read_first counted as seen, so now a second script_change with no outside edit works
         chg_ok = mod_scripts.script_change("Budget", "Change tax rate to 8 percent", "function TAXED(p) { return p * 1.08; }")
@@ -508,7 +513,6 @@ try:
         ok(cl["ok"] is False and cl["code"] == "clash" and puts_after == puts_before
            and cl.get("untrusted") is True and cl.get("source") == "scripts"
            and "outside text" in (cl.get("outside_text_notice") or "").lower()
-           and "edited externally" in (cl.get("current_code") or "")
            and "edited externally" in ((cl.get("latest") or {}).get("code") or ""),
            "clash sends zero PUTs and returns fenced current code")
         # Clash counts as seen, so retrying immediately without external change succeeds
@@ -774,7 +778,93 @@ try:
     save_fake_tokens([SCOPE_CAL_R, SCOPE_DRIVE_FILE, SCOPE_SCRIPT])
 
     # =========================================================================
-    print("7. No token or script code in any log (today.db, core.db)")
+    print("7. Ways out of the file, honest cards, one source for the rules, what she has seen")
+    # =========================================================================
+    def refused(js):
+        return scripts_guard.code_problem("function f(v) { var r = SpreadsheetApp.getActiveRange(); %s }" % js)
+
+    # A sheet's own formulas and pictures can fetch a web address, so a script could send his cells out through them.
+    for label, js in (
+        ("a picture from a web address", "SpreadsheetApp.getActiveSheet().insertImage(v, 1, 1);"),
+        ("a picture in a cell", "SpreadsheetApp.newCellImage().setSourceUrl(v);"),
+        ("a picture as a shape's fill", "v.getFill().setPictureFill(v);"),
+        ("pictures in place of shapes", "v.replaceAllShapesWithImage(v);"),
+        ("a video", "v.insertVideo(v);"),
+        ("an IMPORTXML formula", "r.setFormula('=IMPORTXML(A1, B1)');"),
+        ("an importdata formula in small letters", "r.setValue('=importdata(A1)');"),
+        ("an IMAGE formula", "r.setFormula('=IMAGE (A1)');"),
+        ("a WEBSERVICE formula", "r.setFormula('=WEBSERVICE(A1)');"),
+        ("a web address", "r.setValue('HTTPS://example.org/?x=' + v);"),
+        ("a letter written as a code", "r.setFormula('=\\u0049MPORTXML(A1)');"),
+        ("a letter written as a hex code", "r.setFormula('=\\x49MPORTXML(A1)');"),
+    ):
+        ok(isinstance(refused(js), str), "code_problem refuses %s" % label)
+    ok(refused("r.setFormula('=SUM(A1:A9)'); r.setBackground('green'); Browser.msgBox('Picture list done');") is None,
+       "an ordinary formula, a color and a message box stay allowed: %s" % refused("r.setFormula('=SUM(A1:A9)');"))
+
+    # The card must say when a script runs by itself, however the code writes it down.
+    def card_text(js):
+        return mod_scripts.script_add_summary("Tracker", "Tidy the cells", js)
+
+    quote_js = "function clean(s) { return s.replace(/[\"']/g, ''); }\nfunction onEdit(e) { e.range.setValue(clean('x')); }"
+    ok(scripts_guard.extract_top_level_functions(quote_js) == ["clean", "onEdit"],
+       "a quote inside a search pattern doesn't hide the functions after it: %s" % scripts_guard.extract_top_level_functions(quote_js))
+    ok("Runs by itself when you edit it." in card_text(quote_js), "... and the card says it runs by itself: %s" % card_text(quote_js))
+    ok("Runs by itself when you edit it." in card_text("function f() {}\nvar onEdit = function (e) { f(); };"),
+       "a trigger written as a variable is on the card too: %s" % card_text("function f() {}\nvar onEdit = function (e) { f(); };"))
+
+    cv_s = connectors._CURRENT_CONNECTOR.set("scripts")
+    cv_k = connectors._CURRENT_KIND.set("acts")
+    try:
+        # One source for the locked settings: the guard's. A second copy in the connector would drift away from it.
+        orig_tz = scripts_guard._tablet_timezone
+        scripts_guard._tablet_timezone = lambda: "Europe/Paris"
+        try:
+            r_tz = mod_scripts.script_add("Tracker", "Count the rows", "function rowsNow() { return 1; }")
+        finally:
+            scripts_guard._tablet_timezone = orig_tz
+        ok(r_tz["ok"] is True, "the script settings come from the guard itself, so they always match: %s" % r_tz.get("msg"))
+
+        # She wrote the code herself, so she has seen it: changing it right after adding needs no extra read ...
+        sid_t = r_tz.get("script_id")
+        r_own = mod_scripts.script_change("Tracker", "Count the rows twice", "function rowsNow() { return 2; }")
+        ok(r_own["ok"] is True, "her own new script can be changed at once: %s" % r_own.get("code"))
+        # ... but not over something he changed in the meantime.
+        if len((FAKE.projects.get(sid_t) or {}).get("files") or []) == 2:
+            FAKE.projects[sid_t]["files"][1]["source"] = "function rowsNow() { return 'his'; }"
+        r_his = mod_scripts.script_change("Tracker", "Count them again", "function rowsNow() { return 3; }")
+        ok(r_his["ok"] is False and r_his["code"] == "clash" and "'his'" in r_his["latest"]["code"], "his change right after hers is kept: %s" % r_his.get("code"))
+
+        # Reading isn't changing: the time in the list stays that of the last change.
+        def changed_at():
+            return {x["file_id"]: x for x in mod_scripts.script_list()["scripts"]}[EMPTY_SHEET_ID]["updated_at"]
+        t_before = changed_at()
+        time.sleep(0.02)
+        mod_scripts.script_read("Tracker")
+        ok(changed_at() == t_before, "reading a script doesn't change its 'when'")
+
+        # A project without code yet has no script to change.
+        con_e = kit.open_db("scripts", "scripts.db")
+        con_e.execute("update scripts set state = 'empty', seen_hash = '' where file_id = ?", (EMPTY_SHEET_ID,))
+        con_e.close()
+        n_b = len(FAKE.calls)
+        r_e = mod_scripts.script_change("Tracker", "Change nothing", "function rowsNow() { return 4; }")
+        ok(r_e["code"] == "no_script" and len(FAKE.calls) == n_b, "an empty project counts as no script yet: %s" % r_e["code"])
+        con_e = kit.open_db("scripts", "scripts.db")
+        con_e.execute("delete from scripts where file_id = ?", (EMPTY_SHEET_ID,))
+        con_e.close()
+
+        # The file itself is gone in his Drive: the answer is about the file, not about a script.
+        FAKE.next_error = (404, {"error": {"code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND"}})
+        r_nf = mod_scripts.script_add("Tracker", "Count the rows", "function rowsNow() { return 1; }")
+        ok(r_nf["ok"] is False and r_nf["code"] == "file_gone" and "file" in r_nf["msg"].lower() and "script project" not in r_nf["msg"].lower(),
+           "a file that's gone is called a file: %s" % r_nf["msg"])
+    finally:
+        connectors._CURRENT_KIND.reset(cv_k)
+        connectors._CURRENT_CONNECTOR.reset(cv_s)
+
+    # =========================================================================
+    print("8. No token or script code in any log (today.db, core.db)")
     # =========================================================================
     sensitive = [FAKE_ACCESS, FAKE_REFRESH, SECRET_CODE_1, SECRET_CODE_2, SECRET_CODE_3]
     for db_name in ("today.db", "core.db"):

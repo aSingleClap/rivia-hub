@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import time
-from zoneinfo import ZoneInfo
 
 import rivia_appkit as kit
 
@@ -19,21 +18,15 @@ KIND_LABELS = {
     "sheet": "Google Sheet",
     "slides": "Google Slides",
 }
-KIND_OAUTH_SCOPES = {
-    "sheet": "https://www.googleapis.com/auth/spreadsheets.currentonly",
-    "doc": "https://www.googleapis.com/auth/documents.currentonly",
-    "slides": "https://www.googleapis.com/auth/presentations.currentonly",
-}
-URL_FETCH_WHITELIST = ["https://example.com/rivia-none/"]
 
 MAX_WHAT_CHARS = 200
 MIN_WHAT_CHARS = 5
-MAX_CODE_CHARS = 20_000
 MAX_SUMMARY_CHARS = 300
 MAX_LOG_TITLE = 60
 
 READ_TIMEOUT_S = 14.0
 WRITE_TIMEOUT_S = 16.0
+SEEN_FOR_S = 30 * 60      # how long she counts as knowing a script's code after reading or writing it
 
 RELOAD_NOTICE = "Reload the file to see it. The first time a menu item runs, Google asks you to allow it."
 OUTSIDE_TEXT_NOTICE = (
@@ -45,45 +38,11 @@ USER_SWITCH_OFF_MSG = (
     "script.google.com/home/usersettings, wait a minute, then ask me again."
 )
 
-TRIGGER_DESCRIPTIONS = (
-    ("onOpen", "when you open the file"),
-    ("onEdit", "when you edit it"),
-    ("onSelectionChange", "when you change the selection"),
-)
-TRIGGER_NAMES = frozenset(name for name, _desc in TRIGGER_DESCRIPTIONS)
-
-BANNED_WORDS = (
-    "UrlFetchApp",
-    "GmailApp",
-    "MailApp",
-    "DriveApp",
-    "CalendarApp",
-    "ContactsApp",
-    "ScriptApp",
-    "HtmlService",
-    "ContentService",
-    "CardService",
-    "GroupsApp",
-    "FormApp",
-    "SitesApp",
-    "Session",
-    "Jdbc",
-    "openById",
-    "openByUrl",
-    "eval",
-    "Function",
-    "constructor",
-    "globalThis",
-    "WebAssembly",
-    "import",
-    "require",
-    "__proto__",
-)
-_BANNED_WORD_RE = re.compile(
-    r"(?<![A-Za-z0-9_$])(?:" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")(?![A-Za-z0-9_$])"
-)
-_THIS_BRACKET_RE = re.compile(r"(?<![A-Za-z0-9_$])this\s*\[")
-_IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+TRIGGER_DESCRIPTIONS = {
+    "onOpen": "when you open the file",
+    "onEdit": "when you edit it",
+    "onSelectionChange": "when you change the selection",
+}
 
 _SCRIPTS_DB = "scripts.db"
 _DB_SCHEMA = (
@@ -94,6 +53,7 @@ _DB_SCHEMA = (
     "file_title text not null, "
     "what text not null default '', "
     "seen_hash text not null default '', "
+    "seen_at real not null default 0, "
     "state text not null check (state in ('empty', 'ready')), "
     "created_at real not null, "
     "updated_at real not null, "
@@ -123,172 +83,8 @@ def _web_link(kind: str, file_id: str) -> str:
     return "https://docs.google.com/presentation/d/%s/edit" % file_id
 
 
-def _tablet_timezone() -> str:
-    tz = datetime.now().astimezone().tzinfo
-    key = getattr(tz, "key", None)
-    if isinstance(key, str) and key and "/" in key:
-        try:
-            ZoneInfo(key)
-            return key
-        except Exception:  # noqa: BLE001
-            pass
-    ktz = kit.now().tzinfo
-    kkey = getattr(ktz, "key", None)
-    if isinstance(kkey, str) and kkey:
-        return kkey
-    return "America/New_York"
-
-
-def _script_manifest(kind: str) -> dict:
-    return {
-        "timeZone": _tablet_timezone(),
-        "exceptionLogging": "STACKDRIVER",
-        "runtimeVersion": "V8",
-        "oauthScopes": [KIND_OAUTH_SCOPES[kind]],
-        "urlFetchWhitelist": list(URL_FETCH_WHITELIST),
-    }
-
-
 def _code_hash(source: str) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
-
-
-def _extract_top_level_functions(source: str) -> list[str]:
-    """Extract top-level `function name(` names, ignoring comments, strings, and nested functions."""
-    if not isinstance(source, str) or not source:
-        return []
-    n = len(source)
-    i = 0
-    depth = 0
-    names: list[str] = []
-    seen: set[str] = set()
-    tpl_depths: list[int] = []
-    prev_sig = ""
-
-    while i < n:
-        ch = source[i]
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and source[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            i += 1
-            while i < n:
-                c2 = source[i]
-                if c2 == "\\":
-                    i += 2
-                    continue
-                if c2 == quote:
-                    i += 1
-                    break
-                i += 1
-            prev_sig = quote
-            continue
-        if ch == "`":
-            i += 1
-            while i < n:
-                c2 = source[i]
-                if c2 == "\\":
-                    i += 2
-                    continue
-                if c2 == "$" and i + 1 < n and source[i + 1] == "{":
-                    tpl_depths.append(depth)
-                    depth += 1
-                    i += 2
-                    prev_sig = "{"
-                    break
-                if c2 == "`":
-                    i += 1
-                    prev_sig = "`"
-                    break
-                i += 1
-            continue
-        if ch == "{":
-            depth += 1
-            prev_sig = "{"
-            i += 1
-            continue
-        if ch == "}":
-            if tpl_depths and depth == tpl_depths[-1] + 1:
-                depth = tpl_depths.pop()
-                i += 1
-                while i < n:
-                    c2 = source[i]
-                    if c2 == "\\":
-                        i += 2
-                        continue
-                    if c2 == "$" and i + 1 < n and source[i + 1] == "{":
-                        tpl_depths.append(depth)
-                        depth += 1
-                        i += 2
-                        prev_sig = "{"
-                        break
-                    if c2 == "`":
-                        i += 1
-                        prev_sig = "`"
-                        break
-                    i += 1
-                continue
-            depth = max(0, depth - 1)
-            prev_sig = "}"
-            i += 1
-            continue
-        if ch.isspace():
-            i += 1
-            continue
-
-        m = _IDENT_RE.match(source, i)
-        if m:
-            word = m.group(0)
-            end = m.end()
-            if depth == 0 and word == "function" and prev_sig not in ("=", "(", ",", ":", "?", "[", "!", "&", "|", "."):
-                j = end
-                while j < n and source[j].isspace():
-                    j += 1
-                nm = _IDENT_RE.match(source, j)
-                if nm:
-                    k = nm.end()
-                    while k < n and source[k].isspace():
-                        k += 1
-                    if k < n and source[k] == "(":
-                        fn_name = nm.group(0)
-                        if fn_name not in seen:
-                            seen.add(fn_name)
-                            names.append(fn_name)
-            prev_sig = word[-1]
-            i = end
-            continue
-
-        prev_sig = ch
-        i += 1
-
-    return names
-
-
-def code_problem(source) -> str | None:
-    """Return None when JavaScript code passes safety checks, else one plain sentence."""
-    if not isinstance(source, str) or not source.strip():
-        return "Script code must be non-empty JavaScript text."
-    if "\x00" in source:
-        return "Script code contains an invalid character."
-    if len(source) > MAX_CODE_CHARS:
-        return "Script code is too long; the limit is 20,000 characters."
-    if _THIS_BRACKET_RE.search(source):
-        return "Script code may not use this[...], because scripts here can only work inside their own file."
-    m = _BANNED_WORD_RE.search(source)
-    if m:
-        return "Script code may not use %s, because scripts here can only work inside their own file." % m.group(0)
-    if not _extract_top_level_functions(source):
-        return "Script code must define at least one top-level function."
-    return None
 
 
 def _clean_what(raw) -> str | None:
@@ -302,9 +98,8 @@ def _clean_what(raw) -> str | None:
     return clean
 
 
-def _runs_when_list(fn_names: list[str]) -> list[str]:
-    present = set(fn_names)
-    return [desc for name, desc in TRIGGER_DESCRIPTIONS if name in present]
+def _runs_when_list(triggers: list[str]) -> list[str]:
+    return [TRIGGER_DESCRIPTIONS[t] for t in triggers if t in TRIGGER_DESCRIPTIONS]
 
 
 def _join_clauses(parts: list[str]) -> str:
@@ -329,8 +124,8 @@ def _db_get_by_file_id(file_id: str) -> dict | None:
     con = _db()
     try:
         row = con.execute(
-            "select script_id, file_id, file_kind, file_title, what, seen_hash, state, created_at, updated_at, chat_id "
-            "from scripts where file_id = ?",
+            "select script_id, file_id, file_kind, file_title, what, seen_hash, state, created_at, updated_at, chat_id, "
+            "seen_at from scripts where file_id = ?",
             (file_id,),
         ).fetchone()
     finally:
@@ -348,6 +143,7 @@ def _db_get_by_file_id(file_id: str) -> dict | None:
         "created_at": row[7],
         "updated_at": row[8],
         "chat_id": row[9],
+        "seen_at": row[10],
     }
 
 
@@ -364,39 +160,27 @@ def _db_insert_empty(script_id: str, file_id: str, file_kind: str, file_title: s
         con.close()
 
 
-def _db_mark_ready(script_id: str, file_title: str, what: str, *, seen_hash: str | None = None) -> None:
-    now_ts = time.time()
+def _db_mark_ready(script_id: str, file_title: str, what: str, seen_hash: str) -> None:
+    """Her code is in: she has seen exactly that."""
     con = _db()
     try:
-        if seen_hash is None:
-            con.execute(
-                "update scripts set file_title = ?, what = ?, state = 'ready', updated_at = ? where script_id = ?",
-                (file_title, what, now_ts, script_id),
-            )
-        else:
-            con.execute(
-                "update scripts set file_title = ?, what = ?, seen_hash = ?, state = 'ready', updated_at = ? "
-                "where script_id = ?",
-                (file_title, what, seen_hash, now_ts, script_id),
-            )
+        con.execute(
+            "update scripts set file_title = ?, what = ?, seen_hash = ?, seen_at = ?, state = 'ready', updated_at = ? "
+            "where script_id = ?",
+            (file_title, what, seen_hash, time.time(), time.time(), script_id),
+        )
     finally:
         con.close()
 
 
-def _db_update_seen(script_id: str, seen_hash: str, *, file_title: str | None = None) -> None:
-    now_ts = time.time()
+def _db_update_seen(script_id: str, seen_hash: str, file_title: str) -> None:
+    """She read the code. updated_at stays: reading isn't changing."""
     con = _db()
     try:
-        if file_title:
-            con.execute(
-                "update scripts set seen_hash = ?, file_title = ?, updated_at = ? where script_id = ?",
-                (seen_hash, file_title, now_ts, script_id),
-            )
-        else:
-            con.execute(
-                "update scripts set seen_hash = ?, updated_at = ? where script_id = ?",
-                (seen_hash, now_ts, script_id),
-            )
+        con.execute(
+            "update scripts set seen_hash = ?, seen_at = ?, file_title = ? where script_id = ?",
+            (seen_hash, time.time(), file_title, script_id),
+        )
     finally:
         con.close()
 
@@ -557,41 +341,13 @@ def _google_call(method: str, url: str, *, body: dict | None = None,
     return status, data if isinstance(data, dict) else {}, None
 
 
-def _extract_code_and_names(content_data: dict) -> tuple[str, list[str]]:
-    """Pull the SERVER_JS source and top-level function names from a projects.getContent response."""
+def _code_in(content_data: dict) -> str:
+    """The script's code from a content answer: the file named Code, else the first code file, else ""."""
     files = content_data.get("files") if isinstance(content_data, dict) else None
-    code_entry = None
-    if isinstance(files, list):
-        for f in files:
-            if isinstance(f, dict) and f.get("type") == "SERVER_JS" and f.get("name") == "Code":
-                code_entry = f
-                break
-        if code_entry is None:
-            for f in files:
-                if isinstance(f, dict) and f.get("type") == "SERVER_JS":
-                    code_entry = f
-                    break
-    if not isinstance(code_entry, dict):
-        return "", []
-    code_text = str(code_entry.get("source") or "")
-    names = _extract_top_level_functions(code_text)
-    if not names:
-        fset = code_entry.get("functionSet")
-        if isinstance(fset, dict) and isinstance(fset.get("values"), list):
-            for item in fset["values"]:
-                if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]:
-                    if item["name"] not in names:
-                        names.append(item["name"])
-    return code_text, names
-
-
-def _build_put_body(kind: str, code: str) -> dict:
-    return {
-        "files": [
-            {"name": "appsscript", "type": "JSON", "source": json.dumps(_script_manifest(kind), indent=2)},
-            {"name": "Code", "type": "SERVER_JS", "source": code},
-        ]
-    }
+    code_files = [f for f in files or () if isinstance(f, dict) and f.get("type") == "SERVER_JS"]
+    for f in sorted(code_files, key=lambda x: x.get("name") != "Code"):
+        return str(f.get("source") or "")
+    return ""
 
 
 # ---------- Card summaries (read-only, max 300 chars) ----------
@@ -607,9 +363,9 @@ def _build_card_summary(action_prefix: str, file: str, what: str, code: str) -> 
         target = 'file "%s"' % raw_ref
 
     what_clean = re.sub(r"\s+", " ", str(what or "")).strip().rstrip(".")
-    fn_names = _extract_top_level_functions(code if isinstance(code, str) else "")
-    triggers = _runs_when_list(fn_names)
-    other_fns = [n for n in fn_names if n not in TRIGGER_NAMES]
+    facts = kit.describe_script(code)
+    triggers = _runs_when_list(facts["runs"])
+    other_fns = [n for n in facts["names"] if n not in TRIGGER_DESCRIPTIONS]
 
     head = "%s %s: " % (action_prefix, target)
     tail = "It can't reach anything outside this file."
@@ -677,7 +433,7 @@ def script_add_check(file: str, what: str, code: str, chat_id: str = "") -> dict
     """Refuse everything that can be refused without Google for scripts_add. Returns None or kit.fail."""
     if _clean_what(what) is None:
         return _fail("bad_input", "Describe what the script does in one plain sentence (5 to 200 characters, no line breaks).")
-    prob = code_problem(code)
+    prob = kit.describe_script(code)["problem"]
     if prob is not None:
         return _fail("bad_code", prob)
     if not isinstance(chat_id, str) or len(chat_id) > 128:
@@ -695,14 +451,14 @@ def script_change_check(file: str, what: str, code: str) -> dict | None:
     """Refuse everything that can be refused without Google for scripts_change. Returns None or kit.fail."""
     if _clean_what(what) is None:
         return _fail("bad_input", "Describe what the script does in one plain sentence (5 to 200 characters, no line breaks).")
-    prob = code_problem(code)
+    prob = kit.describe_script(code)["problem"]
     if prob is not None:
         return _fail("bad_code", prob)
     file_info, ferr = _resolve_file(file)
     if ferr is not None:
         return ferr
     existing = _db_get_by_file_id(file_info["id"])
-    if existing is None:
+    if existing is None or existing["state"] != "ready":
         return _fail("no_script", "That file doesn't have a script yet. Use scripts_add to add one.")
     return None
 
@@ -739,9 +495,9 @@ def script_read(file: str) -> dict:
             return _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
         return err
 
-    code_text, names = _extract_code_and_names(data or {})
-    runs_when = _runs_when_list(names)
-    _db_update_seen(script_id, _code_hash(code_text), file_title=file_info["title"])
+    code_text = _code_in(data or {})
+    facts = kit.describe_script(code_text)
+    _db_update_seen(script_id, _code_hash(code_text), file_info["title"])
 
     kind = file_info["kind"]
     return kit.ok(
@@ -756,8 +512,8 @@ def script_read(file: str) -> dict:
         what=existing["what"],
         state=existing["state"],
         code=code_text,
-        runs_when=runs_when,
-        names=names,
+        runs_when=_runs_when_list(facts["runs"]),
+        names=facts["names"],
         log={"note": "Read script in %s: %s" % (KIND_LABELS[kind], _safe_log_title(file_info["title"])), "details": ""},
     )
 
@@ -782,13 +538,15 @@ def script_add(file: str, what: str, code: str, chat_id: str = "") -> dict:
         script_id = existing["script_id"]
     else:
         proj_title = (file_info["title"] or "Rivia script").strip()[:200]
-        _st_c, created, err_c = _google_call(
+        st_c, created, err_c = _google_call(
             "POST",
             SCRIPT_PROJECTS_URL,
             body={"title": proj_title, "parentId": file_info["id"]},
             timeout_s=WRITE_TIMEOUT_S,
         )
         if err_c is not None:
+            if st_c == 404:
+                return _fail("file_gone", "I can't find that file in your Google Drive any more.")
             return err_c
         script_id = str((created or {}).get("scriptId") or "").strip()
         if not script_id:
@@ -796,10 +554,10 @@ def script_add(file: str, what: str, code: str, chat_id: str = "") -> dict:
         _db_insert_empty(script_id, file_info["id"], kind, file_info["title"], clean_what, chat_id)
 
     put_url = "%s/%s/content" % (SCRIPT_PROJECTS_URL, script_id)
-    st_p, _updated, err_p = _google_call(
+    st_p, stored, err_p = _google_call(
         "PUT",
         put_url,
-        body=_build_put_body(kind, code),
+        body={"files": kit.script_files(kind, code)},
         timeout_s=WRITE_TIMEOUT_S,
     )
     if err_p is not None:
@@ -817,9 +575,8 @@ def script_add(file: str, what: str, code: str, chat_id: str = "") -> dict:
             link=file_info["link"],
         )
 
-    _db_mark_ready(script_id, file_info["title"], clean_what)
-    names = _extract_top_level_functions(code)
-    runs_when = _runs_when_list(names)
+    _db_mark_ready(script_id, file_info["title"], clean_what, _code_hash(_code_in(stored) or code))
+    facts = kit.describe_script(code)
     return kit.ok(
         script_id=script_id,
         file_id=file_info["id"],
@@ -828,14 +585,32 @@ def script_add(file: str, what: str, code: str, chat_id: str = "") -> dict:
         link=file_info["link"],
         what=clean_what,
         state="ready",
-        names=names,
-        runs_when=runs_when,
+        names=facts["names"],
+        runs_when=_runs_when_list(facts["runs"]),
         message=RELOAD_NOTICE,
         log={"note": "Added script to %s: %s" % (KIND_LABELS[kind], _safe_log_title(file_info["title"])), "details": ""},
     )
 
 
 # ---------- Tool 4: scripts_change ----------
+
+def _show_current(existing: dict, file_info: dict, code: str, why: str, msg: str) -> dict:
+    """Nothing written: hand her the code as it is in Google. That counts as having seen it."""
+    _db_update_seen(existing["script_id"], _code_hash(code), file_info["title"])
+    facts = kit.describe_script(code)
+    return _fail(
+        why,
+        msg,
+        untrusted=True,
+        source="scripts",
+        outside_text_notice=OUTSIDE_TEXT_NOTICE,
+        file_id=file_info["id"],
+        kind=file_info["kind"],
+        title=file_info["title"],
+        link=file_info["link"],
+        latest={"code": code, "names": facts["names"], "runs_when": _runs_when_list(facts["runs"])},
+    )
+
 
 def script_change(file: str, what: str, code: str) -> dict:
     """Replace the script code in a file Rivia made, only if Google still holds what she last saw."""
@@ -847,10 +622,7 @@ def script_change(file: str, what: str, code: str) -> dict:
     file_info, ferr = _resolve_file(file)
     if ferr is not None:
         return ferr
-    existing = _db_get_by_file_id(file_info["id"])
-    if existing is None:
-        return _fail("no_script", "That file doesn't have a script yet. Use scripts_add to add one.")
-
+    existing = _db_get_by_file_id(file_info["id"])      # there and ready: script_change_check made sure
     script_id = existing["script_id"]
     kind = file_info["kind"]
     content_url = "%s/%s/content" % (SCRIPT_PROJECTS_URL, script_id)
@@ -862,52 +634,19 @@ def script_change(file: str, what: str, code: str) -> dict:
             return _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
         return err_g
 
-    cur_code, cur_names = _extract_code_and_names(cur_data or {})
-    cur_runs_when = _runs_when_list(cur_names)
-    cur_hash = _code_hash(cur_code)
+    cur_code = _code_in(cur_data or {})
+    if time.time() - existing["seen_at"] > SEEN_FOR_S:
+        return _show_current(existing, file_info, cur_code, "read_first",
+                             "Here is the script as it is now. Look at it first, then ask for the change again.")
+    if _code_hash(cur_code) != existing["seen_hash"]:
+        return _show_current(existing, file_info, cur_code, "clash",
+                             "The script was changed after I last read it, so I didn't overwrite it. Here is the "
+                             "current code: check it and ask for the change again.")
 
-    if not existing["seen_hash"]:
-        _db_update_seen(script_id, cur_hash, file_title=file_info["title"])
-        return _fail(
-            "read_first",
-            "Read the current script before changing it. Here is what is in Google right now — check it and try again.",
-            untrusted=True,
-            source="scripts",
-            outside_text_notice=OUTSIDE_TEXT_NOTICE,
-            script_id=script_id,
-            file_id=file_info["id"],
-            kind=kind,
-            title=file_info["title"],
-            link=file_info["link"],
-            current_code=cur_code,
-            latest={"code": cur_code, "names": cur_names, "runs_when": cur_runs_when},
-            names=cur_names,
-            runs_when=cur_runs_when,
-        )
-
-    if cur_hash != existing["seen_hash"]:
-        _db_update_seen(script_id, cur_hash, file_title=file_info["title"])
-        return _fail(
-            "clash",
-            "The script changed in Google since I last read it, so I didn't overwrite it. Here is the current code — check it and try again.",
-            untrusted=True,
-            source="scripts",
-            outside_text_notice=OUTSIDE_TEXT_NOTICE,
-            script_id=script_id,
-            file_id=file_info["id"],
-            kind=kind,
-            title=file_info["title"],
-            link=file_info["link"],
-            current_code=cur_code,
-            latest={"code": cur_code, "names": cur_names, "runs_when": cur_runs_when},
-            names=cur_names,
-            runs_when=cur_runs_when,
-        )
-
-    st_p, _updated, err_p = _google_call(
+    st_p, stored, err_p = _google_call(
         "PUT",
         content_url,
-        body=_build_put_body(kind, code),
+        body={"files": kit.script_files(kind, code)},
         timeout_s=WRITE_TIMEOUT_S,
     )
     if err_p is not None:
@@ -916,9 +655,8 @@ def script_change(file: str, what: str, code: str) -> dict:
             return _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
         return err_p
 
-    _db_mark_ready(script_id, file_info["title"], clean_what, seen_hash=_code_hash(code))
-    names = _extract_top_level_functions(code)
-    runs_when = _runs_when_list(names)
+    _db_mark_ready(script_id, file_info["title"], clean_what, _code_hash(_code_in(stored) or code))
+    facts = kit.describe_script(code)
     return kit.ok(
         script_id=script_id,
         file_id=file_info["id"],
@@ -927,8 +665,8 @@ def script_change(file: str, what: str, code: str) -> dict:
         link=file_info["link"],
         what=clean_what,
         state="ready",
-        names=names,
-        runs_when=runs_when,
+        names=facts["names"],
+        runs_when=_runs_when_list(facts["runs"]),
         message=RELOAD_NOTICE,
         log={"note": "Changed script in %s: %s" % (KIND_LABELS[kind], _safe_log_title(file_info["title"])), "details": ""},
     )

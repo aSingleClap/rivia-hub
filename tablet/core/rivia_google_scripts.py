@@ -62,7 +62,22 @@ _BANNED_WORD_RE = re.compile(
     r"(?<![A-Za-z0-9_$])(?:" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")(?![A-Za-z0-9_$])"
 )
 _THIS_BRACKET_RE = re.compile(r"(?<![A-Za-z0-9_$])this\s*\[")
+# The file itself can fetch from the web: a formula (IMPORTXML, IMAGE ...) or a picture with a web address would send
+# his cells out inside that address, past oauthScopes and urlFetchWhitelist. Sheets reads formula names in any case.
+_FETCHES_WEB_RE = re.compile(
+    r"https?:"
+    r"|(?<![A-Za-z0-9_$])(?:IMPORT(?:XML|HTML|DATA|FEED|RANGE)|WEBSERVICE|insertImage|newCellImage|setSourceUrl"
+    r"|setPictureFill|replaceAllShapesWithImage|insertVideo)(?![A-Za-z0-9_$])"
+    r"|(?<![A-Za-z0-9_$])IMAGE\s*\(",
+    re.IGNORECASE,
+)
+_CODED_LETTER_RE = re.compile(r"\\[ux]")          # \u0055rlFetchApp is UrlFetchApp to JavaScript
 _IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_BEFORE_PATTERN = frozenset("(,=:[!&|?{;+-*%~^<>")   # after one of these (or at the start) a "/" opens a search pattern
+_WORDS_BEFORE_PATTERN = frozenset({"return", "typeof", "case", "in", "of", "void", "throw", "else", "do"})
+
+# Functions Google runs by itself, in the order the card names them.
+TRIGGERS = ("onOpen", "onEdit", "onSelectionChange")
 
 
 def _tablet_timezone() -> str:
@@ -110,6 +125,7 @@ def extract_top_level_functions(source: str) -> list[str]:
     # Track template literal nesting: each entry is the brace depth at which `${` opened inside a template.
     tpl_depths: list[int] = []
     prev_sig = ""  # last significant non-whitespace char outside comments/strings
+    prev_word = ""  # the word prev_sig belongs to, "" when it isn't one
 
     while i < n:
         ch = source[i]
@@ -126,6 +142,22 @@ def extract_top_level_functions(source: str) -> list[str]:
                 i += 1
             i += 2
             continue
+        # Search pattern (/["']/g): what is inside is not code, a quote in it opens no string
+        if ch == "/" and (not prev_sig or prev_sig in _BEFORE_PATTERN or prev_word in _WORDS_BEFORE_PATTERN):
+            i += 1
+            in_class = False
+            while i < n and source[i] != "\n":
+                c2 = source[i]
+                if c2 == "\\":
+                    i += 2
+                    continue
+                if c2 == "/" and not in_class:
+                    i += 1
+                    break
+                in_class = (c2 == "[") or (in_class and c2 != "]")
+                i += 1
+            prev_sig, prev_word = '"', ""
+            continue
         # Single or double quoted string
         if ch in ("'", '"'):
             quote = ch
@@ -139,7 +171,7 @@ def extract_top_level_functions(source: str) -> list[str]:
                     i += 1
                     break
                 i += 1
-            prev_sig = quote
+            prev_sig, prev_word = quote, ""
             continue
         # Template literal
         if ch == "`":
@@ -153,17 +185,17 @@ def extract_top_level_functions(source: str) -> list[str]:
                     tpl_depths.append(depth)
                     depth += 1
                     i += 2
-                    prev_sig = "{"
+                    prev_sig, prev_word = "{", ""
                     break
                 if c2 == "`":
                     i += 1
-                    prev_sig = "`"
+                    prev_sig, prev_word = "`", ""
                     break
                 i += 1
             continue
         if ch == "{":
             depth += 1
-            prev_sig = "{"
+            prev_sig, prev_word = "{", ""
             i += 1
             continue
         if ch == "}":
@@ -180,16 +212,16 @@ def extract_top_level_functions(source: str) -> list[str]:
                         tpl_depths.append(depth)
                         depth += 1
                         i += 2
-                        prev_sig = "{"
+                        prev_sig, prev_word = "{", ""
                         break
                     if c2 == "`":
                         i += 1
-                        prev_sig = "`"
+                        prev_sig, prev_word = "`", ""
                         break
                     i += 1
                 continue
             depth = max(0, depth - 1)
-            prev_sig = "}"
+            prev_sig, prev_word = "}", ""
             i += 1
             continue
         if ch.isspace():
@@ -215,11 +247,11 @@ def extract_top_level_functions(source: str) -> list[str]:
                         if fn_name not in seen:
                             seen.add(fn_name)
                             names.append(fn_name)
-            prev_sig = word[-1]
+            prev_sig, prev_word = word[-1], word
             i = end
             continue
 
-        prev_sig = ch
+        prev_sig, prev_word = ch, ""
         i += 1
 
     return names
@@ -238,9 +270,34 @@ def code_problem(source) -> str | None:
     m = _BANNED_WORD_RE.search(source)
     if m:
         return "Script code may not use %s, because scripts here can only work inside their own file." % m.group(0)
+    m = _FETCHES_WEB_RE.search(source)
+    if m:
+        return "Script code may not use %s, because scripts here can't reach the web." % m.group(0).rstrip("( ")
+    if _CODED_LETTER_RE.search(source):
+        return "Script code may not write letters as \\u or \\x codes; use the letter itself."
     if not extract_top_level_functions(source):
         return "Script code must define at least one top-level function."
     return None
+
+
+def describe_code(source) -> dict:
+    """What the connector needs to know about a script: {"problem": sentence or None, "names": top-level functions,
+    "runs": the TRIGGERS in it}. A trigger counts wherever its name stands, so the card can only say too much."""
+    text = source if isinstance(source, str) else ""
+    words = set(_IDENT_RE.findall(text))
+    return {
+        "problem": code_problem(source),
+        "names": extract_top_level_functions(text),
+        "runs": [t for t in TRIGGERS if t in words],
+    }
+
+
+def script_files(kind: str, source: str) -> list[dict]:
+    """The two files of a script project, the only content check_call lets through."""
+    return [
+        {"name": "appsscript", "type": "JSON", "source": json.dumps(script_manifest(kind), indent=2)},
+        {"name": "Code", "type": "SERVER_JS", "source": source},
+    ]
 
 
 def _web_link(kind: str, file_id: str) -> str:

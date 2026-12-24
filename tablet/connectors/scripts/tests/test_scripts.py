@@ -40,6 +40,7 @@ _paths.add_code_to_path()
 
 import rivia_appkit as kit  # noqa: E402
 import rivia_connectors as connectors  # noqa: E402
+import rivia_google_scripts as guard  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("scripts_connector_unit", os.path.join(CONNECTOR_DIR, "scripts_connector.py"))
 scripts_mod = importlib.util.module_from_spec(_spec)
@@ -59,7 +60,7 @@ def ok(cond, label):
         FAILED.append(label)
 
 
-# 1. Manifest & AST allow-list (with kit.own_google_file allowed until core wires it)
+# 1. Manifest & AST allow-list (with the three kit functions allowed until core wires them)
 manifest = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
 norm = connectors.validate_manifest(manifest, CONNECTOR_DIR)
 ok(norm["name"] == "scripts" and norm["label"] == "Scripts in files"
@@ -77,25 +78,25 @@ ok(tool_map["scripts_read"]["untrusted_output"] is True
    "needs_scopes on the 3 Google-calling tools and untrusted_output on scripts_read")
 
 orig_kit_pub = connectors.KIT_PUBLIC
-connectors.KIT_PUBLIC = connectors.KIT_PUBLIC | frozenset({"own_google_file"})
+connectors.KIT_PUBLIC = connectors.KIT_PUBLIC | frozenset({"own_google_file", "describe_script", "script_files"})
 connectors._PUBLIC_CACHE.clear()
 try:
     connectors.check_connector_imports(CONNECTOR_DIR)
-    ok(True, "scripts_connector.py passes AST allow-list (with own_google_file in KIT_PUBLIC)")
+    ok(True, "scripts_connector.py passes AST allow-list (with its three kit functions in KIT_PUBLIC)")
 finally:
     connectors.KIT_PUBLIC = orig_kit_pub
     connectors._PUBLIC_CACHE.clear()
 
 # 2. code_problem unit checks: safe code, size, top-level function, every banned word + this[
-ok(scripts_mod.code_problem("function TAXED(price) {\n  return price * 1.07;\n}") is None,
+ok(guard.code_problem("function TAXED(price) {\n  return price * 1.07;\n}") is None,
    "allows simple formula function")
-ok(scripts_mod.code_problem("function evaluate(session) {\n  var myFunction = mythis[0];\n  return session + myFunction;\n}") is None,
+ok(guard.code_problem("function evaluate(session) {\n  var myFunction = mythis[0];\n  return session + myFunction;\n}") is None,
    "whole-word & case-sensitive check allows evaluate, session, myFunction, mythis[0]")
-ok(scripts_mod.code_problem("") is not None, "refuses empty code")
-ok(scripts_mod.code_problem("function f() {}\n" + "a" * 20_000) is not None, "refuses >20,000 chars")
-ok(scripts_mod.code_problem("// function hidden() {}\nvar x = 'function str() {}';") is not None,
+ok(guard.code_problem("") is not None, "refuses empty code")
+ok(guard.code_problem("function f() {}\n" + "a" * 20_000) is not None, "refuses >20,000 chars")
+ok(guard.code_problem("// function hidden() {}\nvar x = 'function str() {}';") is not None,
    "refuses code with no top-level function")
-ok(scripts_mod.code_problem("var obj = { a: function nested() {} };") is not None,
+ok(guard.code_problem("var obj = { a: function nested() {} };") is not None,
    "refuses nested function with no top-level function")
 
 ALL_BANNED = (
@@ -105,13 +106,13 @@ ALL_BANNED = (
     "constructor", "globalThis", "WebAssembly", "import", "require", "__proto__",
 )
 for word in ALL_BANNED:
-    p_code = scripts_mod.code_problem("function f() { return %s; }" % word)
-    p_comm = scripts_mod.code_problem("function f() { // %s\n return 1; }" % word)
-    p_str = scripts_mod.code_problem('function f() { return "%s"; }' % word)
+    p_code = guard.code_problem("function f() { return %s; }" % word)
+    p_comm = guard.code_problem("function f() { // %s\n return 1; }" % word)
+    p_str = guard.code_problem('function f() { return "%s"; }' % word)
     ok(p_code is not None and p_comm is not None and p_str is not None and "\n" not in p_code,
        "refuses banned word %s in code, comment, and string" % word)
-ok(scripts_mod.code_problem("function f() { return this['x']; }") is not None, "refuses this[")
-ok(scripts_mod.code_problem("function f() { return this ['x']; }") is not None, "refuses this [")
+ok(guard.code_problem("function f() { return this['x']; }") is not None, "refuses this[")
+ok(guard.code_problem("function f() { return this ['x']; }") is not None, "refuses this [")
 
 # 3. Card summary text & pre-flight checks with patched kit.own_google_file
 FAKE_FILES = {
@@ -132,8 +133,10 @@ def fake_own_file(ref):
     return None
 
 
-orig_own = getattr(kit, "own_google_file", None)
-kit.own_google_file = fake_own_file
+KIT_NAMES = {"own_google_file": fake_own_file, "describe_script": guard.describe_code, "script_files": guard.script_files}
+orig_kit = {name: getattr(kit, name, None) for name in KIT_NAMES}
+for name, fn in KIT_NAMES.items():
+    setattr(kit, name, fn)
 try:
     s_menu = scripts_mod.script_add_summary(
         "Budget",
@@ -197,10 +200,11 @@ try:
     ok(scripts_mod.script_change_check("Budget", "Change formula", "function TAXED(x) { return x; }")["code"] == "no_script",
        "script_change_check refuses file with no script yet")
 finally:
-    if orig_own is None:
-        delattr(kit, "own_google_file")
-    else:
-        kit.own_google_file = orig_own
+    for name, fn in orig_kit.items():
+        if fn is None:
+            delattr(kit, name)
+        else:
+            setattr(kit, name, fn)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d checks, %d failed" % (CHECKS, len(FAILED)))
