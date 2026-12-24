@@ -396,12 +396,6 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                                 h["by_meaning"] = True   # counted after fitting (only the ones she sees)
                 except Exception:  # noqa: BLE001
                     pass
-            proj_line, proj_count = "", 0
-            try:
-                import rivia_projects as projects
-                proj_line, proj_count = projects.context_line(mcon, proj_hits)
-            except Exception:  # noqa: BLE001
-                proj_line, proj_count = "", 0
             q = None
             if record:
                 mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
@@ -469,6 +463,13 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             return out
         if extra and not fits(extra):
             extra = ""
+        # After adaptive memory has handled his message: what he says about a project there (finish, forget) counts here.
+        proj_line, proj_count = "", 0
+        try:
+            import rivia_projects as projects
+            proj_line, proj_count = projects.context_line(hits=proj_hits)
+        except Exception:  # noqa: BLE001
+            pass
         if "?" in extra:
             q = None
         if bridge.enabled():

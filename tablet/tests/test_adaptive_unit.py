@@ -318,6 +318,29 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.told("Forget project cedar.", "bye", day(11)), "unchanged")
         self.assertEqual(self.lab.context("cedar", now=day(11)), "")
 
+    def test_a_project_has_one_newest_state(self):
+        ask = lambda n: self.lab.context("How is the kite going?", now=day(n))  # noqa: E731
+        self.told("Checkpoint for kite: spool chosen | cut the tail", "c1", day(1))
+        self.told("Remember for project kite: the frame is ash", "r1", day(1))
+        self.told("Open question for kite: Which knot?", "q1", day(1))
+        self.told("Finish project kite.", "f1", day(2))
+        x = ask(2)
+        self.assertIn("kite \u00b7 finished", x)
+        self.assertIn("User stated earlier (kite): the frame is ash", x)
+        for gone in ("cut the tail", "spool chosen", "Which knot"):
+            self.assertNotIn(gone, x)
+        self.assertIn("spool chosen", self.lab.context("kite history", now=day(2)), "asked for the history, it's all there")
+        self.told("Checkpoint for kite: tail torn | sew it", "late", day(3), said=day(1.5))
+        self.assertIn("kite \u00b7 finished", ask(3))
+        self.assertNotIn("sew it", ask(3), "an older checkpoint that arrives late doesn't reopen it")
+        self.told("Checkpoint for kite: second kite started | buy paper", "c2", day(4))
+        self.assertIn("buy paper", ask(4))
+        self.assertNotIn("kite \u00b7 finished", ask(4))
+        self.told("Finish project kite.", "f2", day(5), said=day(3.5))
+        self.assertIn("buy paper", ask(5), "and an older finish that arrives late doesn't close it")
+        self.told("Checkpoint for kite: Done.", "c3", day(6))
+        self.assertIn("kite \u00b7 finished", ask(6))
+
     def test_every_way_to_say_remember_lifts_every_kind_of_forget(self):
         for i, (forget, remember, ask, want) in enumerate([
             ("Forget my favorite game.", "Please remember my favourite game is shogi.", "What is my favorite game?", "shogi"),

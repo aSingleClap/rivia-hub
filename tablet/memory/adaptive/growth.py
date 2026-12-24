@@ -105,6 +105,7 @@ class Development:
         groups=defaultdict(dict)
         for k,v,t in self.db.execute("select topic,value,at from signals where family='routine' "
                                     "and at between ? and ? order by at,rowid",(now-21*c.DAY,now)):
+            k=self._show(k)
             if matched(k,words) and (period(t)==part or close(t)):
                 groups[k][(iso(t),period(t))]=v
         for k,group in groups.items():
@@ -138,12 +139,12 @@ class Development:
         m=re.fullmatch(r"For ([\w -]{1,48}), ([\w -]{1,36}) (helped|failed)[.!]?",s,re.I)
         if m:
             method=METHODS.get(m[2].lower())
-            if method: save("outcome",c.key(m[1]),method,int(m[3].lower()=="helped"))
+            if method: save("outcome",self._key(m[1]),method,int(m[3].lower()=="helped"))
             return
         m=(re.fullmatch(r"(link) ([\w -]{1,48}) to ([\w -]{1,48})\.?",s,re.I) or
            re.fullmatch(r"(unlink) ([\w -]{1,48}) from ([\w -]{1,48})\.?",s,re.I))
         if m:
-            a,b=sorted((c.key(m[2]),c.key(m[3])))
+            a,b=sorted((self._key(m[2]),self._key(m[3])))
             if a==b or self._blocked(a) or self._blocked(b): return
             if m[1].lower()=="link":
                 self.db.execute("insert or replace into links values(?,?,?)",(a,b,now))
@@ -152,11 +153,11 @@ class Development:
             return
         m=re.fullmatch(r"Resolve ([\w -]{1,48})\.?",s,re.I)
         if m:
-            self.db.execute("delete from unresolved where topic=?",(c.key(m[1]),))
+            self.db.execute("delete from unresolved where topic=?",(self._key(m[1]),))
             return
         m=re.fullmatch(r"(Joke|Open question) for ([\w -]{1,48}): (.{1,140})",s,re.I)
         if not m: return
-        kind,k,v=m[1].lower(),c.key(m[2]),c.clean(m[3])
+        kind,k,v=m[1].lower(),self._key(m[2]),c.clean(m[3])
         if self._blocked(k): return
         if kind=="open question":
             if v.count("?")==1 and v.endswith("?"):
@@ -169,10 +170,10 @@ class Development:
         forget=re.fullmatch(r"Forget note for ([\w -]{1,48})[.!]?",line,re.I)
         if forget:
             if repeated: return "unchanged"
-            return "forgotten" if self._clear_notes(c.key(forget[1])) else "absent"
+            return "forgotten" if self._clear_notes(self._key(forget[1])) else "absent"
         change=re.fullmatch(r"(Note|Correct note) for ([\w -]{1,48}): (.{1,140})",line,re.I)
         if not change or "?" in change[3]: return "rejected"
-        k,v=c.key(change[2]),c.clean(change[3])
+        k,v=self._key(change[2]),c.clean(change[3])
         if repeated:
             # Editing an existing turn may only update the single note it created.
             updated=self.db.execute("update observations set detail=?,at=? where event=? and kind='note' "
@@ -200,8 +201,8 @@ class Development:
         return ("settling" if age>=600 and mode=="steady" else mode),load
 
     def _recent(self,now):
-        return list(self.db.execute("select * from observations where at between ? and ? order by at,rowid",
-                                     (now-360*c.DAY,now)))
+        return [{**dict(r),"topic":self._show(r["topic"])} for r in self.db.execute(
+            "select * from observations where at between ? and ? order by at,rowid",(now-360*c.DAY,now))]
 
     def profile(self,now=None,rows=None):
         """Rebuild the user, relationship and self views from current evidence."""
@@ -245,12 +246,12 @@ class Development:
                 tier,life,half=("working",1,1) if days==1 else ("intermediate",21,21) if days==2 else ("durable",180,90)
                 strength=min(.96,.45+days*.15)*math.exp2(-age/half)
                 if age<life:
-                    candidates.append(dict(value=evidence[-1]["detail"],days=days,tier=tier,
+                    candidates.append(dict(value=evidence[-1]["detail"],days=days,tier=tier,at=last,
                         confidence=round(strength,3),first=iso(evidence[0]["at"]),last=iso(evidence[-1]["at"])))
             if candidates: out[k]=candidates
         return out
 
-    def _develop(self,q,words,groups,add,now,safe,style,explicit,parsed,mode):
+    def _develop(self,q,words,groups,add,now,safe,style,explicit,parsed,mode,closed,overtaken):
         rows=self._recent(now)
         profile=self.profile(now,rows)
         curiosity=bool(re.search(r"\b(why|source|evidence|explain)\b",q))
@@ -279,14 +280,16 @@ class Development:
         for k,variants in notes.items():
             if not matched(k,words) or len(groups.get(k,{}))>1: continue
             if len(variants)>1:
-                if safe and (explicit or not self.db.execute("select 1 from held where topic=?",("note:"+k,)).fetchone()):
-                    add(21,f"Which {k} observation still applies?","note:"+k)
+                if safe and (explicit or not self.db.execute("select 1 from held where topic=?",("note:"+self._key(k),)).fetchone()):
+                    add(21,f"Which {k} observation still applies?","note:"+self._key(k))
                 continue
             v=variants[0]
             extra=f" First {v['first']}, last {v['last']}, confidence {v['confidence']}." if curiosity else ""
             duration="1 day" if v["days"]==1 else f"{v['days']} days"
-            add(17,f"User note about {k} ({v['tier']}, {duration}, provisional): {v['value']}.{extra}")
+            label="Earlier user note" if v["at"]<=overtaken.get(k,0) else "User note"
+            add(17,f"{label} about {k} ({v['tier']}, {duration}, provisional): {v['value']}.{extra}")
         for a,b in self.db.execute("select a,b from links where at<=? order by at desc",(now,)):
+            a,b=self._show(a),self._show(b)
             target=b if matched(a,words) else a if matched(b,words) else None
             if not target or matched(target,words): continue
             group=groups.get(target,{})
@@ -348,14 +351,15 @@ class Development:
         if not safe: return
         for r in self.db.execute("select * from unresolved where at between ? and ? order by at desc",
                                  (now-30*c.DAY,now)):
-            if matched(r["topic"],words) and (r["shown"] is None or explicit):
-                add(11,f"Unfinished point about {r['topic']}. Ask once if useful: {r['question']}","open:"+r["topic"])
+            k=self._show(r["topic"])
+            if matched(k,words) and (r["shown"] is None or explicit) and r["at"]>closed.get(k,0):
+                add(11,f"Unfinished point about {k}. Ask once if useful: {r['question']}","open:"+r["topic"])
         if "dry humor" in style:
             for (k,phrase),entries in callbacks.items():
                 if len({iso(r["at"]) for r in entries})<2: continue
-                last=self.db.execute("select last_used from reactions where topic=?",(k,)).fetchone()
+                last=self.db.execute("select last_used from reactions where topic=?",(self._key(k),)).fetchone()
                 if not last or last[0]<=now-14*c.DAY:
-                    add(7,f"Optional callback for {k}, welcomed twice: {phrase}. Skip if forced.","joke:"+k)
+                    add(7,f"Optional callback for {k}, welcomed twice: {phrase}. Skip if forced.","joke:"+self._key(k))
 
     def mark_prompt(self,prompt,now):
         if prompt.startswith("open:"):

@@ -12,6 +12,9 @@
 #     never renames, merges, closes, deletes or edits any project Jordan touched (author == 'jordan').
 #   - Any failure changes nothing and never affects the dream itself.
 #   - Deleting or merging a project NEVER deletes or alters any memory.
+#   - Adaptive memory (memory/adaptive) can hold what he said in chat about the same project. The two stores are never
+#     synced. Each keeps when he last touched it, and her context for one reply carries only the newest: his words there
+#     or his taps here (settle, identities). Her own nightly summary never stands against his words.
 #   - Standard library only (plus rivia_memory / rivia_store / baseline for HTTP).
 import json
 import os
@@ -65,6 +68,11 @@ create table if not exists projects(
 create index if not exists projects_status_seen on projects(status, last_seen desc);
 -- Projects whose name AND summary Jordan typed himself (created through his own add). Everything else is outside text.
 create table if not exists typed_projects(project_id integer primary key);
+-- When he last tapped what on the screen: 'status', 'summary', and 'name' with each name the project had before.
+create table if not exists project_taps(
+  project_id integer not null, what text not null, at real not null, was text not null default '',
+  primary key(project_id, what, was)
+);
 """
 
 INSTRUCTION = (
@@ -438,6 +446,16 @@ def _check_unique_keys(con, keys, exclude_id=None):
             raise ProjectError("duplicate", "a memory key already belongs to another project")
 
 
+def _tap(con, proj, what, now=None, was=""):
+    """Keep that he tapped `what` on this project (proj: how it was before the tap). For one he had already touched before
+    taps were kept, last_seen is when he added or reopened it."""
+    pid = proj["id"]
+    if proj["author"] == "jordan" and not con.execute("select 1 from project_taps where project_id = ?", (pid,)).fetchone():
+        con.execute("insert into project_taps(project_id, what, at) values (?, 'status', ?)", (pid, proj["last_seen"]))
+    con.execute("insert or replace into project_taps(project_id, what, at, was) values (?,?,?,?)",
+                (pid, what, time.time() if now is None else float(now), was))
+
+
 def _active_count(con):
     return con.execute("select count(*) from projects where status = 'active'").fetchone()[0]
 
@@ -461,6 +479,9 @@ def add_project(name, summary="", keys=None, now=None):
         )
         pid = cur.lastrowid
         con.execute("insert or replace into typed_projects(project_id) values (?)", (pid,))
+        con.execute("delete from project_taps where project_id = ?", (pid,))   # a deleted project's id can come back
+        for what in ("status", "summary") if summary else ("status",):
+            con.execute("insert into project_taps(project_id, what, at) values (?,?,?)", (pid, what, now))
         con.execute("commit")
         return pid
     except Exception:
@@ -471,14 +492,16 @@ def add_project(name, summary="", keys=None, now=None):
         con.close()
 
 
-def rename_project(pid, name):
+def rename_project(pid, name, now=None):
     name = _clean_name(name)
     con = open_db()
     try:
         con.execute("begin immediate")
-        _require_project(con, pid)
+        before = _require_project(con, pid)
         _check_unique_name(con, name, exclude_id=pid)
         con.execute("update projects set name = ?, author = 'jordan' where id = ?", (name, pid))
+        if before["name"] != name:
+            _tap(con, before, "name", now, before["name"])
         con.execute("commit")
         return pid
     except Exception:
@@ -489,13 +512,14 @@ def rename_project(pid, name):
         con.close()
 
 
-def update_summary(pid, summary):
+def update_summary(pid, summary, now=None):
     summary = _clean_summary(summary)
     con = open_db()
     try:
         con.execute("begin immediate")
-        _require_project(con, pid)
+        before = _require_project(con, pid)
         con.execute("update projects set summary = ?, author = 'jordan' where id = ?", (summary, pid))
+        _tap(con, before, "summary", now)
         con.execute("commit")
         return pid
     except Exception:
@@ -506,7 +530,7 @@ def update_summary(pid, summary):
         con.close()
 
 
-def merge_projects(source_id, target_id):
+def merge_projects(source_id, target_id, now=None):
     """Merge source_id into target_id, keeping all keys (and every memory untouched). Deletes only source_id."""
     if not _is_int(source_id) or not _is_int(target_id):
         raise ProjectError("bad_value", "source_id and target_id must be project ids")
@@ -536,6 +560,11 @@ def merge_projects(source_id, target_id):
         # The merged summary may be the other project's: his own only if every part it came from was.
         if not (target_id in typed and (dst["summary"] or source_id in typed)):
             con.execute("delete from typed_projects where project_id = ?", (target_id,))
+        # The merged project also goes by the other one's names; a summary taken over keeps the time he wrote it.
+        _tap(con, dst, "name", now, src["name"])
+        con.execute("insert or ignore into project_taps select ?, what, at, was from project_taps where project_id = ? "
+                    "and (what = 'name' or (what = 'summary' and ?))", (target_id, source_id, not dst["summary"]))
+        con.execute("delete from project_taps where project_id = ?", (source_id,))
         con.execute("commit")
         return target_id
     except Exception:
@@ -615,6 +644,7 @@ def set_status(pid, status, now=None):
             )
         else:
             con.execute("update projects set status = ?, author = 'jordan' where id = ?", (status, pid))
+        _tap(con, proj, "status", now)
         con.execute("commit")
         return pid
     except Exception:
@@ -633,6 +663,7 @@ def delete_project(pid):
         _require_project(con, pid)
         con.execute("delete from projects where id = ?", (pid,))
         con.execute("delete from typed_projects where project_id = ?", (pid,))
+        con.execute("delete from project_taps where project_id = ?", (pid,))
         con.execute("commit")
         return pid
     except Exception:
@@ -641,6 +672,99 @@ def delete_project(pid):
         raise
     finally:
         con.close()
+
+
+# ---------- One project, one state: his taps here and his words in adaptive memory ----------
+
+def _topic(text):
+    """A project's name the way adaptive memory files it ("The Kiln project" is "kiln"), or None."""
+    from adaptive import continuity
+    words = re.sub(r"[^a-z0-9]+", " ", re.sub(r"['\u2019]", "", text.lower())).split()
+    try:
+        return continuity.key(" ".join([w for w in words if w != "project"] or words))
+    except ValueError:
+        return None
+
+
+def identities(con=None):
+    """What adaptive memory needs to know about each project, read-only: every topic name it goes by, whether he chose
+    its name, its status, and when he last set the status, wrote the summary or touched it here (0 when he never did)."""
+    own = con is None
+    if own:
+        con = _open_ro()
+        if con is None:
+            return []
+    try:
+        projs = _load_projects(con)
+        taps, typed = {}, set()
+        if _has_table(con, "project_taps"):
+            for pid, what, at, was in con.execute("select project_id, what, at, was from project_taps order by at"):
+                taps.setdefault(pid, []).append((what, at, was))
+        if _has_table(con, "typed_projects"):
+            typed = {r[0] for r in con.execute("select project_id from typed_projects")}
+    finally:
+        if own:
+            con.close()
+    out, taken = [], {}
+    for p in projs:
+        mine = taps.get(p["id"], [])
+        at = {what: when for what, when, _ in mine}
+        known = p["last_seen"] if p["author"] == "jordan" and not mine else 0      # touched before taps were kept (_tap)
+        ident = {"id": p["id"], "topics": [], "title": _topic(p["name"]), "status": p["status"],
+                 "named": p["id"] in typed or "name" in at, "status_at": at.get("status", known),
+                 "summary_at": at.get("summary", p["created_at"] if p["id"] in typed and p["summary"] else 0),
+                 "touched_at": max([known, *at.values()])}
+        out.append((ident, p, [_topic(was) for what, _, was in reversed(mine) if what == "name"]))
+    # A name belongs to one project: names as they are now first, then former names, then a memory key that is plainly the
+    # same thing (its only key, or a word of its name).
+    for ident, _, _ in out:
+        if ident["title"]:
+            taken.setdefault(ident["title"], ident)
+    for ident, _, former in out:
+        for t in filter(None, former):
+            taken.setdefault(t, ident)
+    for ident, p, former in out:
+        names = [set(t.split()) for t in [ident["title"], *former] if t]
+        for t in filter(None, map(_topic, p["keys"])):
+            if len(p["keys"]) == 1 or any(set(t.split()) <= n for n in names):
+                taken.setdefault(t, ident)
+    for t, ident in taken.items():
+        ident["topics"].append(t)
+    return [ident for ident, _, _ in out]
+
+
+def settle(projs, idents, words):
+    """The projects as his newest own words leave them. words is what he said in chat, per topic (adaptive memory's
+    project_words): the times of his newest words, checkpoint, finish and forget. Later words than his last tap decide the
+    status; a project he asked to forget is gone until he touches it or speaks of it again; a summary older than his own
+    words, or not his, is left out. Without words, the projects come back as they are."""
+    if not words:
+        return projs
+    by_id, out = {i["id"]: i for i in idents}, []
+    for p in projs:
+        ident = by_id.get(p["id"])
+        said = [words[t] for t in (ident or {}).get("topics", ()) if t in words]
+        if said:
+            last = {k: max(w.get(k, 0) for w in said) for k in ("said", "open", "finished", "forgot")}
+            if last["forgot"] > max(ident["touched_at"], last["said"]):
+                continue
+            newest = max((ident["status_at"], p["status"]), (last["open"], "active"), (last["finished"], "done"),
+                         key=lambda x: x[0])
+            p = {**p, "status": newest[1], "summary": p["summary"] if ident["summary_at"] > last["said"] else ""}
+        out.append(p)
+    return out
+
+
+def _settled(con):
+    """Every project as his newest words and taps leave it; exactly as stored when adaptive memory is off or empty."""
+    projs = _load_projects(con)
+    try:
+        from adaptive import bridge
+        words = bridge.project_words()
+        return settle(projs, identities(con), words) if words else projs
+    except Exception as e:  # noqa: BLE001
+        _log("his words about projects couldn't be read (%s)" % type(e).__name__)
+        return projs
 
 
 # ---------- Reading tool (Rivia's door, read-only, outside text) ----------
@@ -663,7 +787,7 @@ def tool_my_projects(status="active", name=None):
         projs, mems = [], []
     else:
         try:
-            projs = _load_projects(con)
+            projs = _settled(con)
             mems = _load_active_memories(con)
         finally:
             con.close()
@@ -879,11 +1003,7 @@ def context_line(con=None, hits=None):
                 return "", 0
         if not _has_table(con, "projects"):
             return "", 0
-        rows = con.execute(
-            "select id, name, keys, summary, status, author, created_at, last_seen "
-            "from projects where status = 'active' order by last_seen desc, id desc"
-        ).fetchall()
-        active = [_row_to_project(r) for r in rows]
+        active = [p for p in _settled(con) if p["status"] == "active"]
         if not active:
             return "", 0
         matched = match_project(active, hits or [])
@@ -1307,6 +1427,7 @@ def apply_proposals(con, ops, now):
                 (op["name"], json.dumps(op["keys"]), op["summary"], now, now),
             )
             con.execute("delete from typed_projects where project_id = last_insert_rowid()")
+            con.execute("delete from project_taps where project_id = last_insert_rowid()")
             owned_keys.update(kls)
             existing_names.add(op["name"].strip().lower())
             counts["started"] += 1
