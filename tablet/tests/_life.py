@@ -173,7 +173,8 @@ print("OUT " + json.dumps(out))
 class Life:
     def __init__(self, adaptive, **model):
         """model: the fake model's rules ("night", "projects", "import"), "down", and "clock" (New York time)."""
-        self.dir, self.model = tempfile.mkdtemp(prefix="rivia-life-"), model
+        self.tmp, self.model = tempfile.TemporaryDirectory(prefix="rivia-life-"), model      # gone when the test ends
+        self.dir = self.tmp.name
         self.env = dict(os.environ, HOME=self.dir, RIVIA_DIR=self.dir, RIVIA_HOME=self.dir,
                         RIVIA_DOTDIR=os.path.join(self.dir, "dot"), RIVIA_DB=os.path.join(self.dir, "auth.db"),
                         RIVIA_ADMIN_TOKEN_PATH=os.path.join(self.dir, "dot", "admin"), RIVIA_JWT_KEY=secrets.token_hex(32),
