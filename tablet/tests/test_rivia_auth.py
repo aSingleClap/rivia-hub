@@ -250,4 +250,57 @@ r = subprocess.run([sys.executable, _paths.src("rivia_auth.py"), "mint-token", "
                    capture_output=True, text=True, env=cli_env)
 ok(r.returncode == 0 and "eyJ" not in r.stdout + r.stderr, "the admin mint never prints the token")
 
+# 8. every sign-in database connection is closed again, by the code and not by chance (the gate opens one per request)
+from unittest.mock import patch  # noqa: E402
+
+opened, real_connect = [], ra.sqlite3.connect
+
+
+def tracked(*a, **k):
+    opened.append(real_connect(*a, **k))   # kept here, so nothing closes it by losing the last reference
+    return opened[-1]
+
+
+def still_open():
+    out = 0
+    for c in opened:
+        try:
+            c.execute("select 1")
+            out += 1
+        except ra.sqlite3.ProgrammingError:
+            pass
+    opened.clear()
+    return out
+
+
+with patch.object(ra.sqlite3, "connect", tracked):
+    ra.init_db()
+    ok(len(opened) == 1 and still_open() == 0, "setting up the database leaves nothing open")
+    fresh = ra.mint_door_token("app", 1)["token"]
+    ok(len(opened) == 2 and still_open() == 0, "a sign-in leaves nothing open")
+    ok(ra.decode(fresh, "access")["client_id"] == ra.APP_CLIENT and len(opened) == 1 and still_open() == 0,
+       "a checked token leaves nothing open")
+    ok([call("POST", "/rivia/v1/mcp", t).status for t in (fresh, forged(listed=False), None)] == [200, 401, 401]
+       and still_open() == 0, "the gate still lets in, refuses an unknown one and refuses none, with nothing left open")
+
+
+class Broken:
+    """A database that opens but can't be set up."""
+    closed = False
+
+    def execute(self, *a):
+        raise ra.sqlite3.OperationalError("disk I/O error")
+
+    def close(self):
+        Broken.closed = True
+
+
+with patch.object(ra.sqlite3, "connect", lambda *a, **k: Broken()):
+    try:
+        ra.db()
+        raised = False
+    except ra.sqlite3.OperationalError:
+        raised = True
+ok(raised and Broken.closed, "a database that can't be set up is closed, and the error still comes out")
+
 print("\nAUTH PASS")

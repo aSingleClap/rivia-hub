@@ -139,6 +139,8 @@ def clear_projects_and_memories():
     con = projects.open_db()
     try:
         con.execute("delete from projects")
+        con.execute("delete from project_taps")
+        con.execute("delete from deleted_projects")
         con.execute("delete from memories")
         con.execute("delete from questions")
     finally:
@@ -1434,5 +1436,98 @@ ok(projects.tool_my_projects().get("untrusted") is True and taint.is_tainted(),
 mc = projects.open_db()   # prepare() puts the table back
 mc.close()
 taint.clear()
+
+# =============================================================================
+print("One project, one state: which of his words and taps is newest (test_adaptive has the whole path)")
+# =============================================================================
+clear_projects_and_memories()
+T0 = ts(2026, 12, 20)
+
+
+def as_he_left_it(**words):
+    """{name: (status, summary)} after his words: topic=dict(said=..., open=..., finished=..., forgot=...) in minutes."""
+    w = {t.replace("_", " "): {k: T0 + m * 60 for k, m in d.items()} for t, d in words.items()}
+    c = projects.open_db()
+    try:
+        return {p["name"]: (p["status"], p["summary"])
+                for p in projects.settle(projects._load_projects(c), projects.identities(c), w)}
+    finally:
+        c.close()
+
+
+def known_topics():
+    return {i["title"]: sorted(i["topics"]) for i in projects.identities()}
+
+
+kid = projects.add_project("Kiln", summary="Waiting for bricks", now=T0)
+ok(as_he_left_it() == {"Kiln": ("active", "Waiting for bricks")}, "no words of his: exactly as stored")
+ok(as_he_left_it(kiln=dict(said=5)) == {"Kiln": ("active", "")}, "newer words: the older note is left out")
+ok(as_he_left_it(kiln=dict(said=-5)) == {"Kiln": ("active", "Waiting for bricks")}, "older words: his note stands")
+ok(as_he_left_it(kiln=dict(said=5, finished=5))["Kiln"][0] == "done", "finished in chat after his last tap")
+ok(as_he_left_it(kiln=dict(said=-5, finished=-5))["Kiln"][0] == "active", "finished in chat before it")
+ok(as_he_left_it(kiln=dict(forgot=5)) == {} and as_he_left_it(kiln=dict(forgot=-5)) != {}, "forgotten: only when it's newer")
+ok(as_he_left_it(kiln_shelf=dict(forgot=5)) != {}, "another topic's forget doesn't touch it")
+projects.rename_project(kid, "The Pottery-Shed project", now=T0 + 600)
+ok(known_topics() == {"pottery shed": ["kiln", "pottery shed"]}, "renamed: it goes by both names")
+ok(as_he_left_it(kiln=dict(said=5, finished=5))["The Pottery-Shed project"][0] == "done",
+   "a rename says nothing about the status: still finished")
+ok(as_he_left_it(kiln=dict(forgot=5)) != {}, "but he has touched it since the forget, so it's back")
+other = projects.add_project("Kiln", now=T0 + 700)
+ok(known_topics() == {"pottery shed": ["pottery shed"], "kiln": ["kiln"]}, "a new project with the old name takes the name")
+projects.merge_projects(other, kid, now=T0 + 800)
+ok(known_topics() == {"pottery shed": ["kiln", "pottery shed"]}, "merged: the names come together")
+projects.delete_project(kid)
+con = projects.open_db()
+ok(con.execute("select count(*) from project_taps where project_id in (?,?)", (kid, other)).fetchone()[0] == 0,
+   "deleted and merged away: their taps are gone, so a reused id starts clean")
+# rows from before taps were kept, and projects she made up herself from memories
+con.execute("insert into projects(name, keys, summary, status, author, created_at, last_seen) values "
+            "('Canoe', '[]', 'His old note', 'active', 'jordan', ?, ?), "
+            "('Garden beds', '[\"garden\",\"compost\"]', 'Her note', 'active', 'rivia', ?, ?), "
+            "('Home things', '[\"kitchen\",\"attic\"]', 'Her note', 'active', 'rivia', ?, ?)", (T0, T0 + 60, T0, T0 + 9e5, T0, T0))
+con.close()
+ok(known_topics() == {"canoe": ["canoe"], "garden beds": ["garden", "garden beds"], "home things": ["home things"]},
+   "a memory key counts as its name only when it's plainly the same thing")
+ok(as_he_left_it(canoe=dict(said=5, finished=5))["Canoe"] == ("done", ""), "an older project of his: judged by when he added it")
+ok(as_he_left_it(garden=dict(said=5, finished=5))["Garden beds"][0] == "done",
+   "hers: his words win, however recently she looked at it")
+gid = next(i["id"] for i in projects.identities() if i["title"] == "garden beds")
+projects.rename_project(gid, "Raised beds", now=T0 + 1e6)
+ok(as_he_left_it(garden=dict(said=5, finished=5))["Raised beds"][0] == "done",
+   "and after he renames it: her last look never passes for his tap")
+clear_projects_and_memories()
+
+# T243 (start to end): a project he deleted isn't found again from the memories it was made of, only from newer ones.
+loom = [add_mem("He warped the loom.", "loom", created_at=ts(2026, 12, 1)), add_mem("He bought red yarn for the loom.", "loom",
+        created_at=ts(2026, 12, 2)), add_mem("The loom needs a new reed.", "loom", created_at=ts(2026, 12, 3))]
+found = {"name": "Loom", "keys": ["loom"], "summary": "Weaving.", "memory_ids": loom}
+baseline.HTTP = fake_flash({"attach": [], "start": [found], "summaries": [], "seen": []})
+ok(projects.nightly_update(now=ts(2026, 12, 4, 3, 35))["counts"]["started"] == 1, "three memories over three days: found")
+projects.delete_project(projects.screen()["projects"][0]["id"], now=ts(2026, 12, 4, 9, 0))
+FLASH_SEEN.clear()
+ok(projects.nightly_update(now=ts(2026, 12, 5, 3, 35))["status"] == "skipped" and not FLASH_SEEN
+   and projects.screen()["projects"] == [] and len(projects.screen()["unassigned_keys"]) == 1,
+   "deleted: the next night doesn't find it again, and its memories are untouched")
+newer = [add_mem("He started a scarf on the loom.", "loom", created_at=ts(2026, 12, 6)), add_mem("The scarf on the loom is half "
+         "done.", "loom", created_at=ts(2026, 12, 7)), add_mem("He finished the scarf.", "loom", created_at=ts(2026, 12, 8))]
+baseline.HTTP = fake_flash({"attach": [], "start": [dict(found, memory_ids=newer)], "summaries": [], "seen": []})
+ok(projects.nightly_update(now=ts(2026, 12, 9, 3, 35))["counts"]["started"] == 1, "he takes it up again: found again")
+
+# The hint names the project he means, by any name it has had, and says when it's finished or paused.
+line_for = lambda his, **k: projects.context_line(his=his, **k)[0]  # noqa: E731
+pid = projects.screen()["projects"][0]["id"]
+shop = projects.add_project("Workshop", now=ts(2026, 12, 9))
+ok('sounds like: "Workshop"' in line_for("What about the workshop?", hits=[{"about": "loom"}]), "a name he says beats a match")
+ok("sounds like" not in line_for("How are you?"), "no name, no match: no hint")
+projects.merge_projects(shop, pid)
+ok('sounds like: "Loom"' in line_for("What about the workshop?"), "merged: the old name leads to it")
+for status, word in (("done", "finished"), ("paused", "paused")):
+    projects.set_status(pid, status)
+    ok(line_for("How is the loom?") == projects.CONTEXT_PREFIX + '"Loom" is %s.' % word and line_for("How are you?") == "",
+       "asked about a %s project: said so, and only then" % word)
+    ok(line_for("How is the loom?", beside="loom \u00b7 " + word) == "", "not twice when adaptive memory says it already")
+projects.add_project("Bike", now=ts(2026, 12, 9))
+ok(line_for("How is the loom?").startswith(projects.CONTEXT_PREFIX + '"Bike". "Loom" is paused.'), "beside the active ones")
+clear_projects_and_memories()
 
 print("test_projects: %d checks passed" % COUNT["n"])

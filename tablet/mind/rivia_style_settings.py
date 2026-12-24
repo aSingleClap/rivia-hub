@@ -323,9 +323,8 @@ NOTES = {
     "8.3": ["Below the switch: dry with light sass at the problem. Above it: dry, no sass, more focused."],
     "8.4": ["When you're stressed, every style is held to 1 and playful turns plain."],
     "8.6": ["Even on, never while you're stressed or cursing, and only playful or light-sass dry, aimed at things."],
-    "8.7": ["Shadow only: her replies aren't styled yet, so nothing is learned. A correction never counts as a "
-            "reaction to style."],
-    "8.8": ["Shadow only: nothing is used yet, so nothing is cooling down."],
+    "8.7": ["A correction never counts as a reaction to style."],
+    "8.8": ["Nothing cools down until her replies are reworded (3.6)."],
 }
 
 

@@ -8,6 +8,8 @@ Checks:
   4. preview=1 doesn't record (last_used, question shown, question_shown_at unchanged), while normal call records.
   5. Switches: l3 off gives caution ""; l9.recall off gives memory matching the old /memory/context route.
   6. Auth, methods, call log, ping route list, and never an MCP tool on /rivia/v1/mcp or /hub/v1/mcp.
+  7. A reading pattern he confirmed (7.8): one short line, only in that situation; nothing for a guess, a rejected one,
+     a private chat, or with 7.8 or Layer 7 off.
 Runs against throwaway RIVIA_DIR / temp dirs; never touches ~/rivia or live code.
     python test_turn_context.py
 """
@@ -445,6 +447,67 @@ try:
 
     style_mod.for_line = orig_style_for_line
     ap.for_answer = orig_ap_for_answer
+
+    # =========================================================================
+    print("7. A pattern he confirmed: one line in her next reply's context, only then")
+    # =========================================================================
+    import rivia_normal as normal
+    import rivia_reading as reading
+    from datetime import datetime
+    shift = {"title": "Work Shift: HMC", "all_day": False}   # a made-up shift that ended an hour ago
+    for edge, back in (("start", 9), ("end", 1)):
+        shift[edge] = datetime.fromtimestamp(time.time() - back * 3600, reading.NY).isoformat()
+    orig_calendar, reading.CALENDAR = reading.CALENDAR, lambda a, b: [dict(shift)]
+    FIT = "Shorter messages are normal for him right now, after a shift. Match that without mentioning it."
+
+    def says(mid, private=False):
+        """His typed message through the real routes; what her reply is then told about how to sound."""
+        body = {"message_id": mid, "text": "plan work", "sent_at": int(time.time() * 1000), "chat_id": "c7"}
+        http(BASE, "/phone/v1/turn/words", APP, dict(body, private=True) if private else body)
+        st, r = http(BASE, "/phone/v1/turn/context?" + ("private=1" if private else "after=" + mid), APP)
+        assert st == 200, (st, r)
+        return r
+
+    ok(FIT not in says("fit-0")["style"], "no pattern yet: nothing")
+    bcon = normal.db_open()
+    try:
+        bcon.execute("insert into reading_patterns(situation, measure, direction, state, words, size, days_seen, "
+                     "found_at, updated_at) values(?,?,?,?,?,?,?,?,?)",
+                     ("after_shift", "words", "down", "proposed", "After HMC shifts you're writing shorter messages, "
+                      "about 40% shorter than other times.", -5, 12, 0, 0))
+        pid = bcon.execute("select id from reading_patterns").fetchone()[0]
+    finally:
+        bcon.close()
+    ok(FIT not in says("fit-1")["style"], "only a guess: nothing")
+    ok(http(BASE, "/phone/v1/settings/reading/pattern", APP, {"id": pid, "confirm": True})[0] == 200,
+       "he taps That's right")
+    got = says("fit-2")
+    ok(got["read"] == "done" and got["style"].endswith(FIT) and got["style"].count("without mentioning it") == 1,
+       "confirmed and happening now: %r" % got["style"])
+    ok("40%" not in json.dumps(got) and "HMC" not in got["style"], "no numbers and no workplace in it")
+    ok(emo.read() == mood_before, "her mood is exactly as before")
+    priv = says("fit-3", private=True)
+    ok(priv["private"] is True and priv["style"] == "" and FIT not in json.dumps(priv), "a private chat: nothing")
+    for sw in ("l7.8", "l7"):
+        toggles.set_switch(sw, False, door="app_button", note="test")
+        ok(FIT not in says("fit-off-" + sw)["style"], "%s off: nothing" % sw)
+        toggles.set_switch(sw, True, door="app_button", note="test")
+    shift["end"] = datetime.fromtimestamp(time.time() + 3600, reading.NY).isoformat()   # still at work
+    bcon = normal.db_open()
+    try:
+        bcon.execute("delete from reading_shifts")
+    finally:
+        bcon.close()
+    ok(FIT not in says("fit-4")["style"], "another situation: nothing")
+    http(BASE, "/phone/v1/settings/reading/pattern", APP, {"id": pid, "confirm": False})
+    shift["end"] = datetime.fromtimestamp(time.time() - 3600, reading.NY).isoformat()
+    bcon = normal.db_open()
+    try:
+        bcon.execute("delete from reading_shifts")
+    finally:
+        bcon.close()
+    ok(FIT not in says("fit-5")["style"], "he changes his mind (That's wrong): nothing")
+    reading.CALENDAR = orig_calendar
 finally:
     server.should_exit = True
 

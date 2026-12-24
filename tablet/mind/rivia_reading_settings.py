@@ -319,7 +319,9 @@ NOTES = {
     "7.4": ["Only how pleasant and how charged your words read are judged, plus length, reply speed, clipped "
             "messages and corrections."],
     "7.7": ["A guess changes nothing until you confirm it."],
-    "7.8": ["Shadow only: she never actually asks. Would-be questions are logged for you to check."],
+    "7.8": ["A question waits until she gets to talk to you. Your next message within 3 hours of it is read as your "
+            "answer. If you brush it off, she leaves that same question alone.",
+            "When a pattern you confirmed is happening, she's told to match it in her reply without mentioning it."],
 }
 
 

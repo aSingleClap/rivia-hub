@@ -317,7 +317,7 @@ NOTES = {
             "the number of days above."],
     "6.4": ["Only your words correcting a made-up answer or an ignored rule lower her confidence. A day counts once "
             "per area, and the cost fades."],
-    "6.5": ["Shadow only: a flag is logged and never reaches her replies yet."],
+    "6.5": ["A flag goes with her reply as one line until it clears."],
 }
 
 

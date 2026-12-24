@@ -84,6 +84,17 @@ def _recalled_reply(body,chat):
     except (sqlite3.Error,OSError,OverflowError):
         return True
 
+def _said(mid):
+    """When he sent this message, from the day log: the phone's own time, kept through resends.
+    Without a row it can't be shown to be newer than a forget, so it counts as older."""
+    import rivia_memory as memory
+    try:
+        with closing(memory.today_open()) as con:
+            row=con.execute("select at from events where kind='message' and message_id=?",(mid,)).fetchone()
+        return row[0] if row else 0.
+    except (sqlite3.Error,OSError):
+        return 0.
+
 def prepare(body,reply=False):
     if not isinstance(body,dict) or not isinstance(body.get("text"),str): return
     mid=body.get("message_id")
@@ -125,7 +136,21 @@ RESULTS={
 }
 
 
-def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown"):
+def _projects():
+    """The Projects screen's names and taps, so one project is spoken about once. Read only."""
+    try:
+        import rivia_projects
+        return rivia_projects.identities()
+    except Exception:
+        return []
+
+def project_words():
+    """What he last said about each topic, for the Projects line (rivia_projects.settle). Read only."""
+    path=folder() if enabled() else None
+    if not path or not (path/"state.sqlite").exists(): return {}
+    with Memory(path/"state.sqlite") as lab: return lab.words()
+
+def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown",hides=None):
     if not enabled() or not his: return "",False
     from rivia_memory_app import recall_on
     if not recall_on(): return "",False
@@ -147,9 +172,12 @@ def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown
     budget=max(0,min(room,1250))
     direct=not parsed.command and bool(re.search(r"\b(?:what|which|who|whose|where|when|remind|recall)\b",his,re.I))
     with Memory(path/"state.sqlite") as lab:
+        lab.meet(_projects())
+        lab.hides=hides
         text=lab.context(his,turn=mid if record else None,now=now,limit=max(0,budget-160) if budget>=450 else budget,delivery=delivery,
                          quiet=quiet,busy=busy,driving=rivia_speak._driving(now),
-                         stressed=stress.get("stressed") or stress.get("worked_up"),channel=channel)
+                         stressed=stress.get("stressed") or stress.get("worked_up"),channel=channel,
+                         said=_said(mid) if parsed.command else now)
     # lab.context has committed. Only this request can report its result. Old
     # clients still get a short, authoritative confirmation in the memory text.
     for status,message in RESULTS.items():

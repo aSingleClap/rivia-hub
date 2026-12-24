@@ -294,21 +294,46 @@ EARLIER_TODAY_HEAD = (
     "(Each line starts with its time. A (...) line means other talk happened in between, so never say one line came "
     "right after another across it, and don't add anything the lines don't say. Give the times when they help.)\n"
 )
+# A single timed quote has no gap markers to explain.
+EARLIER_TODAY_SHORT = "Earlier today (word for word):\n(One timed line. Never infer what came before or after.)\n"
+# T243 (9): asked "did I tell you in this chat", she said yes about a line from another chat. Used only when a line is
+# marked. The tight heads make up for the marks, so a block that fitted without them still fits with them.
+OTHER_CHAT_NOTE = "(A line marked \"in another chat\" was not said in this chat.)\n"
+OTHER_CHAT_TIGHT = (
+    "Earlier today (word for word):\n"
+    "(Timed lines. (...) is a gap: never call lines back to back across it, and don't add to them. "
+    "\"In another chat\" means not said in this chat.)\n"
+)
+OTHER_CHAT_SHORT = "Earlier today (word for word):\n(Not from this chat. Add nothing.)\n"
 
 
 def earlier_today_lines(hits):
     """T122 (B1): the 'Earlier today' lines in day order, each with its time; a '(...)' line sits between two lines
     that were not next to each other in the day log, so she never takes them for back to back. "pos" (the row's place
-    in the day log by time, set by context_view) decides adjacency; without it, the row id does."""
+    in the day log by time, set by context_view) decides adjacency; without it, the row id does. A line from a chat known
+    to be another one than he's writing in ("elsewhere", set by context_view) says so right after its time."""
     out, prev = [], None
     for h in sorted(hits, key=lambda x: (float(x["at"]), x["id"])):
         place = h.get("pos", h["id"])
         if prev is not None and abs(place - prev) != 1:
             out.append("(...)")
         who = "He said" if h["kind"] == "message" else ("You did" if h["kind"] == "tool" else "You said")
+        if h.get("elsewhere"):
+            who = "in another chat, " + who[0].lower() + who[1:]
         out.append("- %s, %s: %s" % (_clock(h["at"]), who, _cut(h["text"])))
         prev = place
     return "\n".join(out)
+
+
+def _earlier_today(hits, fits, beside=""):
+    """The whole block with the fullest head that still fits, or "". A single line may use the short head beside adaptive
+    guidance (`beside`), so both are kept when there's little room."""
+    marked = any(h.get("elsewhere") for h in hits)
+    heads = [EARLIER_TODAY_HEAD + OTHER_CHAT_NOTE, OTHER_CHAT_TIGHT] if marked else [EARLIER_TODAY_HEAD]
+    if len(hits) == 1 and (marked or beside):
+        heads.append(OTHER_CHAT_SHORT if marked else EARLIER_TODAY_SHORT)
+    lines = earlier_today_lines(hits)
+    return next((head + lines for head in heads if fits(head + lines)), "")
 
 
 def context_view(after=None, now=None, record=True, limit=None, private=False):
@@ -345,19 +370,25 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                         meta = None
                     if isinstance(meta, dict) and meta.get("channel") in ("voice", "text"):
                         channel = meta["channel"]
-            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4, skip_web_note=True)
-                     if h["kind"] in ("message", "reply", "tool")
-                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))] if his else []
+            # T243 (10): what he asked her to forget is left out of everything below, from this very reply on.
+            gone = memory.forgotten(tcon)
+            more = 40 if gone else 0            # look further, so what's left out doesn't crowd out the rest
+            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4 + more, skip_web_note=True)
+                     if h["kind"] in ("message", "reply", "tool") and not gone.hides(h["text"], h["id"])
+                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))][:TODAY_HITS_MAX + 4] if his else []
             for h in today:
                 # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
                 h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",
                                         (h["at"], h["at"], h["id"])).fetchone()[0]
+                in_chat = tcon.execute("select chat_id from events where id = ?", (h["id"],)).fetchone()[0]
+                h["elsewhere"] = bool(chat_id and in_chat and in_chat != chat_id)
         finally:
             tcon.close()
         mcon = memory.memory_open()
         try:
             prof = mcon.execute("select id, kind, text, about, happened, confidence from memories where status = "
                                 "'active'").fetchall()
+            prof = [r for r in prof if not gone.hides("%s %s" % (r[2], r[3] or ""))]
             prof.sort(key=lambda r: (KIND_ORDER.get(r[1], 9), -float(r[5] or 0), -r[0]))
             selves, used, size = [], [], 0
             for mid, kind, text, about, happened, conf in [r for r in prof if r[1] == "self"][:SELF_MAX]:
@@ -375,9 +406,11 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                 lines.append(line)
                 used.append(mid)
                 size += len(line)
-            raw_hits = memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX) if his else []
+            raw_hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX + more)
+                        if not gone.hides("%s %s" % (h["text"], h["about"] or ""))] if his else []
             hits = [h for h in raw_hits if h["id"] not in used][:HITS_MAX]
-            proj_hits = list(raw_hits)
+            about = memory.names_in(his)
+            proj_hits = [h for h in raw_hits if about & memory.names_in("%s %s" % (h["text"], h["about"] or ""))]
             # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
             if his:
                 try:
@@ -386,7 +419,9 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                         embed.index(mcon, limit=5)   # a few new or edited ones; the dream indexes the rest nightly
                         seen = set(used) | {h["id"] for h in hits}
                         proj_seen = {h["id"] for h in proj_hits}
-                        for h in embed.search(mcon, his, limit=HITS_MAX):
+                        for h in embed.search(mcon, his, limit=HITS_MAX + more):
+                            if gone.hides("%s %s" % (h["text"], h.get("about") or "")):
+                                continue
                             if h["id"] not in proj_seen:
                                 proj_hits.append(h)
                                 proj_seen.add(h["id"])
@@ -396,18 +431,12 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                                 h["by_meaning"] = True   # counted after fitting (only the ones she sees)
                 except Exception:  # noqa: BLE001
                     pass
-            proj_line, proj_count = "", 0
-            try:
-                import rivia_projects as projects
-                proj_line, proj_count = projects.context_line(mcon, proj_hits)
-            except Exception:  # noqa: BLE001
-                proj_line, proj_count = "", 0
             q = None
             if record:
                 mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
                              "(expires_at < ? or shown >= ?)", (now, now, QUESTION_SHOWS))
-            row = mcon.execute("select id, text, created_at from questions where status = 'open' "
-                               "order by priority, created_at limit 1").fetchone()
+            row = next((r for r in mcon.execute("select id, text, created_at from questions where status = 'open' "
+                                                "order by priority, created_at") if not gone.hides(r[1])), None)
             last_shown = float(store_meta(mcon, "question_shown_at") or 0)
             if row and now - last_shown >= QUESTION_GAP_S:
                 q = row
@@ -459,7 +488,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         delivery = set()
         result = {}
         extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
-                                         channel=channel)
+                                         channel=channel, hides=gone.hides if gone else None)
         if result:
             out["adaptive_result"] = result
         if "calm" in delivery:
@@ -469,6 +498,13 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             return out
         if extra and not fits(extra):
             extra = ""
+        # After adaptive memory has handled his message: what he says about a project there (finish, forget) counts here.
+        proj_line, proj_count = "", 0
+        try:
+            import rivia_projects as projects
+            proj_line, proj_count = projects.context_line(hits=proj_hits, hides=gone.hides, his=his, beside=extra)
+        except Exception:  # noqa: BLE001
+            pass
         if "?" in extra:
             q = None
         if bridge.enabled():
@@ -480,12 +516,9 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             out["counts"]["meaning"] = sum(1 for h in kept_hits if h.get("by_meaning"))
         if hit_lines:
             fits(hit_part := hit_head + "\n".join(hit_lines))
-        if t and not fits(today_part := EARLIER_TODAY_HEAD + earlier_today_lines(t)):
-            # A single timed quote has no gap markers to explain. Keep both
-            # the guidance and the quote when adaptive context leaves little room.
-            short_head = "Earlier today (word for word):\n(One timed line. Never infer what came before or after.)\n"
-            if not (extra and len(t) == 1 and fits(today_part := short_head + earlier_today_lines(t))):
-                today_part, t = "", []
+        today_part = _earlier_today(t, fits, extra) if t else ""
+        if not today_part:
+            t = []
         self_pairs = fit_lines(sel_head, self_pairs, lambda p: p[1])
         selves = [p[1] for p in self_pairs]
         if selves:
@@ -605,7 +638,8 @@ def handle_item(body, now=None):
     con = memory.memory_open()
     try:
         con.execute("begin immediate")
-        if not con.execute("select 1 from memories where id = ?", (body["id"],)).fetchone():
+        said = con.execute("select text from memories where id = ?", (body["id"],)).fetchone()
+        if not said:
             con.execute("rollback")
             return 404, {"ok": False, "code": "unknown", "error": "no such memory"}
         if body["action"] == "forget":
@@ -620,6 +654,7 @@ def handle_item(body, now=None):
         con.execute("commit")
     finally:
         con.close()
+    memory.put_away(said[0], text if body["action"] == "edit" else None)    # today's own lines still say it
     return 200, {"ok": True, "id": body["id"], "action": body["action"]}
 
 
