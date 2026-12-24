@@ -226,6 +226,21 @@ def review(body,now):
         lab.reflect(mid,text,channel=channel if channel in ("text","voice") else "unknown",
                     serious=bool(urgent),at=now)
 
+def forget(gone):
+    """After a night that went well the day log is cleared, and his plain "forget about ..." with it (rivia_memory.forgotten).
+    What surely is what he asked her to forget goes here for good: said before he asked, with every word he named it by."""
+    from rivia_memory import _roots as roots
+    path=folder() if enabled() else None
+    if not path or not (path/"state.sqlite").exists(): return
+    def surely(kind,text,at):
+        own,kind=roots(text),roots("project "+kind)
+        # "the note about the vase": "note" looks like "not" there and isn't in said, so only a note can be meant by it.
+        return any(at<r["at"] and r["any"]&r["said"]&own and r["said"]<=own|kind and r["any"]-r["said"]<=kind
+                   for r in gone.requests)
+    with Memory(path/"state.sqlite") as lab:
+        lab.meet(_projects())
+        lab.forget_lines(surely)
+
 def items(now):
     if not enabled(): return [],[]
     path=folder()
