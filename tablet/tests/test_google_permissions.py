@@ -790,4 +790,110 @@ allout = OUT.getvalue() + text + "".join(json.dumps(x) for x in notices()) + jso
 leaks = [s for s in SECRETS_SEEN + [EMAIL, CID, CSEC] if s and s != reply.get("app_token") and s in allout]
 ok(not leaks, "no code, token, client id, secret or email in any reply, log or notice")
 ok(reply["app_token"] not in OUT.getvalue(), "the app token is not in the log")
+# ── T253 note1: the files rules allow exactly the Drive list of her own files and FORMULA on sheet writes ──
+import sqlite3 as _sq
+_lq = ("mimeType = 'application/vnd.google-apps.document' or mimeType = 'application/vnd.google-apps.spreadsheet'"
+       " or mimeType = 'application/vnd.google-apps.presentation'")
+_lf = "nextPageToken,files(id,name,trashed,modifiedTime,webViewLink)"
+_lp = {"q": _lq, "fields": _lf, "pageSize": "200"}
+_lurl = "https://www.googleapis.com/drive/v3/files"
+
+
+def _pol(meth, url, params=None):
+    return google._check_connector_url_policy("files", meth, url, params, True)[0]
+
+
+ok(_pol("GET", _lurl, _lp) is None, "note1: the exact Drive list is allowed")
+ok(_pol("GET", _lurl, dict(_lp, pageToken="abc")) is None, "note1: the exact Drive list with a pageToken is allowed")
+for _prm, _label in ((dict(_lp, q=_lq.replace("presentation", "presentatio")), "one changed character in q"),
+                     (dict(_lp, fields=_lf.replace("modifiedTime", "modifiedTim")), "one changed character in fields"),
+                     (dict(_lp, pageSize="201"), "another pageSize"),
+                     ({k: v for k, v in _lp.items() if k != "fields"}, "no fields"),
+                     (dict(_lp, corpora="allDrives"), "an extra param")):
+    ok(_pol("GET", _lurl, _prm) is not None, "note1: Drive list refused: %s" % _label)
+ok(_pol("POST", _lurl, _lp) is not None, "note1: POST on the Drive list is refused")
+ok(_pol("GET", _lurl + "/some_file_id_1", _lp) is not None, "note1: the per-file metadata call keeps its own exact fields")
+_fdir = os.path.join(os.environ["RIVIA_DIR"], "connectors", "files")
+os.makedirs(_fdir, exist_ok=True)
+_fc = _sq.connect(os.path.join(_fdir, "files.db"))
+_fc.execute("create table if not exists files(id text primary key, kind text)")
+_fc.execute("insert or replace into files values ('own_doc_0001', 'doc')")
+_fc.execute("insert or replace into files values ('own_sheet_0001', 'sheet')")
+_fc.commit()
+_fc.close()
+_ans = google._filter_drive_list({"files": [{"id": "own_doc_0001", "name": "Mine"},
+                                            {"id": "backup_live_0001", "name": "rivia-backup.tgz"},
+                                            {"id": "older_doc_0001", "name": "Old"}], "nextPageToken": "x"})
+ok([f["id"] for f in _ans["files"]] == ["own_doc_0001"] and _ans.get("nextPageToken") == "x"
+   and "backup" not in json.dumps(_ans) and "Old" not in json.dumps(_ans),
+   "note1: a foreign id in Google's list answer never comes through, not even its name: %s" % _ans)
+for _meth, _url, _prm, _want in (
+        ("PUT", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1",
+         {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "FORMULA"}, None),
+        ("PUT", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1",
+         {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "FORMATTED_VALUE"}, "bad"),
+        ("POST", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1:append",
+         {"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS",
+          "responseValueRenderOption": "FORMULA"}, None),
+        ("POST", "https://sheets.googleapis.com/v4/spreadsheets/own_sheet_0001/values/A1:append",
+         {"valueInputOption": "USER_ENTERED", "responseValueRenderOption": "UNFORMATTED_VALUE"}, "bad")):
+    _got = _pol(_meth, _url, _prm)
+    ok((_got is None) == (_want is None), "note1: sheet %s responseValueRenderOption=%s %s (%s)"
+       % ("PUT" if _meth == "PUT" else "append", _prm["responseValueRenderOption"],
+          "allowed" if _want is None else "refused", _got))
+
+# Dec 24: on the tablet's line about 1 in 100 secure connections hangs before anything is sent. Such a call used to end in
+# "timeout" for him; it is tried once more, and the request itself is still sent exactly once.
+class _Line:
+    """Stands in for http.client.HTTPSConnection: `plan` says what each connect() does."""
+    plan, made = [], []
+
+    def __init__(self, host, port, timeout=None):
+        self.timeout, self.sock, self.sent, self.closed = timeout, None, 0, False
+        _Line.made.append(self)
+
+    def connect(self):
+        step = _Line.plan.pop(0)
+        if step is not None:
+            raise step
+
+    def request(self, *a, **k):
+        self.sent += 1
+
+    def getresponse(self):
+        class R:
+            status = 200
+            def read(self): return b"{}"
+            def getheaders(self): return []
+            def getheader(self, n, d=None): return d
+        return R()
+
+    def close(self):
+        self.closed = True
+
+
+def _call_with(plan):
+    _Line.plan, _Line.made = list(plan), []
+    real = google.http.client.HTTPSConnection
+    google.http.client.HTTPSConnection = _Line
+    try:
+        return google._connector_http("PUT", "https://docs.googleapis.com/v1/documents/x", {}, b"{}")[0]
+    except Exception as e:  # noqa: BLE001
+        return type(e).__name__
+    finally:
+        google.http.client.HTTPSConnection = real
+
+
+import ssl
+_got = _call_with([TimeoutError("handshake"), None])
+ok(_got == 200 and len(_Line.made) == 2 and sum(x.sent for x in _Line.made) == 1 and _Line.made[0].closed and _Line.made[0].timeout < google.CONNECTOR_CONNECT_TIMEOUT,
+   "a connection that hangs is given up early and tried once more; the request goes out once: %s, %d lines, first %ss"
+   % (_got, len(_Line.made), _Line.made[0].timeout))
+_got = _call_with([None])
+ok(_got == 200 and len(_Line.made) == 1, "a good connection is used at once")
+_got = _call_with([TimeoutError(), TimeoutError()])
+ok(_got == "TimeoutError" and len(_Line.made) == 2 and all(x.closed and not x.sent for x in _Line.made), "two in a row are an error as before: %s" % _got)
+_got = _call_with([ssl.SSLCertVerificationError("wrong certificate"), None])
+ok(_got == "SSLCertVerificationError" and len(_Line.made) == 1, "a wrong certificate is never tried again: %s" % _got)
+
 print("test_google_permissions: all passed")

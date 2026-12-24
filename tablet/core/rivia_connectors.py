@@ -174,7 +174,7 @@ TOOL_KEYS = frozenset({
     "description",
     "summary",
 })
-OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes", "untrusted_output", "action_kind"})
+OPTIONAL_TOOL_KEYS = frozenset({"summary_fn", "needs_scopes", "untrusted_output", "action_kind", "check_fn"})
 
 # Cached per-connector load results and tool runner records from the most recent load_all() run.
 _CONNECTORS: list[dict] = []
@@ -424,6 +424,14 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
         else:
             untrusted_output = False
 
+        # T253: optional pre-card check for an acting tool (same signature rules as summary_fn).
+        cfn_name = t.get("check_fn")
+        if cfn_name is not None:
+            if kind != "acts":
+                raise ValueError("tool %r declares check_fn but is not an acting tool" % (tname,))
+            if not isinstance(cfn_name, str) or not cfn_name.isidentifier():
+                raise ValueError("tool %r has invalid check_fn %r" % (tname, cfn_name))
+
         # T159: what kind of action an acting tool is (the gate's policy per kind). Missing or unknown = "other".
         raw_akind = t.get("action_kind")
         if raw_akind is not None and not isinstance(raw_akind, str):
@@ -438,6 +446,7 @@ def validate_manifest(manifest: dict, connector_folder: str, *, folder_name: str
             "description": desc.strip(),
             "summary": summary.strip(),
             "summary_fn": sfn_name,
+            "check_fn": cfn_name,
             "needs_scopes": norm_needs,
             "untrusted_output": untrusted_output,
             "action_kind": action_kind,
@@ -1232,6 +1241,7 @@ def _pending_open() -> sqlite3.Connection:
             ("started_at", "real"),
             ("origin", "text default 'chat'"),
             ("code_hash", "text"),
+            ("card", "text"),
         ):
             if name not in cols:
                 con.execute(f"alter table connector_pending add column {name} {definition}")
@@ -1279,8 +1289,29 @@ def _compact_result(state: str, result_obj: object) -> dict:
             or (result_obj.get("code") if isinstance(result_obj.get("code"), str) and result_obj.get("code") else None)
             or "tool_error"
         )
-        return {"ok": False, "code": str(code)}
+        out = {"ok": False, "code": str(code)}
+        note = _tap_note_of(result_obj)
+        if note is not None:
+            out["tap_note"] = note
+        return out
     return {"ok": state == "confirmed", "code": None if state == "confirmed" else "tool_error"}
+
+
+TAP_NOTE_MAX = 160
+CARD_TEXT_MAX = 400
+
+
+def _tap_note_of(result_obj: object) -> str | None:
+    """T253: a connector's fixed one-sentence tap_note on a failed answer (max 160 characters), else None."""
+    if not isinstance(result_obj, dict) or result_obj.get("ok") is not False:
+        return None
+    note = result_obj.get("tap_note")
+    if not isinstance(note, str):
+        return None
+    note = note.strip()
+    if not note or len(note) > TAP_NOTE_MAX:
+        return None
+    return note
 
 
 def _prune_pending(con: sqlite3.Connection, now: float) -> None:
@@ -1359,7 +1390,8 @@ def _log_expired_rows(expired: list[tuple[str, str, str]], now: float) -> None:
         )
 
 
-def create_pending(connector_name: str, tool_name: str, args_dict: dict, summary: str, *, now=None) -> str:
+def create_pending(connector_name: str, tool_name: str, args_dict: dict, summary: str, *, now=None,
+                   card: str | None = None) -> str:
     """Create a pending action row in core.db connector_pending and return its 16-hex id."""
     import rivia_rules as rules
     ts = _now(now)
@@ -1379,9 +1411,10 @@ def create_pending(connector_name: str, tool_name: str, args_dict: dict, summary
                 return dup[0]
             con.execute(
                 "insert into connector_pending(id, connector, tool, args_json, summary, created_at, expires_at, state, "
-                "result_json, decided_at, reported_at, started_at, origin, code_hash) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "result_json, decided_at, reported_at, started_at, origin, code_hash, card) "
+                "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (pid, connector_name, tool_name, args_json, summary, ts, ts + PENDING_TTL_S, "pending",
-                 None, None, None, None, rules.current_origin(), code_hash(connector_name)),
+                 None, None, None, None, rules.current_origin(), code_hash(connector_name), card),
             )
             _prune_pending(con, ts)
             con.execute("commit")
@@ -1409,7 +1442,7 @@ def list_pending(*, now=None) -> list[dict]:
             if n_stuck or expired:
                 _prune_pending(con, ts)
             rows = con.execute(
-                "select id, connector, tool, summary, created_at, expires_at "
+                "select id, connector, tool, summary, created_at, expires_at, card "
                 "from connector_pending where state = 'pending' order by created_at asc, rowid asc"
             ).fetchall()
             con.execute("commit")
@@ -1426,7 +1459,8 @@ def list_pending(*, now=None) -> list[dict]:
             "connector": r[1],
             "label": connector_label(r[1]),
             "tool": r[2],
-            "summary": r[3],
+            # T253: the app shows `summary` on the card; a check_fn card text (may quote the file) is shown there.
+            "summary": r[6] if isinstance(r[6], str) and r[6] else r[3],
             "created_at": r[4],
             "expires_at": r[5],
         }
@@ -1449,13 +1483,13 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
         con = _pending_open()
         try:
             rows = con.execute(
-                "select summary, state from connector_pending "
+                "select summary, state, result_json from connector_pending "
                 "where state in %s and decided_at is not null and reported_at is null "
                 "order by decided_at asc, rowid asc" % _DECIDED_STATES_SQL
             ).fetchall()
         finally:
             con.close()
-        return [{"summary": r[0], "state": r[1]} for r in rows]
+        return [{"summary": _decided_summary(r[0], r[1], r[2]), "state": r[1]} for r in rows]
 
     expired: list[tuple[str, str, str]] = []
     con = _pending_open()
@@ -1467,7 +1501,7 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
             if n_stuck or expired:
                 _prune_pending(con, ts)
             rows = con.execute(
-                "select id, summary, state from connector_pending "
+                "select id, summary, state, result_json from connector_pending "
                 "where state in %s and decided_at is not null and reported_at is null "
                 "order by decided_at asc, rowid asc" % _DECIDED_STATES_SQL
             ).fetchall()
@@ -1484,7 +1518,21 @@ def consume_decided_actions(*, record: bool = True, now=None) -> list[dict]:
         con.close()
     if expired:
         _log_expired_rows(expired, ts)
-    return [{"summary": r[1], "state": r[2]} for r in rows]
+    return [{"summary": _decided_summary(r[1], r[2], r[3]), "state": r[2]} for r in rows]
+
+
+def _decided_summary(summary: str, state: str, result_json) -> str:
+    """T253: a failed action whose tool gave a tap_note gets it in brackets behind its summary."""
+    if state != "failed" or not result_json:
+        return summary
+    try:
+        res = json.loads(result_json)
+    except ValueError:
+        return summary
+    note = res.get("tap_note") if isinstance(res, dict) else None
+    if isinstance(note, str) and note.strip():
+        return "%s (%s)" % (summary, note.strip())
+    return summary
 
 
 # ---------- The single wrapper path for every connector tool ----------
@@ -1542,9 +1590,10 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
 
     out = dict(result)
     is_untrusted = bool(runner.get("untrusted_output")) or (out.get("untrusted") is True)
+    # An answer that says itself it holds outside text counts, also a refusal (a clash hands her the file as it is now).
     starts_taint = (
         is_untrusted
-        and out.get("ok") is True
+        and (out.get("ok") is True or out.get("untrusted") is True)
         and out.get("status") not in ("needs_confirm", "needs_google_permission")
     )
     taint_source = _taint_source_for(runner, out) if starts_taint else None
@@ -1585,6 +1634,55 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
         record_taint(taint_source, now=now)
 
     return out, logged_note
+
+
+def _run_check_fn(live: dict, args: tuple, kwargs: dict):
+    """T253: run an acting tool's optional check_fn with kind 'reads' (GET-only network).
+
+    Returns (outcome, args, kwargs, card):
+      ("none", args, kwargs, None)      no check_fn, or it returned None: go on as before;
+      ("fail", reply, None, None)       the check refused (or raised: check_failed); reply is the tool's answer;
+      ("ok", new_args, new_kwargs, card) the checked arguments count from here on.
+    """
+    check_fn = live.get("check_fn")
+    if check_fn is None:
+        return "none", args, kwargs, None
+    cv_tok = _CURRENT_CONNECTOR.set(live["connector"])
+    kind_tok = _CURRENT_KIND.set("reads")
+    try:
+        try:
+            bound = live["fn_sig"].bind(*args, **kwargs)
+            bound.apply_defaults()
+            res = check_fn(*bound.args, **bound.kwargs)
+        except Exception:  # noqa: BLE001
+            return "fail", {"ok": False, "code": "check_failed",
+                            "error": {"code": "check_failed", "msg": "The check before the card failed."}}, None, None
+    finally:
+        _CURRENT_KIND.reset(kind_tok)
+        _CURRENT_CONNECTOR.reset(cv_tok)
+    if res is None:
+        return "none", args, kwargs, None
+    if not isinstance(res, dict) or not isinstance(res.get("ok"), bool):
+        return "fail", {"ok": False, "code": "check_failed",
+                        "error": {"code": "check_failed", "msg": "The check before the card failed."}}, None, None
+    if res.get("ok") is False:
+        return "fail", res, None, None
+    new_args = res.get("args")
+    if not isinstance(new_args, dict):
+        return "fail", {"ok": False, "code": "check_failed",
+                        "error": {"code": "check_failed", "msg": "The check before the card failed."}}, None, None
+    try:
+        rebound = live["fn_sig"].bind(**new_args)
+        rebound.apply_defaults()
+    except TypeError:
+        return "fail", {"ok": False, "code": "check_failed",
+                        "error": {"code": "check_failed", "msg": "The check before the card failed."}}, None, None
+    card = res.get("card")
+    if not isinstance(card, str) or not card.strip():
+        card = None
+    else:
+        card = card.strip()[:CARD_TEXT_MAX]
+    return "ok", rebound.args, rebound.kwargs, card
 
 
 def _make_tool_wrapper(runner: dict):
@@ -1688,6 +1786,25 @@ def _make_tool_wrapper(runner: dict):
             decision = gate.decide(tool_name, live.get("action_kind"), rule_args, {
                 "acts": True, "mode": _tool_mode(tool_name), "tainted": bool(taint_state),
                 "paused": bool(agent_pause.is_paused()), "origin": origin_now, "rule_ask": needs_confirm_rule})
+        card_text = None
+        checked = False
+        if kind == "acts" and live.get("check_fn") is not None and decision["do"] != "blocked":
+            # T253: the pre-card check runs after the switch, lock and gate checks, before summary_fn.
+            if decision["do"] != "run":
+                live["fn_sig"].bind(*args, **kwargs)   # bad arguments still raise here, as before
+            outcome, c_args, c_kwargs, c_card = _run_check_fn(live, args, kwargs)
+            if outcome == "fail":
+                if isinstance(c_args, dict) and c_args.get("untrusted") is True and not _in_practice_mode():
+                    record_taint(_taint_source_for(live, c_args))
+                return c_args
+            if outcome == "ok":
+                args, kwargs, card_text, checked = c_args, c_kwargs, c_card, True
+                try:
+                    rebound_rules = live["fn_sig"].bind(*args, **kwargs)
+                    rebound_rules.apply_defaults()
+                    rule_args = dict(rebound_rules.arguments)
+                except TypeError:
+                    pass
         if kind == "acts" and decision["do"] != "run":
             if decision["do"] == "blocked":
                 gate.log_decision(tool_name, "blocked", decision["why"])
@@ -1725,16 +1842,27 @@ def _make_tool_wrapper(runner: dict):
                 gate.log_decision(tool_name, "asked_after_check", reason_note)
             else:
                 gate.log_decision(tool_name, "asked", decision["why"])
+            taint_prefix = ""
             if taint_state and not summary_text.startswith(tuple(TAINT_SUMMARY_PREFIXES.values())):
                 prefix = TAINT_SUMMARY_PREFIXES.get(
                     taint_state["source"], TAINT_SUMMARY_PREFIXES[taint.DEFAULT_SOURCE]
                 )
+                taint_prefix = prefix
                 summary_text = prefix + summary_text
             if reason_note:
                 summary_text = "%s (second check: %s)" % (summary_text, reason_note)
             try:
                 args_dict = dict(bound.arguments)
-                pid = create_pending(connector_name, tool_name, args_dict, summary_text)
+                if live.get("check_fn") is None:
+                    pid = create_pending(connector_name, tool_name, args_dict, summary_text)
+                else:
+                    card_store = None
+                    if card_text:
+                        card_store = (taint_prefix + card_text)[:CARD_TEXT_MAX] if taint_prefix else card_text
+                        if reason_note:
+                            card_store = "%s (second check: %s)" % (card_store, reason_note)
+                            card_store = card_store[:CARD_TEXT_MAX]
+                    pid = create_pending(connector_name, tool_name, args_dict, summary_text, card=card_store)
             except Exception:  # noqa: BLE001
                 return {"ok": False, "code": "pending_failed",
                         "error": {"code": "pending_failed", "msg": "Could not queue confirmation."}}
@@ -1929,6 +2057,9 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
                 or "tool_error"
             )
             result_summary = "Failed (%s)" % code
+            tap_note = _tap_note_of(res)
+            if tap_note is not None:
+                result_summary = tap_note
         else:
             final_state = "confirmed"
             result_summary = holder["note"] or summary
@@ -2020,6 +2151,16 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 if not callable(sfn):
                     raise ValueError("module %r has no callable summary_fn %r" % (manifest["module"], sfn_name))
                 _validate_summary_fn(t["name"], sfn_name, fn_sig, sfn)
+            cfn = None
+            if t.get("check_fn"):
+                cfn_name = t["check_fn"]
+                cfn = getattr(mod, cfn_name, None)
+                if not callable(cfn):
+                    raise ValueError("module %r has no callable check_fn %r" % (manifest["module"], cfn_name))
+                try:
+                    _validate_summary_fn(t["name"], cfn_name, fn_sig, cfn)
+                except ValueError as e:
+                    raise ValueError("check_fn %r for acting tool %r is invalid: %s" % (cfn_name, t["name"], e)) from e
             runner = {
                 "connector": connector_name,
                 "label": label,
@@ -2030,6 +2171,7 @@ def _load_one(folder_name: str, folder: str) -> dict:
                 "fn": fn,
                 "fn_sig": fn_sig,
                 "summary_fn": sfn,
+                "check_fn": cfn,
                 "needs_scopes": list(t.get("needs_scopes") or ()),
                 "untrusted_output": bool(t.get("untrusted_output", False)),
                 "action_kind": t.get("action_kind") or "other",
