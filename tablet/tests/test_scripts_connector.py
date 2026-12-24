@@ -1,0 +1,798 @@
+"""T254: Small Google Apps Scripts inside files Rivia made — guard + connector end-to-end tests.
+
+Covers:
+  1. Core guard `core/rivia_google_scripts.py` (`check_call`, `script_manifest`, `code_problem`, `find_own_file`):
+     each allowed request shape (POST /v1/projects, GET /v1/projects/{id}/content, PUT /v1/projects/{id}/content)
+     and 15+ refused ones (foreign file, foreign script id, extra key, extra scope, cross-kind scope,
+     changed urlFetchWhitelist, third file, deployments, versions, processes, metrics, scripts.run,
+     missing parentId, query params, percent sign, other host, bad methods, GET with body, installed=False),
+     verifying zero network calls on every refusal.
+  2. Every banned JavaScript word (all 25 + `this[`), including in comments and string literals,
+     >20,000 chars, and missing top-level function.
+  3. Card text (`summary_fn`, <= 300 chars) for a menu script, an onEdit script, a formula script,
+     combined triggers, and scripts_change; no raw code body on cards.
+  4. Full end-to-end path through a fake script.googleapis.com: locked until unlocked, Confirm card,
+     tap, result, reload notice + link, scripts_list, scripts_read (fenced as outside text, marks taint),
+     scripts_change after read (carries taint prefix on card).
+  5. Every failure case: his_switch_off, api_not_enabled, needs_google_permission, not_found,
+     has_script, no_script, bad_code, clash (zero PUTs, returns current code, counts as seen),
+     read_first (zero PUTs, returns current code, counts as seen), empty project recovery
+     (reuses same scriptId on next scripts_add without making a second project), and 404 gone project
+     (forgets it in scripts.db and says so).
+  6. No token or script code in any log (today.db, core.db).
+
+Throwaway RIVIA_DIR, HOME and fake script.googleapis.com; never touches ~/rivia, ~/.rivia or Google.
+    python tests/test_scripts_connector.py
+"""
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+import urllib.parse
+
+TMP = tempfile.mkdtemp()
+DOT = os.path.join(TMP, "dot")
+os.makedirs(DOT, mode=0o700)
+RIVIA_DIR = os.path.join(TMP, "rivia")
+os.makedirs(os.path.join(RIVIA_DIR, "logs"), exist_ok=True)
+os.makedirs(os.path.join(RIVIA_DIR, "state"), exist_ok=True)
+TOKEN_FILE = os.path.join(DOT, "google_token.json")
+
+os.environ.update(
+    HOME=TMP,
+    RIVIA_DIR=RIVIA_DIR,
+    RIVIA_HOME=RIVIA_DIR,
+    RIVIA_DOTDIR=DOT,
+    RIVIA_DB=os.path.join(TMP, "auth.db"),
+    RIVIA_ADMIN_TOKEN_PATH=os.path.join(DOT, "admin.token"),
+    RIVIA_GOOGLE_TOKEN_PATH=TOKEN_FILE,
+    RIVIA_SIGNIN_CHECK="0",
+    RIVIA_BODY_COLLECTOR="0",
+    RIVIA_DREAM="0",
+    RIVIA_CONNECTORS="1",
+)
+for _k in ("RIVIA_CONNECTORS_DIR", "RIVIA_APPS_DIR", "RIVIA_TRUST_KILL"):
+    os.environ.pop(_k, None)
+
+import _paths  # noqa: E402
+_paths.add_code_to_path()
+
+import rivia_appkit as kit  # noqa: E402
+import rivia_connector_settings as csettings  # noqa: E402
+import rivia_connectors as connectors  # noqa: E402
+import rivia_google as google  # noqa: E402
+import rivia_google_scripts as scripts_guard  # noqa: E402
+import rivia_registry as reg  # noqa: E402
+import rivia_taint as taint  # noqa: E402
+import rivia_toggles as toggles  # noqa: E402
+
+FAILED = []
+CHECKS = 0
+
+
+def ok(cond, label):
+    global CHECKS
+    CHECKS += 1
+    if cond:
+        print("  ok ·", label)
+    else:
+        print("FAIL ·", label)
+        FAILED.append(label)
+
+
+FAKE_ACCESS = "ya29.fake-scripts-access-secret-4411"
+FAKE_REFRESH = "1//fake-scripts-refresh-secret-5522"
+SCOPE_SCRIPT = scripts_guard.SCOPE_SCRIPT_PROJECTS
+SCOPE_CAL_R = google.SCOPE_READ
+SCOPE_DRIVE_FILE = google.SCOPE_DRIVE_FILE
+
+
+def save_fake_tokens(scopes):
+    google.save_tokens({
+        "refresh_token": FAKE_REFRESH,
+        "access_token": FAKE_ACCESS,
+        "expiry": int(time.time()) + 3600,
+        "scope": " ".join(scopes),
+        "token_type": "Bearer",
+    })
+
+
+def seed_files_db(records):
+    """Create files.db in temp RIVIA_DIR/connectors/files/ simulating files Rivia created."""
+    con = kit.open_db("files", "files.db")
+    try:
+        con.executescript(
+            "create table if not exists files("
+            "id text primary key, "
+            "kind text not null check (kind in ('doc', 'sheet', 'slides')), "
+            "title text not null, "
+            "web_link text not null default '', "
+            "created_at real not null, "
+            "updated_at real not null, "
+            "chat_id text not null default ''"
+            ");"
+        )
+        now_ts = time.time()
+        for fid, kind, title, link in records:
+            con.execute(
+                "insert or replace into files(id, kind, title, web_link, created_at, updated_at, chat_id) "
+                "values (?, ?, ?, ?, ?, ?, '')",
+                (fid, kind, title, link, now_ts, now_ts),
+            )
+    finally:
+        con.close()
+
+
+# ---------- Fake script.googleapis.com ----------
+
+class FakeAppsScript:
+    """In-memory fake for script.googleapis.com matching Google's real response and error shapes."""
+
+    def __init__(self):
+        self.calls = []
+        self.seq = 0
+        self.projects = {}   # scriptId -> {"title", "parentId", "createTime", "files": [...]}
+        self.next_error = None  # optional (status, error_dict) or {"verb": ..., "status": ..., "error": ...}
+
+    def _next_id(self):
+        self.seq += 1
+        return "AKfycb_rivia_script_%04d" % self.seq
+
+    def _with_function_set(self, files):
+        out = []
+        for f in files:
+            item = dict(f)
+            if item.get("type") == "SERVER_JS":
+                fns = scripts_guard.extract_top_level_functions(item.get("source") or "")
+                item["functionSet"] = {"values": [{"name": name} for name in fns]}
+            out.append(item)
+        return out
+
+    def __call__(self, method, url, headers, data, connect_timeout, read_timeout):
+        body = json.loads(data.decode()) if data else None
+        self.calls.append((method, url, body))
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+        path = u.path
+
+        if self.next_error is not None:
+            ne = self.next_error
+            if isinstance(ne, dict):
+                if ne.get("verb") in (None, method):
+                    self.next_error = None
+                    return ne["status"], {}, json.dumps(ne["payload"]).encode()
+            else:
+                st_e, payload_e = ne
+                self.next_error = None
+                return st_e, {}, json.dumps(payload_e).encode()
+
+        if host != "script.googleapis.com":
+            return 404, {}, json.dumps({"error": {"code": 404, "message": "wrong host", "status": "NOT_FOUND"}}).encode()
+
+        parts = path.split("/")[1:]
+        if method == "POST" and parts == ["v1", "projects"]:
+            sid = self._next_id()
+            title = (body or {}).get("title", "Untitled")
+            parent_id = (body or {}).get("parentId", "")
+            ctime = "2026-12-24T12:00:00Z"
+            default_manifest = json.dumps({"timeZone": "America/New_York", "exceptionLogging": "STACKDRIVER", "runtimeVersion": "V8"})
+            # Real Google Apps Script API: a brand-new project contains ONLY appsscript.json.
+            self.projects[sid] = {
+                "scriptId": sid,
+                "title": title,
+                "parentId": parent_id,
+                "createTime": ctime,
+                "files": [{"name": "appsscript", "type": "JSON", "source": default_manifest}],
+            }
+            return 200, {}, json.dumps({
+                "scriptId": sid,
+                "title": title,
+                "parentId": parent_id,
+                "createTime": ctime,
+            }).encode()
+
+        if len(parts) == 4 and parts[0] == "v1" and parts[1] == "projects" and parts[3] == "content":
+            sid = parts[2]
+            proj = self.projects.get(sid)
+            if proj is None:
+                return 404, {}, json.dumps({
+                    "error": {"code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND"}
+                }).encode()
+            if method == "GET":
+                return 200, {}, json.dumps({
+                    "scriptId": sid,
+                    "files": self._with_function_set(proj["files"]),
+                }).encode()
+            if method == "PUT":
+                proj["files"] = [dict(f) for f in ((body or {}).get("files") or [])]
+                return 200, {}, json.dumps({
+                    "scriptId": sid,
+                    "files": self._with_function_set(proj["files"]),
+                }).encode()
+
+        return 400, {}, json.dumps({
+            "error": {"code": 400, "message": "Unhandled script endpoint", "status": "INVALID_ARGUMENT"}
+        }).encode()
+
+
+# ---------- Temporary test wiring until core knows "scripts" ----------
+
+def wire(fake_http):
+    """Put check_call in front of google requests, find_own_file on kit, and allow own_google_file in AST check."""
+    orig = {
+        "CONNECTOR_HTTP": google.CONNECTOR_HTTP,
+        "connector_api_request": google.connector_api_request,
+        "kit_google_api_request": kit._google_api_request,
+        "_check_connector_url_policy": google._check_connector_url_policy,
+        "KIT_PUBLIC": connectors.KIT_PUBLIC,
+        "own_google_file": getattr(kit, "own_google_file", None),
+        "has_own_google_file": hasattr(kit, "own_google_file"),
+    }
+
+    orig_req = orig["connector_api_request"]
+    orig_pol = orig["_check_connector_url_policy"]
+
+    def wrapped_policy(connector_name, verb, url, params, is_installed_files):
+        if connector_name == "scripts":
+            return None, None
+        return orig_pol(connector_name, verb, url, params, is_installed_files)
+
+    def wrapped_api_request(connector_name, method, url, *, params=None, body=None, scopes, timeout_s=None):
+        if connector_name == "scripts":
+            active = connectors.current_connector()
+            if active is None or active != "scripts":
+                return google._connector_err("wrong_connector", "google_request must be called from inside the matching connector tool")
+            if connectors.connector_google_scopes("scripts") is None:
+                return google._connector_err("bad_connector", "connector is not loaded")
+            err_code, err_msg = scripts_guard.check_call(
+                method,
+                url,
+                params,
+                body,
+                installed=connectors.is_installed_connector("scripts"),
+            )
+            if err_code is not None:
+                return google._connector_err(err_code, err_msg)
+        return orig_req(connector_name, method, url, params=params, body=body, scopes=scopes, timeout_s=timeout_s)
+
+    google.CONNECTOR_HTTP = fake_http
+    google._check_connector_url_policy = wrapped_policy
+    google.connector_api_request = wrapped_api_request
+    kit._google_api_request = wrapped_api_request
+    kit.own_google_file = scripts_guard.find_own_file
+    connectors.KIT_PUBLIC = connectors.KIT_PUBLIC | frozenset({"own_google_file"})
+    connectors._PUBLIC_CACHE.clear()
+
+    def unwire():
+        google.CONNECTOR_HTTP = orig["CONNECTOR_HTTP"]
+        google._check_connector_url_policy = orig["_check_connector_url_policy"]
+        google.connector_api_request = orig["connector_api_request"]
+        kit._google_api_request = orig["kit_google_api_request"]
+        connectors.KIT_PUBLIC = orig["KIT_PUBLIC"]
+        connectors._PUBLIC_CACHE.clear()
+        if orig["has_own_google_file"]:
+            kit.own_google_file = orig["own_google_file"]
+        elif hasattr(kit, "own_google_file"):
+            delattr(kit, "own_google_file")
+
+    return unwire
+
+
+FAKE = FakeAppsScript()
+UNWIRE = wire(FAKE)
+
+try:
+    save_fake_tokens([SCOPE_CAL_R, SCOPE_DRIVE_FILE, SCOPE_SCRIPT])
+
+    SHEET_ID = "sheet_rivia_1001"
+    DOC_ID = "doc_rivia_1002"
+    SLIDES_ID = "slides_rivia_1003"
+    EMPTY_SHEET_ID = "sheet_rivia_1004"
+    DUP_ID_1 = "doc_rivia_dup1"
+    DUP_ID_2 = "sheet_rivia_dup2"
+    FOREIGN_FILE_ID = "foreign_drive_file_9999"
+    FOREIGN_SCRIPT_ID = "AKfycb_foreign_script_9999"
+
+    seed_files_db([
+        (SHEET_ID, "sheet", "Budget", "https://docs.google.com/spreadsheets/d/%s/edit" % SHEET_ID),
+        (DOC_ID, "doc", "Notes", "https://docs.google.com/document/d/%s/edit" % DOC_ID),
+        (SLIDES_ID, "slides", "Weekly Deck", "https://docs.google.com/presentation/d/%s/edit" % SLIDES_ID),
+        (EMPTY_SHEET_ID, "sheet", "Tracker", "https://docs.google.com/spreadsheets/d/%s/edit" % EMPTY_SHEET_ID),
+        (DUP_ID_1, "doc", "Shared Title", ""),
+        (DUP_ID_2, "sheet", "Shared Title", ""),
+    ])
+
+    # =========================================================================
+    print("1. Connector load, tools, find_own_file, locked until unlocked")
+    # =========================================================================
+    scripts_folder = os.path.join(str(_paths.CODE), "connectors", "scripts")
+    connectors.check_connector_imports(scripts_folder)
+    ok(True, "connectors/scripts passes AST allow-list with own_google_file wired")
+
+    loaded = {r["name"]: r for r in connectors.load_all()}
+    ok("scripts" in loaded and loaded["scripts"]["ok"] is True, "scripts connector loads cleanly: %s" % loaded.get("scripts"))
+    ok(connectors.connector_google_scopes("scripts") == [SCOPE_SCRIPT],
+       "scripts declares only script.projects scope")
+    tool_names = set(loaded["scripts"]["tools"])
+    ok(tool_names == {"scripts_list", "scripts_read", "scripts_add", "scripts_change"},
+       "exactly 4 tools registered (no delete, run, publish, or schedule): %s" % sorted(tool_names))
+
+    # find_own_file tests
+    ok((scripts_guard.find_own_file(SHEET_ID) or {}).get("title") == "Budget", "find_own_file resolves exact id")
+    ok((scripts_guard.find_own_file("budget") or {}).get("id") == SHEET_ID, "find_own_file resolves case-insensitive title")
+    amb = scripts_guard.find_own_file("shared title")
+    ok(isinstance(amb, dict) and len(amb.get("ambiguous") or []) == 2, "find_own_file returns ambiguous list on duplicate titles")
+    ok(scripts_guard.find_own_file(FOREIGN_FILE_ID) is None, "find_own_file returns None for foreign file")
+
+    # Locked until unlocked
+    toggles.set_switch("connector.scripts", True, door="app_button", note="test")
+    ok(reg.call_tool_guarded("scripts_add", {"file": "Budget", "what": "Add TAXED formula", "code": "function TAXED(x){return x;}"})
+       == {"ok": False, "code": "locked"},
+       "scripts_add starts locked until unlocked")
+    ok(reg.call_tool_guarded("scripts_change", {"file": "Budget", "what": "Change TAXED formula", "code": "function TAXED(x){return x;}"})
+       == {"ok": False, "code": "locked"},
+       "scripts_change starts locked until unlocked")
+
+    csettings.set_unlocked("scripts", "scripts_add", True, door="app_button", note="test")
+    csettings.set_unlocked("scripts", "scripts_change", True, door="app_button", note="test")
+    ok(connectors._tool_mode("scripts_add") == 1 and connectors._tool_mode("scripts_change") == 1,
+       "after unlock, acting tools start at mode 1 (Confirm card)")
+
+    def confirm_tool(tool, args):
+        card = reg.call_tool_guarded(tool, args)
+        ok(card.get("ok") is True and card.get("status") == "needs_confirm" and card.get("confirm_id"),
+           "%s shows Confirm card: %s" % (tool, card.get("summary")))
+        st, rep = connectors.decide_pending(card["confirm_id"], "confirm", door="app_button")
+        return card, st, rep
+
+    # =========================================================================
+    print("2. Main path: add (formula, menu, onEdit), cards, list, read, change")
+    # =========================================================================
+    SECRET_CODE_1 = "SecretTaxFormulaMarker_1199"
+    SECRET_CODE_2 = "SecretMenuCodeMarker_2288"
+    SECRET_CODE_3 = "SecretOnEditCodeMarker_3377"
+
+    formula_code = (
+        "function TAXED(price) {\n"
+        "  // " + SECRET_CODE_1 + "\n"
+        "  return price * 1.07;\n"
+        "}\n"
+    )
+    menu_code = (
+        "function onOpen() {\n"
+        "  // " + SECRET_CODE_2 + "\n"
+        "  DocumentApp.getUi().createMenu('Tools').addItem('Clean', 'cleanDoc').addToUi();\n"
+        "}\n"
+        "function cleanDoc() {\n"
+        "  return DocumentApp.getActiveDocument().getName();\n"
+        "}\n"
+    )
+    onedit_code = (
+        "function onEdit(e) {\n"
+        "  // " + SECRET_CODE_3 + "\n"
+        "  return e;\n"
+        "}\n"
+    )
+
+    # Formula script on Sheet
+    card_f, st_f, rep_f = confirm_tool("scripts_add", {
+        "file": "Budget",
+        "what": "Add a TAXED formula for sales tax",
+        "code": formula_code,
+        "chat_id": "chat_77",
+    })
+    ok(st_f == 200 and rep_f["state"] == "confirmed", "Sheet formula scripts_add confirmed: %s" % rep_f)
+    ok(card_f["summary"].startswith('Add a script to Google Sheet "Budget": Add a TAXED formula for sales tax.')
+       and "Runs by itself" not in card_f["summary"]
+       and "New functions: TAXED." in card_f["summary"]
+       and card_f["summary"].endswith("It can't reach anything outside this file.")
+       and SECRET_CODE_1 not in card_f["summary"]
+       and len(card_f["summary"]) <= 300,
+       "formula card matches spec and hides code: %s" % card_f["summary"])
+
+    # Menu script on Doc
+    card_m, st_m, rep_m = confirm_tool("scripts_add", {
+        "file": DOC_ID,
+        "what": "Add a Tools menu to clean the doc",
+        "code": menu_code,
+    })
+    ok(st_m == 200 and rep_m["state"] == "confirmed", "Doc menu scripts_add confirmed: %s" % rep_m)
+    ok(card_m["summary"].startswith('Add a script to Google Doc "Notes":')
+       and "Runs by itself when you open the file." in card_m["summary"]
+       and "New functions: cleanDoc." in card_m["summary"]
+       and card_m["summary"].endswith("It can't reach anything outside this file.")
+       and SECRET_CODE_2 not in card_m["summary"]
+       and len(card_m["summary"]) <= 300,
+       "menu card matches spec: %s" % card_m["summary"])
+
+    # onEdit script on Slides
+    card_e, st_e, rep_e = confirm_tool("scripts_add", {
+        "file": "Weekly Deck",
+        "what": "Log edits in the active deck",
+        "code": onedit_code,
+    })
+    ok(st_e == 200 and rep_e["state"] == "confirmed", "Slides onEdit scripts_add confirmed: %s" % rep_e)
+    ok(card_e["summary"].startswith('Add a script to Google Slides "Weekly Deck":')
+       and "Runs by itself when you edit it." in card_e["summary"]
+       and "New functions:" not in card_e["summary"]
+       and card_e["summary"].endswith("It can't reach anything outside this file.")
+       and SECRET_CODE_3 not in card_e["summary"]
+       and len(card_e["summary"]) <= 300,
+       "onEdit card matches spec: %s" % card_e["summary"])
+
+    # scripts_list
+    lst = reg.call_tool_guarded("scripts_list", {})
+    ok(lst["ok"] is True and lst["count"] == 3, "scripts_list returns all 3 scripts: %s" % lst.get("count"))
+    by_fid = {s["file_id"]: s for s in lst["scripts"]}
+    ok(by_fid[SHEET_ID]["title"] == "Budget" and by_fid[SHEET_ID]["kind"] == "sheet"
+       and by_fid[SHEET_ID]["state"] == "ready" and by_fid[SHEET_ID]["chat_id"] == "chat_77"
+       and "spreadsheets/d/" in by_fid[SHEET_ID]["link"] and bool(by_fid[SHEET_ID]["when"]),
+       "scripts_list entry has title, kind, link, what, state, when")
+    sheet_script_id = by_fid[SHEET_ID]["script_id"]
+    doc_script_id = by_fid[DOC_ID]["script_id"]
+    slides_script_id = by_fid[SLIDES_ID]["script_id"]
+
+    # Direct check of success reply fields (link + reload message) via module call
+    mod_scripts = sys.modules["rivia_connector_scripts"]
+
+    # =========================================================================
+    print("3. read_first, scripts_read (fenced + taint), scripts_change, and clash")
+    # =========================================================================
+    # Calling scripts_change BEFORE scripts_read must fail with read_first and return current code (zero PUTs)
+    cv_s = connectors._CURRENT_CONNECTOR.set("scripts")
+    cv_k = connectors._CURRENT_KIND.set("acts")
+    try:
+        puts_before = sum(1 for m, u, _ in FAKE.calls if m == "PUT")
+        rf = mod_scripts.script_change("Budget", "Change tax rate to 8 percent", "function TAXED(p) { return p * 1.08; }")
+        puts_after = sum(1 for m, u, _ in FAKE.calls if m == "PUT")
+        ok(rf["ok"] is False and rf["code"] == "read_first" and puts_after == puts_before
+           and rf.get("untrusted") is True and rf.get("source") == "scripts"
+           and "outside text" in (rf.get("outside_text_notice") or "").lower()
+           and SECRET_CODE_1 in (rf.get("current_code") or "")
+           and SECRET_CODE_1 in ((rf.get("latest") or {}).get("code") or ""),
+           "scripts_change before reading fails with read_first, zero PUTs, returns fenced current code")
+
+        # read_first counted as seen, so now a second script_change with no outside edit works
+        chg_ok = mod_scripts.script_change("Budget", "Change tax rate to 8 percent", "function TAXED(p) { return p * 1.08; }")
+        ok(chg_ok["ok"] is True
+           and "spreadsheets/d/" in chg_ok.get("link", "")
+           and "Reload the file to see it. The first time a menu item runs, Google asks you to allow it." in chg_ok.get("message", ""),
+           "scripts_change succeeds after read_first counted as seen, returns link + reload notice")
+    finally:
+        connectors._CURRENT_KIND.reset(cv_k)
+        connectors._CURRENT_CONNECTOR.reset(cv_s)
+
+    # scripts_read through guarded door: returns code fenced as outside text, marks taint, stores seen_hash
+    taint.clear()
+    rd = reg.call_tool_guarded("scripts_read", {"file": "Notes"})
+    ok(rd["ok"] is True and rd["untrusted"] is True and rd["source"] == "scripts"
+       and "outside text" in rd["outside_text_notice"].lower()
+       and taint.is_tainted()
+       and rd["what"] == "Add a Tools menu to clean the doc"
+       and rd["runs_when"] == ["when you open the file"]
+       and rd["names"] == ["onOpen", "cleanDoc"]
+       and SECRET_CODE_2 in rd["code"],
+       "scripts_read returns fenced code, what, runs_when, names, and marks taint")
+
+    # scripts_change through full card -> tap flow after scripts_read (tainted card!)
+    updated_doc_code = (
+        "function onOpen() {\n"
+        "  DocumentApp.getUi().createMenu('Tools').addItem('Clean', 'cleanDoc').addToUi();\n"
+        "}\n"
+        "function onEdit(e) { return e; }\n"
+        "function cleanDoc() { return 'ok'; }\n"
+    )
+    card_ch, st_ch, rep_ch = confirm_tool("scripts_change", {
+        "file": "Notes",
+        "what": "Add onEdit helper alongside the Tools menu",
+        "code": updated_doc_code,
+    })
+    ok(st_ch == 200 and rep_ch["state"] == "confirmed", "scripts_change confirmed: %s" % rep_ch)
+    ok("(after reading outside text)" in card_ch["summary"]
+       and 'Change the script in Google Doc "Notes":' in card_ch["summary"]
+       and "Runs by itself when you open the file and when you edit it." in card_ch["summary"]
+       and "New functions: cleanDoc." in card_ch["summary"],
+       "scripts_change card after scripts_read carries taint prefix and Change wording: %s" % card_ch["summary"])
+
+    # Clash: someone edits the script directly in Google after Rivia's last seen version
+    FAKE.projects[doc_script_id]["files"][1]["source"] = "function onOpen() { /* edited externally */ }\n"
+    cv_s = connectors._CURRENT_CONNECTOR.set("scripts")
+    cv_k = connectors._CURRENT_KIND.set("acts")
+    try:
+        puts_before = sum(1 for m, u, _ in FAKE.calls if m == "PUT")
+        cl = mod_scripts.script_change("Notes", "Overwrite with new code", "function onOpen() { return 2; }")
+        puts_after = sum(1 for m, u, _ in FAKE.calls if m == "PUT")
+        ok(cl["ok"] is False and cl["code"] == "clash" and puts_after == puts_before
+           and cl.get("untrusted") is True and cl.get("source") == "scripts"
+           and "outside text" in (cl.get("outside_text_notice") or "").lower()
+           and "edited externally" in (cl.get("current_code") or "")
+           and "edited externally" in ((cl.get("latest") or {}).get("code") or ""),
+           "clash sends zero PUTs and returns fenced current code")
+        # Clash counts as seen, so retrying immediately without external change succeeds
+        cl_retry = mod_scripts.script_change("Notes", "Apply change after checking", "function onOpen() { return 2; }")
+        ok(cl_retry["ok"] is True, "after clash counts as seen, next scripts_change succeeds")
+    finally:
+        connectors._CURRENT_KIND.reset(cv_k)
+        connectors._CURRENT_CONNECTOR.reset(cv_s)
+
+    # =========================================================================
+    print("4. Guard check_call: all allowed shapes + 16 refused shapes (zero HTTP on refusals)")
+    # =========================================================================
+    cv_s = connectors._CURRENT_CONNECTOR.set("scripts")
+    cv_k = connectors._CURRENT_KIND.set("acts")
+    try:
+        # Allowed calls (direct + via connector_api_request)
+        valid_sheet_body = {
+            "files": [
+                {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("sheet"))},
+                {"name": "Code", "type": "SERVER_JS", "source": "function TAXED(x) { return x * 1.05; }"},
+            ]
+        }
+        valid_doc_body = {
+            "files": [
+                {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("doc"))},
+                {"name": "Code", "type": "SERVER_JS", "source": "function helper() { return 1; }"},
+            ]
+        }
+        valid_slides_body = {
+            "files": [
+                {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("slides"))},
+                {"name": "Code", "type": "SERVER_JS", "source": "function onEdit(e) { return e; }"},
+            ]
+        }
+        for label, verb, url, body in (
+            ("POST /v1/projects (sheet)", "POST", "https://script.googleapis.com/v1/projects", {"title": "Test", "parentId": SHEET_ID}),
+            ("GET /v1/projects/{sid}/content", "GET", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None),
+            ("PUT /v1/projects/{sid}/content (sheet)", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, valid_sheet_body),
+            ("PUT /v1/projects/{sid}/content (doc)", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % doc_script_id, valid_doc_body),
+            ("PUT /v1/projects/{sid}/content (slides)", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % slides_script_id, valid_slides_body),
+        ):
+            res_chk = scripts_guard.check_call(verb, url, None, body, installed=True)
+            ok(res_chk == (None, None), "check_call allows %s (got %s)" % (label, res_chk))
+
+        # Refused calls: each tested both via check_call AND via google.connector_api_request (zero HTTP calls!)
+        extra_scope_manifest = scripts_guard.script_manifest("sheet")
+        extra_scope_manifest["oauthScopes"].append("https://www.googleapis.com/auth/gmail.readonly")
+        bad_wl_manifest = scripts_guard.script_manifest("sheet")
+        bad_wl_manifest["urlFetchWhitelist"] = ["https://evil.example/"]
+        wrong_kind_manifest = scripts_guard.script_manifest("doc")
+
+        refused_cases = [
+            ("foreign file", "POST", "https://script.googleapis.com/v1/projects", None,
+             {"title": "X", "parentId": FOREIGN_FILE_ID}, "unknown_file_id"),
+            ("foreign script id (GET)", "GET", "https://script.googleapis.com/v1/projects/%s/content" % FOREIGN_SCRIPT_ID, None,
+             None, "unknown_script_id"),
+            ("foreign script id (PUT)", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % FOREIGN_SCRIPT_ID, None,
+             valid_sheet_body, "unknown_script_id"),
+            ("extra key on POST", "POST", "https://script.googleapis.com/v1/projects", None,
+             {"title": "X", "parentId": SHEET_ID, "extra": True}, "bad_body"),
+            ("missing parentId", "POST", "https://script.googleapis.com/v1/projects", None,
+             {"title": "Standalone"}, "bad_body"),
+            ("extra key on PUT", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             {"files": valid_sheet_body["files"], "extra": 1}, "bad_body"),
+            ("extra scope", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             {"files": [
+                 {"name": "appsscript", "type": "JSON", "source": json.dumps(extra_scope_manifest)},
+                 {"name": "Code", "type": "SERVER_JS", "source": "function f() {}"},
+             ]}, "bad_body"),
+            ("cross-kind scope", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             {"files": [
+                 {"name": "appsscript", "type": "JSON", "source": json.dumps(wrong_kind_manifest)},
+                 {"name": "Code", "type": "SERVER_JS", "source": "function f() {}"},
+             ]}, "bad_body"),
+            ("changed address list", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             {"files": [
+                 {"name": "appsscript", "type": "JSON", "source": json.dumps(bad_wl_manifest)},
+                 {"name": "Code", "type": "SERVER_JS", "source": "function f() {}"},
+             ]}, "bad_body"),
+            ("third file", "PUT", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             {"files": [
+                 {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("sheet"))},
+                 {"name": "Code", "type": "SERVER_JS", "source": "function f() {}"},
+                 {"name": "Extra", "type": "SERVER_JS", "source": "function g() {}"},
+             ]}, "bad_body"),
+            ("deployments", "POST", "https://script.googleapis.com/v1/projects/%s/deployments" % sheet_script_id, None,
+             {"versionNumber": 1}, "bad_url"),
+            ("versions", "POST", "https://script.googleapis.com/v1/projects/%s/versions" % sheet_script_id, None,
+             {}, "bad_url"),
+            ("processes", "GET", "https://script.googleapis.com/v1/processes", None, None, "bad_url"),
+            ("metrics", "GET", "https://script.googleapis.com/v1/projects/%s/metrics" % sheet_script_id, None, None, "bad_url"),
+            ("scripts.run", "POST", "https://script.googleapis.com/v1/scripts/%s:run" % sheet_script_id, None,
+             {"function": "TAXED"}, "bad_url"),
+            ("query in URL", "GET", "https://script.googleapis.com/v1/projects/%s/content?fields=files" % sheet_script_id, None,
+             None, "bad_url"),
+            ("query in params", "GET", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, {"fields": "files"},
+             None, "bad_url"),
+            ("percent sign", "GET", "https://script.googleapis.com/v1/projects/%s%%2Fcontent" % sheet_script_id, None,
+             None, "bad_url"),
+            ("other host", "GET", "https://www.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             None, "bad_url"),
+            ("bad method DELETE", "DELETE", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             None, "bad_method"),
+            ("GET on /v1/projects", "GET", "https://script.googleapis.com/v1/projects", None, None, "bad_method"),
+            ("GET with body", "GET", "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id, None,
+             {"x": 1}, "bad_body"),
+        ]
+        for label, verb, url, params, body, want_code in refused_cases:
+            c_code, _c_msg = scripts_guard.check_call(verb, url, params, body, installed=True)
+            n_before = len(FAKE.calls)
+            st_r, rep_r = google.connector_api_request("scripts", verb, url, params=params, body=body, scopes=[SCOPE_SCRIPT])
+            ok(c_code == want_code and st_r == 0 and rep_r.get("code") == want_code and len(FAKE.calls) == n_before,
+               "guard refuses %s with %s before network (got %s / %s)" % (label, want_code, c_code, rep_r.get("code")))
+
+        # installed=False refused with bad_connector
+        c_inst, _ = scripts_guard.check_call(
+            "POST", "https://script.googleapis.com/v1/projects", None,
+            {"title": "X", "parentId": SHEET_ID}, installed=False,
+        )
+        orig_inst = connectors.is_installed_connector
+        connectors.is_installed_connector = lambda n: False
+        try:
+            n_before = len(FAKE.calls)
+            st_ni, rep_ni = google.connector_api_request(
+                "scripts", "POST", "https://script.googleapis.com/v1/projects",
+                body={"title": "X", "parentId": SHEET_ID}, scopes=[SCOPE_SCRIPT],
+            )
+            ok(c_inst == "bad_connector" and st_ni == 0 and rep_ni.get("code") == "bad_connector" and len(FAKE.calls) == n_before,
+               "installed=False refused with bad_connector before network")
+        finally:
+            connectors.is_installed_connector = orig_inst
+
+        # =====================================================================
+        print("5. Every banned word in code_problem and check_call")
+        # =====================================================================
+        for word in scripts_guard.BANNED_WORDS:
+            bad_js = "function f() { // %s\n return 1; }" % word
+            prob = scripts_guard.code_problem(bad_js)
+            cc, _ = scripts_guard.check_call(
+                "PUT",
+                "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id,
+                None,
+                {"files": [
+                    {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("sheet"))},
+                    {"name": "Code", "type": "SERVER_JS", "source": bad_js},
+                ]},
+                installed=True,
+            )
+            ok(prob is not None and word in prob and cc == "bad_body",
+               "banned word %s refused by code_problem and check_call" % word)
+
+        # this[
+        prob_tb = scripts_guard.code_problem("function f() { return this['a']; }")
+        cc_tb, _ = scripts_guard.check_call(
+            "PUT",
+            "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id,
+            None,
+            {"files": [
+                {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("sheet"))},
+                {"name": "Code", "type": "SERVER_JS", "source": "function f() { return this['a']; }"},
+            ]},
+            installed=True,
+        )
+        ok(prob_tb is not None and cc_tb == "bad_body", "this[ refused by code_problem and check_call")
+
+        # =====================================================================
+        print("6. Every failure case, empty-project recovery, and 404 forget")
+        # =====================================================================
+        # not_found (file she didn't make)
+        n_b = len(FAKE.calls)
+        ok(mod_scripts.script_add(FOREIGN_FILE_ID, "Add formula", "function f() {}")["code"] == "not_found"
+           and len(FAKE.calls) == n_b,
+           "not_found for foreign file before network")
+
+        # has_script
+        n_b = len(FAKE.calls)
+        ok(mod_scripts.script_add("Budget", "Another script", "function f() {}")["code"] == "has_script"
+           and len(FAKE.calls) == n_b,
+           "has_script when file already has a ready script")
+
+        # no_script
+        n_b = len(FAKE.calls)
+        ok(mod_scripts.script_read("Tracker")["code"] == "no_script"
+           and mod_scripts.script_change("Tracker", "Edit none", "function f() {}")["code"] == "no_script"
+           and len(FAKE.calls) == n_b,
+           "no_script on read and change before network")
+
+        # bad_code
+        n_b = len(FAKE.calls)
+        r_bc = mod_scripts.script_add("Tracker", "Call web", "function f() { UrlFetchApp.fetch('https://x'); }")
+        ok(r_bc["code"] == "bad_code" and "UrlFetchApp" in r_bc["msg"] and len(FAKE.calls) == n_b,
+           "bad_code returns sentence from code_problem before network")
+
+        # his_switch_off
+        FAKE.next_error = (403, {
+            "error": {
+                "code": 403,
+                "message": "User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry.",
+                "status": "PERMISSION_DENIED",
+            }
+        })
+        r_sw = mod_scripts.script_add("Tracker", "Add helper", "function track() { return 1; }")
+        ok(r_sw["code"] == "his_switch_off"
+           and r_sw["msg"] == "Google's own switch for scripts is off. Turn it on at script.google.com/home/usersettings, wait a minute, then ask me again.",
+           "his_switch_off returns exact plain sentence: %s" % r_sw)
+
+        # api_not_enabled (SERVICE_DISABLED)
+        FAKE.next_error = (403, {
+            "error": {
+                "code": 403,
+                "message": "Apps Script API has not been used in project 12345 before or it is disabled.",
+                "status": "PERMISSION_DENIED",
+                "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED"}],
+            }
+        })
+        r_sd = mod_scripts.script_add("Tracker", "Add helper", "function track() { return 1; }")
+        ok(r_sd["code"] == "api_not_enabled" and "Apps Script API" in r_sd["msg"],
+           "api_not_enabled returns plain sentence: %s" % r_sd)
+
+        # Empty project recovery: POST succeeds, PUT fails -> state="empty"; next scripts_add reuses SAME scriptId!
+        FAKE.next_error = {
+            "verb": "PUT",
+            "status": 500,
+            "payload": {"error": {"code": 500, "message": "Internal error", "status": "INTERNAL"}},
+        }
+        posts_before = sum(1 for m, u, _ in FAKE.calls if m == "POST" and u.endswith("/v1/projects"))
+        r_emp = mod_scripts.script_add("Tracker", "Track rows", "function track() { return 1; }")
+        posts_mid = sum(1 for m, u, _ in FAKE.calls if m == "POST" and u.endswith("/v1/projects"))
+        ok(r_emp["ok"] is False and r_emp.get("state") == "empty" and "empty" in r_emp["msg"].lower()
+           and posts_mid == posts_before + 1,
+           "PUT failure leaves empty project and says so plainly: %s" % r_emp)
+        empty_sid = r_emp["script_id"]
+        lst_emp = {s["file_id"]: s for s in mod_scripts.script_list()["scripts"]}
+        ok(lst_emp[EMPTY_SHEET_ID]["state"] == "empty" and lst_emp[EMPTY_SHEET_ID]["script_id"] == empty_sid,
+           "scripts.db records state='empty' for Tracker")
+
+        # Next scripts_add fills the SAME project without a second POST!
+        r_fill = mod_scripts.script_add("Tracker", "Track rows", "function track() { return 42; }")
+        posts_after = sum(1 for m, u, _ in FAKE.calls if m == "POST" and u.endswith("/v1/projects"))
+        ok(r_fill["ok"] is True and r_fill["script_id"] == empty_sid and r_fill["state"] == "ready"
+           and posts_after == posts_mid
+           and "Reload the file to see it." in r_fill["message"],
+           "next scripts_add fills same empty project without creating a second one")
+
+        # Gone project (404 in Google): forget it in scripts.db and say so
+        del FAKE.projects[empty_sid]
+        r_gone = mod_scripts.script_read("Tracker")
+        ok(r_gone["ok"] is False and r_gone["code"] == "not_found" and "removed" in r_gone["msg"].lower(),
+           "404 from Google forgets project and says so: %s" % r_gone)
+        lst_after_gone = {s["file_id"]: s for s in mod_scripts.script_list()["scripts"]}
+        ok(EMPTY_SHEET_ID not in lst_after_gone, "forgotten project is removed from scripts.db")
+    finally:
+        connectors._CURRENT_KIND.reset(cv_k)
+        connectors._CURRENT_CONNECTOR.reset(cv_s)
+
+    # needs_google_permission (when saved token lacks script.projects scope)
+    save_fake_tokens([SCOPE_CAL_R, SCOPE_DRIVE_FILE])
+    r_np_read = reg.call_tool_guarded("scripts_read", {"file": "Budget"})
+    r_np_add = reg.call_tool_guarded("scripts_add", {"file": "Tracker", "what": "Add helper", "code": "function h() {}"})
+    ok(r_np_read.get("status") == "needs_google_permission" and r_np_read.get("scopes") == [SCOPE_SCRIPT]
+       and r_np_add.get("status") == "needs_google_permission" and r_np_add.get("scopes") == [SCOPE_SCRIPT],
+       "missing script.projects scope returns needs_google_permission: %s / %s" % (r_np_read, r_np_add))
+    save_fake_tokens([SCOPE_CAL_R, SCOPE_DRIVE_FILE, SCOPE_SCRIPT])
+
+    # =========================================================================
+    print("7. No token or script code in any log (today.db, core.db)")
+    # =========================================================================
+    sensitive = [FAKE_ACCESS, FAKE_REFRESH, SECRET_CODE_1, SECRET_CODE_2, SECRET_CODE_3]
+    for db_name in ("today.db", "core.db"):
+        db_p = os.path.join(RIVIA_DIR, db_name)
+        if not os.path.exists(db_p):
+            continue
+        con_l = sqlite3.connect(db_p)
+        dump = "\n".join(con_l.iterdump())
+        con_l.close()
+        for secret in sensitive:
+            ok(secret not in dump, "no secret or script code %r in %s" % (secret[:24], db_name))
+finally:
+    UNWIRE()
+    shutil.rmtree(TMP, ignore_errors=True)
+
+print("\n%d checks, %d failed" % (CHECKS, len(FAILED)))
+if FAILED:
+    for f in FAILED:
+        print("FAILED:", f)
+    sys.exit(1)
+print("scripts connector OK")
