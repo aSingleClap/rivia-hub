@@ -629,7 +629,8 @@ def waiting_deliverable(db, source_id, ts, gone=None):
         text, _, _, _ = _build_checkin_live(db, fid, ts, gone=gone)
         return bool(text)
     _, kind_mutes, _ = _read_settings_and_mutes(db, ts)
-    if _row_muted(frow, kind_mutes, ts) or fid in _forgotten_ids(db, gone):
+    gone = speak.forgotten() if gone is None else gone
+    if _row_muted(frow, kind_mutes, ts) or gone.hides(frow["text"], at=frow["created_at"]):
         return False
     return _topic_due(frow, ts) if frow["kind"] == "topic" else _promise_due(frow, ts)
 

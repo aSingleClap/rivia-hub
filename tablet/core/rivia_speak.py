@@ -378,8 +378,8 @@ def _driving(ts):
         return False
 
 
-def may_speak(now=None, *, action="my_talk_queue", preview=False):
-    """Check context without changing the queue."""
+def may_speak(now=None, *, action="my_talk_queue", preview=False, counts=None):
+    """Check context without changing the queue. counts: _summary's answer, when the caller has it already."""
     if action in NEVER_WITHOUT_JORDAN:
         return {"mode": "wait", "why": NEVER_WITHOUT_JORDAN[action] + " requires Jordan"}
     if action != "my_talk_queue":
@@ -394,7 +394,7 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False):
     quiet = start <= local < end if start <= end else local >= start or local < end
     if quiet:
         return {"mode": "wait", "why": "quiet hours"}
-    fresh, held = _summary(ts)
+    fresh, held = counts or _summary(ts)
     if held and not fresh:
         return {"mode": "wait", "why": "ignored"}
     p = routines.get_presence(now=ts)
@@ -430,5 +430,5 @@ def context(*, preview=False, now=None):
     if not speaking_enabled():
         return {"waiting": 0, "held": 0, "mode": "wait"}
     waiting, held = _summary(ts)
-    mode = may_speak(ts, preview=preview)["mode"] if waiting or held else "wait"
+    mode = may_speak(ts, preview=preview, counts=(waiting, held))["mode"] if waiting or held else "wait"
     return {"waiting": waiting, "held": held, "mode": mode}
