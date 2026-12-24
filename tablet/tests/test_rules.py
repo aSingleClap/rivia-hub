@@ -651,6 +651,7 @@ async def run_enforcement_and_mcp_tests():
 
         expected_fail_closed = {"ok": False, "code": "rule_blocked", "say": "rules could not be checked"}
         ok(err_app_act == expected_fail_closed, "checker exception fails CLOSED on connector acts tool: %s" % err_app_act)
+        err_app_read.pop("last_card", None)          # (a card of this connector is waiting: a reading tool says so)
         ok(err_app_read == {"ok": True, "greeting": "hi"}, "checker exception fails OPEN on connector reads tool: %s" % err_app_read)
         ok(err_row_act == expected_fail_closed and "err" not in row_acts_ran,
            "checker exception fails CLOSED on row acts tool: %s" % err_row_act)
