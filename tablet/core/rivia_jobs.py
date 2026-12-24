@@ -68,12 +68,21 @@ def _steps(raw):
         elif (step.get("type", "reason") == "reason" and isinstance(reason, str)
               and reason.strip() and set(step) <= {"type", "reason"}):
             steps.append({"reason": reason})
-        elif (step.get("type", "tool") == "tool" and isinstance(tool, str) and set(step) <= {"tool", "type", "args"}
-              and isinstance(step.get("args", {}), dict)):
+        elif step.get("type", "tool") == "tool" and isinstance(tool, str) and set(step) <= {"tool", "type", "args", "argsCode"}:
+            raw_args = step.get("args") if "args" in step else step.get("argsCode", {})
+            if isinstance(raw_args, str):
+                try:
+                    raw_args = json.loads(raw_args) if raw_args.strip() else {}
+                except Exception:
+                    raw_args = None
+            if not isinstance(raw_args, dict):
+                raise ValueError("tool step args must be a JSON object")
             entry = registry.entry_by_name(tool)
             if not entry or (entry.kind == "acts" and not registry._is_connector_entry(entry)):
                 raise ValueError("goal actions need a connector Confirm card")
-            steps.append({"tool": tool, "args": step.get("args", {})})
+            steps.append({"tool": tool, "args": raw_args})
+            continue
+
         else:
             raise ValueError("invalid or unknown step")
     if len(steps) > 100:

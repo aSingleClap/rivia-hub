@@ -487,4 +487,15 @@ ok("single quick question" in _d and "on the spot" in _d, "hand_off text: one qu
 ok("weather" not in _d.lower(), "hand_off text no longer names the weather (she has no weather tool)")
 
 ok(handoff.join(5) and all(not t.is_alive() for t in handoff._THREADS), "no thread outlived the test")
+
+# T247 Part E repair: accept argsCode (JSON string) or JSON-string args on tool steps
+r_ac = jobs._steps([
+    {"tool": "check_myself", "argsCode": json.dumps({"start_date": "2026-12-25", "end_date": "2026-12-25"})},
+    {"tool": "check_myself", "args": json.dumps({"start_date": "2026-12-26"})},
+    {"reason": "summarize Friday and Saturday"},
+])
+ok(len(r_ac) == 3 and r_ac[0]["args"] == {"start_date": "2026-12-25", "end_date": "2026-12-25"},
+   "hand_off accepts argsCode JSON string on tool step")
+ok(r_ac[1]["args"] == {"start_date": "2026-12-26"}, "hand_off accepts JSON-string args on tool step")
+
 print("PASS %d checks: hand_off start, caps, hang-up, restart, cards, budget, refusals, outside text" % len(CHECKS))
