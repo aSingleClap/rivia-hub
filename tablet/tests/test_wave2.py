@@ -378,8 +378,10 @@ try:
     print("3h. Hand-off")
     routines.set_presence(door="app_button", now=time.time(), live=True, audio_on=True, headphones=True)
     taint.clear() if hasattr(taint, "clear") else None
-    res = call("hand_off", jobs=[{"name": "Think it over", "steps": [{"reason": "Say what a good grout colour is."}]}])
-    ok(res.get("ok") and res["started"] == ["Think it over"], "hand_off starts a read-only job: %s" % res)
+    res_refused = call("hand_off", jobs=[{"name": "Think it over", "steps": [{"reason": "Say what a good grout colour is."}]}])
+    ok(res_refused.get("ok") is False and "tool" in (res_refused.get("message") or res_refused.get("error") or "").lower(), "hand_off without tool or thinking_only refused with plain sentence: %s" % res_refused)
+    res = call("hand_off", jobs=[{"name": "Think it over", "thinking_only": True, "steps": [{"reason": "Say what a good grout colour is."}]}])
+    ok(res.get("ok") and res["started"] == ["Think it over"], "hand_off starts a thinking-only job: %s" % res)
     ok(call("my_handoffs") is not None, "my_handoffs reads them")
 
     print("4. Origins")
@@ -398,7 +400,7 @@ try:
     _rs = call("research_start", question="After outside text, a fine question")
     ok(_rs.get("ok") is True and _rs.get("state") == "card", "T247 A: after outside text research_start makes the card, which waits for his taps: %s" % _rs)
     ok(call("add_note", notebook="Kitchen", text="after outside text").get("ok") is not True, "after outside text add_note waits")
-    _ho = call("hand_off", jobs=[{"name": "x", "steps": [{"reason": "y"}]}])
+    _ho = call("hand_off", jobs=[{"name": "x", "thinking_only": True, "steps": [{"reason": "y"}]}])
     ok(_ho.get("started") == [] and _ho.get("waiting_for_his_ok") == ["x"], "T247 A: after outside text hand_off files the job waiting for his OK: %s" % _ho)
     res = call("search_notebook", notebook="Kitchen", query="grout")
     ok(taint.is_tainted() is True or "OUTSIDE" not in json.dumps(res), "reading a notebook of his own typing is fine")
