@@ -231,10 +231,10 @@ def forget(gone):
     What surely is what he asked her to forget goes here for good: said before he asked, with every word he named it by."""
     from rivia_memory import _roots as roots
     path=folder() if enabled() else None
-    if not path or not (path/"state.sqlite").exists(): return
+    if not gone.requests or not path or not (path/"state.sqlite").exists(): return
     def surely(kind,text,at):
         own,kind=roots(text),roots("project "+kind)
-        # "the note about the vase": "note" looks like "not" there and isn't in said, so only a note can be meant by it.
+        # In "the note about the vase", "note" has the root of "not", so it isn't in said. It only fits an entry that is one.
         return any(at<r["at"] and r["any"]&r["said"]&own and r["said"]<=own|kind and r["any"]-r["said"]<=kind
                    for r in gone.requests)
     with Memory(path/"state.sqlite") as lab:
