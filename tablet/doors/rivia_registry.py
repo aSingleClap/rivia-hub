@@ -263,7 +263,7 @@ def my_recent_tool_use(limit: int = 20) -> dict:
 # Reviewed, builder-written instructions (not outside text), so this does not start the 10-minute rule.
 def my_skills() -> list[dict]:
     """Read-only. Lists the skills (written instructions Jordan has switched on) Rivia can read right now.
-    A skill never overrides Jordan's hard rules or the tool locks."""
+    A skill never overrides Jordan's hard rules or the tool locks. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."""
     import rivia_skillbook as skillbook
 
     return skillbook.visible_skills()
@@ -272,17 +272,34 @@ def my_skills() -> list[dict]:
 # Reviewed, builder-written instructions (not outside text), so this does not start the 10-minute rule.
 def read_skill(name: str) -> dict:
     """Read-only. Reads the full written instructions of one skill Jordan has switched on, by name.
-    Skills are instructions Jordan has switched on; a skill never overrides his hard rules or the tool locks."""
+    Skills are instructions Jordan has switched on; a skill never overrides his hard rules or the tool locks. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."""
     import rivia_skillbook as skillbook
 
     return skillbook.read_visible_skill(name)
 
 
 # Carries only Jordan's own rules (no outside text), so this does not start the 10-minute rule.
-def check_my_plan(steps: list[dict]) -> dict:
+
+
+from typing import TypedDict
+
+
+class PlanStep(TypedDict, total=False):
+    tool: str
+    args_json: str
+    reason: str
+    skill: str
+
+
+class HandoffJob(TypedDict):
+    name: str
+    steps: list[PlanStep]
+
+
+def check_my_plan(steps: list[PlanStep]) -> dict:
     """Read-only. Checks a list of planned tool steps against Jordan's rules without counting toward daily limits.
     Rules are Jordan's: you can check and search them, and only suggest new ones.
-    A hard rule always wins over a skill or a request."""
+    A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."""
     import rivia_rules as rules
 
     return rules.evaluate(steps, origin=rules.current_origin(), count=False)
@@ -293,7 +310,7 @@ def check_my_plan(steps: list[dict]) -> dict:
 def search_rules(query: str, connector: str | None = None) -> dict:
     """Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally for one connector.
     Rules are Jordan's: you can check and search them, and only suggest new ones.
-    A hard rule always wins over a skill or a request."""
+    A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."""
     import rivia_rules as rules
 
     return {"ok": True, "rules": rules.search_rules(query, connector=connector)}
@@ -309,7 +326,7 @@ def my_agent_jobs() -> list[dict]:
     return rivia_agent_jobs.my_agent_jobs()
 
 
-def suggest_goal(name: str, steps: list[dict], why: str) -> dict:
+def suggest_goal(name: str, steps: list[PlanStep], why: str) -> dict:
     """Propose a one-off job for Jordan to approve."""
     import rivia_jobs
     return rivia_jobs.suggest(name, steps, why)
@@ -326,7 +343,7 @@ def suggest_rule(
 ) -> dict:
     """Suggests a new rule for Jordan to review for a connector (stores a pending suggestion only; never activates a rule).
     Rules are Jordan's: you can check and search them, and only suggest new ones.
-    A hard rule always wins over a skill or a request."""
+    A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."""
     import rivia_rules as rules
 
     import rivia_taint
@@ -510,7 +527,7 @@ def my_routine_notes() -> list[dict]:
 
 # ---- Wave 2 wrappers (Dec 22) ----
 
-def hand_off(jobs: list[dict]) -> dict:
+def hand_off(jobs: list[HandoffJob]) -> dict:
     """Start 1 to 5 jobs Jordan just asked for."""
     import rivia_handoff
     return rivia_handoff.hand_off(jobs)
@@ -612,7 +629,7 @@ REGISTRY: list[ToolEntry] = [
         name="my_tools",
         description=(
             "Read-only. Lists every tool Rivia can use right now, with its description, label, whether it reads "
-            "or acts, its skill mode and whether a level-up offer is waiting for Jordan."
+            "or acts, its skill mode and whether a level-up offer is waiting for Jordan. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Self",
         switch=None,
@@ -625,7 +642,7 @@ REGISTRY: list[ToolEntry] = [
         name="my_recent_tool_use",
         description=(
             "Read-only. Rivia's own recent tool calls on Rivia's door, newest first (limit 1 to 100, default 20): "
-            "when, tool, ok, code and ms."
+            "when, tool, ok, code and ms. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Tablet",
         switch=None,
@@ -639,7 +656,7 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Lists the skills (written instructions Jordan has switched on) Rivia can read right now, "
             "with each skill's name, label, summary and connector. A skill never overrides Jordan's hard rules or "
-            "the tool locks."
+            "the tool locks. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Self",
         switch=None,
@@ -652,7 +669,7 @@ REGISTRY: list[ToolEntry] = [
         name="read_skill",
         description=(
             "Read-only. Reads the full written instructions of one skill Jordan has switched on, by name. "
-            "Skills are instructions Jordan has switched on; a skill never overrides his hard rules or the tool locks."
+            "Skills are instructions Jordan has switched on; a skill never overrides his hard rules or the tool locks. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Self",
         switch=None,
@@ -667,7 +684,7 @@ REGISTRY: list[ToolEntry] = [
             "Read-only. Checks a list of planned tool steps ([{\"tool\", \"args\", \"when\"?}]) against Jordan's "
             "rules without counting toward daily limits, returning whether the plan is allowed, any blocked steps, "
             "steps that ask Jordan first, and relevant soft-rule reminders. Rules are Jordan's: you can check and "
-            "search them, and only suggest new ones. A hard rule always wins over a skill or a request."
+            "search them, and only suggest new ones. A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Self",
         switch=None,
@@ -681,7 +698,7 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally filtered "
             "to one connector. Rules are Jordan's: you can check and search them, and only suggest new ones. "
-            "A hard rule always wins over a skill or a request."
+            "A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Self",
         switch=None,
@@ -695,7 +712,7 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Suggests a new rule for Jordan to review for a connector (stores a pending suggestion only; never "
             "activates a rule). Rules are Jordan's: you can check and search them, and only suggest new ones. "
-            "A hard rule always wins over a skill or a request."
+            "A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."
         ),
         label="Self",
         switch=None,
@@ -944,7 +961,7 @@ REGISTRY: list[ToolEntry] = [
                      "But when Jordan says \"hand off\", \"in the background\" or \"while I do something else\", use "
                      "hand_off, also for a single job. "
                      "The jobs only need reading and thinking (his email, calendar, maps...). Send 1 to 5 jobs, each "
-                     "{name (60 characters at most), steps}; steps are {tool,args}, {skill} or {reason} like suggest_goal, and "
+                     "{name (60 characters at most), steps}; each step is {tool (exact reading tool name like calendar_list_events, gmail_check_important, maps_travel_time), args_json (JSON string of args)}, {skill} or {reason}; every job must include at least one reading tool step, and "
                      "the last step should be a {reason} step that says what you found. Read-only jobs start right away on the "
                      "tablet and keep going if he hangs up. A job with an acting step does its reading and then waits for his "
                      "OK on his phone; the action only happens when he gives it. Never use it for a job you thought of "
@@ -1265,7 +1282,24 @@ def self_facts_tools_clause() -> str:
                          % _join_phrases(request_acts))
     if grouped:
         parts.append("tools for %s" % _join_phrases(grouped))
-    return "right now you have %s." % " and ".join(parts)
+    clause = "right now you have %s." % " and ".join(parts)
+    listed_names = {e.name for e in all_listed}
+    off_checks = [
+        ("research_start" not in listed_names, "deep research (Settings -> Deep research)"),
+        ("my_health" not in listed_names, "health data (Settings -> Health data)"),
+        ("request_agent_job" not in listed_names, "coding jobs (Settings -> Coding jobs)"),
+        ("search_notebook" not in listed_names, "notebooks (Settings -> Notebooks)"),
+        ("my_triggers" not in listed_names, "triggers (Settings -> Triggers)"),
+        (not any(n.startswith("calendar_") for n in listed_names), "calendar (Connectors)"),
+        (not any(n.startswith("gmail_") for n in listed_names), "email (Connectors)"),
+        (not any(n.startswith("maps_") for n in listed_names), "places (Connectors)"),
+        (not any(n.startswith("files_") for n in listed_names), "files (Connectors)"),
+    ]
+    off_list = [label for is_off, label in off_checks if is_off]
+    if off_list:
+        clause += (" Switched off right now: %s. If he asks for one of those, tell him it is switched off and where "
+                   "to turn it on instead of pretending." % ", ".join(off_list))
+    return clause
 
 
 # ---------- FastMCP door wiring with per-call switch filtering ----------

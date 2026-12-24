@@ -57,6 +57,8 @@ def _clean_jobs(raw):
             steps = jobs._steps(item.get("steps"))
         except ValueError as exc:
             raise ValueError("job %d: %s" % (i, exc)) from exc
+        if not any("tool" in st for st in steps):
+            raise ValueError("job %d: include at least one reading tool step (not just a reason step)" % i)
         out.append((name.strip(), steps))
     return out
 

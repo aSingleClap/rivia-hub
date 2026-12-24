@@ -134,7 +134,7 @@ def toggles_on():
             pass
 
 
-READ = [{"reason": "look at the calendar"}]
+READ = [{"tool": "my_tools", "args": {}}]
 GOAL_STEPS = [{"reason": "look"}]
 
 
@@ -257,7 +257,7 @@ def test_agent_job_always_waits_after_outside_text():
 def test_handoff_every_job_waits_after_outside_text():
     fresh("email")
     r = call("hand_off", jobs=[{"name": "calendar look", "steps": READ},
-                               {"name": "mail look", "steps": [{"reason": "look at mail"}]}])
+                               {"name": "mail look", "steps": READ + [{"reason": "look at mail"}]}])
     check(r.get("started") == [] and sorted(r.get("waiting_for_his_ok") or []) == ["calendar look", "mail look"],
           "read-only hand-off jobs are filed, none started: %s" % r)
     js = rows("select j.status, j.approved_at, j.why from jobs j join handoffs h on h.job_id=j.id "

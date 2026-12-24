@@ -169,8 +169,12 @@ def said_himself(text, *, now=None) -> bool:
         recent = [m for m in list(gate.RECENT_MESSAGES) if 0 <= ts - m[0] <= gate.RECENT_WINDOW_S and not m[4]]
     except Exception:  # noqa: BLE001  can't read his messages: treat it as not said
         return False
-    if not recent or any(m[1] is None for m in recent) or len({m[1] for m in recent}) != 1:
+    if not recent:
         return False
+    newest_chat = max(recent, key=lambda m: m[0])[1]
+    if newest_chat is None:
+        return False
+    recent = [m for m in recent if m[1] == newest_chat]
     said = set()
     for m in recent:
         said.update(w.lower() for w in _WORD_RE.findall(m[3]))

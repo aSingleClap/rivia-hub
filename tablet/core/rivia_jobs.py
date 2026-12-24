@@ -68,8 +68,15 @@ def _steps(raw):
         elif (step.get("type", "reason") == "reason" and isinstance(reason, str)
               and reason.strip() and set(step) <= {"type", "reason"}):
             steps.append({"reason": reason})
-        elif step.get("type", "tool") == "tool" and isinstance(tool, str) and set(step) <= {"tool", "type", "args", "argsCode"}:
-            raw_args = step.get("args") if "args" in step else step.get("argsCode", {})
+        elif step.get("type", "tool") == "tool" and isinstance(tool, str) and set(step) <= {"tool", "type", "args", "args_json", "argsCode"}:
+            if "args" in step and step["args"] is not None:
+                raw_args = step["args"]
+            elif "args_json" in step and step["args_json"] is not None:
+                raw_args = step["args_json"]
+            elif "argsCode" in step and step["argsCode"] is not None:
+                raw_args = step["argsCode"]
+            else:
+                raw_args = {}
             if isinstance(raw_args, str):
                 try:
                     raw_args = json.loads(raw_args) if raw_args.strip() else {}
@@ -77,10 +84,16 @@ def _steps(raw):
                     raw_args = None
             if not isinstance(raw_args, dict):
                 raise ValueError("tool step args must be a JSON object")
-            entry = registry.entry_by_name(tool)
+            norm_tool = tool.strip()
+            entry = registry.entry_by_name(norm_tool)
+            if entry is None and "." in norm_tool:
+                short = norm_tool.rsplit(".", 1)[-1]
+                entry = registry.entry_by_name(short)
+                if entry is not None:
+                    norm_tool = short
             if not entry or (entry.kind == "acts" and not registry._is_connector_entry(entry)):
                 raise ValueError("goal actions need a connector Confirm card")
-            steps.append({"tool": tool, "args": raw_args})
+            steps.append({"tool": norm_tool, "args": raw_args})
             continue
 
         else:

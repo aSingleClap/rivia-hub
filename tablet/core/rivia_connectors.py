@@ -1369,6 +1369,14 @@ def create_pending(connector_name: str, tool_name: str, args_dict: dict, summary
     try:
         con.execute("begin immediate")
         try:
+            dup = con.execute(
+                "select id from connector_pending where state = 'pending' and expires_at > ? "
+                "and connector = ? and tool = ? and args_json = ? limit 1",
+                (ts, connector_name, tool_name, args_json),
+            ).fetchone()
+            if dup:
+                con.execute("rollback")
+                return dup[0]
             con.execute(
                 "insert into connector_pending(id, connector, tool, args_json, summary, created_at, expires_at, state, "
                 "result_json, decided_at, reported_at, started_at, origin, code_hash) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

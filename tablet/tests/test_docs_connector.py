@@ -1009,4 +1009,25 @@ if FAILED:
     for f in FAILED:
         print("FAILED:", f)
     sys.exit(1)
+
+    # append on non-empty doc prepends a newline before the appended paragraph
+    doc_nonempty = {
+        "documentId": "doc-nl",
+        "title": "Gear",
+        "body": {"content": [
+            {"startIndex": 1, "endIndex": 9, "paragraph": {"elements": [{"startIndex": 1, "endIndex": 9, "textRun": {"content": "dry bag\n"}}]}},
+        ]},
+    }
+    captured_reqs = []
+    def _cap_req(method, url, body=None, **_kw):
+        if method == "GET":
+            return 200, doc_nonempty
+        captured_reqs.append(body)
+        return 200, {}
+    with patch.object(fc, "_http_json", side_effect=_cap_req):
+        fc._edit_doc("doc-nl", "append", [{"type": "paragraph", "text": "spare oarlock"}])
+    all_ins = [r["insertText"]["text"] for b in captured_reqs for r in (b or {}).get("requests", []) if "insertText" in r]
+    ok(all_ins and all_ins[0] == "\n" and "spare oarlock" in "".join(all_ins),
+       f"append on non-empty doc prepends newline: {all_ins}")
+
 print("docs connector OK")

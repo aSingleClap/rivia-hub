@@ -365,9 +365,9 @@ with world():
     # ---------- budget used up ----------
     clean()
     BUDGET["ok"] = False
-    res = handoff.hand_off([job("think", [{"reason": "work it out"}])])
+    res = handoff.hand_off([job("think", [{"tool": "fake_read", "args": {}}, {"reason": "work it out"}])])
     finish_all()
-    ok(status_of(1) == "paused" and db_rows("select status from job_runs")[0][0] == "budget", "budget stops the model call")
+    ok(status_of(1) == "paused" and db_rows("select status from job_runs")[-1][0] == "budget", "budget stops the model call")
     ok(len(talk()) == 1 and "on hold" in talk()[0][0] and "done" not in talk()[0][0].lower(), "she says it is on hold")
     ok(handoff.my_handoffs()[0]["state"] == "on hold", "my_handoffs says on hold")
     handoff.sweep()
