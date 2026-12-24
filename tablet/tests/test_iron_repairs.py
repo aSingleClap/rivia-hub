@@ -125,7 +125,7 @@ ok("Switched off right now:" in clause
    f"self_facts_tools_clause names exact app screens for default-off features")
 with patch.object(toggles, "runs", return_value=False):
     clause_all_off = registry.self_facts_tools_clause()
-ok("notebooks (Notebooks)" in clause_all_off and "triggers (Triggers)" in clause_all_off,
+ok("notebooks (Notebooks)" in clause_all_off and "triggers (Settings -> Triggers)" in clause_all_off,
    f"self_facts_tools_clause names exact app screens for notebooks & triggers when off")
 
 # 4. said_himself() across two chats within 5 minutes

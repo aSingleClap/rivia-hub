@@ -1307,7 +1307,7 @@ def self_facts_tools_clause() -> str:
         (not toggles.runs("health.data.on"), "health data (Settings -> Health data)"),
         (not toggles.runs("agent.jobs.on"), "coding jobs (Approvals -> Agent jobs)"),
         (not toggles.runs("notebooks"), "notebooks (Notebooks)"),
-        (not toggles.runs("triggers"), "triggers (Triggers)"),
+        (not toggles.runs("triggers"), "triggers (Settings -> Triggers)"),
         (not any(n.startswith("calendar_") for n in listed_names), "calendar (Connectors)"),
         (not any(n.startswith("gmail_") for n in listed_names), "email (Connectors)"),
         (not any(n.startswith("maps_") for n in listed_names), "places (Connectors)"),
