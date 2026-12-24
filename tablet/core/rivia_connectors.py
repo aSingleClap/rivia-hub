@@ -1590,9 +1590,10 @@ def _run_tool_body(runner: dict, args: tuple, kwargs: dict, *, fallback_note: st
 
     out = dict(result)
     is_untrusted = bool(runner.get("untrusted_output")) or (out.get("untrusted") is True)
+    # An answer that says itself it holds outside text counts, also a refusal (a clash hands her the file as it is now).
     starts_taint = (
         is_untrusted
-        and out.get("ok") is True
+        and (out.get("ok") is True or out.get("untrusted") is True)
         and out.get("status") not in ("needs_confirm", "needs_google_permission")
     )
     taint_source = _taint_source_for(runner, out) if starts_taint else None
@@ -1793,6 +1794,8 @@ def _make_tool_wrapper(runner: dict):
                 live["fn_sig"].bind(*args, **kwargs)   # bad arguments still raise here, as before
             outcome, c_args, c_kwargs, c_card = _run_check_fn(live, args, kwargs)
             if outcome == "fail":
+                if isinstance(c_args, dict) and c_args.get("untrusted") is True and not _in_practice_mode():
+                    record_taint(_taint_source_for(live, c_args))
                 return c_args
             if outcome == "ok":
                 args, kwargs, card_text, checked = c_args, c_kwargs, c_card, True

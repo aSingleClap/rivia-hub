@@ -490,6 +490,76 @@ def _parse_maybe_json(raw):
     return raw
 
 
+# How each change is written. Shown in a refusal, so her next try is right (the same examples stand in the manifest).
+_SHAPES = {
+    "doc": '{"op": "append", "text": "New last line"}, {"op": "replace_paragraph", "index": 2, "text": "New text"}, '
+           '{"op": "replace_text", "find": "Saturday", "replace": "Sunday"} or {"op": "replace_all", "text": "All new text"}',
+    "sheet": '{"op": "update_range", "range": "Sheet1!B2:B3", "rows": [["30"], ["41"]]}, '
+             '{"op": "append_rows", "rows": [["Toll", 12]]} or {"op": "replace_rows", "start_row": 2, "rows": [["Food", 30]]}',
+    "slides": '{"op": "add_slides", "slides": [{"title": "Packing", "bullets": ["Dry bag"]}]}, '
+              '{"op": "update_slide", "slide": 2, "title": "Safety", "bullets": ["Life vests on"]} or '
+              '{"op": "replace_text", "find": "Safety", "replace": "Rules"}',
+}
+_ALL_OPS = ("append", "replace_paragraph", "replace_all", "replace_text", "append_rows", "update_range", "replace_rows",
+            "add_slides", "update_slide")
+_ROW_NAMES = ("values", "value", "cells", "list")
+
+
+def _fail_shape(kind: str, msg: str) -> dict:
+    return _fail("bad_input", "%s Write it like this: %s." % (msg, _SHAPES[kind]))
+
+
+def _as_she_means_it(change: dict) -> dict:
+    """The same change in the one shape the rest of this file knows. She writes it in many natural ways: {"update_range": {...}},
+    "type" for "op", "values" for "rows", a flat list for one row. Every refusal costs one of the few tries she has in a turn."""
+    out = dict(change)
+    if not str(out.get("op") or "").strip():
+        out.pop("op", None)
+        named = [k for k in out if k in _ALL_OPS]
+        if out.get("type") in _ALL_OPS:
+            out["op"] = out.pop("type")
+        elif len(named) == 1:
+            op, inside = named[0], _parse_maybe_json(out.pop(named[0]))
+            if isinstance(inside, dict):
+                out = {**inside, **out}
+            elif isinstance(inside, list):
+                out.setdefault("slides" if op == "add_slides" else "rows", inside)
+            elif isinstance(inside, str) and inside.strip():
+                out.setdefault("range" if op == "update_range" else "text", inside)
+            out["op"] = op
+    if str(out.get("op") or "").strip().lower() in ("append_rows", "update_range", "replace_rows"):
+        _rows_as_she_means_them(out)
+    return out
+
+
+def _rows_as_she_means_them(change: dict) -> None:
+    for name in _ROW_NAMES:
+        if "rows" not in change and name in change:
+            change["rows"] = change.pop(name)
+    rows = _parse_maybe_json(change.get("rows"))
+    if rows is None:
+        return
+    if not isinstance(rows, list):
+        rows = [rows]
+    numbers, plain = [], []
+    for r in rows:
+        r = _parse_maybe_json(r)
+        if isinstance(r, dict):
+            numbers.append(r.get("row"))
+            r = next((r[k] for k in ("rows",) + _ROW_NAMES if isinstance(r.get(k), list)), r)
+        plain.append(r)
+    if plain and not any(isinstance(r, (list, dict)) for r in plain):
+        # a flat list: down the column when the range is one column of that length, else one row
+        r1, c1, r2, c2 = _parse_cells(_split_sheet_range(str(change.get("range") or ""), "Sheet1")[1])
+        down = c1 is not None and c1 == c2 and r1 is not None and r2 is not None and r2 - r1 + 1 == len(plain) > 1
+        plain = [[v] for v in plain] if down else [plain]
+    if "start_row" not in change and numbers and all(isinstance(n, int) for n in numbers):
+        if numbers != list(range(numbers[0], numbers[0] + len(plain))):
+            return      # rows that don't follow each other: leave it, it is refused with the right shape
+        change["start_row"] = numbers[0]
+    change["rows"] = plain
+
+
 def _reject_raw_requests(obj) -> str | None:
     if isinstance(obj, dict):
         for k in _RAW_REQUEST_KEYS:
@@ -1298,12 +1368,16 @@ def _read_doc_payload(file_id: str) -> tuple[dict | None, dict | None]:
     if err is not None:
         return None, err
     blocks, text, _end = _parse_doc_body(doc_data)
-    return {
+    out = {
         "title": str(doc_data.get("title") or ""),
         "revision_id": str(doc_data.get("revisionId") or ""),
         "blocks": blocks,
         "text": text,
-    }, None
+    }
+    pictures = len(_doc_pictures(doc_data))
+    if pictures:
+        out["pictures"] = pictures
+    return out, None
 
 
 def _read_sheet_payload(file_id: str, sheet_range: str = "") -> tuple[dict | None, dict | None]:
@@ -1971,7 +2045,7 @@ def _parse_change(change) -> tuple[dict | None, dict | None]:
         parsed = {"op": "append", "text": parsed}
     if not isinstance(parsed, dict):
         return None, _fail("bad_input", "change must be a plain structured edit object.")
-    return parsed, None
+    return _as_she_means_it(parsed), None
 
 
 def _trash_reply(rec: dict, meta: dict | None) -> dict | None:
@@ -2052,9 +2126,11 @@ def _doc_card(rec: dict, change: dict, doc_data: dict) -> str:
         old = paras[idx - 1][2] if idx <= len(paras) else ""
         return pre + "Replace %s with %s" % (_q(old), _q(change.get("text", "")))
     if op == "replace_all":
-        n = len(paras)
-        return pre + "Replace ALL text (%d %s) with: %s" % (n, "paragraph" if n == 1 else "paragraphs",
-                                                            _q(_blocks_plain(blocks or [])))
+        n, pics = len(paras), len(_doc_pictures(doc_data))
+        gone = "%d %s" % (n, "paragraph" if n == 1 else "paragraphs")
+        if pics:
+            gone += " and %d %s" % (pics, "picture" if pics == 1 else "pictures")
+        return pre + "Replace ALL text (%s) with: %s" % (gone, _q(_blocks_plain(blocks or [])))
     if op == "replace_text":
         _b, text, _e = _parse_doc_body(doc_data)
         n = _count_places(text, change["find"], bool(change.get("match_case", False)))
@@ -2153,24 +2229,28 @@ def file_edit_check(file: str, change: dict | str) -> dict | None:
         if verr == "forbidden":
             verr = None
         if verr:
-            return _fail("bad_input", verr)
+            return _fail_shape("doc", verr)
     elif kind == "sheet":
         if clean_op not in ("append_rows", "update_range", "replace_rows"):
-            return _fail("bad_input", "Sheet edit op must be append_rows, update_range, or replace_rows.")
-        ds = str(clean.get("sheet_name") or "Sheet1").strip() or "Sheet1"
+            return _fail_shape("sheet", "Sheet edit op must be append_rows, update_range, or replace_rows.")
+        if not str(clean.get("sheet_name") or "").strip():
+            first, _names, _title, terr = _sheet_default_name(rec["id"])
+            if terr is not None:
+                return _plain_refusal(terr)
+            clean["sheet_name"] = first or "Sheet1"      # he may have renamed the first tab
+        ds = clean["sheet_name"]
         sn, rows, _c, rerr = _normalize_sheet_rows({"sheet_name": ds, "rows": clean.get("rows")}, default_sheet=ds)
         if rerr:
-            code = "bad_input"
-            return _fail(code, rerr)
+            return _fail_shape("sheet", rerr) if "row" in rerr else _fail("bad_input", rerr)
         if not rows:
-            return _fail("bad_input", "Provide non-empty 'rows' to write.")
+            return _fail_shape("sheet", "There are no values in that change.")
         if clean_op in ("update_range", "replace_rows"):
             _t, terr = _sheet_target(clean, clean_op, rows, sn)
             if terr is not None:
                 return _plain_refusal(terr)
     else:
         if clean_op not in ("add_slides", "update_slide", "replace_text"):
-            return _fail("bad_input", "Slides edit op must be add_slides, update_slide, or replace_text.")
+            return _fail_shape("slides", "Slides edit op must be add_slides, update_slide, or replace_text.")
         if clean_op == "add_slides":
             ns, _c, serr = _normalize_slides(clean.get("slides"))
             if serr:
@@ -2342,9 +2422,25 @@ def _hash_obj(obj) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _doc_pictures(doc_data: dict) -> list[str]:
+    """The ids of the pictures in a doc's text (Google keeps them beside the text, so the blocks don't show them)."""
+    ids = []
+    for el in ((doc_data.get("body") or {}).get("content") or ()):
+        para = el.get("paragraph") if isinstance(el, dict) else None
+        if not isinstance(para, dict):
+            continue
+        ids += [str(x) for x in para.get("positionedObjectIds") or ()]
+        for piece in para.get("elements") or ():
+            obj = piece.get("inlineObjectElement") if isinstance(piece, dict) else None
+            if isinstance(obj, dict) and obj.get("inlineObjectId"):
+                ids.append(str(obj["inlineObjectId"]))
+    return ids
+
+
 def _doc_hash(doc_data: dict) -> str:
     blocks, _text, _end = _parse_doc_body(doc_data)
-    return _hash_obj(blocks)
+    pictures = _doc_pictures(doc_data)
+    return _hash_obj([blocks, pictures] if pictures else blocks)
 
 
 def _slides_clean(pres_data: dict) -> list[dict]:
