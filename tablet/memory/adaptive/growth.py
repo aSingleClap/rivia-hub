@@ -175,10 +175,13 @@ class Development:
         if not change or "?" in change[3]: return "rejected"
         k,v=self._key(change[2]),c.clean(change[3])
         if repeated:
-            # Editing an existing turn may only update the single note it created.
+            # Editing an existing turn may only change the single note it created, or move it to another topic.
             updated=self.db.execute("update observations set detail=?,at=? where event=? and kind='note' "
                                     "and topic=? and detail<>?",(v,now,event,k,v))
-            return "corrected" if updated.rowcount else "unchanged"
+            if updated.rowcount: return "corrected"
+            if not self.db.execute("select 1 from observations where event=? and kind='note' and topic<>?",
+                                   (event,k)).fetchone(): return "unchanged"
+            self._take_back(event)
         if self._blocked(k) and not self._reopen(k,said): return "blocked"
         replaced=change[1].lower()=="correct note" and self._clear_notes(k)
         self.db.execute("insert into observations values(?,?,?,?,?,?)",(event,"note",k,v,1,now))

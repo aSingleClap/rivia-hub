@@ -209,7 +209,11 @@ class ConversationTests(unittest.TestCase):
         check("Please remember that the cover is linen for booklet.", "n", "saved")
         check("Note for booklet: indigo paper", "n", "corrected")
         check("Note for booklet: indigo paper", "n", "unchanged")
-        check("Note for receipt: avoid ink", "n", "unchanged")
+        # T243 (3): an edited message is followed, also to another topic; what it said before goes.
+        check("Note for receipt: avoid ink", "n", "saved")
+        self.assertNotIn("indigo", self.lab.context("What about booklet?"))
+        check("Note for booklet: indigo paper", "n", "saved")
+        self.assertNotIn("avoid ink", self.lab.context("What about receipt?"))
         check("Correct note for booklet: lime card", "c", "corrected")
         check("Forget note for booklet.", "c", "unchanged")
         check("Forget note for booklet.", None, None)
@@ -317,6 +321,29 @@ class ConversationTests(unittest.TestCase):
                              "a forget after the lift holds against every earlier message")
         self.assertEqual(self.told("Forget project cedar.", "bye", day(11)), "unchanged")
         self.assertEqual(self.lab.context("cedar", now=day(11)), "")
+
+    def test_an_edited_message_is_followed(self):
+        """T243 (3): the phone keeps the ID of a message he edits."""
+        facts = lambda: sorted(r[0] for r in self.lab.db.execute("select value from facts"))  # noqa: E731
+        self.assertIsNone(self.told("Remeber for project cedar: Chart A", "typo", day(0)))
+        self.assertIsNone(self.told("Remeber for project cedar: Chart A", "typo", day(0)), "a retry asks for nothing either")
+        self.assertEqual(self.told("Remember for project cedar: Chart A", "typo", day(0)), "saved", "the typo put right counts")
+        self.assertEqual(self.told("Remember for project cedar: Chart A", "typo", day(0)), "unchanged", "once")
+        self.told("Remember for project cedar: Chart B", "other", day(0))
+        self.assertEqual(self.told("Remember for project ceder: Chart C", "topic", day(0)), "saved")
+        self.assertEqual(self.told("Remember for project elm: Chart C", "topic", day(0)), "saved", "the topic put right too")
+        self.assertEqual(self.lab.db.execute("select count(*) from facts where topic='ceder'").fetchone()[0], 0)
+        self.assertEqual(facts(), ["Chart A", "Chart B", "Chart C"])
+        self.assertIsNone(self.told("How are you?", "typo", day(0)))
+        self.assertEqual(facts(), ["Chart B", "Chart C"], "a request edited away takes back its own fact, not another message's")
+        self.assertIn("Chart B", self.lab.context("cedar", now=day(0)))
+        self.told("Note for elm: tall", "note", day(0))
+        self.told("Good morning.", "note", day(0))
+        self.assertNotIn("tall", self.lab.context("What about elm?", now=day(0)))
+        self.assertEqual(self.told("Forget project elm.", "topic", day(0)), "unchanged", "still no forgetting by an edit")
+        self.assertIn("Chart C", facts())
+        self.assertIsNone(self.told("Thinking about elm.", "bye", day(1)))
+        self.assertEqual(self.told("Forget project elm.", "bye", day(1)), "forgotten", "unless it asked for nothing before")
 
     def test_a_project_has_one_newest_state(self):
         ask = lambda n: self.lab.context("How is the kite going?", now=day(n))  # noqa: E731

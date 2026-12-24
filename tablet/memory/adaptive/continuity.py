@@ -422,6 +422,20 @@ class Lab(growth.Development):
         return dict(self.db.execute("select topic,count(*) from signals where family='check' and at between ? and ? group by topic",
                                     (now-30*DAY,now)))
 
+    def _take_back(self,event):
+        """He edited this message and it no longer says what it saved: his fact, his note, what it taught."""
+        mine=self.db.execute("select * from edits where event=?",(event,)).fetchone()
+        for value, in self.db.execute("select value from facts where topic=? and origin='User'",
+                                      (mine["topic"],)).fetchall() if mine else ():
+            if hashlib.sha256(value.encode()).hexdigest()==mine["value_hash"]:
+                self.db.execute("delete from facts where topic=? and value=? and origin='User'",(mine["topic"],value))
+                self.db.execute("delete from fact_terms where topic=?",(mine["topic"],))
+                for left, in self.db.execute("select value from facts where topic=?",(mine["topic"],)).fetchall():
+                    self._index_fact(mine["topic"],left)
+        self.db.execute("delete from edits where event=?",(event,))
+        self.db.execute("delete from observations where event=? and kind<>'tone'",(event,))
+        self.db.execute("delete from signals where event=? and family in ('style','routine')",(event,))
+
     def _ingest(self,text,event,now,tone="",said=None):
         said=now if said is None else said
         line=text.strip()
@@ -429,6 +443,14 @@ class Lab(growth.Development):
             "correction for ","actually my ","actually, my ","forget my ","forget project "))
         digest=hashlib.sha256(line.encode()).hexdigest()
         repeated=not self.db.execute("insert or ignore into processed values(?)",(event,)).rowcount
+        # An edited message keeps its ID. While it asks for nothing that is marked, so a request edited into it (a typo
+        # put right) still counts, once. A request edited out of it takes back what it saved.
+        plain=event+"\nplain"
+        if not line:
+            if repeated: self._take_back(event)
+            self.db.execute("insert or ignore into processed values(?)",(plain,))
+        elif repeated and self.db.execute("delete from processed where event=?",(plain,)).rowcount:
+            repeated=False
         if line.lower().startswith(("note for ","correct note for ","forget note for ")):
             try:
                 return self._note_result(line,event,now,repeated,said)
@@ -470,7 +492,9 @@ class Lab(growth.Development):
                     op,k,v=m[1].lower(),m[2],m[3]
                 k,v=self._key(k),clean(v)
                 if repeated and (edit["topic"]!=k or op not in ("remember for project","correction for")):
-                    return "unchanged" if fact_command else None
+                    # The edited message is about something else now, so it counts as that and the old fact goes.
+                    self._take_back(event)
+                    repeated=False
                 if op in ("remember for project","correction for"):
                     if self._fact_blocked(k) and (repeated or not self._reopen(k,said)):
                         return "blocked"
