@@ -440,7 +440,8 @@ def _check_sheet_formula(value) -> str | None:
     if not isinstance(value, str):
         return None
     stripped_ws = value.lstrip()
-    if not stripped_ws.startswith("="):
+    # "+SUM(1,2)" becomes a formula just like "=SUM(1,2)" (tried in Google Sheets, Dec 24 2026); "-" and "@" to be on the safe side.
+    if stripped_ws[:1] not in ("=", "+", "-", "@"):
         return None
     expr = stripped_ws[1:]
     no_strings = _strip_quoted_strings(expr)

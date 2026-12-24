@@ -73,12 +73,22 @@ for safe in (
     '=IF(A1>0, "IMAGE ok", "no")',
     '=HYPERLINK("https://docs.google.com/document/d/abc", "Open")',
     "plain text IMPORTHTML(1)",
+    "+1 555 010 0199",
+    "- bread (2)",
+    "@home (evenings)",
+    "+A1*2",
 ):
     ok(files_mod._check_sheet_formula(safe) is None, "allows safe value %r" % safe)
 
 for unsafe in (
     '=IMPORTHTML("https://x", "table", 1)',
     '=IMPORTDATA("https://x")',
+    # A "+" at the start makes a formula too: Google Sheets stored "+SUM(1,2)" as "=SUM(1,2)" (tried Dec 24 2026).
+    '+IMPORTDATA("https://x")',
+    ' +IF(A1>0, IMPORTRANGE("x", "A1"), 1)',
+    '+HYPERLINK(A1)',
+    '-IMAGE("https://x")',
+    '@IMPORTXML("https://x", "//a")',
     '=IMPORTRANGE("id", "A1")',
     '=IMPORTXML("https://x", "//a")',
     '=IMPORTFEED("https://x")',
