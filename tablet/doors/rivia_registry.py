@@ -502,14 +502,18 @@ def my_talk_queue() -> list[dict]:
     return rivia_speak.read_waiting()
 
 
-def talk_queue_for_door():
-    """What Rivia's door hands her for my_talk_queue (T247). The list itself is unchanged while something waits.
-    When nothing is waiting, she gets a plain line instead of an empty list, so she says so and makes nothing up.
+def talk_queue_for_door() -> dict:
+    """What Rivia's door hands her for my_talk_queue (T247). Always a dict, the shape the phone accepts:
+    while something waits {"result": rows}; when nothing is waiting {"result": [], "say": ...}, a plain line
+    instead of an empty list, so she says so and makes nothing up. The return type matters: without it FastMCP
+    sends no structuredContent, and a bare list is refused by the app (TabletMcpClient.extractStructuredContent).
     Code that reads the list directly (registry.my_talk_queue) is not changed."""
     rows = my_talk_queue()
     if isinstance(rows, list) and not rows:
         return {"result": [], "say": NOTHING_WAITING_SAY}
-    return rows
+    if isinstance(rows, dict):
+        return rows
+    return {"result": rows}
 
 
 # ---- Wishlist 5+29: follow-ups (topics, promises, morning check-in, mutes) ----
