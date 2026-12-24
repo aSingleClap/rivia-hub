@@ -83,32 +83,13 @@ ok(tool_map["scripts_read"]["untrusted_output"] is True
 connectors.check_connector_imports(CONNECTOR_DIR)
 ok(True, "scripts_connector.py passes the loader's import check")
 
-# 2. code_problem unit checks: safe code, size, top-level function, every banned word + this[
+# 2. The guard, seen from the connector
 ok(problem("function TAXED(price) {\n  return price * 1.07;\n}") is None,
    "allows simple formula function")
-ok(problem("function evaluate(session) {\n  var myFunction = mythis[0];\n  return session + myFunction;\n}") is None,
-   "whole-word & case-sensitive check allows evaluate, session, myFunction, mythis[0]")
 ok(problem("") is not None, "refuses empty code")
 ok(problem("function f() {}\n" + "a" * 20_000) is not None, "refuses >20,000 chars")
-ok(problem("// function hidden() {}\nvar x = 'function str() {}';") is not None,
-   "refuses code with no top-level function")
-ok(problem("var obj = { a: function nested() {} };") is not None,
-   "refuses nested function with no top-level function")
-
-ALL_BANNED = (
-    "UrlFetchApp", "GmailApp", "MailApp", "DriveApp", "CalendarApp", "ContactsApp",
-    "ScriptApp", "HtmlService", "ContentService", "CardService", "GroupsApp", "FormApp",
-    "SitesApp", "Session", "Jdbc", "openById", "openByUrl", "eval", "Function",
-    "constructor", "globalThis", "WebAssembly", "import", "require", "__proto__",
-)
-for word in ALL_BANNED:
-    p_code = problem("function f() { return %s; }" % word)
-    p_comm = problem("function f() { // %s\n return 1; }" % word)
-    p_str = problem('function f() { return "%s"; }' % word)
-    ok(p_code is not None and p_comm is not None and p_str is not None and "\n" not in p_code,
-       "refuses banned word %s in code, comment, and string" % word)
-ok(problem("function f() { return this['x']; }") is not None, "refuses this[")
-ok(problem("function f() { return this ['x']; }") is not None, "refuses this [")
+ok(problem("// function hidden() {}\nvar x = 'function str() {}';") is not None, "refuses code with no top-level function")
+ok("UrlFetchApp" in problem("function f() { return UrlFetchApp.fetch('x'); }"), "names what isn't allowed (all rules: tests/test_script_guard.py)")
 
 # 3. Card summary text & pre-flight checks with patched kit.own_google_file
 FAKE_FILES = {

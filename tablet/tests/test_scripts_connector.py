@@ -146,7 +146,7 @@ class FakeAppsScript:
         for f in files:
             item = dict(f)
             if item.get("type") == "SERVER_JS":
-                fns = scripts_guard.extract_top_level_functions(item.get("source") or "")
+                fns = scripts_guard.describe_code(item.get("source") or "")["names"]
                 item["functionSet"] = {"values": [{"name": name} for name in fns]}
             out.append(item)
         return out
@@ -592,37 +592,25 @@ try:
             connectors.is_installed_connector = orig_inst
 
         # =====================================================================
-        print("5. Every banned word in code_problem and check_call")
+        print("5. The guard stands at the last door too (its rules: test_script_guard.py)")
         # =====================================================================
-        for word in scripts_guard.BANNED_WORDS:
-            bad_js = "function f() { // %s\n return 1; }" % word
-            prob = scripts_guard.code_problem(bad_js)
-            cc, _ = scripts_guard.check_call(
+        def put(js):
+            return scripts_guard.check_call(
                 "PUT",
                 "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id,
                 None,
                 {"files": [
                     {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("sheet"))},
-                    {"name": "Code", "type": "SERVER_JS", "source": bad_js},
+                    {"name": "Code", "type": "SERVER_JS", "source": js},
                 ]},
                 installed=True,
             )
-            ok(prob is not None and word in prob and cc == "bad_body",
-               "banned word %s refused by code_problem and check_call" % word)
 
-        # this[
-        prob_tb = scripts_guard.code_problem("function f() { return this['a']; }")
-        cc_tb, _ = scripts_guard.check_call(
-            "PUT",
-            "https://script.googleapis.com/v1/projects/%s/content" % sheet_script_id,
-            None,
-            {"files": [
-                {"name": "appsscript", "type": "JSON", "source": json.dumps(scripts_guard.script_manifest("sheet"))},
-                {"name": "Code", "type": "SERVER_JS", "source": "function f() { return this['a']; }"},
-            ]},
-            installed=True,
-        )
-        ok(prob_tb is not None and cc_tb == "bad_body", "this[ refused by code_problem and check_call")
+        for js in ("function f() { UrlFetchApp.fetch('x'); }", "function f() { SpreadsheetApp.getActive().addEditor('a@b.c'); }", "function f() { this['a'](); }", "var x = 1;",
+                   "function f() { DocumentApp.getActiveDocument(); }"):
+            code_p, msg_p = put(js)
+            ok(code_p == "bad_body" and msg_p == scripts_guard.code_problem(js, "sheet") and msg_p, "refused at the last door: %s" % msg_p)
+        ok(put("function f() { return SpreadsheetApp.getActiveSheet().getName(); }") == (None, None), "and what is fine goes through")
 
         # =====================================================================
         print("6. Every failure case, empty-project recovery, and 404 forget")
@@ -745,7 +733,7 @@ try:
         ("a letter written as a hex code", "r.setFormula('=\\x49MPORTXML(A1)');"),
     ):
         ok(isinstance(refused(js), str), "code_problem refuses %s" % label)
-    ok(refused("r.setFormula('=SUM(A1:A9)'); r.setBackground('green'); Browser.msgBox('Picture list done');") is None,
+    ok(refused("r.setFormula('=SUM(A1:A9)'); r.setBackground('green'); SpreadsheetApp.getUi().alert('Picture list done');") is None,
        "an ordinary formula, a color and a message box stay allowed: %s" % refused("r.setFormula('=SUM(A1:A9)');"))
 
     # The card must say when a script runs by itself, however the code writes it down.
@@ -753,8 +741,8 @@ try:
         return mod_scripts.script_add_summary("Tracker", "Tidy the cells", js)
 
     quote_js = "function clean(s) { return s.replace(/[\"']/g, ''); }\nfunction onEdit(e) { e.range.setValue(clean('x')); }"
-    ok(scripts_guard.extract_top_level_functions(quote_js) == ["clean", "onEdit"],
-       "a quote inside a search pattern doesn't hide the functions after it: %s" % scripts_guard.extract_top_level_functions(quote_js))
+    ok(scripts_guard.describe_code(quote_js)["names"] == ["clean", "onEdit"],
+       "a quote inside a search pattern doesn't hide the functions after it: %s" % scripts_guard.describe_code(quote_js)["names"])
     ok("Runs by itself when you edit it." in card_text(quote_js), "... and the card says it runs by itself: %s" % card_text(quote_js))
     ok("Runs by itself when you edit it." in card_text("function f() {}\nvar onEdit = function (e) { f(); };"),
        "a trigger written as a variable is on the card too: %s" % card_text("function f() {}\nvar onEdit = function (e) { f(); };"))
@@ -864,6 +852,41 @@ try:
     ok(r_old.get("state") == "failed" and "'mine again'" in code_in_google(), "an old card doesn't write over what she has read since: %s" % r_old)
     lie = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 5; }", seen="made-up")
     ok(lie.get("status") == "needs_confirm" and tapped(lie).get("state") == "confirmed", "a 'seen' she makes up herself counts for nothing")
+
+    # He put something of his own beside her code: a change would delete it, because Google only takes a whole project (T262).
+    FAKE.projects[tr_id]["files"].append({"name": "Page", "type": "HTML", "source": "<b>his</b>"})
+    rd_own = asked("scripts_read", file="Tracker")
+    ok(rd_own.get("his_own_files") == ["Page"], "reading names what he put there: %s" % rd_own.get("his_own_files"))
+    own = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 7; }")
+    ok(own.get("code") == "his_own_files" and "Page" in own["msg"] and not own.get("confirm_id"), "no card that would delete his file: %s" % own.get("msg"))
+    FAKE.projects[tr_id]["files"].pop()
+    late = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 7; }")
+    FAKE.projects[tr_id]["files"].append({"name": "Extra", "type": "SERVER_JS", "source": "function his() {}"})
+    r_late = tapped(late)
+    ok(r_late.get("state") == "failed" and any(f["name"] == "Extra" for f in FAKE.projects[tr_id]["files"]), "nor at the tap: %s" % r_late.get("result_summary"))
+    ok("something of yours beside my script" in r_late.get("result_summary", ""), "he reads why in a sentence")
+    FAKE.projects[tr_id]["files"].pop()
+    man = json.loads(FAKE.projects[tr_id]["files"][0]["source"])
+    FAKE.projects[tr_id]["files"][0]["source"] = json.dumps({**man, "timeZone": "Europe/Paris"})
+    ok(asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 8; }").get("status") == "needs_confirm", "another time zone is no reason to stop")
+    FAKE.projects[tr_id]["files"][0]["source"] = json.dumps({**man, "webapp": {"access": "ANYONE"}})
+    ok(asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 8; }").get("code") == "his_own_files", "settings he changed are")
+    FAKE.projects[tr_id]["files"][0]["source"] = json.dumps(man)
+
+    # What a script clears or deletes stands on the card.
+    clr = asked("scripts_change", file="Tracker", what="Tidy up", code="function tidy() { SpreadsheetApp.getActiveSheet().getRange('A2:C9').clearContent(); }")
+    ok("It clears or deletes things in the file." in (card_he_sees(clr) or ""), "the card says that it clears something: %s" % card_he_sees(clr))
+
+    # A project that stayed empty, and he wrote something into it meanwhile.
+    con_h = kit.open_db("scripts", "scripts.db")
+    con_h.execute("update scripts set state = 'empty', seen_hash = '' where file_id = ?", (EMPTY_SHEET_ID,))
+    con_h.close()
+    r_fill = tapped(asked("scripts_add", file="Tracker", what="Count the rows", code="function rowsNow() { return 9; }"))
+    ok(r_fill.get("state") == "failed" and "9" not in code_in_google(), "code he wrote into an empty project stays: %s" % r_fill.get("result_summary"))
+    con_h = kit.open_db("scripts", "scripts.db")
+    con_h.execute("update scripts set state = 'ready' where file_id = ?", (EMPTY_SHEET_ID,))
+    con_h.close()
+    asked("scripts_read", file="Tracker")
 
     # Google's own switch is off: she says so before a card for a change, he reads it after the tap for a new one.
     off = (403, {"error": {"code": 403, "message": "User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry.", "status": "PERMISSION_DENIED"}})

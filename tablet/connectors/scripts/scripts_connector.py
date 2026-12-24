@@ -42,6 +42,7 @@ USER_SWITCH_OFF_MSG = (
 TAP_NOTES = {
     "clash": "Not changed: the script was edited after I read it. Ask me to look again.",
     "read_first": "Not changed: the script was edited after I read it. Ask me to look again.",
+    "his_own_files": "Not changed: there is something of yours beside my script, and changing it would delete that.",
     "his_switch_off": "Google's own switch for scripts is off. Turn it on at script.google.com/home/usersettings, then ask me again.",
     "api_not_enabled": "Google's Apps Script isn't switched on for Rivia's project yet.",
     "not_connected": "Google isn't connected. Sign in with Google in the app first.",
@@ -370,6 +371,28 @@ def _code_in(content_data: dict) -> str:
     return ""
 
 
+def _his_own(content_data: dict, kind: str) -> list[str]:
+    """What is in the project besides what Rivia puts there: more files, or a changed manifest. Writing would delete that."""
+    files = content_data.get("files") if isinstance(content_data, dict) else None
+    out = []
+    for f in files or ():
+        name, typ = (f.get("name"), f.get("type")) if isinstance(f, dict) else (None, None)
+        if (name, typ) == ("Code", "SERVER_JS"):
+            continue
+        if (name, typ) == ("appsscript", "JSON"):
+            try:
+                now = json.loads(f.get("source") or "{}")
+            except ValueError:
+                now = {"unreadable": True}
+            ours = json.loads(kit.script_files(kind, "")[0]["source"])
+            # A new project has a plain manifest of Google's own; the time zone may be his.
+            if any(v and k != "timeZone" and v != ours.get(k) for k, v in now.items()):
+                out.append("the settings (appsscript)")
+            continue
+        out.append(str(name or "a file")[:40])
+    return out
+
+
 # ---------- Card summaries (read-only, max 300 chars) ----------
 
 def _build_card_summary(action_prefix: str, file: str, what: str, code: str) -> str:
@@ -383,13 +406,15 @@ def _build_card_summary(action_prefix: str, file: str, what: str, code: str) -> 
         target = 'file "%s"' % raw_ref
 
     what_clean = re.sub(r"\s+", " ", str(what or "")).strip().rstrip(".")
-    facts = kit.describe_script(code)
+    facts = kit.describe_script(code, found.get("kind") if isinstance(found, dict) else None)
     triggers = _runs_when_list(facts["runs"])
     other_fns = [n for n in facts["names"] if n not in TRIGGER_DESCRIPTIONS]
 
     head = "%s %s: " % (action_prefix, target)
     tail = "It can't reach anything outside this file."
     trig_part = ("Runs by itself %s. " % _join_clauses(triggers)) if triggers else ""
+    if facts["clears"]:
+        trig_part += "It clears or deletes things in the file. "
     func_part = ("New functions: %s. " % ", ".join(other_fns)) if other_fns else ""
     what_part = ("%s. " % what_clean) if what_clean else ""
 
@@ -453,14 +478,14 @@ def script_add_check(file: str, what: str, code: str, chat_id: str = "") -> dict
     """Refuse everything that can be refused without Google for scripts_add. Returns None or kit.fail."""
     if _clean_what(what) is None:
         return _fail("bad_input", "Describe what the script does in one plain sentence (5 to 200 characters, no line breaks).")
-    prob = kit.describe_script(code)["problem"]
-    if prob is not None:
-        return _fail("bad_code", prob)
     if not isinstance(chat_id, str) or len(chat_id) > 128:
         return _fail("bad_input", "chat_id must be a short string.")
     file_info, ferr = _resolve_file(file)
     if ferr is not None:
         return ferr
+    prob = kit.describe_script(code, file_info["kind"])["problem"]
+    if prob is not None:
+        return _fail("bad_code", prob)
     existing = _db_get_by_file_id(file_info["id"])
     if existing is not None and existing["state"] == "ready":
         return _fail("has_script", "That file already has a script. Use scripts_change to update it.")
@@ -471,12 +496,12 @@ def _change_problem(file: str, what: str, code: str) -> dict | None:
     """Everything about a change that can be refused without asking Google."""
     if _clean_what(what) is None:
         return _fail("bad_input", "Describe what the script does in one plain sentence (5 to 200 characters, no line breaks).")
-    prob = kit.describe_script(code)["problem"]
-    if prob is not None:
-        return _fail("bad_code", prob)
     file_info, ferr = _resolve_file(file)
     if ferr is not None:
         return ferr
+    prob = kit.describe_script(code, file_info["kind"])["problem"]
+    if prob is not None:
+        return _fail("bad_code", prob)
     existing = _db_get_by_file_id(file_info["id"])
     if existing is None or existing["state"] != "ready":
         return _fail("no_script", "That file doesn't have a script yet. Use scripts_add to add one.")
@@ -491,7 +516,7 @@ def script_change_check(file: str, what: str, code: str, seen: str = "") -> dict
         return bad
     file_info, _err = _resolve_file(file)
     existing = _db_get_by_file_id(file_info["id"])
-    cur_code, err = _code_now(existing)
+    cur_code, err = _code_to_replace(existing, file_info["kind"])
     if err is not None:
         return err
     not_seen = _not_seen(existing, file_info, cur_code)
@@ -519,15 +544,24 @@ def script_list() -> dict:
 
 # ---------- Tool 2: scripts_read ----------
 
-def _code_now(existing: dict) -> tuple[str, dict | None]:
-    """The code as it is in Google. A script that is gone there is forgotten here."""
+def _project_now(existing: dict, kind: str) -> tuple[str, list[str], dict | None]:
+    """The code as it is in Google, and what he put beside it. A script that is gone there is forgotten here."""
     status, data, err = _google_call("GET", "%s/%s/content" % (SCRIPT_PROJECTS_URL, existing["script_id"]))
     if err is None:
-        return _code_in(data or {}), None
+        return _code_in(data or {}), _his_own(data or {}, kind), None
     if status == 404:
         _db_forget(existing["script_id"])
         err = _fail("not_found", "That script project is no longer in Google, so I removed it from my list.")
-    return "", err
+    return "", [], err
+
+
+def _code_to_replace(existing: dict, kind: str) -> tuple[str, dict | None]:
+    """The code a change would replace. Google only takes a whole project: what he put beside it would be gone."""
+    code, his_own, err = _project_now(existing, kind)
+    if err is None and his_own:
+        err = _fail("his_own_files", "In that script project is more than I put there: %s. Changing the script would delete it, so I leave it alone. "
+                                     "He can change it himself in the file under Extensions, Apps Script." % ", ".join(his_own)[:200])
+    return code, err
 
 
 def script_read(file: str) -> dict:
@@ -538,7 +572,7 @@ def script_read(file: str) -> dict:
     existing = _db_get_by_file_id(file_info["id"])
     if existing is None:
         return _fail("no_script", "That file doesn't have a script yet. Use scripts_add to add one.")
-    code_text, err = _code_now(existing)
+    code_text, his_own, err = _project_now(existing, file_info["kind"])
     if err is not None:
         return err
     facts = kit.describe_script(code_text)
@@ -558,6 +592,7 @@ def script_read(file: str) -> dict:
         code=code_text,
         runs_when=_runs_when_list(facts["runs"]),
         names=facts["names"],
+        **({"his_own_files": his_own} if his_own else {}),
         log={"note": "Read script in %s: %s" % (KIND_LABELS[kind], _safe_log_title(file_info["title"])), "details": ""},
     )
 
@@ -584,6 +619,12 @@ def _script_add(file: str, what: str, code: str, chat_id: str) -> dict:
 
     if existing is not None and existing["state"] == "empty":
         script_id = existing["script_id"]
+        code_there, err = _code_to_replace(existing, kind)
+        if err is None and code_there.strip():
+            err = _fail("his_own_files", "In that script project is already code that isn't mine, so I leave it alone. He can change it himself in the "
+                                         "file under Extensions, Apps Script.")
+        if err is not None:
+            return err
     else:
         proj_title = (file_info["title"] or "Rivia script").strip()[:200]
         st_c, created, err_c = _google_call(
@@ -693,7 +734,7 @@ def _script_change(file: str, what: str, code: str, seen: str) -> dict:
     script_id = existing["script_id"]
     kind = file_info["kind"]
     content_url = "%s/%s/content" % (SCRIPT_PROJECTS_URL, script_id)
-    cur_code, err = _code_now(existing)
+    cur_code, err = _code_to_replace(existing, file_info["kind"])
     if err is not None:
         return err
     not_seen = _not_seen(existing, file_info, cur_code, seen)

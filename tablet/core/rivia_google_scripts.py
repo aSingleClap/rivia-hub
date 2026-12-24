@@ -16,6 +16,8 @@ import sqlite3
 import urllib.parse
 from zoneinfo import ZoneInfo
 
+import rivia_script_guard as guard
+
 SCRIPT_HOST = "script.googleapis.com"
 SCOPE_SCRIPT_PROJECTS = "https://www.googleapis.com/auth/script.projects"
 
@@ -28,57 +30,7 @@ KIND_OAUTH_SCOPES = {
 URL_FETCH_WHITELIST = ("https://example.com/rivia-none/",)
 
 MAX_TITLE_CHARS = 200
-MAX_CODE_CHARS = 20_000
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}\Z")
-
-BANNED_WORDS = (
-    "UrlFetchApp",
-    "GmailApp",
-    "MailApp",
-    "DriveApp",
-    "CalendarApp",
-    "ContactsApp",
-    "ScriptApp",
-    "HtmlService",
-    "ContentService",
-    "CardService",
-    "GroupsApp",
-    "FormApp",
-    "SitesApp",
-    "Session",
-    "Jdbc",
-    "openById",
-    "openByUrl",
-    "eval",
-    "Function",
-    "constructor",
-    "globalThis",
-    "WebAssembly",
-    "import",
-    "require",
-    "__proto__",
-)
-_BANNED_WORD_RE = re.compile(
-    r"(?<![A-Za-z0-9_$])(?:" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")(?![A-Za-z0-9_$])"
-)
-_THIS_BRACKET_RE = re.compile(r"(?<![A-Za-z0-9_$])this\s*\[")
-# The file itself can fetch from the web: a formula (IMPORTXML, IMAGE ...) or a picture with a web address would send
-# his cells out inside that address, past oauthScopes and urlFetchWhitelist. Sheets reads formula names in any case.
-_FETCHES_WEB_RE = re.compile(
-    r"https?:"
-    r"|(?<![A-Za-z0-9_$])(?:IMPORT(?:XML|HTML|DATA|FEED|RANGE)|WEBSERVICE|insertImage|newCellImage|setSourceUrl"
-    r"|setPictureFill|replaceAllShapesWithImage|insertVideo)(?![A-Za-z0-9_$])"
-    r"|(?<![A-Za-z0-9_$])IMAGE\s*\(",
-    re.IGNORECASE,
-)
-_CODED_LETTER_RE = re.compile(r"\\[ux]")          # \u0055rlFetchApp is UrlFetchApp to JavaScript
-_IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
-_BEFORE_PATTERN = frozenset("(,=:[!&|?{;+-*%~^<>")   # after one of these (or at the start) a "/" opens a search pattern
-_WORDS_BEFORE_PATTERN = frozenset({"return", "typeof", "case", "in", "of", "void", "throw", "else", "do"})
-
-# Functions Google runs by itself, in the order the card names them.
-TRIGGERS = ("onOpen", "onEdit", "onSelectionChange")
-
 
 def _tablet_timezone() -> str:
     """Return the tablet's IANA time zone name, defaulting to America/New_York when unknown."""
@@ -113,183 +65,15 @@ def script_manifest(kind: str) -> dict:
     }
 
 
-def extract_top_level_functions(source: str) -> list[str]:
-    """Extract top-level `function name(` declarations from JavaScript source, skipping comments and strings."""
-    if not isinstance(source, str) or not source:
-        return []
-    n = len(source)
-    i = 0
-    depth = 0
-    names: list[str] = []
-    seen: set[str] = set()
-    # Track template literal nesting: each entry is the brace depth at which `${` opened inside a template.
-    tpl_depths: list[int] = []
-    prev_sig = ""  # last significant non-whitespace char outside comments/strings
-    prev_word = ""  # the word prev_sig belongs to, "" when it isn't one
-
-    while i < n:
-        ch = source[i]
-        # Line comment
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-        # Block comment
-        if ch == "/" and i + 1 < n and source[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
-        # Search pattern (/["']/g): what is inside is not code, a quote in it opens no string
-        if ch == "/" and (not prev_sig or prev_sig in _BEFORE_PATTERN or prev_word in _WORDS_BEFORE_PATTERN):
-            i += 1
-            in_class = False
-            while i < n and source[i] != "\n":
-                c2 = source[i]
-                if c2 == "\\":
-                    i += 2
-                    continue
-                if c2 == "/" and not in_class:
-                    i += 1
-                    break
-                in_class = (c2 == "[") or (in_class and c2 != "]")
-                i += 1
-            prev_sig, prev_word = '"', ""
-            continue
-        # Single or double quoted string
-        if ch in ("'", '"'):
-            quote = ch
-            i += 1
-            while i < n:
-                c2 = source[i]
-                if c2 == "\\":
-                    i += 2
-                    continue
-                if c2 == quote:
-                    i += 1
-                    break
-                i += 1
-            prev_sig, prev_word = quote, ""
-            continue
-        # Template literal
-        if ch == "`":
-            i += 1
-            while i < n:
-                c2 = source[i]
-                if c2 == "\\":
-                    i += 2
-                    continue
-                if c2 == "$" and i + 1 < n and source[i + 1] == "{":
-                    tpl_depths.append(depth)
-                    depth += 1
-                    i += 2
-                    prev_sig, prev_word = "{", ""
-                    break
-                if c2 == "`":
-                    i += 1
-                    prev_sig, prev_word = "`", ""
-                    break
-                i += 1
-            continue
-        if ch == "{":
-            depth += 1
-            prev_sig, prev_word = "{", ""
-            i += 1
-            continue
-        if ch == "}":
-            if tpl_depths and depth == tpl_depths[-1] + 1:
-                depth = tpl_depths.pop()
-                i += 1
-                # Resume scanning the rest of the enclosing template literal
-                while i < n:
-                    c2 = source[i]
-                    if c2 == "\\":
-                        i += 2
-                        continue
-                    if c2 == "$" and i + 1 < n and source[i + 1] == "{":
-                        tpl_depths.append(depth)
-                        depth += 1
-                        i += 2
-                        prev_sig, prev_word = "{", ""
-                        break
-                    if c2 == "`":
-                        i += 1
-                        prev_sig, prev_word = "`", ""
-                        break
-                    i += 1
-                continue
-            depth = max(0, depth - 1)
-            prev_sig, prev_word = "}", ""
-            i += 1
-            continue
-        if ch.isspace():
-            i += 1
-            continue
-
-        # Identifier or keyword
-        m = _IDENT_RE.match(source, i)
-        if m:
-            word = m.group(0)
-            end = m.end()
-            if depth == 0 and word == "function" and prev_sig not in ("=", "(", ",", ":", "?", "[", "!", "&", "|", "."):
-                j = end
-                while j < n and source[j].isspace():
-                    j += 1
-                nm = _IDENT_RE.match(source, j)
-                if nm:
-                    k = nm.end()
-                    while k < n and source[k].isspace():
-                        k += 1
-                    if k < n and source[k] == "(":
-                        fn_name = nm.group(0)
-                        if fn_name not in seen:
-                            seen.add(fn_name)
-                            names.append(fn_name)
-            prev_sig, prev_word = word[-1], word
-            i = end
-            continue
-
-        prev_sig, prev_word = ch, ""
-        i += 1
-
-    return names
+def describe_code(source, kind=None) -> dict:
+    """What the connector needs to know about a script: {"problem": sentence or None, "names": top-level functions, "runs": the triggers in
+    it, "clears": whether it clears or deletes something}. With kind (doc, sheet, slides) only that file's own app is allowed."""
+    return guard.read(source, kind)
 
 
-def code_problem(source) -> str | None:
-    """Validate Apps Script JavaScript source. Returns None when allowed, else one plain sentence."""
-    if not isinstance(source, str) or not source.strip():
-        return "Script code must be non-empty JavaScript text."
-    if "\x00" in source:
-        return "Script code contains an invalid character."
-    if len(source) > MAX_CODE_CHARS:
-        return "Script code is too long; the limit is 20,000 characters."
-    if _THIS_BRACKET_RE.search(source):
-        return "Script code may not use this[...], because scripts here can only work inside their own file."
-    m = _BANNED_WORD_RE.search(source)
-    if m:
-        return "Script code may not use %s, because scripts here can only work inside their own file." % m.group(0)
-    m = _FETCHES_WEB_RE.search(source)
-    if m:
-        return "Script code may not use %s, because scripts here can't reach the web." % m.group(0).rstrip("( ")
-    if _CODED_LETTER_RE.search(source):
-        return "Script code may not write letters as \\u or \\x codes; use the letter itself."
-    if not extract_top_level_functions(source):
-        return "Script code must define at least one top-level function."
-    return None
-
-
-def describe_code(source) -> dict:
-    """What the connector needs to know about a script: {"problem": sentence or None, "names": top-level functions,
-    "runs": the TRIGGERS in it}. A trigger counts wherever its name stands, so the card can only say too much."""
-    text = source if isinstance(source, str) else ""
-    words = set(_IDENT_RE.findall(text))
-    return {
-        "problem": code_problem(source),
-        "names": extract_top_level_functions(text),
-        "runs": [t for t in TRIGGERS if t in words],
-    }
+def code_problem(source, kind=None) -> str | None:
+    """None when this code may go into a file, else one plain sentence (the rules: rivia_script_guard)."""
+    return guard.read(source, kind)["problem"]
 
 
 def script_files(kind: str, source: str) -> list[dict]:
@@ -478,7 +262,7 @@ def _check_put_body(body, file_kind: str) -> tuple[str | None, str | None]:
 
     if f_code["name"] != "Code" or f_code["type"] != "SERVER_JS" or type(f_code["source"]) is not str:
         return "bad_body", "second file must be Code (SERVER_JS)"
-    prob = code_problem(f_code["source"])
+    prob = code_problem(f_code["source"], file_kind)
     if prob is not None:
         return "bad_body", prob
     return None, None
