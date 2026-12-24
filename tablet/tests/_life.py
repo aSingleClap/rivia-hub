@@ -61,8 +61,11 @@ def reader(kind, text):
 def model(method, url, body, api_key, timeout=None):
     asked = (body or {}).get("system_instruction")
     kind = {dream.INSTRUCTION: "night", projects.INSTRUCTION: "projects", imp.INSTRUCTION: "import"}.get(asked)
-    if "tone" in MODEL and asked in (flash.RATER, flash.RATER_PLAIN):      # the quick read of one message: his made-up tone
-        return {"status": "completed", "outputs": [{"type": "text", "text": json.dumps(MODEL["tone"])}], "usage": {}}
+    if "tone" in MODEL and asked in (flash.RATER, flash.RATER_PLAIN):      # the quick read of one message
+        said = body["input"][0]["content"]
+        valence = next((v for word, v in MODEL["tone"].items() if word in said), 0)
+        tone = dict(valence=valence, arousal=0, dominance=0, other_reading=False)
+        return {"status": "completed", "outputs": [{"type": "text", "text": json.dumps(tone)}], "usage": {}}
     if kind is None or MODEL.get("down"):
         raise OSError("no network in tests")
     text = body["input"][0]["content"]
@@ -192,8 +195,8 @@ print("OUT " + json.dumps(out))
 
 class Life:
     def __init__(self, adaptive, **model):
-        """model: the fake model's rules ("night", "projects", "import"), "tone" (its quick read of every message), "down",
-        and "clock" (New York time)."""
+        """model: the fake model's rules ("night", "projects", "import"), "tone" (its quick read of a message: how pleasant a
+        word makes it, -3 to 3), "down", and "clock" (New York time)."""
         self.tmp, self.model = tempfile.TemporaryDirectory(prefix="rivia-life-"), model      # gone when the test ends
         self.dir = self.tmp.name
         self.env = dict(os.environ, HOME=self.dir, RIVIA_DIR=self.dir, RIVIA_HOME=self.dir,

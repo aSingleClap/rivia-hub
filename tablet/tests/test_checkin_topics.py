@@ -19,6 +19,7 @@ Verifies:
  14. The view says which questions she really asked. A question held over from yesterday counts toward today's limit.
  15. One unclear message is judged twice (before and after the quick read) but gives one question, which counts once.
  16. After a yes or a no the same question (the same words) doesn't come back that day.
+ 17. Switching 7.8 or Layer 7 off drops the question that waits (not an agent-job line), also when it's on again after.
 
 Throwaway temp HOME/RIVIA_DIR/RIVIA_DOTDIR/RIVIA_DB/RIVIA_ADMIN_TOKEN_PATH for the whole run.
     python test_checkin_topics.py
@@ -540,7 +541,7 @@ from _life import Life  # noqa: E402
 
 
 def checkin_life():
-    life = Life(False, tone={"valence": -3, "arousal": 1, "dominance": 0, "other_reading": False})
+    life = Life(False, tone={"ugh": -3})
     Path(life.dir, "none").write_text(LEXF.read_text(encoding="utf-8"), encoding="utf-8")   # where a Life looks for the word list
     return life
 
@@ -606,5 +607,40 @@ con.execute("update reading_log set topic = null")        # what deleting that d
 rd.take({"message_id": "c5", "text": HEAVY, "sent_at": (at + 60) * 1000}, con=con, now=at + 60, tune=T, lex=LEX)
 ok(rd.message(con, "c5") is not None, "a day deleted in History doesn't stop her reading")
 con.close()
+
+# ── 17. Switched off, a waiting question is gone for good; an agent-job line with the same source stays ──
+print("17. 7.8 or Layer 7 switched off drops the question that waits, and only that")
+JOB_LINE, state = JOB[0], lambda card: card["would_ask"][-1]["state"]  # noqa: E731
+for switch in ("l7.8", "l7"):
+    off, on = ["switch", switch, False], ["switch", switch, True]
+    # he switches it off: nothing in her count, and only the job's line when she reads the queue after a restart
+    life = checkin_life()
+    before, _, _, counted = life.sit(UNCLEAR, ["queue", *JOB], off, ["turn", "A", "plan work"], clock="2026-12-14 12:00")
+    ok(before["talk"]["waiting"] == 1 and counted["talk"]["waiting"] == 1, "%s off: her question isn't counted, the job's line is" % switch)
+    said, card, _, later, again = life.sit(QUEUE, ["page", "reading"], on, ["turn", "A", "plan work"], QUEUE, clock="2026-12-14 12:30")
+    ok(told_topics(said) == [JOB_LINE] and state(card) == "not_asked", "%s off, after a restart: she tells the job's line only" % switch)
+    ok(later["talk"]["waiting"] == 0 and told_topics(again) == [], "%s on again: the old question doesn't come back" % switch)
+    # off and on again before anything looked at the queue
+    life = checkin_life()
+    life.sit(UNCLEAR, ["queue", *JOB], off, on, clock="2026-12-14 12:00")
+    card, turn, new, said = life.sit(["page", "reading"], ["turn", "A", "plan work"], UNCLEAR, QUEUE, clock="2026-12-14 12:30")
+    ok(turn["talk"]["waiting"] == 1 and state(card) == "not_asked", "%s off and on in one go: gone all the same" % switch)
+    ok(new["talk"]["waiting"] == 2 and told_topics(said)[0] == JOB_LINE and len(told_topics(said)) == 2,
+       "%s: and it doesn't stand in the way of a new one" % switch)
+
+reset_talk_queue()
+con = fresh_body_db()
+at = ts(2026, 12, 14, 12, 0)
+rd.take({"message_id": "h1", "text": HEAVY, "sent_at": at * 1000}, con=con, now=at, tune=T, lex=LEX)
+speak.acknowledge("ignored", [talk_rows()[0]["id"]], now=at + 5)
+ok(speak._summary(at + 6) == (0, 1), "he ignored it: held until he asks")
+toggles.set_switch("l7.8", False, door="app_button", now=at + 10)
+ok(speak._summary(at + 11) == (0, 0), "switched off: a held one goes too")
+with open(toggles.log_path(), "a") as f:
+    f.write('{"at": 17\nnot json\n')
+toggles.set_switch("l7.8", True, door="app_button", now=at + 20)
+ok(speak._summary(at + 21) == (0, 0), "also with a damaged line in the switches' log")
+con.close()
+reset_talk_queue()
 
 print("\n%d checks passed" % COUNT["n"])

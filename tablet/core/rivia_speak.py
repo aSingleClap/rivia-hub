@@ -132,8 +132,17 @@ def _raw_summary():
         ).fetchone()
 
 
+def _switched_off(source, source_id):
+    """A check-in question goes when its switch does (rivia_reading). Agent-job lines have the same source and stay."""
+    if source != "checkin":
+        return False
+    import rivia_reading as reading
+    return reading.switched_off(source_id)
+
+
 def _summary(now=None):
-    """Return (fresh, held) waiting counts, excluding follow-up items that are no longer deliverable at now."""
+    """Return (fresh, held) waiting counts, excluding check-in questions switched off since they came up and follow-up
+    items that are no longer deliverable at now."""
     db = routines._open_ro()
     if db is None:
         return 0, 0
@@ -143,6 +152,7 @@ def _summary(now=None):
         rows = db.execute(
             "select source, source_id, ignored_at from talk_queue where status='waiting' order by id"
         ).fetchall()
+        rows = [r for r in rows if not _switched_off(r[0], r[1])]
         if not rows:
             return 0, 0
         has_fu = any(
@@ -322,6 +332,9 @@ def read_waiting(*, now=None):
             "select id,created,topic,why,source,source_id,untrusted from talk_queue "
             "where status='waiting' and ignored_at is null order by id"
         )]
+        off = [r["source_id"] for r in raw_rows if _switched_off(r["source"], r["source_id"])]
+        drop_waiting(source="checkin", source_ids=off, con=db)
+        raw_rows = [r for r in raw_rows if r["source_id"] not in off]
         if not raw_rows:
             return []
         if has_fu_table and any(

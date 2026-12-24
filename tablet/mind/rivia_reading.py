@@ -872,11 +872,36 @@ def _is_question(source_id):
     return isinstance(source_id, str) and source_id.split(":", 1)[0] in SITUATIONS
 
 
+def switched_off(source_id):
+    """True for a 7.8 question that waited when 7.8 or Layer 7 was switched off: it's dropped for good, also when the
+    switch is on again by now (the switches' own log says when it was off). Never raises."""
+    if not _is_question(source_id):
+        return False
+    import rivia_toggles as toggles
+    if not toggles.runs("l7.8"):
+        return True
+    try:
+        with open(toggles.log_path()) as f:
+            changes = f.readlines()
+    except OSError:                      # no switch was ever changed
+        return False
+    for line in changes:
+        try:
+            r = json.loads(line)
+            if r["at"] >= int(source_id.rpartition(":")[2]) and any(
+                    c["what"] in ("l7", "l7.8") and c["new"] is False for c in r["changes"]):
+                return True
+        except (ValueError, KeyError, TypeError):      # a damaged line says nothing
+            pass
+    return False
+
+
 def _talk_items():
     """{source_id: (status, told_at)} of the 7.8 questions in her talk queue. Never raises."""
     try:
         import rivia_speak as speak
-        return {sid: st for sid, st in speak.item_states("checkin").items() if _is_question(sid)}
+        return {sid: ("dropped", None) if st[0] == "waiting" and switched_off(sid) else st
+                for sid, st in speak.item_states("checkin").items() if _is_question(sid)}
     except Exception as e:  # noqa: BLE001  (the queue being unreadable must never break reading)
         print("rivia: talk queue unreadable, so no question counts as asked (%s)" % type(e).__name__, file=sys.stderr)
         return {}
@@ -959,8 +984,11 @@ def _enqueue_checkin(q, sit, measure, direction, triggers, off, now, topic_key):
             db.execute("begin immediate")
             try:
                 # One open question at a time: a held (ignored) one still counts until Jordan asks.
-                if any(_is_question(sid) for (sid,) in db.execute(
-                        "select source_id from talk_queue where source = 'checkin' and status = 'waiting'")):
+                waiting = [sid for (sid,) in db.execute("select source_id from talk_queue where source = 'checkin' "
+                                                        "and status = 'waiting'") if _is_question(sid)]
+                off = [sid for sid in waiting if switched_off(sid)]
+                speak.drop_waiting(source="checkin", source_ids=off, con=db)
+                if len(waiting) > len(off):
                     db.execute("commit")
                     return False
                 speak.enqueue(
