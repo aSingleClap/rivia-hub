@@ -202,7 +202,8 @@ class Development:
 
     def _recent(self,now):
         return [{**dict(r),"topic":self._show(r["topic"])} for r in self.db.execute(
-            "select * from observations where at between ? and ? order by at,rowid",(now-360*c.DAY,now))]
+            "select * from observations where at between ? and ? order by at,rowid",(now-360*c.DAY,now))
+            if not self._hidden(r["at"],r["topic"],r["detail"])]
 
     def profile(self,now=None,rows=None):
         """Rebuild the user, relationship and self views from current evidence."""
@@ -352,6 +353,7 @@ class Development:
         for r in self.db.execute("select * from unresolved where at between ? and ? order by at desc",
                                  (now-30*c.DAY,now)):
             k=self._show(r["topic"])
+            if self._hidden(r["at"],r["topic"],r["question"]): continue
             if matched(k,words) and (r["shown"] is None or explicit) and r["at"]>closed.get(k,0):
                 add(11,f"Unfinished point about {k}. Ask once if useful: {r['question']}","open:"+r["topic"])
         if "dry humor" in style:

@@ -27,6 +27,7 @@ import re
 import sqlite3
 import sys
 import time
+import unicodedata
 from zoneinfo import ZoneInfo
 
 import rivia_store as store
@@ -666,6 +667,162 @@ def search_memories(con, text, limit=SEARCH_MAX):
                        "join memories m on m.id = f.rowid where memories_fts match ? and m.status = 'active' "
                        "order by bm25(memories_fts) limit ?", (q, int(limit))).fetchall()
     return [{"id": r[0], "kind": r[1], "text": r[2], "about": r[3], "happened": r[4]} for r in rows]
+
+
+# ---------- "forget" counts from the very next reply (T243) ----------
+# The nightly run sorts out what he asked her to forget. Until then the day's own lines still hold it, and she quoted
+# them. So from his "forget about X" on, her context leaves out whatever carries it: lines of today, memories, her queued
+# question, a project. Worked out from the day log every time, so a restart changes nothing. Nothing is deleted, and the
+# nightly run reads the whole day as before. In a doubtful case a line is left out rather than quoted. His later
+# "remember" about the same thing brings it back; a passing mention doesn't.
+
+_LEAD_IN = (r"^\W*(?:(?:ok(?:ay)?|oh|well|so|hey|rivia|please|pls|just|now|actually|sorry|no|nah|never\s?mind|and|then|but|"
+            r"also|you\s+can|you\s+should|(?:can|could|would)\s+you|let'?s|i\s+said|i\s+(?:want|need)\s+you\s+to|"
+            r"i'?d\s+like\s+you\s+to)\b\W*)*")
+_FORGET_SAID = re.compile(_LEAD_IN + r"forget\b(.*)$", re.I | re.S)
+_REMEMBER_SAID = re.compile(_LEAD_IN + r"(?:remember(?!\s+(?:when|how|the\s+time|that\s+time)\b)|don'?t\s+forget|"
+                            r"do\s+not\s+forget|note\s+that|keep\s+in\s+mind|make\s+a\s+note)\b(.*)$", re.I | re.S)
+# What he asks her to forget ends where a new thought starts. "the cafe, the party and the trip" is one list.
+_NEW_THOUGHT = re.compile(r"[.!?;:(]|\s[-\u2013\u2014]\s|\s(?:but|because|cause|since|instead|so)\b|"
+                          r",(?!\s*(?:and|or|about|the|my|our|your|his|her|their|that|this|those|these|an?)\b)", re.I)
+# Words that never say what to forget (their own names are in half of what she remembers)...
+_FILLER = frozenset("""jordan rivia about above after again also always anything anymore around asked back because been before being
+    both came come could does doing done down each earlier else even ever every everything from gave getting give goes
+    going gone have having here into just know last later least less like little made make many maybe mean mentioned
+    more most much must need never none nothing once only other ours over part place please quite rather really right
+    said same says saying seen should thinking trying telling asking wanting needing looking talking using since some something soon still stuff such sure take taken talk talked tell than
+    thank thanks that them then there these they thing things think this those though thought told took tried under
+    until upon used very want wanted wants well went were what whatever when where which while whole will with without
+    wont would wouldnt yeah your yours""".split())
+# ...and everyday words that say it only when nothing better is there: then a line has to carry all of them.
+_EVERYDAY = frozenset("""today tomorrow yesterday tonight morning afternoon evening night noon midnight week weekend month
+    year minute minutes hour hours moment time times monday tuesday wednesday thursday friday saturday sunday january
+    february march april june july august september october november december black white blue green yellow orange
+    purple brown pink grey gray gold silver small large huge long short good great nice best better favorite favourite
+    first second third next early late idea plan plans""".split())
+_TINY = frozenset("""a all am an and any are as at be but by can did do for get go got had has he her him his how i if in is
+    it its let may me my no not now of off ok on one or our out own say see she so the to too two up us was way we who why
+    yes yet you am pm via per""".split())
+
+
+def _plain_words(text):
+    t = unicodedata.normalize("NFKD", (text or "").replace("\u2019", "'")).lower()
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return [re.sub(r"'s$|'", "", w) for w in re.findall(r"[^\W_]+(?:'[^\W_]+)*", t)]
+
+
+def _root(word):
+    """One word in its forms: cafe and cafes, party and parties, moved and moving."""
+    for _ in range(2):
+        for end, new in (("ies", "y"), ("ied", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""), ("e", "")):
+            if word.endswith(end) and len(word) - len(end) >= 3 and not word.endswith("ss"):
+                word = word[:len(word) - len(end)] + new
+                break
+        else:
+            break
+    return word
+
+
+def _roots(text):
+    return {_root(w) for w in _plain_words(text)}
+
+
+def _naming(text):
+    """(roots that each name the thing, everyday roots that name it only together), from what he said about it."""
+    words = _plain_words(text)
+    long = [w for w in words if len(w) >= 4 and w not in _FILLER]
+    names = [w for w in long if w not in _EVERYDAY] or [w for w in words if len(w) < 4 and w not in _TINY and not w.isdigit()]
+    return {_root(w) for w in names}, set() if names else {_root(w) for w in long}
+
+
+_EVERYDAY_ROOTS = {_root(w) for w in _EVERYDAY}
+
+
+def memory_order(text):
+    """("forget", the roots that name what to forget; empty for a bare "forget that"), ("remember", every root in it), or
+    (None, set()). Only a request counts: "I forgot", "did you forget" and "don't forget" don't ask her to forget."""
+    t = re.sub(r"\b(st|dr|mr|mrs|ms|jr|sr)\.\s", r"\1 ", (text or "").replace("\u2019", "'"), flags=re.I)
+    kept = set()
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", t):
+        m = _FORGET_SAID.match(sentence)
+        if m:
+            names, together = _naming(_NEW_THOUGHT.split(m.group(1).lstrip(" ,"), maxsplit=1)[0])
+            return "forget", names or together
+        m = _REMEMBER_SAID.match(sentence)
+        if m and not (sentence.rstrip().endswith("?") and re.match(r"\W*remember\b", sentence, re.I)):
+            kept |= _roots(m.group(1))
+    return ("remember", kept) if kept else (None, set())
+
+
+class Forgotten:
+    """What her context leaves out right now. False when he has asked her to forget nothing."""
+
+    def __init__(self):
+        self.requests, self.rows, self.kept = [], set(), {}
+
+    def __bool__(self):
+        return bool(self.requests or self.rows)
+
+    def hides(self, text, row=None, at=None):
+        """True when this line, memory or name carries something he asked her to forget. row: its id in the day log. at:
+        when he said it, for something he asked her to keep: what he said after the request isn't covered by it."""
+        if row is not None and (row in self.rows or any(row in r["rows"] for r in self.requests)):
+            return True
+        at = self.kept.get(row, at)
+        asked = [r for r in self.requests if at is None or at < r["at"]]
+        if not asked:
+            return False
+        roots = _roots(text)
+        return any(r["any"] & roots or (r["all"] and r["all"] <= roots) for r in asked)
+
+
+def forgotten(con):
+    """What he asked her to forget, from the day log, minus what he asked her to remember after it."""
+    out = Forgotten()
+    his = con.execute("select id, at, chat_id, text from events where kind = 'message' order by at, id").fetchall()
+    for i, (row, at, chat, text) in enumerate(his):
+        order, words = memory_order(text)
+        if order == "remember":
+            out.kept[row] = at
+            out.requests = [r for r in out.requests if not (r["needed"] and r["needed"] <= words)]
+        elif order == "forget":
+            after = next((e[1] for e in his[i + 1:] if e[2] is None or chat is None or e[2] == chat), None)
+            # The request itself and what she answered to it are never quoted, also after he brings the thing back.
+            out.rows |= {row} | _answer(con, at, after, chat)
+            weak = words <= _EVERYDAY_ROOTS
+            r = {"at": at, "any": set() if weak else words, "all": words if weak else set(), "needed": words, "rows": set()}
+            for e in _just_before(his[:i], chat) if not words else ():
+                r["rows"] |= {e[0]} | _answer(con, e[1], at, chat)
+                r["needed"] = _naming(e[3])[0]
+            out.requests.append(r)
+    return out
+
+
+def _just_before(earlier, chat):
+    """His message just before a bare "forget that": the last one of this chat, and a later one whose chat isn't known,
+    since it may be the one he means."""
+    unsure = None
+    for e in reversed(earlier):
+        if chat is None or e[2] == chat:
+            return [e] if unsure is None else [unsure, e]
+        if e[2] is None and unsure is None:
+            unsure = e
+    return [] if unsure is None else [unsure]
+
+
+def _answer(con, start, end, chat):
+    """Her answer to the message he sent at start, before his next one at end: the replies known to be of that chat, else
+    the first one, and the tools she used for it (tool rows don't say which chat they were for)."""
+    out, tools, answered = set(), set(), False
+    for i, kind, c in con.execute("select id, kind, chat_id from events where kind in ('reply', 'tool') and at >= ? and "
+                                  "at < ? order by at, id", (start, float("inf") if end is None else end)):
+        if kind == "tool":
+            if not answered:
+                tools.add(i)
+        elif (c is not None and c == chat) or (not answered and (c is None or chat is None)):
+            out.add(i)
+            answered = True
+    return out | tools if answered else out
 
 
 # ---------- history: what Jordan may delete for good (wave 3, T162) ----------

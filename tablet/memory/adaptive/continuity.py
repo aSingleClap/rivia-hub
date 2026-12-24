@@ -127,7 +127,7 @@ class Lab(growth.Development):
         self.db=sqlite3.connect(path,timeout=8,isolation_level=None)
         self.db.row_factory=sqlite3.Row
         self.db.create_function("local_day",1,stamp)
-        self.names,self.shown,self.taps={},{},{}
+        self.names,self.shown,self.taps,self.hides={},{},{},None
         self.db.execute("pragma secure_delete=on")
         try:
             self._initialize()
@@ -191,6 +191,7 @@ class Lab(growth.Development):
             for r in self.db.execute(f"select * from facts where topic in ({marks}) and at<=? "
                                      "and confidence>=? and (until is null or until>?)",
                                      (*block,now,MIN_CONFIDENCE,now)):
+                if self._hidden(r["at"],r["topic"],r["value"]): continue
                 groups.setdefault(self._show(r["topic"]),{}).setdefault(r["value"].casefold(),[]).append(r)
         return groups
 
@@ -209,6 +210,10 @@ class Lab(growth.Development):
             self.shown[home]=p["title"] if p["named"] and p["title"] else home
             if home in said: self.taps[self.shown[home]]=p
 
+    def _hidden(self,at,*words):
+        """He asked in plain words to forget it today (rivia_memory.forgotten), after he said this."""
+        return bool(self.hides and self.hides(" ".join(words),at=at))
+
     def _key(self,s):
         k=key(s)
         return self.names.get(k,k)
@@ -223,6 +228,7 @@ class Lab(growth.Development):
         closed,step={},{}
         for topic,outcome,at in self.db.execute("select topic,outcome,at from episodes where at<=? order by at",(now,)):
             k=self._show(topic)
+            if self._hidden(at,topic,outcome): continue
             if outcome==FINISHED: closed[k]=at
             else: closed[k],step[k]=0,at
         overtaken=dict(closed)
@@ -632,6 +638,7 @@ class Lab(growth.Development):
                     add(16,f"{stamp(p['status_at'])} · {k} · {FINISHED if p['status']=='done' else 'paused'}")
             for r in self.db.execute("select * from episodes where at<=? order by at desc",(now,)):
                 k=self._show(r["topic"])
+                if self._hidden(r["at"],r["topic"],r["outcome"],r["next_step"]): continue
                 if cutoff is not None and stamp(r["at"])>cutoff: continue
                 if not growth.matched(k,words): continue
                 if k in seen and "history" not in words: continue

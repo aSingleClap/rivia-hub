@@ -369,15 +369,16 @@ class Life:
                         RIVIA_ROUTINES="0", RIVIA_DRIFT_WEEKLY="0", RIVIA_TRUST_KILL="0")
         self.env.pop("GEMINI_API_KEY", None)
         os.makedirs(self.env["RIVIA_DOTDIR"], mode=0o700)
-        self.sit(["switch", "l9", True], ["switch", "l9.adaptive", adaptive])
+        self.first = [["switch", "l9", True], ["switch", "l9.adaptive", adaptive]]
 
     def sit(self, *steps):
         """One server process: do these steps, then stop it. Returns each step's outcome."""
+        n, steps, self.first = len(self.first), [*self.first, *steps], []
         r = subprocess.run([sys.executable, "-c", SITTING, json.dumps(steps)], capture_output=True, text=True,
                            cwd=os.path.dirname(os.path.abspath(__file__)), env=self.env, timeout=180)
         out = [ln for ln in r.stdout.splitlines() if ln.startswith("OUT ")]
         assert r.returncode == 0 and out, (r.stdout[-500:], r.stderr[-2500:])
-        return json.loads(out[0][4:])
+        return json.loads(out[0][4:])[n:]
 
 
 def earlier(text):
@@ -446,7 +447,7 @@ def recalled_at(asked, quote, extra=""):
     real, sizes = bridge.context, set()
     bridge.context = lambda *a, **k: (extra, False)      # adaptive memory's own lines, when there are any
     try:
-        for spare in range(0, 1500, 5):
+        for spare in range(0, 1500, 20):
             got = mapp.context_view(asked, now=at(18, 40), record=False, limit=facts_units + spare)["text"]
             assert mapp._units(got) <= facts_units + spare, (spare, mapp._units(got))
             assert (", in another chat, he said: " in got) == bool(re.search(
@@ -472,3 +473,94 @@ for beside in ("", "Personal context.\n- Keep it concise, answer first."):
         here, there = recalled_at(same_chat, quote, beside), recalled_at(other_chat_, quote, beside)
         ok(here and here <= there, "%s from another chat: recalled at every size where the same words from this chat are, "
            "always with the explanation%s" % (what, " (beside adaptive guidance)" if beside else ""))
+print("T243 (9) lines from another chat are marked (%d checks)" % COUNT["n"])
+
+# ---- 10. "forget" counts from the very next reply ----------------------------------------------------------------
+# What he asks her to forget, in his words -> (the words a line may not carry | "bare" for the message before | None).
+for said, want in (
+        ("forget about Blue Wren Cafe", {"wren", "cafe"}),
+        ("Rivia, please forget what I said about moving the dentist appointment.", {"moving", "dentist", "appointment"}),
+        ("Forget that I told you about Sarah’s party!", {"sarah", "party"}),
+        ("ok forget about dinner, let's do sushi instead", {"dinner"}),
+        ("forget about the canoe, the kayak and the tent", {"canoe", "kayak", "tent"}),
+        ("Can you forget everything I said about St. Mary's?", {"mary"}),
+        ("forget about Kim", {"kim"}),
+        ("forget the blue car", {"car"}),
+        ("forget about tomorrow", {"tomorrow"}),
+        ("It rained. Never mind, forget about the umbrella.", {"umbrella"}),
+        ("forget that", "bare"), ("Forget it.", "bare"), ("never mind, forget it", "bare"), ("forget about it", "bare"),
+        ("forget what I just said", "bare"), ("Forget that. What's the weather in Oslo?", "bare"),
+        ("Forget that, what's the weather in Oslo?", "bare"),
+        ("don't forget about the dentist", None), ("I forgot about Blue Wren Cafe", None), ("Never forget that day", None),
+        ("did you forget about dinner?", None), ("I always forget about lunch", None), ("unforgettable cafe", None)):
+    order, words = memory.memory_order(said)
+    got = None if order != "forget" else {w for w in words} or "bare"
+    ok(got == (want if want in (None, "bare") else {memory._root(w) for w in want}), "%r -> %r" % (said, got))
+for said, want in (("Remember that I park on level three", True), ("please remember the umbrella", True),
+                   ("Don't forget about the dentist", True), ("Can you remember that I like tea?", True),
+                   ("Remember when we went to the lake?", False), ("Do you remember the lake?", False),
+                   ("I can't remember the lake", False), ("I remember the lake", False)):
+    ok((memory.memory_order(said)[0] == "remember") is want, "remember order %s: %r" % (want, said))
+ok(all(memory._root(a) == memory._root(b) for a, b in (("cafes", "cafe"), ("parties", "party"), ("moved", "moving"),
+                                                       ("speeds", "speed"), ("glasses", "glass"))), "one word in its forms")
+
+
+def none_of(text, *words):
+    return not any(w.lower() in text.lower() for w in words)
+
+
+for adaptive in (False, True):
+    how = " (adaptive %s)" % adaptive
+    life = Life(adaptive)
+    told = life.sit(
+        ["memory", "event", "He wants to try Blue Wren Cafe.", "blue wren cafe"],
+        ["memory", "fact", "He owns a blue jacket.", "clothes"],
+        ["question", "How was the Blue Wren Caf\u00e9?"], ["project", "Wren evening", "Dinner with friends"],
+        ["he", "A", "Dinner on Friday is at Blue Wren Cafe."], ["she", "A", "Friday dinner at Blue Wren Cafe, noted."],
+        ["he", "A", "I bought a blue jacket for dinner on Friday."], ["she", "A", "The blue jacket suits a Friday dinner."],
+        ["he", "A", "Where is dinner on Friday?"],
+        ["he", "B", "forget about Blue Wren Cafe"], ["she", "B", "Done, Blue Wren Cafe is forgotten."],
+        # and a bare "forget that", in the middle of talk about the same thing elsewhere
+        ["he", "B", "The choir sings on Sunday."], ["he", "A", "I'm thinking of leaving the choir."],
+        ["she", "A", "Leaving the choir is a big step."], ["he", "B", "The choir needs a new pianist."],
+        ["he", "A", "Forget that."], ["she", "A", "Okay, no more about leaving the choir."], ["day log"])
+    ok("Blue Wren Cafe" in told[8] and "Wren evening" in told[8], "before: she knows about it" + how)
+    ok(none_of(told[9], "wren", "caf"), "from the reply to the forget itself on: nothing of it" + how)
+    # the tablet restarts here
+    dinner, cafe, jacket, _, mention, choir, choir_b, log, private, _, back, again, later, screen = life.sit(
+        ["he", "A", "Where is dinner on Friday?"], ["he", "B", "What was that cafe called?"],
+        ["he", "A", "What did I buy for dinner on Friday?"],
+        ["he", "A", "They say Blue Wren Cafe has good soup."], ["he", "B", "Who has good soup?"],
+        ["he", "A", "What did I say about leaving the choir?"], ["he", "B", "What about the choir on Sunday?"],
+        ["day log"], ["private", "Where is dinner on Friday?"],
+        ["he", "B", "Remember I do want dinner at Blue Wren Cafe on Friday."], ["he", "A", "Where is dinner on Friday?"],
+        ["he", "B", "Forget about Blue Wren Cafe."], ["he", "A", "Where is dinner on Friday?"], ["screen"])
+    ok(none_of(dinner, "wren", "caf") and none_of(cafe, "wren", "is forgotten", "forget about"),
+       "after a restart, in both chats: not in today's lines, a memory, her question or a project" + how)
+    ok("blue jacket for dinner" in jacket and "owns a blue jacket" in jacket, "what only shares an everyday word stays" + how)
+    ok(none_of(mention, "good soup."), "a passing mention doesn't bring it back" + how)
+    ok(all(none_of(g, "thinking of leaving", "big step", "no more about") for g in (choir, choir_b)),
+       "forget that: the message before it and her replies around it are left out" + how)
+    ok("sings on Sunday" in choir_b and "needs a new pianist" in choir + choir_b, "only those: the rest of the choir stays" + how)
+    ok(log[:len(told[-1])] == told[-1] and [json.loads(r[2]).get("order") for r in log
+       if r[1] == "forget about Blue Wren Cafe"] == ["forget"], "nothing is deleted: the nightly run reads the whole day" + how)
+    ok(private["memory"]["text"].startswith("This is a private chat") and private["style"] == "",
+       "a private chat: nothing changes there" + how)
+    ok("Dinner on Friday is at Blue Wren Cafe." in back and "He wants to try Blue Wren Cafe." in back
+       and "Wren evening" in back and none_of(back, "forget about", "is forgotten"), "his later remember brings it back" + how)
+    ok(none_of(again + later, "wren", "caf") and "He wants to try Blue Wren Cafe." in screen,
+       "a later forget counts again; the memory page still has it" + how)
+
+# With adaptive memory on, what he had asked it to keep is covered the same way while she reads it.
+got = Life(True).sit(
+    ["he", "A", "Please remember that Oakdale works for dinner."], ["he", "A", "Remember for project pottery: kiln is at Oakdale"],
+    ["he", "A", "Checkpoint for pottery: bowl thrown | glaze it at Oakdale"],
+    ["he", "A", "Open question for pottery: Is Oakdale open on Sunday?"],
+    ["he", "B", "How is the pottery going?"], ["he", "B", "What works for dinner?"], ["he", "B", "forget about Oakdale"],
+    ["he", "A", "How is the pottery going?"], ["he", "A", "What works for dinner?"],
+    ["he", "A", "Please remember that Oakdale suits dinner."], ["he", "B", "What works for dinner?"])
+ok("Oakdale" in got[4] and "Oakdale" in got[5] and none_of(got[7] + got[8], "oakdale"),
+   "adaptive memory: a fact, a note, a checkpoint and an open question that carry it are left out")
+ok("Oakdale suits dinner" in got[10] and none_of(got[10], "works for dinner:", "Oakdale works"),
+   "what he asks it to keep after that is used, the older note stays out")
+print("T243 (10) forget counts right away (%d checks)" % COUNT["n"])

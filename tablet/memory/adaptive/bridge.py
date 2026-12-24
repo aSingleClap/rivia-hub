@@ -150,7 +150,7 @@ def project_words():
     if not path or not (path/"state.sqlite").exists(): return {}
     with Memory(path/"state.sqlite") as lab: return lab.words()
 
-def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown"):
+def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown",hides=None):
     if not enabled() or not his: return "",False
     from rivia_memory_app import recall_on
     if not recall_on(): return "",False
@@ -173,6 +173,7 @@ def context(his,mid,chat,now,room,record,delivery,result=None,*,channel="unknown
     direct=not parsed.command and bool(re.search(r"\b(?:what|which|who|whose|where|when|remind|recall)\b",his,re.I))
     with Memory(path/"state.sqlite") as lab:
         lab.meet(_projects())
+        lab.hides=hides
         text=lab.context(his,turn=mid if record else None,now=now,limit=max(0,budget-160) if budget>=450 else budget,delivery=delivery,
                          quiet=quiet,busy=busy,driving=rivia_speak._driving(now),
                          stressed=stress.get("stressed") or stress.get("worked_up"),channel=channel,

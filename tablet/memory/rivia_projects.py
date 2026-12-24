@@ -992,8 +992,9 @@ def format_context_line(active_projects, matched=None, max_chars=PROJECT_LINE_MA
     return line
 
 
-def context_line(con=None, hits=None):
-    """Build the projects line for context_view from active projects and matched memory hits.
+def context_line(con=None, hits=None, hides=None):
+    """Build the projects line for context_view from active projects and matched memory hits. hides(text): True for a
+    project that carries something he asked her to forget today (rivia_memory.forgotten); it's left out.
     Read-only: never creates memory.db or the projects table. Returns (line, active_count). Never raises."""
     own = con is None
     try:
@@ -1003,7 +1004,8 @@ def context_line(con=None, hits=None):
                 return "", 0
         if not _has_table(con, "projects"):
             return "", 0
-        active = [p for p in _settled(con) if p["status"] == "active"]
+        active = [p for p in _settled(con) if p["status"] == "active"
+                  and not (hides and hides("%s %s" % (p["name"], p["summary"])))]
         if not active:
             return "", 0
         matched = match_project(active, hits or [])

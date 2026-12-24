@@ -370,8 +370,11 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                         meta = None
                     if isinstance(meta, dict) and meta.get("channel") in ("voice", "text"):
                         channel = meta["channel"]
-            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4, skip_web_note=True)
-                     if h["kind"] in ("message", "reply", "tool")
+            # T243 (10): what he asked her to forget is left out of everything below, from this very reply on.
+            gone = memory.forgotten(tcon)
+            more = 40 if gone else 0            # look further, so what's left out doesn't crowd out the rest
+            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4 + more, skip_web_note=True)
+                     if h["kind"] in ("message", "reply", "tool") and not gone.hides(h["text"], h["id"])
                      and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))] if his else []
             for h in today:
                 # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
@@ -385,6 +388,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         try:
             prof = mcon.execute("select id, kind, text, about, happened, confidence from memories where status = "
                                 "'active'").fetchall()
+            prof = [r for r in prof if not gone.hides("%s %s" % (r[2], r[3] or ""))]
             prof.sort(key=lambda r: (KIND_ORDER.get(r[1], 9), -float(r[5] or 0), -r[0]))
             selves, used, size = [], [], 0
             for mid, kind, text, about, happened, conf in [r for r in prof if r[1] == "self"][:SELF_MAX]:
@@ -402,7 +406,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                 lines.append(line)
                 used.append(mid)
                 size += len(line)
-            raw_hits = memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX) if his else []
+            raw_hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX + more)
+                        if not gone.hides("%s %s" % (h["text"], h["about"] or ""))] if his else []
             hits = [h for h in raw_hits if h["id"] not in used][:HITS_MAX]
             proj_hits = list(raw_hits)
             # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
@@ -413,7 +418,9 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
                         embed.index(mcon, limit=5)   # a few new or edited ones; the dream indexes the rest nightly
                         seen = set(used) | {h["id"] for h in hits}
                         proj_seen = {h["id"] for h in proj_hits}
-                        for h in embed.search(mcon, his, limit=HITS_MAX):
+                        for h in embed.search(mcon, his, limit=HITS_MAX + more):
+                            if gone.hides("%s %s" % (h["text"], h.get("about") or "")):
+                                continue
                             if h["id"] not in proj_seen:
                                 proj_hits.append(h)
                                 proj_seen.add(h["id"])
@@ -427,8 +434,8 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
             if record:
                 mcon.execute("update questions set status = 'expired', closed_at = ? where status = 'open' and "
                              "(expires_at < ? or shown >= ?)", (now, now, QUESTION_SHOWS))
-            row = mcon.execute("select id, text, created_at from questions where status = 'open' "
-                               "order by priority, created_at limit 1").fetchone()
+            row = next((r for r in mcon.execute("select id, text, created_at from questions where status = 'open' "
+                                                "order by priority, created_at") if not gone.hides(r[1])), None)
             last_shown = float(store_meta(mcon, "question_shown_at") or 0)
             if row and now - last_shown >= QUESTION_GAP_S:
                 q = row
@@ -480,7 +487,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         delivery = set()
         result = {}
         extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
-                                         channel=channel)
+                                         channel=channel, hides=gone.hides if gone else None)
         if result:
             out["adaptive_result"] = result
         if "calm" in delivery:
@@ -494,7 +501,7 @@ def context_view(after=None, now=None, record=True, limit=None, private=False):
         proj_line, proj_count = "", 0
         try:
             import rivia_projects as projects
-            proj_line, proj_count = projects.context_line(hits=proj_hits)
+            proj_line, proj_count = projects.context_line(hits=proj_hits, hides=gone.hides)
         except Exception:  # noqa: BLE001
             pass
         if "?" in extra:
