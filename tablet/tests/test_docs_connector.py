@@ -1660,9 +1660,15 @@ sh_p = t_create("sheet", "T253 Prices", {"sheet_name": "Sheet1", "rows": [["Item
 reg.call_tool_guarded("files_read", {"file": sh_p})
 
 
+LAST_ARGS = {}
+
+
 def t_card_text(fid, change):
     """What HE sees for this change, or her answer when no card is made. The card is declined again."""
     c = t_card(fid, change)
+    LAST_ARGS.clear()
+    if c.get("confirm_id"):
+        LAST_ARGS.update(t_pending_args(c["confirm_id"])[0])
     if not c.get("confirm_id"):
         return "no card: %s" % json.dumps(c, ensure_ascii=False)[:300]
     shown = t_shown(c["confirm_id"])
@@ -1778,6 +1784,23 @@ text = t_card_text(sh_p, {"op": "replace_rows", "rows": [{"part_0": "Food", "par
 ok("B2: 77 -> 30" in text, "one price as numbered parts, at the first try: %s" % text)
 text = t_card_text(sh_p, {"op": "append_rows", "rows": ["Toll", "[urgent]"]})
 ok("Add 1 row: Toll, [urgent]" in text, "a cell that only looks like a list stays a cell: %s" % text)
+# T262 (review): reading her loosely must never put something into other cells than she means.
+text = t_card_text(sh_p, {"op": "update_range", "range": "B2:B3", "rows": ["[urgent]", "[later]"]})
+ok("B2: 77 -> [urgent]" in text and "B3: 40 -> [later]" in text, "cells in brackets keep them, also when there are two: %s" % text)
+text = t_card_text(sh_p, {"op": "append_rows", "rows": ["['a, b', 3]"]})
+ok("Add 1 row: a, b, 3" in text and len(json.loads(LAST_ARGS["change"])["rows"][0] if isinstance(LAST_ARGS["change"], str) else LAST_ARGS["change"]["rows"][0]) == 2,
+   "a comma inside single quotes doesn't split a cell: %s %s" % (text, LAST_ARGS))
+text = t_card_text(sh_p, {"op": "append_rows", "rows": ["[it's here, 3, 'open]"]})
+ok(text.startswith("no card"), "a list that can't be read for certain is refused: %s" % text[:120])
+for sent, why in (
+    ({"op": "update_range", "range": "B2:B3", "rows": ["a", "b", "c"]}, "three values for two cells of one column"),
+    ({"op": "update_range", "range": "B2:B3", "rows": [["a", "b"], ["c", "d"]]}, "two columns for one"),
+    ({"op": "update_range", "range": "A2:B2", "rows": [["a", "b"], ["c", "d"]]}, "two rows for one"),
+):
+    c_w = t_card(sh_p, sent)
+    ok(c_w.get("code") == "bad_input" and "B2" in str(c_w.get("msg")) and not c_w.get("confirm_id"), "%s: refused, nothing beside the range: %s" % (why, str(c_w.get("msg"))[:170]))
+text = t_card_text(sh_p, {"op": "update_range", "range": "Sheet1!A2", "rows": [["Food", "31"]]})
+ok("B2: 77 -> 31" in text, "from a single start cell a row may go on to the right: %s" % text)
 wrong = t_card(sh_p, {"op": "append_rows", "rows": [{"Item": "Toll", "Price": 12}]})
 ok(wrong.get("code") == "bad_input", "names that aren't numbered are not guessed: %s" % wrong.get("code"))
 
