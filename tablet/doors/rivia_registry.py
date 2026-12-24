@@ -941,6 +941,8 @@ REGISTRY: list[ToolEntry] = [
         description=("Use it when Jordan himself asks you, in this chat or call, for two or more things to look into in one "
                      "message (\"check my email for the invoice and see how long the drive is\"): send one job each "
                      "instead of doing them one by one yourself. A single quick question you just answer on the spot. "
+                     "But when Jordan says \"hand off\", \"in the background\" or \"while I do something else\", use "
+                     "hand_off, also for a single job. "
                      "The jobs only need reading and thinking (his email, calendar, maps...). Send 1 to 5 jobs, each "
                      "{name (60 characters at most), steps}; steps are {tool,args}, {skill} or {reason} like suggest_goal, and "
                      "the last step should be a {reason} step that says what you found. Read-only jobs start right away on the "
