@@ -1,6 +1,6 @@
 {
   "name": "scripts",
-  "label": "Scripts in files",
+  "label": "Scripts",
   "version": "1.0.0",
   "description": "Adds, reads, and updates one small Google Apps Script inside a Google Doc, Sheet, or Slides file that Rivia made herself, locked to that file only. Never runs, deploys, publishes, schedules, or deletes scripts.",
   "switch_title": "Scripts in files connector",
@@ -55,7 +55,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/script.projects"
       ],
-      "description": "Replaces the Apps Script code inside a Google Doc, Sheet, or Slides file from files_list (pass file title or id, updated what in one plain sentence of 5 to 200 characters with no line breaks, and JavaScript code up to 20,000 characters). Replaces ALL of the code, so pass the whole new code including the parts that stay. Call scripts_read first; if the script changed in Google since, or you haven't looked at it for a while, nothing is overwritten and the current code is returned. Leave seen empty. The script can only reach the file it lives in: for anything beyond this file (email, calendar, other files, the web, or a timetable), say that scripts can't do that here. Show the code in chat when asked. Cannot delete, run, publish, or schedule scripts (to delete, say he can remove it in the file under Extensions, Apps Script). Starts at the Confirm card level: until he taps Confirm, say it is ready to confirm, not done.",
+      "description": "Replaces the Apps Script code inside a Google Doc, Sheet, or Slides file from files_list (pass file title or id, updated what in one plain sentence of 5 to 200 characters with no line breaks, and JavaScript code up to 20,000 characters). Replaces ALL of the code, so pass the whole new code including the parts that stay. Call scripts_read first; if the script changed in Google since, or your last look was too long ago, nothing is overwritten and the current code is returned. Leave seen empty. The script can only reach the file it lives in: for anything beyond this file (email, calendar, other files, the web, or a timetable), say that scripts can't do that here. Show the code in chat when asked. Cannot delete, run, publish, or schedule scripts (to delete, say he can remove it in the file under Extensions, Apps Script). Starts at the Confirm card level: until he taps Confirm, say it is ready to confirm, not done.",
       "summary": "change a script in a Google file",
       "check_fn": "script_change_check"
     }

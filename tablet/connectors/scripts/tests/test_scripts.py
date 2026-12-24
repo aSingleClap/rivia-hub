@@ -66,7 +66,7 @@ def problem(source):
 # 1. Manifest & AST allow-list
 manifest = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
 norm = connectors.validate_manifest(manifest, CONNECTOR_DIR)
-ok(norm["name"] == "scripts" and norm["label"] == "Scripts in files"
+ok(norm["name"] == "scripts" and norm["label"] == "Scripts"
    and norm["remember_default"] == "note"
    and norm["google_scopes"] == ["https://www.googleapis.com/auth/script.projects"],
    "manifest validates with script.projects scope and remember_default='note'")
