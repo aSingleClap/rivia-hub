@@ -1,0 +1,317 @@
+# rivia_google_scripts.py (core): the only guard for requests to script.googleapis.com.
+#
+# Enforces that Rivia's Apps Script connector can only:
+#   - POST https://script.googleapis.com/v1/projects with exact {"title", "parentId"} for a file she made (files.db)
+#   - GET  https://script.googleapis.com/v1/projects/{scriptId}/content for a script recorded in scripts.db
+#   - PUT  the same address with exact two files: the locked appsscript.json manifest (single *.currentonly scope +
+#          closed urlFetchWhitelist) and Code.gs passing code_problem().
+# Never allows deployments, versions, processes, metrics, scripts.run, standalone projects, query params, or % in path.
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+import re
+import sqlite3
+import urllib.parse
+from zoneinfo import ZoneInfo
+
+import rivia_script_guard as guard
+
+SCRIPT_HOST = "script.googleapis.com"
+SCOPE_SCRIPT_PROJECTS = "https://www.googleapis.com/auth/script.projects"
+
+VALID_KINDS = ("doc", "sheet", "slides")
+KIND_OAUTH_SCOPES = {
+    "sheet": "https://www.googleapis.com/auth/spreadsheets.currentonly",
+    "doc": "https://www.googleapis.com/auth/documents.currentonly",
+    "slides": "https://www.googleapis.com/auth/presentations.currentonly",
+}
+URL_FETCH_WHITELIST = ("https://example.com/rivia-none/",)
+
+MAX_TITLE_CHARS = 200
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}\Z")
+
+def _tablet_timezone() -> str:
+    """Return the tablet's IANA time zone name, defaulting to America/New_York when unknown."""
+    tz = datetime.now().astimezone().tzinfo
+    key = getattr(tz, "key", None)
+    if isinstance(key, str) and key and "/" in key:
+        try:
+            ZoneInfo(key)
+            return key
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        import rivia_time
+        rkey = getattr(getattr(rivia_time, "TZ", None), "key", None)
+        if isinstance(rkey, str) and rkey:
+            return rkey
+    except Exception:  # noqa: BLE001
+        pass
+    return "America/New_York"
+
+
+def script_manifest(kind: str) -> dict:
+    """Return the exact locked appsscript.json manifest dict for a doc, sheet, or slides file."""
+    if kind not in KIND_OAUTH_SCOPES:
+        raise ValueError("unknown file kind %r (expected doc, sheet, or slides)" % (kind,))
+    return {
+        "timeZone": _tablet_timezone(),
+        "exceptionLogging": "STACKDRIVER",
+        "runtimeVersion": "V8",
+        "oauthScopes": [KIND_OAUTH_SCOPES[kind]],
+        "urlFetchWhitelist": list(URL_FETCH_WHITELIST),
+    }
+
+
+def describe_code(source, kind=None) -> dict:
+    """What the connector needs to know about a script: {"problem": sentence or None, "names": top-level functions, "runs": the triggers in
+    it, "clears": whether it clears or deletes something}. With kind (doc, sheet, slides) only that file's own app is allowed."""
+    return guard.read(source, kind)
+
+
+def code_problem(source, kind=None) -> str | None:
+    """None when this code may go into a file, else one plain sentence (the rules: rivia_script_guard)."""
+    return guard.read(source, kind)["problem"]
+
+
+def script_files(kind: str, source: str) -> list[dict]:
+    """The two files of a script project, the only content check_call lets through."""
+    return [
+        {"name": "appsscript", "type": "JSON", "source": json.dumps(script_manifest(kind), indent=2)},
+        {"name": "Code", "type": "SERVER_JS", "source": source},
+    ]
+
+
+def _web_link(kind: str, file_id: str) -> str:
+    if kind == "doc":
+        return "https://docs.google.com/document/d/%s/edit" % file_id
+    if kind == "sheet":
+        return "https://docs.google.com/spreadsheets/d/%s/edit" % file_id
+    return "https://docs.google.com/presentation/d/%s/edit" % file_id
+
+
+def find_own_file(ref) -> dict | None:
+    """Resolve a file Rivia created in files.db by exact id or case-insensitive title (read-only, fail-closed).
+
+    Returns:
+      - {"id", "kind", "title", "link"} on a single match
+      - {"ambiguous": [{"id", "kind", "title", "link"}, ...]} when several files share the title
+      - None when not found or unreadable
+    """
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    needle = ref.strip()
+    import rivia_google as google
+
+    db_path = google._files_db_path()
+    if not db_path:
+        return None
+    con = None
+    try:
+        uri = "file:%s?mode=ro" % urllib.parse.quote(db_path, safe="/:")
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+        row = con.execute(
+            "select id, kind, title, web_link from files where id = ?",
+            (needle,),
+        ).fetchone()
+        if row is not None and row[1] in VALID_KINDS:
+            return {
+                "id": row[0],
+                "kind": row[1],
+                "title": row[2],
+                "link": row[3] or _web_link(row[1], row[0]),
+            }
+        matches = con.execute(
+            "select id, kind, title, web_link from files "
+            "where lower(title) = lower(?) and kind in ('doc', 'sheet', 'slides') "
+            "order by updated_at desc, rowid desc",
+            (needle,),
+        ).fetchall()
+        if len(matches) == 1:
+            r = matches[0]
+            return {
+                "id": r[0],
+                "kind": r[1],
+                "title": r[2],
+                "link": r[3] or _web_link(r[1], r[0]),
+            }
+        if len(matches) > 1:
+            return {
+                "ambiguous": [
+                    {
+                        "id": r[0],
+                        "kind": r[1],
+                        "title": r[2],
+                        "link": r[3] or _web_link(r[1], r[0]),
+                    }
+                    for r in matches[:10]
+                ]
+            }
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _scripts_db_path() -> str | None:
+    """Path to the scripts connector's scripts.db if it exists as a plain file inside its own folder, else None."""
+    try:
+        import rivia_connector_compat as compat
+        root = os.path.expanduser(os.environ.get("RIVIA_DIR", "~/rivia"))
+        folder = compat.existing_data_dir(root, "scripts")
+        if not folder:
+            return None
+        path = os.path.join(folder, "scripts.db")
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        if os.path.dirname(os.path.realpath(path)) != os.path.realpath(folder):
+            return None
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _scripts_connector_script_kind(script_id: str) -> str | None:
+    """Return file_kind ('doc'|'sheet'|'slides') when script_id exists in scripts.db, else None. Fail-closed."""
+    if not isinstance(script_id, str) or not _ID_RE.match(script_id):
+        return None
+    db_path = _scripts_db_path()
+    if not db_path:
+        return None
+    con = None
+    try:
+        uri = "file:%s?mode=ro" % urllib.parse.quote(db_path, safe="/:")
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+        row = con.execute(
+            "select file_kind from scripts where script_id = ?",
+            (script_id,),
+        ).fetchone()
+        if row and row[0] in VALID_KINDS:
+            return row[0]
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _manifests_equal(parsed, expected: dict) -> bool:
+    if type(parsed) is not dict or set(parsed.keys()) != set(expected.keys()):
+        return False
+    for k, exp_v in expected.items():
+        got_v = parsed.get(k)
+        if type(got_v) is not type(exp_v):
+            return False
+        if isinstance(exp_v, list):
+            if len(got_v) != len(exp_v):
+                return False
+            if any(type(a) is not str or a != b for a, b in zip(got_v, exp_v)):
+                return False
+        elif got_v != exp_v:
+            return False
+    return True
+
+
+def _check_post_body(body) -> tuple[str | None, str | None]:
+    if type(body) is not dict or set(body.keys()) != {"title", "parentId"}:
+        return "bad_body", "POST /v1/projects body must be exactly {'title', 'parentId'}"
+    title = body.get("title")
+    if type(title) is not str or not title.strip() or len(title) > MAX_TITLE_CHARS or any(ord(ch) < 32 for ch in title):
+        return "bad_body", "title must be a plain string of 1 to 200 characters"
+    parent_id = body.get("parentId")
+    if type(parent_id) is not str or not _ID_RE.match(parent_id):
+        return "bad_body", "parentId must be a valid Google file id"
+    import rivia_google as google
+
+    if not google._files_connector_owns_id(parent_id, VALID_KINDS):
+        return "unknown_file_id", "parentId is not a Google file created by the files connector"
+    return None, None
+
+
+def _check_put_body(body, file_kind: str) -> tuple[str | None, str | None]:
+    if type(body) is not dict or set(body.keys()) != {"files"}:
+        return "bad_body", "PUT content body must be exactly {'files': [...]}"
+    files = body.get("files")
+    if type(files) is not list or len(files) != 2:
+        return "bad_body", "PUT content must contain exactly two files (appsscript and Code)"
+
+    f_manifest, f_code = files[0], files[1]
+    for item in (f_manifest, f_code):
+        if type(item) is not dict or set(item.keys()) != {"name", "type", "source"}:
+            return "bad_body", "each file entry must have exact keys name, type, and source"
+
+    if f_manifest["name"] != "appsscript" or f_manifest["type"] != "JSON" or type(f_manifest["source"]) is not str:
+        return "bad_body", "first file must be appsscript (JSON)"
+    try:
+        parsed_manifest = json.loads(f_manifest["source"])
+    except ValueError:
+        return "bad_body", "appsscript source must be valid JSON"
+    if not _manifests_equal(parsed_manifest, script_manifest(file_kind)):
+        return "bad_body", "appsscript manifest does not match the locked single-file manifest"
+
+    if f_code["name"] != "Code" or f_code["type"] != "SERVER_JS" or type(f_code["source"]) is not str:
+        return "bad_body", "second file must be Code (SERVER_JS)"
+    prob = code_problem(f_code["source"], file_kind)
+    if prob is not None:
+        return "bad_body", prob
+    return None, None
+
+
+def check_call(verb, url, params, body, *, installed) -> tuple[str | None, str | None]:
+    """Validate one request to script.googleapis.com before any token is read or HTTP call is sent.
+
+    Returns (None, None) when allowed, else (error_code, message).
+    """
+    if not installed:
+        return "bad_connector", "scripts policy applies only to the installed scripts connector"
+
+    if not isinstance(verb, str) or not verb.strip():
+        return "bad_method", "HTTP method is required"
+    v = verb.strip().upper()
+
+    import rivia_google as google
+
+    u = google._parse_connector_url(url)
+    if u is None or u.hostname != SCRIPT_HOST:
+        return "bad_url", "URL must target https://script.googleapis.com/"
+    if "%" in u.path:
+        return "bad_url", "percent-encoding is not allowed in Apps Script paths"
+    if u.query:
+        return "bad_url", "query parameters are not allowed on script.googleapis.com"
+    if params is not None:
+        if not isinstance(params, dict) or len(params) > 0:
+            return "bad_url", "query parameters are not allowed on script.googleapis.com"
+
+    parts = u.path.split("/")[1:]
+    if parts == ["v1", "projects"]:
+        if v != "POST":
+            return "bad_method", "only POST is allowed on /v1/projects"
+        return _check_post_body(body)
+
+    if len(parts) == 4 and parts[0] == "v1" and parts[1] == "projects" and parts[3] == "content":
+        script_id = parts[2]
+        if ":" in script_id or not _ID_RE.match(script_id):
+            return "bad_url", "invalid Apps Script project id"
+        if v not in ("GET", "PUT"):
+            return "bad_method", "only GET and PUT are allowed on /v1/projects/{scriptId}/content"
+        file_kind = _scripts_connector_script_kind(script_id)
+        if file_kind is None:
+            return "unknown_script_id", "script id is not recorded in scripts.db"
+        if v == "GET":
+            if body is not None:
+                return "bad_body", "GET requests must not include a body"
+            return None, None
+        return _check_put_body(body, file_kind)
+
+    return "bad_url", "disallowed Apps Script API path"

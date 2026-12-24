@@ -1346,6 +1346,7 @@ def switched_off_clause() -> str:
         (not any(n.startswith("gmail_") for n in listed_names), "email (Connectors)"),
         (not any(n.startswith("maps_") for n in listed_names), "places (Connectors)"),
         (not any(n.startswith("files_") for n in listed_names), "files (Connectors)"),
+        (not any(n.startswith("scripts_") for n in listed_names), "scripts in files (Connectors)"),
     ]
     off_list = [label for is_off, label in off_checks if is_off]
     if not off_list:
