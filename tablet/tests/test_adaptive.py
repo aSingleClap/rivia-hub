@@ -238,11 +238,17 @@ try:
            "off: day log keeps raw words, never replaced with [memory control]")
 
         # 2b. GET /phone/v1/turn/context (compare exact JSON bytes with wave-1 baseline)
+        # Both answers are asked for at the same moment: "Right now: Friday afternoon, 3:45 PM" changes every minute.
         line_wait.mark_done("off-w1")
-        st_c, raw_c = http_raw(BASE, "/phone/v1/turn/context?after=off-w1&preview=1", APP)
-        # Build exact wave-1 response without adaptive hooks
-        w1_line = asyncio.run(eapp.line_after("off-w1"))
-        w1_mem = asyncio.run(mapp.context_after("off-w1", record=False, limit=None))
+        real_time, moment = time.time, time.time()
+        time.time = lambda: moment
+        try:
+            st_c, raw_c = http_raw(BASE, "/phone/v1/turn/context?after=off-w1&preview=1", APP)
+            # Build exact wave-1 response without adaptive hooks
+            w1_line = asyncio.run(eapp.line_after("off-w1"))
+            w1_mem = asyncio.run(mapp.context_after("off-w1", record=False, limit=None))
+        finally:
+            time.time = real_time
         w1_out = dict(w1_line)
         w1_out["ok"] = True
         w1_out["memory"] = w1_mem
