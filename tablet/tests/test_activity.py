@@ -191,7 +191,7 @@ def main():
     recs = [dict(name="daily_brief", label="Daily brief", valid=True, on=True, next_due=iso),
             dict(name="off_one", label="Off one", valid=True, on=False, next_due=iso),
             dict(name="bad_one", label="Bad one", valid=False, on=True, next_due=iso)]
-    runners = {"send": {"connector": "gmail", "summary": "Send an email"}}
+    runners = {"send": {"connector": "gmail", "summary": "send an email"}}
     with patch.object(trg, "is_on", lambda: True), fake_status(*recs), fake_loaded(("daily_brief", "Daily brief")), \
             patch.dict(connectors._TOOL_RUNNERS, runners):
         v = act.view(NOW)

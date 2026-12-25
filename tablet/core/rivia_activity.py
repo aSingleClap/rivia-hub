@@ -112,7 +112,7 @@ def _blueprints(now):
     out = _empty()
     for req in builder.list_requests(statuses=builder.WAITING_STATUSES, limit=None):
         status = req["status"]
-        detail = ("The blueprint needs your decision." if status == "needs_jordan"
+        detail = ("This plan needs your decision." if status == "needs_jordan"
                   else "Checked and waiting for your yes.")
         out["waiting"].append(_item("blueprint", req["id"], str(req["goal"])[:120], detail, req["at"], status,
                                     "approvals", untrusted=bool(req.get("after_outside_text", False))))
@@ -324,6 +324,7 @@ def _confirm_rows(now):
                     label = connectors.connector_label(name)
                 except Exception:  # noqa: BLE001  a label problem must not hide the card
                     label = name.replace("_", " ")
+        label = label[:1].upper() + label[1:]          # the tools' own summaries start small ("add a calendar event")
         out["waiting"].append(_item("confirm", pid, label, "An action waits for you to tap Confirm.", created,
                                     "pending", "connectors"))
     return out

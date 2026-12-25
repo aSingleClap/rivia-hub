@@ -40,7 +40,7 @@ def screen():
     items, catalogs = [], []
     for blueprint in builder.list_requests(statuses=builder.WAITING_STATUSES, limit=None):
         blocked = blueprint["status"] == "needs_jordan"
-        why = "Both blueprint checks passed."
+        why = "Both checks passed."
         if blocked:
             missing = _missing(blueprint, catalogs)
             why = "It needs: %s." % "; ".join(missing) if missing else "Everything it needs is there now."

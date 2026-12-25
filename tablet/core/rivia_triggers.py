@@ -396,6 +396,33 @@ def _minutes_to_s(cooldown_min):
     return cooldown_min * 60
 
 
+# Each phone state as he would say it: (on, off).
+SIGNAL_WORDS = {
+    "app_open": ("the app is open", "the app is closed"),
+    "live_open": ("the live screen is open", "the live screen is closed"),
+    "headphones": ("your headphones are on", "your headphones are off"),
+    "in_call": ("you are on a call", "you are off the phone"),
+    "dnd": ("Do Not Disturb is on", "Do Not Disturb is off"),
+    "ringer_silent": ("your ringer is silent", "your ringer is on"),
+    "quiet_place": ("you are somewhere quiet", "you are somewhere loud"),
+    "live": ("a live call is running", "no live call is running"),
+    "audio_on": ("her voice is on", "her voice is off"),
+}
+
+
+def _place_name(place_id):
+    ctx = _context()
+    try:
+        return ctx.place_name(place_id) if ctx is not None else None
+    except Exception:  # noqa: BLE001  a sentence must not fail because the places can't be read
+        return None
+
+
+def _for_minutes(when):
+    n = when.get("for_min") or 0
+    return " for %d minute%s" % (n, "" if n == 1 else "s") if n else ""
+
+
 def describe(trigger):
     """One plain sentence for the triggers list."""
     when = trigger.get("when") or {}
@@ -412,7 +439,8 @@ def describe(trigger):
         return "%s at %s" % (day_text, rtime.clock12(when.get("at")))
     kind = trigger.get("when_kind")
     if kind in PLACE_KINDS:
-        return "when you %s a saved place (#%s)" % (kind, when.get("place_id"))
+        name = _place_name(when.get("place_id")) or "a place that's no longer saved"
+        return "when you %s %s" % ("arrive at" if kind == "arrive" else "leave", name)
     if kind == "webhook":
         return "when its secret web address is called"
     if kind == "email":
@@ -427,13 +455,11 @@ def describe(trigger):
     if kind == "wifi":
         return "when you %s %s Wi-Fi" % ("connect to" if when.get("on") else "leave", when.get("name"))
     if kind == "motion":
-        for_min = when.get("for_min") or 0
         base = "when you are %s" % str(when.get("to", "")).replace("_", " ").replace("in vehicle", "in a vehicle")
-        return base + (" for %d minutes" % for_min if for_min else "")
-    state = "on" if when.get("to") else "off"
-    for_min = when.get("for_min") or 0
-    base = "when %s turns %s" % (str(when.get("signal", "")).replace("_", " "), state)
-    return base + (" and stays so for %d minutes" % for_min if for_min else "")
+        return base + _for_minutes(when)
+    signal = str(when.get("signal", ""))
+    words = SIGNAL_WORDS.get(signal, ("%s is on" % signal.replace("_", " "), "%s is off" % signal.replace("_", " ")))
+    return "when " + words[0 if when.get("to") else 1] + _for_minutes(when)
 
 
 def _public(row, today=None):

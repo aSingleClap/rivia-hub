@@ -570,7 +570,7 @@ async def blueprints_settings(request: Request):
         status, reply = await asyncio.to_thread(handle_blueprints_settings, body, door=DOOR)
         return JSONResponse(reply, status_code=status)
     except OSError as e:
-        return _err(500, "write_failed", "the blueprint decision couldn't be saved (%s)" % type(e).__name__)
+        return _err(500, "write_failed", "the decision on this plan couldn't be saved (%s)" % type(e).__name__)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 

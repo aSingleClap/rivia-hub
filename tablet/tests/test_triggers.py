@@ -198,8 +198,20 @@ ok(trg.describe({"when_kind": "time", "when": {"days": list(trg.DAYS), "at": "08
    "describe: every day")
 ok(trg.describe({"when_kind": "time", "when": {"days": ["mon", "wed", "fri"], "at": "19:30"}}) == "on Mon, Wed, Fri at 7:30 PM",
    "describe: specific days in 12-hour time")
-ok(trg.describe({"when_kind": "change", "when": {"signal": "headphones", "to": True, "for_min": 5}})
-   == "when headphones turns on and stays so for 5 minutes", "describe: change with for_min")
+def says(kind, when, want):
+    got = trg.describe({"when_kind": kind, "when": when})
+    ok(got == want, "describe: %s" % want if got == want else "describe: %r, not %r" % (got, want))
+
+
+says("change", {"signal": "headphones", "to": True, "for_min": 5}, "when your headphones are on for 5 minutes")
+says("change", {"signal": "headphones", "to": False}, "when your headphones are off")
+says("change", {"signal": "dnd", "to": True, "for_min": 1}, "when Do Not Disturb is on for 1 minute")
+ok(set(trg.SIGNAL_WORDS) == set(trg.PRESENCE_FLAGS), "every phone state has its words")
+with patch.object(trg, "_place_name", {2: "the gym"}.get):
+    says("leave", {"place_id": 2}, "when you leave the gym")
+    says("arrive", {"place_id": 2}, "when you arrive at the gym")
+    says("arrive", {"place_id": 9}, "when you arrive at a place that's no longer saved")
+says("motion", {"to": "in_vehicle", "for_min": 1}, "when you are in a vehicle for 1 minute")
 
 # =============================================================================
 print("2. Switches: ctx and triggers must both be on; an unknown id is off (S3)")

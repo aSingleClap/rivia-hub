@@ -524,6 +524,15 @@ def _inferences(db, ts, switches, latest):
     return picture
 
 
+def place_name(place_id):
+    """The name he gave a saved place, or None when it isn't saved any more."""
+    if type(place_id) is not int:
+        return None
+    with closing(_open()) as db:
+        row = db.execute("select name from places where id=?", (place_id,)).fetchone()
+    return row[0] if row else None
+
+
 def places_screen(*, door, now=None):
     if door != _DOOR:
         raise PermissionError("app only")

@@ -1517,7 +1517,7 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
     rid = _validate_id(req_id)
     clean_note = _validate_note(note)
     if not os.path.isfile(db_path()):
-        raise BuilderError("not_found", "No such blueprint request.", status=404)
+        raise BuilderError("not_found", "No such plan.", status=404)
 
     ts = _now_ts(now)
     plan = get_request(rid)
@@ -1531,7 +1531,7 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
         try:
             row = con.execute("select status, note from requests where id = ?", (rid,)).fetchone()
             if row is None:
-                raise BuilderError("not_found", "No such blueprint request.", status=404)
+                raise BuilderError("not_found", "No such plan.", status=404)
             cur_status, cur_note = row
             if missing and clean_note is None:
                 clean_note = ("He said yes although it needs: %s" % "; ".join(missing))[:NOTE_MAX]
@@ -1573,7 +1573,7 @@ def mark_request(req_id: object, status: object, *, note: object = None, now=Non
         raise BuilderError("bad_value", "status must be one of: imported, declined, done.")
     clean_note = _validate_note(note)
     if not os.path.isfile(db_path()):
-        raise BuilderError("not_found", "No such blueprint request.", status=404)
+        raise BuilderError("not_found", "No such plan.", status=404)
 
     ts = _now_ts(now)
     con = _open_rw()
@@ -1582,7 +1582,7 @@ def mark_request(req_id: object, status: object, *, note: object = None, now=Non
         try:
             row = con.execute("select status, note from requests where id = ?", (rid,)).fetchone()
             if row is None:
-                raise BuilderError("not_found", "No such blueprint request.", status=404)
+                raise BuilderError("not_found", "No such plan.", status=404)
             _cur_status, cur_note = row
             final_note = clean_note if clean_note is not None else cur_note
             con.execute(
