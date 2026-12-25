@@ -116,6 +116,17 @@ def _blueprints(now):
                   else "Both blueprint checks passed; it waits for your yes.")
         out["waiting"].append(_item("blueprint", req["id"], str(req["goal"])[:120], detail, req["at"], status,
                                     "approvals", untrusted=bool(req.get("after_outside_text", False))))
+    # After his yes a plan leaves Approvals. It stays in sight here until it is built (Jordan, Dec 25: "where is it in the app").
+    for req in builder.list_requests(statuses=("approved", "imported", "done"), limit=None):
+        status, at = req["status"], req["decided_at"] or req["at"]
+        if status == "done" and at < now - DONE_DAYS * 86400:
+            continue
+        detail = {"approved": "You said yes. Claude Code builds it the next time you work with it.",
+                  "imported": "It's being built by Claude Code.",
+                  "done": "It's built. New pieces arrive switched off: you turn them on under Connectors."}[status]
+        out["done" if status == "done" else "running"].append(
+            _item("blueprint", req["id"], str(req["goal"])[:120], detail, at, "ok" if status == "done" else status,
+                  "connectors" if status == "done" else "none", untrusted=bool(req.get("after_outside_text", False))))
     return out
 
 

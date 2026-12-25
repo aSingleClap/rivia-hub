@@ -70,8 +70,8 @@ routines.set_presence(live=False, audio_on=True, headphones=True, now=T0 + 60)
 ok(len(queue()) == 1, "the same state again is not a change: no second firing")
 
 line = context.situation_line(T0 + 60)
-ok(line.startswith("Right now: ") and "headphones on" in line and len(line) <= 240, "situation line: %s" % line)
-ok(mapp._situation_line(T0 + 60) == line, "the memory block gets the same line")
+ok(line.startswith("Right now: ") and "headphones on" in line and len(line.removesuffix(context.TOWN_HINT)) <= 240, "situation line: %s" % line)
+ok(mapp._situation_line(T0 + 60) == line and line.endswith(context.TOWN_HINT), "the memory block gets the same line, to its end")
 
 toggles.set_switch("ctx", False, door="app_button")
 ok(context.situation_line(T0 + 60) == "" and mapp._situation_line(T0 + 60) == "", "ctx off: no line")

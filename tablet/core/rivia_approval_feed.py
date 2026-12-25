@@ -46,7 +46,7 @@ def screen():
             "after_outside_text": after_outside_text,
             "outside_text_source": outside_text_source,
             "approve_effect": ("Shows the outstanding grants and review issues." if blocked else
-                               "Marks the blueprint approved for builder intake."),
+                               "Claude Code builds it the next time you work with it. Until then it's under Activity."),
         })
     for jid, name, why, created in jobs.pending_suggestions():
         items.append({

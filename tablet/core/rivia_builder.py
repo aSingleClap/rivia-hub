@@ -68,6 +68,7 @@ DAILY_CAP = 5
 MY_BLUEPRINTS_MAX = 20
 SCREEN_MAX = 50
 GOAL_PREVIEW_MAX = 120
+ANSWERS_MAX = 800
 DAY_LOG_GOAL_MAX = 80
 
 MEANING_THRESHOLD = 0.85
@@ -657,6 +658,21 @@ def _validate_cap_list(raw: object, field: str, catalog: dict[str, dict], errors
     return out
 
 
+def ask_first(his_answers: object) -> dict | None:
+    """Her front door: a plan needs what HE wants in it (Jordan, Dec 25: "I said I wanted to build a plug in and she didn't ask me any details on
+    it"). Without his answers nothing is filed and she is told to ask. None: go on."""
+    if his_answers is not None and (not isinstance(his_answers, str) or his_answers.strip()):
+        return None   # a wrong type gets its plain sentence from validate_request
+    return {
+        "ok": False,
+        "code": "ask_first",
+        "error": "Not filed: you haven't asked him about it yet.",
+        "say": ("Nothing is filed yet. Ask him first, in one short message: the two or three things you can't know, like what exactly it should "
+                "do for him, when or how he'd use it, and what it may change. When he has answered, file it with his answers in his_answers. "
+                "If he says you should decide, put that there and tell him what you assumed."),
+    }
+
+
 def validate_request(
     goal: object,
     pieces: object,
@@ -666,6 +682,7 @@ def validate_request(
     reads: object = None,
     changes: object = None,
     *,
+    his_answers: object = None,
     catalog: dict[str, dict] | None = None,
 ) -> tuple[dict | None, list[str]]:
     """Validate and normalize a blueprint request. Returns (normalized_body, []) or (None, [plain_sentences])."""
@@ -679,6 +696,12 @@ def validate_request(
         clean_goal = goal.strip()
         if not (GOAL_MIN <= len(clean_goal) <= GOAL_MAX):
             errors.append("Goal must be between %d and %d characters." % (GOAL_MIN, GOAL_MAX))
+
+    clean_answers = ""
+    if his_answers is not None:
+        clean_answers = " ".join(his_answers.split()) if isinstance(his_answers, str) and not _has_control_chars(his_answers) else None
+        if clean_answers is None or len(clean_answers) > ANSWERS_MAX:
+            errors.append("his_answers must be plain text of at most %d characters." % ANSWERS_MAX)
 
     norm_pieces: list[dict] = []
     if not isinstance(pieces, list) or not (PIECES_MIN <= len(pieces) <= PIECES_MAX):
@@ -779,6 +802,7 @@ def validate_request(
         "depends": norm_depends,
         "reads": norm_reads,
         "changes": norm_changes,
+        **({"his_answers": clean_answers} if clean_answers else {}),
     }, []
 
 
@@ -1122,7 +1146,7 @@ def _gate2_has_duplicates(gate2: list[dict]) -> bool:
 
 def _next_step(status: str, gate1: dict | None = None, gate2: list | None = None, *, note: str | None = None) -> str:
     if status == "checked":
-        return "Both gates passed. Waiting for Jordan and the builder to review for the board."
+        return "Both checks passed. It waits for his yes in the app, under Approvals."
     if status == "needs_jordan":
         qs = (gate1 or {}).get("questions") or []
         if qs:
@@ -1134,9 +1158,10 @@ def _next_step(status: str, gate1: dict | None = None, gate2: list | None = None
             return "Reuse suggested (%s). Review existing pieces before building new ones." % ", ".join(advices[:3])
         return "Reuse suggested by Gate 2."
     if status == "imported":
-        return "Imported to the build board for Jordan and the builder."
+        return "Claude Code is building it. The app's Activity screen shows it."
     if status == "approved":
-        return "Approved by Jordan for builder intake."
+        return ("Jordan approved it. It's no longer under Approvals: the app's Activity screen shows it, under Running, until it's built. "
+                "Claude Code builds it when Jordan next has it work on you, so it isn't there at once.")
     if status == "declined":
         return ("Declined by Jordan: %s" % note) if note else "Declined by Jordan."
     if status == "done":
@@ -1165,6 +1190,7 @@ def _row_to_full(row: tuple) -> dict:
         "pieces": list(body.get("pieces") or ()),
         "hard_rules": list(body.get("hard_rules") or ()),
         "soft_rules": list(body.get("soft_rules") or ()),
+        "his_answers": str(body.get("his_answers") or ""),
         "depends": list(body.get("depends") or ()),
         "reads": list(body.get("reads") or ()),
         "changes": list(body.get("changes") or ()),
@@ -1204,6 +1230,7 @@ def submit_request(
     reads: object = None,
     changes: object = None,
     *,
+    his_answers: object = None,
     now=None,
     runner=None,
 ) -> dict:
@@ -1218,6 +1245,7 @@ def submit_request(
         depends=depends,
         reads=reads,
         changes=changes,
+        his_answers=his_answers,
         catalog=catalog,
     )
     if errors or body is None:
@@ -1307,6 +1335,8 @@ def submit_request(
         "gate2": g2,
         "next": _next_step(status, g1, g2),
         "say": (
+            "Filed as plan #%d, but it isn't under Approvals: %s Tell him what there is already and ask if that will do." % (req_id, _next_step(status, g1, g2))
+            if status == "reuse_suggested" else
             "Filed blueprint request #%d (%s). Jordan and the builder decide what gets built; "
             "nothing is built or turned on by filing." % (req_id, status)
         ),
@@ -1341,6 +1371,7 @@ def my_blueprints(limit: int = MY_BLUEPRINTS_MAX) -> list[dict]:
                 "id": full["id"],
                 "at": full["at"],
                 "goal": full["goal"][:GOAL_PREVIEW_MAX],
+                "his_answers": full["his_answers"],
                 "status": full["status"],
                 "gate1": full["gate1"],
                 "gate2": full["gate2"],
@@ -1557,6 +1588,9 @@ def format_board_draft(req: dict) -> str:
         "",
         "## Goal",
         str(req.get("goal") or ""),
+        "",
+        "## What he wants, in his words",
+        str(req.get("his_answers") or "(he wasn't asked)"),
         "",
         "## Pieces",
     ]

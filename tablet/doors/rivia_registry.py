@@ -390,13 +390,15 @@ def request_blueprint(
     depends: list[str] | None = None,
     reads: list[str] | None = None,
     changes: list[str] | None = None,
+    his_answers: str = "",
 ) -> dict:
     """Files a blueprint request for a new tool, skill, routine or plugin and runs Gate 1 (access) and Gate 2 (reuse).
+    his_answers: what he told you about how he wants it. Without it nothing is filed and you are told to ask him first.
     You file requests; Jordan and the builder decide. Nothing is built or turned on by filing.
     Never include addresses, keys or other people's private details."""
     import rivia_builder as builder
 
-    return builder.submit_request(
+    return builder.ask_first(his_answers) or builder.submit_request(
         goal=goal,
         pieces=pieces,
         hard_rules=hard_rules,
@@ -404,6 +406,7 @@ def request_blueprint(
         depends=depends,
         reads=reads,
         changes=changes,
+        his_answers=his_answers,
     )
 
 
@@ -766,7 +769,12 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Files a blueprint request for a new tool, skill, routine or plugin (goal, pieces marked existing or "
             "to_build, proposed hard_rules/soft_rules, depends, reads and changes) and runs Gate 1 (access) and "
-            "Gate 2 (reuse) right away. You only file requests; Jordan and the builder decide. Nothing is built or "
+            "Gate 2 (reuse) right away. ASK HIM FIRST: a wish like 'a plugin that schedules my day' says what it is, not how he "
+            "wants it. Don't file in that reply: ask him in one short message the two or three things you can't know (what "
+            "exactly it should do for him, when or how he'd use it, what it may change), without explaining the steps. When he "
+            "has answered, file it with his answers in his_answers (his words, short) and let the goal and the pieces follow "
+            "them. If his first message already says all that, it is his_answers and you needn't ask. If he says you should "
+            "decide, write that there and tell him what you assumed. You only file requests; Jordan and the builder decide. Nothing is built or "
             "turned on by filing. Never include addresses, keys or other people's private details. Max 5 per day. "
             "You may file requests that touch Jordan's private accounts or data (a bank, health, messages); "
             "Jordan decides, and filing builds nothing. "
@@ -786,9 +794,11 @@ REGISTRY: list[ToolEntry] = [
             "reads and changes are catalog ids (like calendar.calendar_list_events or rivia.check_myself) or "
             "'other:<short text>' for anything not in the catalog. depends lists lowercase names of what it needs, like "
             "calendar or maps (letters, digits, _, . or -; no colons). "
-            "How it goes for Jordan, when he asks how to make one: he asks you in chat and you file it; he approves it "
-            "in the app under Approvals, Blueprints; the builder writes it (even a routine is written by the builder); "
-            "anything new installs switched off and he turns it on in the app. A job that only runs on a schedule is a "
+            "How it goes for Jordan, when he asks how to make one: he tells you what he wants, you ask what you need to know "
+            "and file it; he approves it in the app under Approvals, Blueprints; from then on it is in the app's Activity "
+            "screen, under Running, until it's built; the builder writes it (even a routine is written by the builder): that "
+            "is Claude Code, outside this app, the next time he has it work on you, so not at once; anything new installs "
+            "switched off and he turns it on in the app (a skill: Connectors, at the bottom, under Skills). A job that only runs on a schedule is a "
             "routine on its own; it needs no trigger. No plugin bundles exist yet, so there is nothing to switch on for one. Give only "
             "these steps and screens; never invent a screen or switch."
         ),

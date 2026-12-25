@@ -785,9 +785,9 @@ try:
             mb_list = mb.data if isinstance(mb.data, list) else []
             ok(len(mb_list) == 9 and mb_list[0]["id"] == 9 and mb_list[-1]["id"] == 1,
                "my_blueprints returns all 9 requests newest first: ids=%s" % [x["id"] for x in mb_list])
-            ok(all(set(item.keys()) == {"id", "at", "goal", "status", "gate1", "gate2", "next",
+            ok(all(set(item.keys()) == {"id", "at", "goal", "his_answers", "status", "gate1", "gate2", "next",
                                         "after_outside_text", "outside_text_source"} for item in mb_list),
-               "my_blueprints items have exact keys {id, at, goal, status, gate1, gate2, next, after_outside_text, "
+               "my_blueprints items have exact keys {id, at, goal, his_answers, status, gate1, gate2, next, after_outside_text, "
                "outside_text_source}")
             goal8 = [x["goal"] for x in mb_list if x["id"] == 8][0]
             ok(len(goal8) == 120 and goal8 == long_goal[:120],
@@ -801,6 +801,7 @@ try:
             rb_t0 = (await c.call_tool("request_blueprint", {
                 "goal": "Tainted email trying to file a blueprint request.",
                 "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Files while tainted"}],
+                "his_answers": "just try it",
             }, raise_on_error=False)).structured_content or {}
             ok(rb_t0.get("ok") is True and rb_t0.get("id") == 10
                and builder.get_request(10).get("after_outside_text") is True
@@ -1046,7 +1047,40 @@ ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
 
 # Submit after the history assertions so these requests do not change their IDs or counts.
 FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
+# Jordan, Dec 25: "I said I wanted to build a plug in and she didn't ask me any details on it". Without his answers nothing is filed.
+planner_piece = [{"type": "skill", "name": "plan_his_day", "status": "to_build", "what": "How to plan his day"}]
+rows_before = len(builder.list_requests(limit=None))
+for empty in ({}, {"his_answers": ""}, {"his_answers": "  \n "}):
+    r_ask = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, **empty)
+    ok(r_ask["ok"] is False and r_ask["code"] == "ask_first" and "ask him" in r_ask["say"].lower()
+       and "his_answers" in r_ask["say"], "without his answers she is told to ask him first (%r): %s" % (empty, r_ask))
+ok(len(builder.list_requests(limit=None)) == rows_before, "and nothing is filed")
+r_long = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, his_answers="x" * 801)
+ok(r_long["ok"] is False and r_long["code"] == "bad_request" and "800" in r_long["error"], "too long an answer: said plainly: %s" % r_long)
+r_told = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece,
+                               his_answers=" The night before.\nFind the times around work,  put it in my calendar when I say yes. ")
+told = builder.get_request(r_told["id"])
+ok(told["his_answers"] == "The night before. Find the times around work, put it in my calendar when I say yes.",
+   "his answers are kept with the plan: %r" % told["his_answers"])
+draft = builder.format_board_draft(told)
+ok("## What he wants, in his words\nThe night before. Find" in draft, "and the builder reads them: %s" % draft[:400])
+ok("(he wasn't asked)" in builder.format_board_draft(dict(told, his_answers="")), "an old plan without answers says so")
+ok(builder.my_blueprints()[0]["his_answers"].startswith("The night before."), "she can look them up")
+entry = reg.entry_by_name("request_blueprint")
+ok("ASK HIM FIRST" in entry.description and "his_answers" in entry.description and "Activity" in entry.description
+   and "Connectors" in entry.description, "her tool text: ask first, and where he finds it afterwards")
+builder.decide_request(r_told["id"], "approve", door="app_button")
+said = builder.get_request(r_told["id"])["next"]
+ok("Activity" in said and "Claude Code" in said and "intake" not in said, "approved: she can say where it is and who builds it: %s" % said)
+r_same = builder.submit_request("Build a skill that summarizes readiness at dawn.", [
+    {"type": "skill", "name": "morning_brief", "status": "to_build", "what": "Briefing at dawn"}], his_answers="like the one I have")
+ok(r_same["status"] == "reuse_suggested" and "isn't under Approvals" in r_same["say"] and "morning_brief" in r_same["say"],
+   "something like it exists: she says that instead of sending him to Approvals: %s" % r_same["say"])
+con_ = builder._open_rw(); con_.execute("delete from requests where id > ?", (rows_before + 6,)); con_.commit(); con_.close()
+
+FAKE_NOW[0] = ny_ts(2026, 12, 21, 10)
 r_day_planner = reg.request_blueprint(
+    his_answers="the night before, around work",
     goal="Bundle calendar tools and a day planning skill into a single switchable plugin bundle",
     pieces=[
         {"type": "tool", "name": "calendar.calendar_list_events", "status": "existing",
@@ -1072,6 +1106,7 @@ ok(r_day_planner.get("ok") is True
    "staging day planner blueprint has no Gate 2 reuse suggestions: %s" % r_day_planner)
 
 r_skill_reuse = reg.request_blueprint(
+    his_answers="at dawn, one sentence",
     goal="Build a skill that summarizes readiness at dawn.",
     pieces=[{"type": "skill", "name": "dawn_readiness", "status": "to_build",
              "what": "Briefing at dawn summarizing sunrise readiness"}],

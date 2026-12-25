@@ -101,10 +101,10 @@ def seed_builder():
     return con
 
 
-def add_request(con, status, at):
+def add_request(con, status, at, decided=None, note=SECRET):
     con.execute("insert into requests(at, body_json, status, gate1_json, gate2_json, decided_at, note) "
                 "values(?,?,?,?,?,?,?)", (at, json.dumps({"goal": NAME + " blueprint"}), status, json.dumps({"problems": [SECRET]}),
-                                          "[]", None, SECRET))
+                                          "[]", decided, note))
 
 
 def main():
@@ -129,8 +129,11 @@ def main():
     con = seed_builder()
     add_request(con, "checked", NOW - 500)
     add_request(con, "needs_jordan", NOW - 400)
-    add_request(con, "approved", NOW - 300)   # not waiting, not in the badge
-    add_request(con, "declined", NOW - 300)
+    add_request(con, "approved", NOW - 300, NOW - 200)   # not waiting, not in the badge: under Running until it is built
+    add_request(con, "declined", NOW - 300, NOW - 200)
+    add_request(con, "imported", NOW - 300, NOW - 100)
+    add_request(con, "done", NOW - 9 * 86400, NOW - 50)
+    add_request(con, "done", NOW - 9 * 86400, NOW - 8 * 86400)   # built more than a week ago
     con.commit()
     con.close()
     con = seed_routines()
@@ -208,7 +211,15 @@ def main():
                                "goal:2", "agent_job:1", "agent_job:7"}, "waiting holds every kind that needs Jordan")
     ok(ids("waiting") == sorted(ids("waiting"), key=lambda i: -next(x["at"] for x in v["waiting"] if x["id"] == i)),
        "waiting is newest first")
-    ok(set(ids("running")) == {"goal:3", "goal:4", "agent_job:2", "agent_job:3"}, "running: %s" % ids("running"))
+    ok(set(ids("running")) == {"goal:3", "goal:4", "agent_job:2", "agent_job:3", "blueprint:3", "blueprint:5"}, "running: %s" % ids("running"))
+    # Jordan, Dec 25: he approved a plan and it was nowhere any more ("where is it in the app").
+    plans = {i["id"]: i for k in ("running", "done") for i in v[k]}
+    ok("You said yes" in plans["blueprint:3"]["detail"] and "Claude Code" in plans["blueprint:3"]["detail"]
+       and plans["blueprint:3"]["state"] == "approved" and plans["blueprint:3"]["at"] == int(NOW - 200),
+       "an approved plan stays in sight until it is built: %s" % plans["blueprint:3"])
+    ok("being built" in plans["blueprint:5"]["detail"], "then it says that it is being built: %s" % plans["blueprint:5"])
+    ok("built" in plans["blueprint:6"]["detail"].lower() and "Connectors" in plans["blueprint:6"]["detail"]
+       and plans["blueprint:6"]["open"] == "connectors", "and at last where he switches it on: %s" % plans["blueprint:6"])
     ok(ids("scheduled") == ["goal:5", "routine:daily_brief", "trigger:1"], "scheduled, exact ids: %s" % ids("scheduled"))
     ok(all(v["scheduled"][i]["at"] <= v["scheduled"][i + 1]["at"] for i in range(len(v["scheduled"]) - 1)),
        "scheduled is soonest first")
@@ -218,7 +229,7 @@ def main():
     ok("routine:off_one" not in sched and "routine:bad_one" not in sched, "switched-off and invalid routines not scheduled")
     ok("trigger:4" not in sched and "trigger:3" not in sched, "off and sensed triggers are not scheduled")
     done_ids = ids("done")
-    ok(set(done_ids) == {"goal:6", "goal:7", "agent_job:4", "agent_job:5", "routine:1", "routine:2", "routine:3"},
+    ok(set(done_ids) == {"goal:6", "goal:7", "agent_job:4", "agent_job:5", "routine:1", "routine:2", "routine:3", "blueprint:6"},
        "done: %s" % done_ids)
     ok(all(a["at"] >= b["at"] for a, b in zip(v["done"], v["done"][1:])), "done is newest first")
     states = {i["id"]: i["state"] for i in v["done"]}
@@ -232,7 +243,7 @@ def main():
     ok(all(i["source"] in act.SOURCES and i["open"] in act.OPEN_SCREENS and len(i["title"]) <= 120
            and len(i["detail"]) <= 200 and isinstance(i["at"], int) for k in
            ("waiting", "running", "scheduled", "done") for i in v[k]), "sources, screens, lengths and types are in range")
-    ok(v["counts"]["waiting"] == 9 and v["counts"]["done"] == 7, "counts follow the lists")
+    ok(v["counts"]["waiting"] == 9 and v["counts"]["done"] == 8, "counts follow the lists")
     ok(next(i for i in v["waiting"] if i["id"] == "confirm:p4")["title"] == "An action",
        "a bad connector name is not shown")
     ok(next(i for i in v["waiting"] if i["id"] == "confirm:p1")["title"] == "Send an email",

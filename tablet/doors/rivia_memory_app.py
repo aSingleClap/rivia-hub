@@ -267,7 +267,7 @@ def _situation_line(now=None):
         return ""
     if not isinstance(line, str) or "fear" in line.lower() or "scared" in line.lower():
         return ""
-    return " ".join(line.split())[:240]
+    return " ".join(line.split())[:360]   # what is going on (at most 240) and how to find the weather
 
 
 def _health_line(now=None, *, private=False, record=True):
