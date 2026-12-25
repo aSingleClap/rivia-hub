@@ -205,6 +205,9 @@ try:
     print("2. Equality with line_after and context_after (with ?after and without ?after)")
     # =========================================================================
     line_wait.mark_done("m-turn-1")
+    # Sections 2 to 4 compare whole answers: they all get the same moment ("Right now: ... 3:45 PM" changes every minute).
+    real_time, moment = time.time, time.time()
+    time.time = lambda: moment
 
     st_t, r_turn = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
     r_line = asyncio.run(eapp.line_after("m-turn-1"))
@@ -357,6 +360,8 @@ try:
         mapp.context_after = orig_context_after
     ok(st_both == 500 and r_both["ok"] is False and r_both["code"] == "internal" and r_both["error"] == "RuntimeError; RuntimeError",
        "both halves failing returns 500: %r" % r_both)
+
+    time.time = real_time
 
     # =========================================================================
     print("5. preview=1 doesn't record")
