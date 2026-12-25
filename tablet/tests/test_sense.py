@@ -143,7 +143,7 @@ with (
     assert picture["wifi"] == {"name": "an unknown network", "known": False, "since": now}
     assert picture["distance"] is None
     loc_off_clause = (
-        "location sensing is switched off, so you can't tell where he is (he can turn it on in Settings, Sensing)"
+        "location sensing is off, so you can't tell where he is (he can turn it on in the Rivia app: Settings, Sensing)"
     )
     line = context.situation_line(now)
     for label in ("he's at Home", "driving", "on an unknown Wi-Fi"):

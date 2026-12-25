@@ -34,6 +34,7 @@ class BlueprintCooldownTest(unittest.TestCase):
     BLUEPRINT = {
         "goal": "Connect to my bank so you can see my balance",
         "pieces": [{"type": "tool", "name": "bank_balance", "status": "to_build", "what": "Read my balance"}],
+        "his_answers": "my balance, when I ask",
     }
 
     def setUp(self):

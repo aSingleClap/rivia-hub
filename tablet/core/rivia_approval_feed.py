@@ -20,6 +20,16 @@ def _trigger_items():
         return []
 
 
+def _missing(blueprint, catalogs):
+    """What a blocked plan needs, in his words; [] when it's all there now. A problem here must never break the screen."""
+    try:
+        if not catalogs:
+            catalogs.append(builder.build_catalog())   # once for the whole screen
+        return builder.open_points(blueprint, catalog=catalogs[0])
+    except Exception:  # noqa: BLE001
+        return ["something that isn't there yet"]
+
+
 def waiting_count():
     counts = builder.hub_status()
     return (sum(counts[status] for status in builder.WAITING_STATUSES)
@@ -27,11 +37,13 @@ def waiting_count():
 
 
 def screen():
-    items = []
+    items, catalogs = [], []
     for blueprint in builder.list_requests(statuses=builder.WAITING_STATUSES, limit=None):
         blocked = blueprint["status"] == "needs_jordan"
-        problems = blueprint["gate1"].get("problems", [])
-        why = " ".join(problems) if blocked else "Both blueprint checks passed."
+        why = "Both blueprint checks passed."
+        if blocked:
+            missing = _missing(blueprint, catalogs)
+            why = "It needs: %s." % "; ".join(missing) if missing else "Everything it needs is there now."
         # .get(): a row without the marks (older rows) must never break the whole Approvals screen.
         after_outside_text = bool(blueprint.get("after_outside_text", False))
         outside_text_source = blueprint.get("outside_text_source") if after_outside_text else None
@@ -45,8 +57,8 @@ def screen():
             "created": blueprint["at"],
             "after_outside_text": after_outside_text,
             "outside_text_source": outside_text_source,
-            "approve_effect": ("Shows the outstanding grants and review issues." if blocked else
-                               "Marks the blueprint approved for builder intake."),
+            "approve_effect": ("The first tap shows what is missing, a second one says yes to it." if blocked and missing else
+                               "Claude Code builds it the next time you work with it. Until then it's under Activity."),
         })
     for jid, name, why, created in jobs.pending_suggestions():
         items.append({

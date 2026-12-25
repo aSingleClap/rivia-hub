@@ -201,7 +201,7 @@ with TestClient(app) as client:
     assert client.post(SCREEN, headers=headers).status_code == 405
     with patch.object(feed.builder, "list_requests", return_value=[
         {"id": 7, "status": "needs_jordan", "goal": "Build the panel",
-         "gate1": {"problems": ["Review the grant."]}, "at": 10},
+         "gate1": {"problems": ["not shown to him"]}, "reads": ["other:the old panel"], "at": 10},
     ]), patch.object(feed.jobs, "pending_suggestions", return_value=[
         (8, "Review the layout", "Waiting for review.", 20),
     ]):
@@ -211,8 +211,8 @@ with TestClient(app) as client:
         "items": [
             dict(kind="goal_suggestion", id=8, title="Review the layout", why="Waiting for review.",
                  created=20, approve_effect="Makes the goal eligible to run under its configured limits."),
-            dict(kind="blueprint", id=7, title="Build the panel", why="Review the grant.", created=10,
-                 approve_effect="Shows the outstanding grants and review issues.",
+            dict(kind="blueprint", id=7, title="Build the panel", why="It needs: the old panel (doesn't exist yet).", created=10,
+                 approve_effect="The first tap shows what is missing, a second one says yes to it.",
                  after_outside_text=False, outside_text_source=None),
         ],
         "approvals_waiting": 4,
@@ -226,6 +226,10 @@ with TestClient(app) as client:
                  status="waiting_jordan", **PLAN_EXTRA),
         ],
     }
+
+    with patch.object(feed.builder, "list_requests", return_value=[{"id": 7, "status": "needs_jordan", "goal": "Build the panel", "gate1": {}, "at": 10}]), \
+            patch.object(feed.builder, "build_catalog", side_effect=RuntimeError("no catalog")), patch.object(feed.jobs, "pending_suggestions", return_value=[]):
+        assert client.get(APPROVALS, headers=headers).json()["items"][0]["why"] == "It needs: something that isn't there yet."
 
     def decide(job, action, **fields):
         return client.post(SETTINGS, headers=headers, json=dict(id=job["id"], action=action, **fields))

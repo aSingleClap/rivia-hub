@@ -590,6 +590,11 @@ def _since_label(at):
     return _clock_label(datetime.fromtimestamp(at, rtime.TZ))
 
 
+# Coordinates never go to Gemini, so she can't see the town, with location on or off. Without this she says that she can't check the weather
+# (his live call, Dec 24) although she can search the web. The memory block puts it behind the line below when there is room (rivia_memory_app).
+TOWN_HINT = " For the weather or places nearby you need his town: use the one he told you or ask him, then look it up."
+
+
 def situation_line(now=None) -> str:
     """Describe only the current picture, using fixed labels for phone flags."""
     try:
@@ -603,7 +608,7 @@ def situation_line(now=None) -> str:
         clauses = []
         if not _runs("ctx.location"):
             clauses.append(
-                "location sensing is switched off, so you can't tell where he is (he can turn it on in Settings, Sensing)"
+                "location sensing is off, so you can't tell where he is (he can turn it on in the Rivia app: Settings, Sensing)"
             )
         place = snapshot["place"]
         if place:

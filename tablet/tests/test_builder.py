@@ -55,12 +55,15 @@ os.environ.update(
 import _paths  # noqa: E402
 _paths.add_code_to_path()
 
+from unittest.mock import patch  # noqa: E402
+
 import uvicorn  # noqa: E402
 from fastmcp import Client  # noqa: E402
 
 import rivia_connectors as connectors  # noqa: E402
 import rivia_connectors_app as connectors_app  # noqa: E402
 import rivia_connector_settings as connector_settings  # noqa: E402
+import rivia_approval_feed as feed  # noqa: E402
 import rivia_auth as ra  # noqa: E402
 import rivia_builder as builder  # noqa: E402
 import rivia_embed as embed  # noqa: E402
@@ -785,9 +788,9 @@ try:
             mb_list = mb.data if isinstance(mb.data, list) else []
             ok(len(mb_list) == 9 and mb_list[0]["id"] == 9 and mb_list[-1]["id"] == 1,
                "my_blueprints returns all 9 requests newest first: ids=%s" % [x["id"] for x in mb_list])
-            ok(all(set(item.keys()) == {"id", "at", "goal", "status", "gate1", "gate2", "next",
+            ok(all(set(item.keys()) == {"id", "at", "goal", "his_answers", "status", "gate1", "gate2", "next",
                                         "after_outside_text", "outside_text_source"} for item in mb_list),
-               "my_blueprints items have exact keys {id, at, goal, status, gate1, gate2, next, after_outside_text, "
+               "my_blueprints items have exact keys {id, at, goal, his_answers, status, gate1, gate2, next, after_outside_text, "
                "outside_text_source}")
             goal8 = [x["goal"] for x in mb_list if x["id"] == 8][0]
             ok(len(goal8) == 120 and goal8 == long_goal[:120],
@@ -801,6 +804,7 @@ try:
             rb_t0 = (await c.call_tool("request_blueprint", {
                 "goal": "Tainted email trying to file a blueprint request.",
                 "pieces": [{"type": "tool", "name": "taint_probe", "status": "to_build", "what": "Files while tainted"}],
+                "his_answers": "just try it",
             }, raise_on_error=False)).structured_content or {}
             ok(rb_t0.get("ok") is True and rb_t0.get("id") == 10
                and builder.get_request(10).get("after_outside_text") is True
@@ -893,18 +897,20 @@ try:
 
     before = builder.get_request(2)
     st_blocked, blocked = http(BASE, settings_path, APP_TOK, {"id": 2, "decision": "approve"})
-    ok(st_blocked == 200 and blocked.get("status") == "needs_jordan"
-       and blocked.get("grants_needed") == before["gate1"]["questions"]
-       and any("maps.maps_find_place" in grant for grant in blocked["grants_needed"])
-       and builder.get_request(2) == before,
-       "approval with outstanding grants returns the grant questions and preserves the request")
+    ok(st_blocked == 200 and blocked.get("status") == "needs_jordan" and builder.get_request(2) == before,
+       "approval with open points: the first tap changes nothing")
+    shown = blocked.get("grants_needed")
+    ok(any(g.startswith("Maps: ") and "Connectors" in g for g in shown) and shown[-1] == builder.TAP_AGAIN and blocked.get("problems") == [],
+       "it says in plain words what is missing, and that a second tap says yes: %s" % shown)
+    ok(not any(w in json.dumps(shown) for w in ("catalog", "connector.", "maps_find_place", "Grant it")), "no words of ours in it: %s" % shown)
+    builder._SHOWN.clear()   # the second tap is tried further below
 
     goal = jobs.suggest("Review local notes", [{"tool": "check_myself"}], "Reason " * 40)
     ok(goal.get("status") == "pending", "Rivia can only file a pending goal suggestion")
     approvals_path = "/phone/v1/screens/approvals"
-    st_feed, feed = http(BASE, approvals_path, APP_TOK)
-    items = feed.get("items", [])
-    ok(st_feed == 200 and feed.get("agent_jobs") == [] and feed.get("approvals_waiting") == len(items) == 10
+    st_feed, feed_now = http(BASE, approvals_path, APP_TOK)
+    items = feed_now.get("items", [])
+    ok(st_feed == 200 and feed_now.get("agent_jobs") == [] and feed_now.get("approvals_waiting") == len(items) == 10
        and {item["id"] for item in items if item["kind"] == "blueprint"} == {1, 2, 3, 4, 5, 6, 8, 9, 10}
        and [item["id"] for item in items if item["kind"] == "goal_suggestion"] == [goal.get("id")]
        and [item["created"] for item in items] == sorted((item["created"] for item in items), reverse=True)
@@ -1046,7 +1052,71 @@ ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
 
 # Submit after the history assertions so these requests do not change their IDs or counts.
 FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
+# Jordan, Dec 25: "I said I wanted to build a plug in and she didn't ask me any details on it". Without his answers nothing is filed.
+planner_piece = [{"type": "skill", "name": "plan_his_day", "status": "to_build", "what": "How to plan his day"}]
+rows_before = len(builder.list_requests(limit=None))
+for empty in ({}, {"his_answers": ""}, {"his_answers": "  \n "}):
+    r_ask = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, **empty)
+    ok(r_ask["ok"] is False and r_ask["code"] == "ask_first" and "ask him" in r_ask["say"].lower()
+       and "his_answers" in r_ask["say"], "without his answers she is told to ask him first (%r): %s" % (empty, r_ask))
+ok(len(builder.list_requests(limit=None)) == rows_before, "and nothing is filed")
+r_long = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, his_answers="x" * 801)
+ok(r_long["ok"] is False and r_long["code"] == "bad_request" and "800" in r_long["error"], "too long an answer: said plainly: %s" % r_long)
+r_told = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece,
+                               his_answers=" The night before.\nFind the times around work,  put it in my calendar when I say yes. ")
+told = builder.get_request(r_told["id"])
+ok(told["his_answers"] == "The night before. Find the times around work, put it in my calendar when I say yes.",
+   "his answers are kept with the plan: %r" % told["his_answers"])
+draft = builder.format_board_draft(told)
+ok("## What he wants, in his words\nThe night before. Find" in draft, "and the builder reads them: %s" % draft[:400])
+ok("(he wasn't asked)" in builder.format_board_draft(dict(told, his_answers="")), "an old plan without answers says so")
+ok(builder.my_blueprints()[0]["his_answers"].startswith("The night before."), "she can look them up")
+entry = reg.entry_by_name("request_blueprint")
+ok("never answer that from the chat" in reg.entry_by_name("my_blueprints").description, "where is it in the app: she looks it up, he may have approved it meanwhile")
+# Live calls, Dec 25: she said she had filed it (or was filing it) and never called the tool. With this sentence she calls it first.
+ok("filed only when this tool has answered with ok" in entry.description, "her tool text: never say it is filed without having filed it")
+ok("ASK HIM FIRST" in entry.description and "his_answers" in entry.description and "Activity" in entry.description
+   and "Connectors" in entry.description, "her tool text: ask first, and where he finds it afterwards")
+builder.decide_request(r_told["id"], "approve", door="app_button")
+said = builder.get_request(r_told["id"])["next"]
+ok("Activity" in said and "Claude Code" in said and "intake" not in said, "approved: she can say where it is and who builds it: %s" % said)
+r_same = builder.submit_request("Build a skill that summarizes readiness at dawn.", [
+    {"type": "skill", "name": "morning_brief", "status": "to_build", "what": "Briefing at dawn"}], his_answers="like the one I have")
+ok(r_same["status"] == "reuse_suggested" and "isn't under Approvals" in r_same["say"] and "morning_brief" in r_same["say"],
+   "something like it exists: she says that instead of sending him to Approvals: %s" % r_same["say"])
+con_ = builder._open_rw(); con_.execute("delete from requests where id > ?", (rows_before + 6,)); con_.commit(); con_.close()
+
+# A plan that needs something new could only be declined: "Approve" showed questions, and nothing could answer them (found Dec 25).
+FAKE_NOW[0] = ny_ts(2026, 12, 21, 9)
+r_gym = reg.request_blueprint(goal="Keep track of his workouts", his_answers="sets and weights, I tell you after each one", reads=["other:workout log"],
+                              changes=["other:workout log", "maps.maps_find_place"],
+                              pieces=[{"type": "tool", "name": "log_set", "status": "to_build", "what": "Stores one set"}])
+gym = r_gym["id"]
+ok(r_gym["status"] == "needs_jordan" and "second one says yes" in r_gym["next"], "she can tell him how to approve it: %s" % r_gym["next"])
+card = next(i for i in feed.screen()["items"] if i["kind"] == "blueprint" and i["id"] == gym)
+ok("workout log (doesn't exist yet)" in card["why"] and "catalog" not in card["why"] and "second" in card["approve_effect"], "the card says it plainly: %s" % card)
+t = FAKE_NOW[0]
+one = builder.decide_request(gym, "approve", door="app_button", now=t)
+ok(one["status"] == "needs_jordan" and one["grants_needed"][0] == "workout log (doesn't exist yet)" and one["grants_needed"].count(one["grants_needed"][0]) == 1,
+   "first tap: what is missing, each thing once: %s" % one["grants_needed"])
+late = builder.decide_request(gym, "approve", door="app_button", now=t + 16 * 60)
+ok(late["status"] == "needs_jordan", "a tap a quarter of an hour later is a first tap again")
+try:
+    builder.decide_request(gym, "approve", door="rivia", now=t + 16 * 60 + 5)
+    ok(False, "her own door can't give the second tap")
+except builder.BuilderError as exc:
+    ok(exc.status == 403, "her own door can't give the second tap")
+two = builder.decide_request(gym, "approve", door="app_button", now=t + 16 * 60 + 9)
+row = builder.get_request(gym)
+ok(two["status"] == row["status"] == "approved" and "workout log" in row["note"], "the second tap is his yes, and the builder reads to what: %s" % row["note"])
+r_maps = reg.request_blueprint(goal="Tell him how long the drive takes", his_answers="when I ask", reads=["maps.maps_find_place"], pieces=planner_piece)
+with patch.object(builder, "build_catalog", lambda real=builder.build_catalog: {k: dict(v, granted=True, failed=[]) for k, v in real().items() if not v["never_grantable"]}):
+    ok(builder.decide_request(r_maps["id"], "approve", door="app_button", now=t)["status"] == "approved", "switched on meanwhile: one tap is enough")
+con_ = builder._open_rw(); con_.execute("delete from requests where id >= ?", (gym,)); con_.commit(); con_.close()
+
+FAKE_NOW[0] = ny_ts(2026, 12, 22, 10)
 r_day_planner = reg.request_blueprint(
+    his_answers="the night before, around work",
     goal="Bundle calendar tools and a day planning skill into a single switchable plugin bundle",
     pieces=[
         {"type": "tool", "name": "calendar.calendar_list_events", "status": "existing",
@@ -1072,6 +1142,7 @@ ok(r_day_planner.get("ok") is True
    "staging day planner blueprint has no Gate 2 reuse suggestions: %s" % r_day_planner)
 
 r_skill_reuse = reg.request_blueprint(
+    his_answers="at dawn, one sentence",
     goal="Build a skill that summarizes readiness at dawn.",
     pieces=[{"type": "skill", "name": "dawn_readiness", "status": "to_build",
              "what": "Briefing at dawn summarizing sunrise readiness"}],

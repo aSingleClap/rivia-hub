@@ -600,6 +600,13 @@ def context_view(after=None, now=None, record=True, limit=None, private=False, l
             if off_line and _units(off_line) + 2 <= room[0]:
                 parts.append(off_line)
                 room[0] -= _units(off_line) + 2
+            # How she finds the weather, by the same rule (his live call, Dec 24: "I can't check the live weather for you").
+            if situation:
+                import rivia_context as ctx
+                hint = getattr(ctx, "TOWN_HINT", "")
+                if hint and _units(hint) <= room[0]:
+                    parts[parts.index(situation)] = situation + hint
+                    room[0] -= _units(hint)
         if live:
             # Everything else she remembers, as far as there is room. (It doesn't count as used.)
             shown = {p[0] for p in self_pairs + prof_pairs} | {h["id"] for h in kept_hits}
