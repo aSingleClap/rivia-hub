@@ -815,7 +815,8 @@ REGISTRY: list[ToolEntry] = [
         name="my_blueprints",
         description=(
             "Read-only. Lists your recent blueprint requests (newest first, max 20) with status, gate1, gate2 and "
-            "next step. You only file requests; Jordan and the builder decide. Nothing is built or turned on by "
+            "next step. Call it whenever he asks about one (where it is in the app, how far it is, whether it's approved): he may "
+            "have tapped Approve or it may be built since you filed it, so never answer that from the chat. You only file requests; Jordan and the builder decide. Nothing is built or turned on by "
             "filing. Never include addresses, keys or other people's private details."
         ),
         label="Self",

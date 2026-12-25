@@ -1072,6 +1072,7 @@ ok("## What he wants, in his words\nThe night before. Find" in draft, "and the b
 ok("(he wasn't asked)" in builder.format_board_draft(dict(told, his_answers="")), "an old plan without answers says so")
 ok(builder.my_blueprints()[0]["his_answers"].startswith("The night before."), "she can look them up")
 entry = reg.entry_by_name("request_blueprint")
+ok("never answer that from the chat" in reg.entry_by_name("my_blueprints").description, "where is it in the app: she looks it up, he may have approved it meanwhile")
 # Live calls, Dec 25: she said she had filed it (or was filing it) and never called the tool. With this sentence she calls it first.
 ok("filed only when this tool has answered with ok" in entry.description, "her tool text: never say it is filed without having filed it")
 ok("ASK HIM FIRST" in entry.description and "his_answers" in entry.description and "Activity" in entry.description
