@@ -863,6 +863,13 @@ def _is_drive_path(path: str) -> bool:
     return False
 
 
+def _is_gmail_path(path: str) -> bool:
+    """True when a URL path targets Gmail, however it is written."""
+    raw = (path or "").lower()
+    dec = urllib.parse.unquote(path or "").lower()
+    return any("/gmail/" in p + "/" for p in (raw, dec, posixpath.normpath(raw or "/"), posixpath.normpath(dec or "/")))
+
+
 def _parse_connector_url(url):
     """Parse and syntax-check a connector HTTPS URL. Returns SplitResult or None."""
     if not isinstance(url, str) or not url:
@@ -1216,6 +1223,8 @@ def _check_connector_url_policy(connector_name: str, verb: str, url, params, is_
         return "bad_url", "URL must start with https://www.googleapis.com/"
     if _is_drive_path(u.path):
         return "bad_url", "Google Drive URLs are reserved for the backup"
+    if connector_name != "gmail" and _is_gmail_path(u.path):   # the sign-in is shared, his mail isn't (T295)
+        return "bad_url", "only the Gmail connector may reach Gmail"
 
     rule = CONNECTOR_API_RULES.get(connector_name)
     if rule is not None:

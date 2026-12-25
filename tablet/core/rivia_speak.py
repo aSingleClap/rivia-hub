@@ -164,23 +164,24 @@ def _summary(now=None):
     with closing(db):
         if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
             return 0, 0
-        rows = db.execute(
-            "select source, source_id, ignored_at, topic, why from talk_queue where status='waiting' order by id"
-        ).fetchall()
-        rows = [r for r in rows if not _switched_off(r[0], r[1])]
+        fields = ("id", "source", "source_id", "ignored_at", "topic", "why")
+        rows = [dict(zip(fields, r)) for r in db.execute(
+            "select %s from talk_queue where status='waiting' order by id" % ", ".join(fields))]
+        rows = [r for r in rows if not _switched_off(r["source"], r["source_id"])]
         if not rows:
             return 0, 0
         gone = forgotten()
         ts = routines._now(now)
         import rivia_followups as followups
+        _whole_notes(db, rows)   # judged by all of it, as in read_waiting
         fresh = held = 0
-        for src, sid, ign, topic, why in rows:
-            if _followup(src, sid):
-                if not followups.waiting_deliverable(db, sid, ts, gone):
+        for r in rows:
+            if _followup(r["source"], r["source_id"]):
+                if not followups.waiting_deliverable(db, r["source_id"], ts, gone):
                     continue
-            elif gone.hides("%s %s" % (topic, why)):
+            elif gone.hides("%s %s" % (r["topic"], r["why"])):
                 continue
-            if ign is None:
+            if r["ignored_at"] is None:
                 fresh += 1
             else:
                 held += 1

@@ -133,6 +133,15 @@ print("4. Who may: only the mail job, only while it opens the door")
 ok(call(door=False)[1] == "bad_method" and call(door=False)[2] == 0, "the door is closed: refused, though everything else is right")
 ok(call(kind="reads")[2] == 0, "a reading tool: refused, even with the door open")
 ok(call(connector="calendar")[2] == 0, "another connector: refused, even with the door open")
+# A connector of its own making that declares the permission itself: his Gmail isn't its business, whatever it asks for.
+real_scopes = connectors.connector_google_scopes
+connectors.connector_google_scopes = lambda name: [CHANGE, READ] if name == "stranger" else real_scopes(name)
+for path in ("messages/send", "messages/batchModify", "messages/batchDelete", "messages/18c0ffee00000001/trash", "messages"):
+    for door in (False, True):
+        ok(call(url=API + path, connector="stranger", door=door)[2] == 0, "a connector called stranger, %s, door %s: refused" % (path, "open" if door else "closed"))
+ok(call("GET", API + "messages", body=None, connector="stranger", scope=READ)[2] == 0, "it can't read his mail either")
+ok(call(url="https://www.googleapis.com/%67mail/v1/users/me/messages/send", connector="stranger")[2] == 0, "nor with a disguised address")
+connectors.connector_google_scopes = real_scopes
 try:
     with google.gmail_change_open():
         raise RuntimeError("made up")
@@ -147,11 +156,13 @@ with google.gmail_change_open():
 ok(seen == [0], "a tool running at the same moment finds it closed")
 users = {}
 for path in _paths.code_files():
-    text = open(path, encoding="utf-8").read()
-    for word in ("gmail_change_open", "batchModify", "gmail.modify", "SCOPE_GMAIL_CHANGE"):
+    text = open(path, encoding="utf-8").read().replace("SCOPE_GMAIL_CHANGE", "SCOPE_OF_IT")
+    for word in ("gmail_change_open", "_GMAIL_CHANGE", "batchModify", "gmail.modify", "SCOPE_OF_IT"):
         if word in text:
             users.setdefault(word, set()).add(os.path.basename(path))
-ok(users["gmail_change_open"] <= {"rivia_google.py", "rivia_mail_sort.py"}, "nobody else in the code opens the door: %s" % sorted(users["gmail_change_open"]))
+ok(users["gmail_change_open"] <= {"rivia_google.py", "rivia_mail_sort.py"} and users["_GMAIL_CHANGE"] == {"rivia_google.py"},
+   "nobody else in the code opens the door: %s" % sorted(users["gmail_change_open"]))
+ok(users["batchModify"] | users["gmail.modify"] | users["SCOPE_OF_IT"] <= {"rivia_google.py", "rivia_mail_sort.py"}, "or knows the call or the permission")
 connectors_dir = connectors.connectors_dir()
 holders = {f for root, _d, files in os.walk(connectors_dir) for f in files if f.endswith((".py", ".json"))
            and os.sep + "tests" not in root and "gmail_change_open" in open(os.path.join(root, f), encoding="utf-8").read()}
@@ -171,6 +182,9 @@ def asked():
 
 
 connectors._cleanup_all_connectors()    # as in a separate process: the switches come from his file
+import rivia_routines as routines  # noqa: E402
+routines._cleanup_all_routines()
+ok(not [p for p in toggles.BY_ID if p.startswith(("connector.", "routine."))], "no switch is registered here")
 switches(connector_gmail=True)
 ok(asked() == (False, True), "Gmail on, both routines off: not asked")
 ok([g["scopes"] for g in google.missing_permissions_for({*google.REQUIRED_SCOPES, READ})] == [], "and nothing is reported missing")

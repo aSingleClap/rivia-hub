@@ -58,6 +58,7 @@ FIRST_LOOKBACK_S = 25 * 3600
 MAX_LOOKBACK_S = 7 * 86400
 RUN_MAX_S = 90
 CALL_S = 10.0
+AN_INSTANT = 0.001      # Gmail's clock counts milliseconds
 FLASH_S = 30
 MAX_MOVE_PER_RUN = 60
 BLOCKED_MAX = 100       # emails one run reads
@@ -416,7 +417,13 @@ def _run(job, work, now, practice):
     except Exception as exc:  # noqa: BLE001
         _log("%s failed (%s)" % (job, type(exc).__name__))
         status, note = "failed", ""
-    return {"status": status, "note": note if practice else _book(job, status, note, until), "untrusted": untrusted}
+    if not practice:
+        try:
+            note = _book(job, status, note, until)
+        except sqlite3.Error as exc:   # it couldn't be written down: the next run looks at the same mail again
+            _log("%s: not booked (%s)" % (job, type(exc).__name__))
+            status, note = "failed", note if status == "ok" else ""
+    return {"status": status, "note": note, "untrusted": untrusted}
 
 
 def _book(job, status, note, until):
@@ -433,10 +440,10 @@ def _book(job, status, note, until):
             return "I couldn't sort your mail (%s) three times in a row. I'll keep trying." % LABELS_FOR_HIM[job]
     if not note:
         return ""
-    key = K_TOLD_PERMISSION if note == PERMISSION_NOTE else told_key
-    if _meta_get(key) == note:
+    key, trouble = K_TOLD_PERMISSION if note == PERMISSION_NOTE else told_key, re.sub(r"\d+", "#", note)
+    if _meta_get(key) == trouble:   # also with another number in it
         return ""
-    _meta_set({key: note})
+    _meta_set({key: trouble})
     return note
 
 
@@ -452,17 +459,23 @@ def _last_good(run):
 
 def _new_mail(run, query, since, most):
     """(emails, until): what arrived since then, oldest first, at most `most` of them. until: how far this run gets. When
-    more is waiting that is the last one read, so the next run goes on from there and none is skipped; otherwise it is
+    more is waiting that is right before the next one, so the next run goes on there and none is skipped; otherwise it is
     now, or the email that came in while this was running."""
-    listed = run.gmail("sort_list", "%s after:%d" % (query, int(since)), lambda: CALL_S)
+    query, end = "%s after:%d" % (query, int(since)), None
+    listed = run.gmail("sort_list", query, lambda: CALL_S)
+    while listed["dropped"]:   # a flood, more than one list holds: the older half first
+        end = int(since + ((end or run.ts) - since) / 2)
+        listed = run.gmail("sort_list", "%s before:%d" % (query, end), lambda: CALL_S)
     ids = list(reversed(listed["ids"]))
     mails, until = [], since
-    for mid in ids[:most]:
+    for n, mid in enumerate(ids[:most + 1]):
         mail = run.gmail("sort_meta", mid, CALL_S)
+        if n == most:
+            return mails, max(since, mail["at"] - AN_INSTANT) if mail else until
         if mail is not None and mail["at"] > since:
             mails.append(mail)
             until = max(until, mail["at"])
-    return mails, until if len(ids) > most else max(until, run.ts)
+    return mails, end - AN_INSTANT if end else max(until, run.ts)
 
 
 def _count(n, one="email", many="emails"):
@@ -544,8 +557,7 @@ def _tech_news(run):
         if row and row["rule"] == "news" and not is_notice(mail["subject"]):
             news.append({**mail, "company": row["company"]})
     if len(news) > NEWS_READ:   # more than fits into one question: the rest is the next run's
-        news = news[:NEWS_READ]
-        until = news[-1]["at"]
+        news, until = news[:NEWS_READ], news[NEWS_READ]["at"] - AN_INSTANT
     if not news:
         return "", False, until
     for mail in news:
@@ -821,7 +833,7 @@ def load(data: dict, replace: bool = False, *, now=None) -> dict:
                 clean_comp = comp.strip()
                 for item in entries:
                     parsed = _parse_load_entry(item)
-                    if parsed is None:
+                    if parsed is None or too_wide(parsed[0]):
                         refused.append(item)
                         continue
                     rows.append((parsed[0], "news", clean_comp, parsed[1]))

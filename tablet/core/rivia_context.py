@@ -519,13 +519,13 @@ def _inferences(db, ts, switches, latest):
     location = _location(db)
     if location and ts - location[0] < 1200:
         place = picture["place"]
-        home = db.execute("select lat, lon from places where lower(name)='home' order by id limit 1").fetchone()
+        home = db.execute("select lat, lon, radius_m from places where lower(name)='home' order by id limit 1").fetchone()
         if home and (place is None or place["name"].lower() != "home"):
             # How he would get home: on foot only from close by. Someone walking around at work still drives home.
-            meters = _meters(*location[1:], *home)
+            meters = _meters(*location[1:], *home[:2])
             driving = meters > WALK_MAX_M or (picture["motion"] or {}).get("type") == "in_vehicle"
             minutes = round(meters * (ROAD_DETOUR / DRIVE_M_PER_MIN if driving else 1 / WALK_M_PER_MIN))
-            if minutes < 120:
+            if meters > home[2] and minutes < 120:   # inside home's circle he is home, also before the phone says "arrived"
                 picture["distance"] = {"place": "home", "minutes": minutes, "by": "car" if driving else "foot"}
     return picture
 

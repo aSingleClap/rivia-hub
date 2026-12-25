@@ -139,6 +139,8 @@ with (
     ]
     picture = context.current(now)
     assert picture["place"] == {"id": home_id, "name": "Home", "since": now}
+    with patch.object(context, "_last_event", return_value=None):   # at home, but no "arrived" yet: not a minute away from it
+        assert context.current(now)["distance"] is None and "from home" not in context.situation_line(now)
     assert picture["motion"] == {"type": "in_vehicle", "since": now}
     assert picture["wifi"] == {"name": "an unknown network", "known": False, "since": now}
     assert picture["distance"] is None

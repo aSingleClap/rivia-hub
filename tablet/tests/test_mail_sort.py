@@ -192,6 +192,8 @@ class FakeGmailHTTP:
             need_inbox = "in:inbox" in q
             m_after = re.search(r"after:(\d+)", q)
             after_s = int(m_after.group(1)) if m_after else 0
+            m_before = re.search(r"before:(\d+)", q)
+            before_s = int(m_before.group(1)) if m_before else float("inf")
             m_froms = re.search(r"\{([^}]+)\}", q)
             from_pats = re.findall(r"from:([^\s}]+)", m_froms.group(1)) if m_froms else []
 
@@ -199,7 +201,7 @@ class FakeGmailHTTP:
             for m in self.msgs.values():
                 if need_inbox and "INBOX" not in m["labelIds"]:
                     continue
-                if int(m["internalDate"]) / 1000.0 < after_s:
+                if not after_s <= int(m["internalDate"]) / 1000.0 < before_s:
                     continue
                 if from_pats and not self._from_matches(m, from_pats):
                     continue
@@ -936,7 +938,8 @@ for whole in ("gmail.com", "outlook.com", "yahoo.com", "icloud.com", "co.uk", "c
     ok(r_w["ok"] is False and r_w["refused"] == [whole] and "whole address" in r_w["say"] and ms.my_mail_rules()["blocked"] == 0,
        "blocking all of %s is refused: %r" % (whole, r_w["say"]))
 ok(chat("set_mail_rule", senders=["pest@gmail.com"], rule="block")["done"] == ["pest@gmail.com"], "one address there can be blocked")
-ok(ms.load({"block": ["gmail.com", "fine.example"], "review": ["co.uk"]})["refused"] == ["gmail.com", "co.uk"], "a rules file can't do it either")
+ok(ms.load({"block": ["gmail.com", "fine.example"], "review": ["co.uk"], "news": {"Google": ["yahoo.com"]}})["refused"] == ["gmail.com", "co.uk", "yahoo.com"],
+   "a rules file can't do it either")
 FAKE_GMAIL.add(make_msg("friend1", frm="Friend <friend@gmail.com>", subject="Party on Friday", labels=["INBOX", "CATEGORY_PROMOTIONS"]))
 r_fr = ms.run_blocked(now=CLOCK[0])
 ok(r_fr["status"] == "ok" and r_fr["note"] == "" and FAKE_GMAIL.msgs["friend1"]["labelIds"] == ["INBOX", "CATEGORY_PROMOTIONS"],
@@ -960,7 +963,7 @@ except sqlite3.OperationalError:
     r_lock = {"status": "raised"}
 finally:
     sqlite3.connect = real_connect
-ok(r_lock["status"] in ("failed", "raised") and "INBOX" in FAKE_GMAIL.msgs["lock1"]["labelIds"] and "Label_11" not in FAKE_GMAIL.msgs["lock1"]["labelIds"],
+ok(r_lock == {"status": "failed", "note": "", "untrusted": False} and "INBOX" in FAKE_GMAIL.msgs["lock1"]["labelIds"] and "Label_11" not in FAKE_GMAIL.msgs["lock1"]["labelIds"],
    "a locked database moves and marks nothing: %r" % r_lock)
 
 # More mail than one run reads: the oldest first, the next run goes on, none is skipped.
@@ -1005,9 +1008,12 @@ notes = [ms.run_blocked(now=CLOCK[0] + i * 86400)["note"] for i in range(3)]
 ok(ms.LABEL_REVIEW in notes[0] and notes[1:] == ["", ""], "a missing label is told once: %r" % notes)
 FAKE_GMAIL.reset()
 ok(ms.run_blocked(now=CLOCK[0])["status"] == "ok", "then it works again")
-set_token(READ)
-ok([bool(ms.run_blocked(now=CLOCK[0])["note"]), bool(ms.run_tech_news(now=CLOCK[0])["note"])] == [True, False],
-   "the permission lost again after a good run: told again, by one of the two jobs only")
+for again in (False, True):
+    set_token(READ)
+    ok([bool(ms.run_blocked(now=CLOCK[0])["note"]), bool(ms.run_tech_news(now=CLOCK[0])["note"]), bool(ms.run_blocked(now=CLOCK[0])["note"])]
+       == [True, False, False], "the permission is missing%s: told once, by one of the two jobs" % (" again after a good run" if again else ""))
+    set_token(READ, CHANGE)
+    ok(ms.run_blocked(now=CLOCK[0])["status"] == "ok", "with it the job works")
 
 # An email that comes in while a run is under way is told once, not again the next evening.
 reset_all()
@@ -1025,16 +1031,48 @@ for i in range(2):
 FLASH_MODE["reply"] = {"items": [{"n": 1, "news": True, "line": ""}]}
 ok(ms.run_tech_news(now=CLOCK[0])["status"] == "failed" and inbox("half") == ["half0", "half1"], "an answer for one of two: nothing moved")
 
-# A run has an end, also when Gmail crawls.
-real_mono = ms.time.monotonic if hasattr(ms, "time") else None
-if real_mono:
-    ticks = [0.0]
-    ms.time = types.SimpleNamespace(monotonic=lambda: ticks.__setitem__(0, ticks[0] + 40) or ticks[0])
-    r_slow = ms.run_tech_news(now=CLOCK[0])
-    ms.time = time
-    ok(r_slow["status"] == "failed" and inbox("half") == ["half0", "half1"], "a run that takes too long stops, nothing moved")
-else:
-    ok(False, "a run that takes too long stops, nothing moved")
+# A run has an end, also when Gmail crawls. Gemini would have answered for both.
+FLASH_MODE["reply"] = {"items": [{"n": 1, "news": True, "line": ""}, {"n": 2, "news": True, "line": ""}]}
+FLASH_CALLS.clear()
+ticks = [0.0]
+ms.time = types.SimpleNamespace(monotonic=lambda: ticks.__setitem__(0, ticks[0] + 40) or ticks[0])
+r_slow = ms.run_tech_news(now=CLOCK[0])
+ms.time = time
+ok(r_slow["status"] == "failed" and inbox("half") == ["half0", "half1"] and not FLASH_CALLS, "a run that takes too long stops, nothing moved")
+ok(ms.run_tech_news(now=CLOCK[0])["status"] == "ok" and inbox("half") == [], "in time the same run works")
+
+# The same moment twice, right where one run ends: the second email isn't lost.
+reset_all()
+ms.load({"block": ["b.example"], "keep": ["k.example"], "news": {"GitHub": ["github.example"]}})
+for i in range(101):
+    FAKE_GMAIL.add(make_msg("same%03d" % i, frm="hi@%s.example" % ("b" if i >= 99 else "k"), subject="Deal", at=CLOCK[0] - 5000 + min(i, 99)))
+for i in range(13):
+    FAKE_GMAIL.add(make_msg("twin%02d" % i, frm="a@github.example", subject="Update", body="Change.", at=CLOCK[0] - 3000 + min(i, 11)))
+FLASH_MODE["reply"] = {"items": [{"n": n, "news": True, "line": ""} for n in range(1, 13)]}
+for i in range(2):
+    ms.run_blocked(now=CLOCK[0] + i * 60)
+    ms.run_tech_news(now=CLOCK[0] + i * 60)
+ok(not [m for m in inbox("same") if int(m[4:]) >= 99] and inbox("twin") == [], "two emails of the same moment at the end of a run: both sorted: %r" % (inbox("same")[-2:] + inbox("twin")))
+
+# A flood: more than one list holds. The older half first, none skipped in silence.
+reset_all()
+ms.load({"block": ["b.example"], "keep": ["k.example"]})
+for i in range(450):
+    FAKE_GMAIL.add(make_msg("fl%04d" % i, frm="hi@%s.example" % ("b" if i in (3, 440) else "k"), subject="Deal", at=CLOCK[0] - 80000 + i * 100))
+runs = 0
+while [m for m in inbox("fl") if m in ("fl0003", "fl0440")] and runs < 9:
+    r_fl = ms.run_blocked(now=CLOCK[0] + runs * 60)
+    runs += 1
+ok(r_fl["status"] == "ok" and runs <= 6 and FAKE_GMAIL.msgs["fl0003"]["labelIds"] == ["Label_10"], "450 emails: the oldest isn't skipped (%d runs)" % runs)
+
+# The same trouble with another number is the same trouble.
+reset_all()
+ms.load({"block": ["b.example"]})
+for i in range(61):
+    FAKE_GMAIL.add(make_msg("much%02d" % i, frm="hi@b.example", subject="Deal", at=CLOCK[0] - 100 + i))
+first = ms.run_blocked(now=CLOCK[0])["note"]
+FAKE_GMAIL.add(make_msg("much99", frm="hi@b.example", subject="Deal", at=CLOCK[0] + 5))
+ok("61 emails" in first and ms.run_blocked(now=CLOCK[0] + 60)["note"] == "", "too many at once is told once, also when it is one more the next evening")
 
 # Answering her question.
 reset_all()
@@ -1073,6 +1111,15 @@ ok(len(told) == 2 and any(t["topic"] == "I moved 1 email from senders you blocke
 ok(any(all(line in t["topic"] for line in long_lines) and t["untrusted"] for t in told), "with every line of the news, not the first 120 characters")
 ok({t["why"] for t in told} == {"Blocked senders", "Tech news"}, "under their plain names: %r" % sorted(t["why"] for t in told))
 ok(routines.waiting_notes_count() == 0 and routines.read_waiting_notes(now=CLOCK[0]) == [], "and not a second time as a note")
+# What he asked her to forget may stand behind the first 120 characters: then nothing is announced either.
+import rivia_speak as speak  # noqa: E402
+routines.add_note("tech_news", "Tech news:\n" + "word " * 30 + "\nGitHub closed the harbor project.", speak=True, now=CLOCK[0])
+real_forgotten = speak.forgotten
+speak.forgotten = lambda: types.SimpleNamespace(hides=lambda text: "harbor" in text)
+with rules.origin_context("chat"):
+    hidden = (speak._summary(CLOCK[0]), registry.my_talk_queue())
+speak.forgotten = real_forgotten
+ok(hidden == ((0, 0), []), "forgotten things at the end of a note are neither counted nor told: %r" % (hidden,))
 
 print("\n%d checks, %d failed" % (CHECKS, FAILED))
 sys.exit(1 if FAILED else 0)
