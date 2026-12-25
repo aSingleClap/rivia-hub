@@ -93,7 +93,7 @@ import rivia_registry as _reg  # noqa: E402
 _facts = memory_app.self_facts()
 assert "Trigger ladder: level 1 (you file triggers he asks for and they wait for his yes)." in _facts
 _desc = {e.name: e.description for e in _reg.REGISTRY}
-assert "Activity, Approvals, Blueprints" in _desc["request_blueprint"] and "installs switched off" in _desc["request_blueprint"]
+assert "Activity, Approvals, Plans" in _desc["request_blueprint"] and "installs switched off" in _desc["request_blueprint"]
 assert "a skill: Connectors, at the bottom, under Skills" in _desc["request_blueprint"]
 assert "routine on its own; it needs no trigger" in _desc["request_blueprint"]
 assert "never invent a screen or switch" in _desc["request_blueprint"]

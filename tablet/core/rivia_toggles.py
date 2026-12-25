@@ -180,7 +180,7 @@ _p("l9.adaptive", 9, "9.6", "Adaptive memory", "switch", needs=[("l9.recall", H)
    default=False, env="RIVIA_ADAPTIVE_MEMORY")
 
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
-_p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)
+_p("agent.jobs.on", 10, None, "Coding helpers", "switch", default=False)
 # Dec 19 (Jordan: context awareness, decisions 58-60): sensing and triggers, each with its own switch (S3).
 _p("ctx", 10, None, "Know where you are and what you're doing", "switch", default=True)
 _p("ctx.presence", 10, None, "Phone state", "switch", needs=[("ctx", H)],

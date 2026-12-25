@@ -709,7 +709,7 @@ r = trg.tool_add(**args, author="jordan")
 ok(r["ok"] and r["status"] == "suggested", "level 1: add_trigger for Jordan files it, waiting for his yes: %s" % r)
 ok("not on yet" in r["say"].lower() and "never say it is set up, added or on" in r["say"].lower()
    and 'Settings, Speaking up, Triggers, under "Waiting for you"' in r["say"]
-   and 'under Activity, Approvals, "Triggers Rivia suggested"' in r["say"]
+   and 'under Activity, Approvals, "Triggers"' in r["say"]
    and "Approve" in r["say"] and "next app update" not in r["say"].lower(),
    "Jordan's requested trigger says not on yet and names the exact approval screens: %s" % r["say"])
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "jordan",
@@ -720,7 +720,7 @@ r = trg.tool_suggest(**args)
 ok(r["ok"] and r["status"] == "suggested", "level 2: suggest_trigger files a suggestion: %s" % r)
 ok("not on yet" in r["say"].lower() and "never say it is set up, added or on" in r["say"].lower()
    and 'Settings, Speaking up, Triggers, under "Waiting for you"' in r["say"]
-   and 'under Activity, Approvals, "Triggers Rivia suggested"' in r["say"]
+   and 'under Activity, Approvals, "Triggers"' in r["say"]
    and "Approve" in r["say"] and "next app update" not in r["say"].lower(),
    "the suggestion says not on yet and names the exact approval screens: %s" % r["say"])
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "rivia", "stored suggested by rivia")
@@ -868,7 +868,7 @@ for name, kind in (("my_triggers", "reads"), ("suggest_trigger", "acts"), ("add_
     ok("not on yet" in e.description.lower()
        and "never say it is set up, added or on" in e.description.lower()
        and 'Settings, Speaking up, Triggers, under "Waiting for you"' in e.description
-       and 'under Activity, Approvals, "Triggers Rivia suggested"' in e.description
+       and 'under Activity, Approvals, "Triggers"' in e.description
        and "Approve" in e.description,
        "%s description warns not on yet and names the exact approval screens" % name)
 ok("Settings, Speaking up, Triggers, Add trigger" in by_name["my_triggers"].description,

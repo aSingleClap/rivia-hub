@@ -123,7 +123,7 @@ ok("Off right now" not in clause and "Switched off right now" not in clause,
 ok(off.startswith("Off right now: ")
    and "deep research (Settings -> What she can use -> Deep research)" in off
    and "health data (Settings -> What she can use -> Health data)" in off
-   and "coding jobs (Activity -> Approvals -> Agent jobs)" in off
+   and "coding jobs (Activity -> Approvals -> Coding helpers)" in off
    and "never pretend" in off,
    f"switched_off_clause names exact app screens for default-off features")
 with patch.object(toggles, "runs", return_value=False):

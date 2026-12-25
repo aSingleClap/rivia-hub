@@ -835,7 +835,7 @@ def tool_suggest(name, when_kind, when, then_text, cooldown_min=None, now=None):
     return {"ok": True, "id": trig["id"], "status": "suggested",
             "say": "Suggested, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until "
                    "he approves it. Tell him it is in the app: Settings, Speaking up, Triggers, under \"Waiting for you\" "
-                   "(also under Activity, Approvals, \"Triggers Rivia suggested\"), where he taps Approve."}
+                   "(also under Activity, Approvals, \"Triggers\"), where he taps Approve."}
 
 
 def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=None, now=None):
@@ -874,7 +874,7 @@ def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=Non
     return {"ok": True, "id": trig["id"], "status": "suggested", "author": "jordan",
             "say": "Filed, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until he "
                    "approves it. Tell him it is in the app: Settings, Speaking up, Triggers, under \"Waiting for you\" "
-                   "(also under Activity, Approvals, \"Triggers Rivia suggested\"), where he taps Approve."}
+                   "(also under Activity, Approvals, \"Triggers\"), where he taps Approve."}
 
 
 # ---------- firing ----------

@@ -449,7 +449,7 @@ def suggest_trigger(
 ) -> dict:
     """Suggests a trigger (level 2 or 3 only). It is waiting for Jordan's OK and is NOT on yet — never say it is set
     up, added or on until he approves it in the app: Settings, Speaking up, Triggers, under "Waiting for you" (also under
-    Activity, Approvals, "Triggers Rivia suggested"), where he taps Approve. A trigger can only bring up a topic in your talk
+    Activity, Approvals, "Triggers"), where he taps Approve. A trigger can only bring up a topic in your talk
     queue."""
     import rivia_triggers as triggers
 
@@ -487,7 +487,7 @@ def add_trigger(
 ) -> dict:
     """Files a trigger. Use author 'jordan' when Jordan asked for it: it is waiting for his OK and is NOT on yet —
     never say it is set up, added or on until he approves it in the app: Settings, Speaking up, Triggers, under "Waiting for
-    you" (also under Activity, Approvals, "Triggers Rivia suggested"), where he taps Approve. Use author 'rivia' only for a
+    you" (also under Activity, Approvals, "Triggers"), where he taps Approve. Use author 'rivia' only for a
     simple talk trigger of your own at ladder level 3: it runs at once and you must tell Jordan in the same reply that
     you added it. A trigger can only bring up a topic in your talk queue."""
     import rivia_triggers as triggers
@@ -797,7 +797,7 @@ REGISTRY: list[ToolEntry] = [
             "'other:<short text>' for anything not in the catalog. depends lists lowercase names of what it needs, like "
             "calendar or maps (letters, digits, _, . or -; no colons). "
             "How it goes for Jordan, when he asks how to make one: he tells you what he wants, you ask what you need to know "
-            "and file it; he approves it in the app under Activity, Approvals, Blueprints; from then on it is in the app's Activity "
+            "and file it; he approves it in the app under Activity, Approvals, Plans; from then on it is in the app's Activity "
             "screen, under Running, until it's built; the builder writes it (even a routine is written by the builder): that "
             "is Claude Code, outside this app, the next time he has it work on you, so not at once; anything new installs "
             "switched off and he turns it on in the app (a skill: Connectors, at the bottom, under Skills). A job that only runs on a schedule is a "
@@ -892,7 +892,7 @@ REGISTRY: list[ToolEntry] = [
             "it never needs a tap. Jordan can also make one himself in the app: Settings, Speaking up, Triggers, Add trigger. "
             "A trigger waiting for him is not on yet — never say it is set up, added or on until he approves it; "
             "he finds it in the app under Settings, Speaking up, Triggers, under \"Waiting for you\" (also under Activity, Approvals, "
-            "\"Triggers Rivia suggested\"), where he taps Approve."
+            "\"Triggers\"), where he taps Approve."
         ),
         label="Self",
         switch="triggers",
@@ -907,7 +907,7 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Suggests a trigger. It is waiting for Jordan's OK and is NOT on yet — never say it is set up, added or "
             "on until he approves it. Tell him he can approve it in the app: Settings, Speaking up, Triggers, under "
-            "\"Waiting for you\" (also under Activity, Approvals, \"Triggers Rivia suggested\"), where he taps Approve. Works "
+            "\"Waiting for you\" (also under Activity, Approvals, \"Triggers\"), where he taps Approve. Works "
             "only when the trigger ladder is at level 2 or 3 (Jordan sets it in the app). when_kind 'time': when is "
             "{days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, live_open, headphones, "
             "in_call, dnd, ringer_silent, quiet_place, live or audio_on, to: true or false, for_min: 0 to 120}. "
@@ -929,8 +929,8 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Files a trigger. Use author 'jordan' when Jordan asked you for it in chat: it is waiting for his OK and "
             "is NOT on yet — never say it is set up, added or on until he approves it. Tell him he can approve it in "
-            "the app: Settings, Speaking up, Triggers, under \"Waiting for you\" (also under Activity, Approvals, \"Triggers Rivia "
-            "suggested\"), where he taps Approve. Use author 'rivia' only for a simple talk trigger of your own and "
+            "the app: Settings, Speaking up, Triggers, under \"Waiting for you\" (also under Activity, Approvals, \"Triggers\""
+            "), where he taps Approve. Use author 'rivia' only for a simple talk trigger of your own and "
             "only when the trigger ladder is at level 3: it then runs at once with the default cooldown or longer, "
             "shows in his list as added by Rivia, and you must tell him in the same reply that you added it. "
             "when_kind 'time': when is {days: [mon..sun], at: 'HH:MM'}. when_kind 'change': when is {signal: app_open, "
@@ -1352,7 +1352,7 @@ def switched_off_clause() -> str:
     off_checks = [
         (not toggles.runs("research.on"), "deep research (Settings -> What she can use -> Deep research)"),
         (not toggles.runs("health.data.on"), "health data (Settings -> What she can use -> Health data)"),
-        (not toggles.runs("agent.jobs.on"), "coding jobs (Activity -> Approvals -> Agent jobs)"),
+        (not toggles.runs("agent.jobs.on"), "coding jobs (Activity -> Approvals -> Coding helpers)"),
         (not toggles.runs("notebooks"), "notebooks (Notebooks)"),
         (not toggles.runs("triggers"), "triggers (Settings -> Speaking up -> Triggers)"),
         (not any(n.startswith("calendar_") for n in listed_names), "calendar (Connectors)"),
