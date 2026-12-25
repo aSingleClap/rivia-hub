@@ -2765,39 +2765,93 @@ CHECK_WAITS_S = (0.0, 2.0, 3.0)      # a script's function takes Google a moment
 CHECK_FOR_S = 8.0                    # all looks together; his phone waits 30 s at the tap, and the change itself needs some of that
 CHECK_UNTIL_S = 18.0                 # counted from the start of the change: later than this there is no look
 ONE_LOOK_S = 5.0
+AGAIN_AFTER_S = 2.0                  # right after a script was added Google may not know its function yet
+GOOGLE_FUNCTIONS = frozenset("""SUM SUMIF SUMIFS SUMPRODUCT AVERAGE AVERAGEIF AVERAGEIFS COUNT COUNTA COUNTIF COUNTIFS COUNTBLANK COUNTUNIQUE MIN MAX
+    MEDIAN MODE ROUND ROUNDUP ROUNDDOWN INT ABS MOD SQRT POWER PRODUCT IF IFS IFERROR IFNA AND OR NOT SWITCH TRUE FALSE ISBLANK ISNUMBER ISTEXT ISERROR
+    VLOOKUP HLOOKUP XLOOKUP LOOKUP INDEX MATCH OFFSET INDIRECT ROW ROWS COLUMN COLUMNS FILTER SORT UNIQUE QUERY ARRAYFORMULA TRANSPOSE SEQUENCE
+    TODAY NOW DATE DATEVALUE DATEDIF DAY MONTH YEAR WEEKDAY WEEKNUM EDATE EOMONTH NETWORKDAYS WORKDAY TIME HOUR MINUTE SECOND TEXT VALUE CONCAT
+    CONCATENATE JOIN TEXTJOIN SPLIT LEFT RIGHT MID LEN TRIM UPPER LOWER PROPER FIND SEARCH SUBSTITUTE REPLACE REGEXMATCH REGEXEXTRACT REGEXREPLACE
+    HYPERLINK IMAGE SPARKLINE IMPORTRANGE GOOGLEFINANCE GOOGLETRANSLATE PMT FV PV NPV IRR RATE STDEV VAR LARGE SMALL RANK LET LAMBDA MAP""".split())
 
 
 def _loading(shown: str) -> bool:
     return shown.strip("# .").lower().startswith("loading")
 
 
+def _calls_script(formula: str) -> bool:
+    """Whether it calls a function that isn't one of Google's own, so one out of a script."""
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", "", formula)
+    return any(n.upper() not in GOOGLE_FUNCTIONS for n in re.findall(r"([A-Za-z_][\w.]*)\s*\(", bare))
+
+
+def _bare_grid(grid: list[list]) -> list[list]:
+    out = [["" if v is None else v for v in row] for row in grid]
+    for row in out:
+        while row and row[-1] == "":
+            row.pop()
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _enter_again(file_id: str, rng: str, rows: list[list], formulas: set[str], until: float) -> bool:
+    """The same formulas once more in the same cells (Google skips a null, so nothing else is written), and only while the range still holds
+    exactly what she wrote: he may have typed there meanwhile."""
+    left = until - time.monotonic() - AGAIN_AFTER_S
+    if left < 3.0:
+        return False
+    time.sleep(AGAIN_AFTER_S)
+    now, _rr, err = _sheet_values(file_id, rng, "FORMULA", timeout_s=min(ONE_LOOK_S, left))
+    left = until - time.monotonic()
+    if err is not None or left < 2.0 or _bare_grid(now) != _bare_grid(rows):
+        return False
+    _st, _resp, err = _google_call(
+        "PUT",
+        "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(rng)),
+        params={"valueInputOption": "USER_ENTERED"},
+        body={"range": rng, "majorDimension": "ROWS", "values": [[v if isinstance(v, str) and v in formulas else None for v in row] for row in rows]},
+        timeout_s=min(ONE_LOOK_S, left - 1.0),
+    )
+    return err is None
+
+
 def _formula_note(file_id: str, rng: str, default_sheet: str, rows: list[list], since: float) -> str | None:
     """One sentence for him about the formulas she just wrote: what Google shows in their cells now (Jordan, Dec 24: she should test her own
     formulas). None when there are none and when the look didn't work: then nothing is claimed. What comes out is named only when it is a plain
     number; any other text in a cell is outside text. since: when the change began (time.monotonic)."""
-    cells = list(_sheet_formulas_map(rng, default_sheet, rows))
+    formulas = _sheet_formulas_map(rng, default_sheet, rows)
+    cells = list(formulas)
     if not cells:
         return None
     _sh, r1, c1, _r2, _c2 = _range_box(rng, default_sheet)
-    shown: dict[str, str] = {}
     until = min(time.monotonic() + CHECK_FOR_S, since + CHECK_UNTIL_S)
-    for wait in CHECK_WAITS_S:
-        left = until - time.monotonic() - wait
-        if left < 1.0:
-            break
-        time.sleep(wait)
-        seen, _rr, err = _sheet_values(file_id, rng, "FORMATTED_VALUE", timeout_s=min(ONE_LOOK_S, left))
-        if err is not None:
-            return None
-        shown = {"%s%d" % (_col_index_to_letters((c1 or 1) + dc), (r1 or 1) + dr): str(v) for dr, row in enumerate(seen) for dc, v in enumerate(row)}
-        if not any(_loading(shown.get(c, "")) for c in cells):
-            break
+
+    def look() -> dict[str, str]:
+        shown: dict[str, str] = {}
+        for wait in CHECK_WAITS_S:
+            left = until - time.monotonic() - wait
+            if left < 1.0:
+                break
+            time.sleep(wait)
+            seen, _rr, err = _sheet_values(file_id, rng, "FORMATTED_VALUE", timeout_s=min(ONE_LOOK_S, left))
+            if err is not None:
+                return {}
+            shown = {"%s%d" % (_col_index_to_letters((c1 or 1) + dc), (r1 or 1) + dr): str(v) for dr, row in enumerate(seen) for dc, v in enumerate(row)}
+            if not any(_loading(shown.get(c, "")) for c in cells):
+                break
+        return shown
+
+    shown = look()
     if not shown:
         return None
+    unknown = {formulas[c] for c in cells if shown.get(c) in ("#NAME?", "#ERROR!") and _calls_script(formulas[c])}
+    if unknown and _enter_again(file_id, rng, rows, unknown, until):
+        shown = look() or shown
     wrong = [c for c in cells if shown.get(c) in SHEET_ERRORS]
     if wrong:
         more = "" if len(wrong) < 4 else " and 1 more shows an error" if len(wrong) == 4 else " and %d more show an error" % (len(wrong) - 3)
-        return "Careful: %s%s." % (", ".join("%s shows %s" % (c, shown[c]) for c in wrong[:3]), more)
+        new = " Google may need a minute to know a new function." if any(shown[c] == "#NAME?" and _calls_script(formulas[c]) for c in wrong) else ""
+        return "Careful: %s%s.%s" % (", ".join("%s shows %s" % (c, shown[c]) for c in wrong[:3]), more, new)
     waiting = [c for c in cells if _loading(shown.get(c, ""))]
     if waiting:
         return "%s %s still loading: ask me to look again in a minute." % (" and ".join(waiting[:2]) if len(waiting) < 3 else "%d formulas" % len(waiting), "is" if len(waiting) == 1 else "are")

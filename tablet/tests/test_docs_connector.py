@@ -676,6 +676,8 @@ class FakeGoogle:
                             cc = c1 + dc
                             while len(grid[rr]) <= cc:
                                 grid[rr].append("")
+                            if val is None:       # Google skips a null: that cell stays as it is
+                                continue
                             grid[rr][cc] = self._store_cell(val)
                             f = self._fmt_of(val)
                             if f:
@@ -1849,6 +1851,7 @@ taint.clear()
 print("Formulas: Google is asked what they show, right after his tap (Jordan, Dec 24: \"Yeah build it\")")
 files_live = sys.modules["rivia_connector_files"]
 files_live.CHECK_WAITS_S = (0, 0, 0)
+files_live.AGAIN_AFTER_S = 0
 files_live.MAX_CREATES_PER_DAY = 99       # the tests above used up today's 20
 
 
@@ -1889,7 +1892,7 @@ ok("Checked" not in r and r.endswith("D2 is still loading: ask me to look again 
 r = wrote("D2", [["=A2"]])["result_summary"]
 ok(r.endswith("Checked: D2 shows no error.") and "Ignore" not in r, "text out of a cell is never repeated: %s" % r)
 r = wrote("C2:C6", [["=NOBODY(B2)"], ["=ADD_TAX(B3)"], ["=B2/B9"], ["=NOBODY(B2)"], ["=NOBODY(B2)"]])["result_summary"]
-ok(r.endswith("Careful: C2 shows #NAME?, C3 shows #ERROR!, C4 shows #DIV/0! and 2 more show an error."), "many errors: the first three and how many more: %s" % r)
+ok(r.endswith("Careful: C2 shows #NAME?, C3 shows #ERROR!, C4 shows #DIV/0! and 2 more show an error. Google may need a minute to know a new function."), "many errors: the first three and how many more: %s" % r)
 reg.call_tool_guarded("files_read", {"file": fx})
 taint.clear()
 looks = lambda: sum(1 for m, u, *_ in FAKE.calls if m == "GET" and "FORMATTED_VALUE" in u)  # noqa: E731
@@ -1948,12 +1951,53 @@ ok(late is None and len(asked_for) == n_asked, "when the change itself took that
 ok(wrote("C3", [["+ADD_TAX(B3)"]])["result_summary"].endswith("Careful: C3 shows #ERROR!."), "a formula that starts with a plus is one too")
 ok("hecked" not in wrote("C3", [["+1 555 010 0199"]])["result_summary"], "a phone number isn't")
 r = wrote("C2:C5", [["=NOBODY(B2)"], ["=NOBODY(B2)"], ["=NOBODY(B2)"], ["=NOBODY(B2)"]])["result_summary"]
-ok(r.endswith("and 1 more shows an error."), "one more, not \"1 more show\": %s" % r)
+ok(r.endswith("and 1 more shows an error. Google may need a minute to know a new function."), "one more, not \"1 more show\": %s" % r)
 FAKE.shows["=STUCK(B2)"] = "#LOADING..."
 ok(wrote("D2", [["=STUCK(B2)"]])["result_summary"].endswith("D2 is still loading: ask me to look again in a minute."), "however Google writes it")
 split = files_live._split_sheet_range
 ok(split("'A!B'!C5:D5", "x") == ("A!B", "C5:D5") and split("'My Sheet'", "x") == ("My Sheet", "") and split("Sheet1!A1", "x") == ("Sheet1", "A1") and split("B2", "x") == ("x", "B2"),
    "a sheet's name may hold an exclamation mark: %s" % (split("'A!B'!C5:D5", "x"),))
+# Right after a script was added Google may not know its function yet: the same formula is entered once more.
+puts, real_call = [], files_live._google_call
+
+
+class Shows(dict):
+    def __getitem__(self, f):
+        return dict.__getitem__(self, f) if f != "=NEW_TAX(B2)" else "3.2" if len(puts) > 1 else "#NAME?"
+
+
+def counted(method, url, **k):
+    if method == "PUT":
+        puts.append(k.get("body"))
+    return real_call(method, url, **k)
+
+
+FAKE.shows = Shows(FAKE.shows)
+FAKE.shows.update({"=NEW_TAX(B2)": "", "=SUM(B2,,)": "#ERROR!"})
+files_live._google_call = counted
+r = wrote("C2:D2", [["=NEW_TAX(B2)", "=MONEY(B2)"]])["result_summary"]
+ok(r.endswith("Checked: 2 formulas, no errors (C2 shows 3.2).") and len(puts) == 2, "a new function: entered once more, and no false alarm: %s (%d writes)" % (r, len(puts)))
+ok(len(puts) == 2 and puts[1]["values"] == [["=NEW_TAX(B2)", None]] and puts[1]["range"] == puts[0]["range"], "only that cell, with the same formula: %s" % puts[1:])
+puts.clear()
+r = wrote("C2", [["=NOBODY(B2)"]])["result_summary"]
+ok(r.endswith("Careful: C2 shows #NAME?. Google may need a minute to know a new function.") and len(puts) == 2, "still unknown: once more, not again and again: %s" % r)
+puts.clear()
+r = wrote("C2", [["=SUM(B2,,)"]])["result_summary"]
+ok(r.endswith("Careful: C2 shows #ERROR!.") and len(puts) == 1, "Google's own function: a real mistake, not entered again: %s" % r)
+
+
+def he_types(f, g, how, **k):
+    out = real_values(f, g, how, **k)
+    if how == "FORMATTED_VALUE" and puts:
+        t_sheet_grid(fx, "Sheet1")[1][2] = "mine"
+    return out
+
+
+puts.clear()
+files_live._sheet_values = he_types
+wrote("C2", [["=NOBODY(B2)"]])
+files_live._sheet_values, files_live._google_call = real_values, real_call
+ok(len(puts) == 1 and t_sheet_grid(fx, "Sheet1")[1][2] == "mine", "he typed there meanwhile: his stays")
 ok("shows 3.2" not in "\n".join(x for x in t_log_dump().splitlines() if "connector_pending" not in x), "what comes out isn't written into her day log")
 
 google.CONNECTOR_HTTP = ORIG_HTTP
