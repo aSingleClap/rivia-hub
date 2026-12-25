@@ -868,10 +868,8 @@ class _Code:
             return True
         return any(self.changes_slides(g, bodies, seen) for g in self.names_outside(a, b) & self.functions)
 
-    def wont_work(self) -> str | None:
-        app = APPS[self.kind]
-        file = {"sheet": "Sheet", "doc": "Doc", "slides": "Slides"}[self.kind]
-        members = {self.name(i) for i in range(len(self.t)) if self.is_member(i)}
+    def bodies_and_started(self) -> tuple[dict, set[str]]:
+        """{top-level function: where its body is}, and every name that something in the script starts."""
         started = {t.text for t in self.t if t.kind == "text"}          # .addItem("Sort", "sortRows")
         bodies = {}
         for i, t in enumerate(self.t):
@@ -881,6 +879,18 @@ class _Code:
                 elif t.text in self.top:
                     o = self.t[i + 1].pair + 1
                     bodies[t.text] = (o + 1, self.t[o].pair)
+        return bodies, started
+
+    def for_cells(self) -> list[str]:
+        """The functions he can use in a cell, like =ADD_TAX(B2)."""
+        bodies, started = self.bodies_and_started()
+        return [f for f, (a, b) in bodies.items() if f not in started and f not in TRIGGERS and self.answers(a, b)]
+
+    def wont_work(self) -> str | None:
+        app = APPS[self.kind]
+        file = {"sheet": "Sheet", "doc": "Doc", "slides": "Slides"}[self.kind]
+        members = {self.name(i) for i in range(len(self.t)) if self.is_member(i)}
+        bodies, started = self.bodies_and_started()
         for f, (a, b) in bodies.items():
             if f in TRIGGERS:
                 if f != "onOpen" and self.kind != "sheet":
@@ -903,11 +913,12 @@ class _Code:
 
 def read(source, kind: str | None = None) -> dict:
     """{"problem": one plain sentence or None, "names": its top-level functions, "runs": the TRIGGERS in it, "clears": it clears or deletes
-    something in the file, "menu": it has a menu, "wont_work": why it would never work although it's allowed (only with the kind of file)}.
+    something in the file, "menu": it has a menu, "cells": its functions for a cell, "wont_work": why it would never work although it's allowed (these two only
+    with the kind of file)}.
     A trigger counts wherever its name stands, so a card can only say too much."""
     text = source if isinstance(source, str) else ""
     words = set(_IDENT_RE.findall(text))
-    out = {"problem": None, "names": [], "runs": [t for t in TRIGGERS if t in words], "clears": False, "menu": "addItem" in words, "wont_work": None}
+    out = {"problem": None, "names": [], "runs": [t for t in TRIGGERS if t in words], "clears": False, "menu": "addItem" in words, "cells": [], "wont_work": None}
     try:
         if not text.strip():
             raise _No("Script code must be non-empty JavaScript text.")
@@ -927,6 +938,7 @@ def read(source, kind: str | None = None) -> dict:
             raise _No("Script code must define at least one top-level function.")
         if kind in APPS:
             out["wont_work"] = code.wont_work()
+            out["cells"] = code.for_cells() if kind == "sheet" else []
     except _No as e:
         out["problem"] = str(e)
     except RecursionError:

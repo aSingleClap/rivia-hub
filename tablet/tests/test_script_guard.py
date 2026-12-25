@@ -256,6 +256,9 @@ for kind, app in (("doc", "DocumentApp"), ("slides", "SlidesApp")):
 ok(guard.read(menu("SpreadsheetApp", "addTotals") + TOTAL, "sheet")["menu"] is True and guard.read(TOTAL, "sheet")["menu"] is False, "whether it has a menu")
 ok(guard.read("function f() { UrlFetchApp.fetch('x'); }", "sheet")["wont_work"] is None, "what isn't allowed has its own sentence")
 ok(guard.read(TOTAL)["wont_work"] is None, "without the kind of file nothing is said")
+r = guard.read("function onEdit(e) { help(); } function help() { return 1; } function ADD_TAX(a) { return a * 0.08; } function NET(a) { return a / 1.08; }", "sheet")
+ok(r["cells"] == ["ADD_TAX", "NET"], "which functions are for a cell: %s" % r["cells"])
+ok(guard.read("function f() { return 1; }", "doc")["cells"] == [] and guard.read("function f() { return 1; }")["cells"] == [], "only a Sheet has cells")
 
 print("\n%d checks, %d failed" % (CHECKS, len(FAILED)))
 for f in FAILED:

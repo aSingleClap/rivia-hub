@@ -1397,13 +1397,14 @@ def _file_create(kind: str, title: str, content: dict | list | str = "", chat_id
 
     _remember_created(file_id, k, sheet_name)
     note = "Created %s: %s" % (KIND_LABELS[k], _safe_log_title(clean_title))
-    return _with_tap_note(kit.ok(
+    made = kit.ok(
         id=file_id,
         kind=k,
         title=clean_title,
         link=link,
         log={"note": note, "details": ""},
-    ))
+    )
+    return _with_formula_note(made, file_id, target_range, sheet_name, sheet_rows) if k == "sheet" and sheet_rows else made
 
 
 # ---------- Tool 3: files_read (file_read) ----------
@@ -1871,7 +1872,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
         unchanged = _sheet_unchanged_since_seen(file_id, sheet_name)
         had_reads = bool(_db_sheet_reads(file_id))
         target_range = "%s!A1" % sheet_name
-        _st, _resp, err = _google_call(
+        _st, resp, err = _google_call(
             "POST",
             "%s/%s/values/%s:append" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
             params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
@@ -1886,7 +1887,8 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
             _db_set_sheet_stale(file_id, True)
         _db_touch_updated(file_id)
         summary_op = _describe_edit_op("sheet", change)
-        return kit.ok(
+        landed = (resp.get("updates") or {}).get("updatedRange") if isinstance(resp, dict) else None
+        return _with_formula_note(kit.ok(
             id=file_id,
             kind="sheet",
             title=rec["title"],
@@ -1894,7 +1896,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
             rows_written=len(rows),
             change_summary=summary_op,
             log={"note": "Edited Google Sheet: %s (%s)" % (_safe_log_title(rec["title"]), summary_op), "details": ""},
-        )
+        ), file_id, landed, sheet_name, rows)
 
     target_range, terr = _sheet_target(change, op, rows, sheet_name)
     if terr is not None:
@@ -1919,7 +1921,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
     _remember_sheet_after_write(file_id, sheet_name)
     _db_touch_updated(file_id)
     summary_op = _describe_edit_op("sheet", change)
-    return kit.ok(
+    return _with_formula_note(kit.ok(
         id=file_id,
         kind="sheet",
         title=rec["title"],
@@ -1928,7 +1930,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
         rows_written=len(rows),
         change_summary=summary_op,
         log={"note": "Edited Google Sheet: %s (%s)" % (_safe_log_title(rec["title"]), summary_op), "details": ""},
-    )
+    ), file_id, target_range, sheet_name, rows)
 
 
 def _slides_seen_fail(rec: dict, pres: dict, code: str, msg: str, she_sees_it: bool = True) -> dict:
@@ -2751,6 +2753,46 @@ def _sheet_formulas_map(rng: str, default_sheet: str, formula_rows: list[list]) 
             if isinstance(v, str) and v.lstrip().startswith("="):
                 out["%s%d" % (_col_index_to_letters(c1 + dc), r1 + dr)] = v
     return out
+
+
+SHEET_ERRORS = frozenset("#ERROR! #NAME? #REF! #VALUE! #DIV/0! #N/A #NUM! #NULL!".split())
+_PLAIN_NUMBER_RE = re.compile(r"[-+(]?[$€£]?\d[\d.,]{0,15}\)?%?\Z")
+CHECK_WAITS_S = (0.0, 2.0, 3.0)      # a script's function takes Google a moment: until then its cell shows "Loading..."
+
+
+def _formula_note(file_id: str, rng: str, default_sheet: str, rows: list[list]) -> str | None:
+    """One sentence for him about the formulas she just wrote: what Google shows in their cells now (Jordan, Dec 24: she should test her own
+    formulas). None when there are none and when the look didn't work: then nothing is claimed. What comes out is named only when it is a plain
+    number; any other text in a cell is outside text."""
+    cells = list(_sheet_formulas_map(rng, default_sheet, rows))
+    if not cells:
+        return None
+    _sh, r1, c1, _r2, _c2 = _range_box(rng, default_sheet)
+    shown: dict[str, str] = {}
+    for wait in CHECK_WAITS_S:
+        time.sleep(wait)
+        seen, _rr, err = _sheet_values(file_id, rng, "FORMATTED_VALUE")
+        if err is not None:
+            return None
+        shown = {"%s%d" % (_col_index_to_letters((c1 or 1) + dc), (r1 or 1) + dr): str(v) for dr, row in enumerate(seen) for dc, v in enumerate(row)}
+        if not any(shown.get(c, "").startswith("Loading") for c in cells):
+            break
+    wrong = [c for c in cells if shown.get(c) in SHEET_ERRORS]
+    if wrong:
+        more = " and %d more show an error" % (len(wrong) - 3) if len(wrong) > 3 else ""
+        return "Careful: %s%s." % (", ".join("%s shows %s" % (c, shown[c]) for c in wrong[:3]), more)
+    waiting = [c for c in cells if shown.get(c, "").startswith("Loading")]
+    if waiting:
+        return "%s %s still loading: ask me to look again in a minute." % (" and ".join(waiting[:2]) if len(waiting) < 3 else "%d formulas" % len(waiting), "is" if len(waiting) == 1 else "are")
+    number = next(("%s shows %s" % (c, shown[c]) for c in cells if _PLAIN_NUMBER_RE.match(shown.get(c, ""))), None)
+    if len(cells) == 1:
+        return "Checked: %s." % (number or "%s shows no error" % cells[0])
+    return "Checked: %d formulas, no errors%s." % (len(cells), " (%s)" % number if number else "")
+
+
+def _with_formula_note(rep: dict, file_id: str, rng, default_sheet: str, rows: list[list]) -> dict:
+    note = _formula_note(file_id, rng, default_sheet, rows) if isinstance(rng, str) and rng else None
+    return dict(rep, tap_note=note) if note else rep
 
 
 def _remember_sheet_after_write(file_id: str, default_sheet: str) -> None:

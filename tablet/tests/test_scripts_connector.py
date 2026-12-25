@@ -431,7 +431,7 @@ try:
         chg_ok = mod_scripts.script_change("Budget", "Change tax rate to 8 percent", "function TAXED(p) { return p * 1.08; }")
         ok(chg_ok["ok"] is True
            and "spreadsheets/d/" in chg_ok.get("link", "")
-           and chg_ok.get("message") == "Reload the file, then it works. Google asks nothing for this one.",
+           and chg_ok.get("tap_note") == "Ready for a cell, like =TAXED(...). Ask me to put it in, and I'll check what it shows.",
            "scripts_change succeeds after read_first counted as seen, returns link + reload notice")
     finally:
         connectors._CURRENT_KIND.reset(cv_k)
@@ -709,7 +709,7 @@ try:
         posts_after = sum(1 for m, u, _ in FAKE.calls if m == "POST" and u.endswith("/v1/projects"))
         ok(r_fill["ok"] is True and r_fill["script_id"] == empty_sid and r_fill["state"] == "ready"
            and posts_after == posts_mid
-           and r_fill["message"].startswith("Reload the file, then it works."),
+           and r_fill["tap_note"].startswith("Ready for a cell, like =track(...)."),
            "next scripts_add fills same empty project without creating a second one")
 
         # Now and then Google's script service answers 500 when a script is made, above all in the first seconds of a new file (6 of 21 times, Dec 24).
@@ -880,10 +880,17 @@ try:
        and "permission" not in mod_scripts.script_add_summary("Tracker", "Count the rows", "function rowsNow() { return 1; }"), "the card tells him beforehand: %s"
        % mod_scripts.script_add_summary("Tracker", "Write the total", MENU))
     ok(len(mod_scripts.script_add_summary("Tracker", "x" * 200, MENU.replace("addTotal", "addTotal" + "y" * 60))) <= 300, "a card stays short")
-    ok(mod_scripts._how_to_use(MENU).startswith("Reload the file: after about five seconds") and "whether it's really you" in mod_scripts._how_to_use(MENU), "and she knows what he'll see")
+    # What he reads right after his tap, and she hears with his next message.
+    use = mod_scripts._how_to_use
+    ok(use(MENU, "sheet").startswith("Reload the file: its menu is there after about five seconds.") and "permission" in use(MENU, "sheet"), "a menu: %s" % use(MENU, "sheet"))
+    ok(use("function onEdit(e) { e.range.setNote('x'); }", "sheet") == "Reload the file, then it works by itself.", "what runs by itself")
+    ok(use("function " + "A" * 90 + "(x) { return x; }", "sheet").startswith("Ready for a cell"), "a function for a cell, even with a very long name")
+    ok(all(len(use(c, k)) <= 160 for c, k in ((MENU, "sheet"), ("function onEdit(e) {}", "sheet"), ("function " + "A" * 90 + "(x) { return x; }", "sheet"))), "short enough to be shown")
 
     first = asked("scripts_add", file="Tracker", what="Count the rows", code="function rowsNow() { return 1; }\nfunction helper() { return 2; }")
-    ok(tapped(first).get("state") == "confirmed", "added after his tap")
+    r_first = tapped(first)
+    ok(r_first.get("state") == "confirmed" and r_first["result_summary"].endswith("Ready for a cell, like =rowsNow(...). Ask me to put it in, and I'll check what it shows."),
+       "added after his tap, and he reads how to use it: %s" % r_first.get("result_summary"))
     tr_id = next(x["script_id"] for x in mod_scripts.script_list()["scripts"] if x["file_id"] == EMPTY_SHEET_ID)
 
     # The card for a change says what goes away.
