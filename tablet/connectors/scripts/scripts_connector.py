@@ -57,6 +57,7 @@ TAP_NOTES = {
     "file_gone": "I can't find that file in your Google Drive any more.",
     "not_found": "That script or file isn't there any more.",
     "google_not_ready": "Nothing added yet: Google wasn't ready for this file, which happens when it's brand new. Ask me again in a minute.",
+    "google_limit": "Nothing added: Google's limit of 50 new scripts a day is used up. It works again tomorrow. Changing a script that's there still works.",
     "empty": "The place for the script is ready, but the code didn't go in. Ask me to try again.",
 }
 TAP_NOTE_ELSE = "That didn't work: Google didn't take the script. Ask me to try again."
@@ -668,6 +669,9 @@ def _script_add(file: str, what: str, code: str, chat_id: str) -> dict:
         if err_c is not None:
             if st_c == 404:
                 return _fail("file_gone", "I can't find that file in your Google Drive any more.")
+            if st_c == 429:
+                return _fail("google_limit", "Google takes 50 new scripts a day for one account, and today's are used up. Nothing was added. "
+                                             "Changing a script that is already there still works. Offer it again tomorrow.")
             if st_c >= 500:
                 return _fail("google_not_ready", "Google wasn't ready to take a script for this file; that happens when the file was just made. "
                                                  "Nothing was added. Offer it again in about a minute.")

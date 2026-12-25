@@ -738,6 +738,11 @@ try:
         n_c, FAKE.errors = creates(), [(400, {"error": {"code": 400, "message": "Bad", "status": "INVALID_ARGUMENT"}})]
         r = mod_scripts.script_add("Fresh two", "Track rows", "function track() { return 1; }")
         ok(r["ok"] is False and creates() == n_c + 1, "a real refusal isn't repeated: %s" % r["code"])
+        # 50 new scripts a day is Google's limit for one account (reached for real on Dec 24, by our own tests).
+        n_c, FAKE.errors = creates(), [(429, {"error": {"code": 429, "message": "Resource has been exhausted (e.g. check quota).", "status": "RESOURCE_EXHAUSTED"}})]
+        r = mod_scripts.script_add("Fresh two", "Track rows", "function track() { return 1; }")
+        ok(r["ok"] is False and r["code"] == "google_limit" and creates() == n_c + 1 and "tomorrow" in r["tap_note"] and "50" in r["tap_note"] and len(r["tap_note"]) <= 160,
+           "the day's limit: he reads that it works again tomorrow: %s" % r["tap_note"])
         mod_scripts.CREATE_AGAIN_AFTER_S = pause
 
         # Gone project (404 in Google): forget it in scripts.db and say so

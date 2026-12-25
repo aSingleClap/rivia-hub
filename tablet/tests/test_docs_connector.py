@@ -419,6 +419,9 @@ class FakeGoogle:
                     continue
                 val = self._eval(grid, v) if isinstance(v, str) and v.startswith("=") else v
                 fmt = fmts.get((r, c))
+                if fmt == "stuck":
+                    o.append("#ERROR!")
+                    continue
                 if isinstance(val, bool):
                     o.append("TRUE" if val else "FALSE")
                 elif isinstance(val, (int, float)):
@@ -678,8 +681,19 @@ class FakeGoogle:
                                 grid[rr].append("")
                             if val is None:       # Google skips a null: that cell stays as it is
                                 continue
+                            before = grid[rr][cc]
                             grid[rr][cc] = self._store_cell(val)
                             f = self._fmt_of(val)
+                            if grid[rr][cc] in getattr(self, "hiccup", ()):
+                                # Entered before Google knew the script's function: #ERROR! stays, also when the same formula is entered over it;
+                                # only an emptied cell calculates it anew (real Google, Dec 24).
+                                key = (fid, sh, rr, cc)
+                                if before == "" and key in self.hiccuped:
+                                    fm.pop((rr, cc), None)
+                                else:
+                                    self.hiccuped.add(key)
+                                    fm[(rr, cc)] = "stuck"
+                                continue
                             if f:
                                 fm[(rr, cc)] = f
                             else:
@@ -1957,13 +1971,8 @@ ok(wrote("D2", [["=STUCK(B2)"]])["result_summary"].endswith("D2 is still loading
 split = files_live._split_sheet_range
 ok(split("'A!B'!C5:D5", "x") == ("A!B", "C5:D5") and split("'My Sheet'", "x") == ("My Sheet", "") and split("Sheet1!A1", "x") == ("Sheet1", "A1") and split("B2", "x") == ("x", "B2"),
    "a sheet's name may hold an exclamation mark: %s" % (split("'A!B'!C5:D5", "x"),))
-# Right after a script was added Google may not know its function yet: the same formula is entered once more.
+# A cell filled before Google knew the script's function stays on #ERROR!: she empties it and enters the formula once more, before he gets a false alarm.
 puts, real_call = [], files_live._google_call
-
-
-class Shows(dict):
-    def __getitem__(self, f):
-        return dict.__getitem__(self, f) if f != "=NEW_TAX(B2)" else "3.2" if len(puts) > 1 else "#NAME?"
 
 
 def counted(method, url, **k):
@@ -1972,18 +1981,21 @@ def counted(method, url, **k):
     return real_call(method, url, **k)
 
 
-FAKE.shows = Shows(FAKE.shows)
-FAKE.shows.update({"=NEW_TAX(B2)": "", "=SUM(B2,,)": "#ERROR!"})
+FAKE.hiccup, FAKE.hiccuped = {"=NEW_TAX(B2)"}, set()
+FAKE.shows.update({"=NEW_TAX(B2)": "3.2", "=SUM(B2,,)": "#ERROR!"})
 files_live._google_call = counted
 r = wrote("C2:D2", [["=NEW_TAX(B2)", "=MONEY(B2)"]])["result_summary"]
-ok(r.endswith("Checked: 2 formulas, no errors (C2 shows 3.2).") and len(puts) == 2, "a new function: entered once more, and no false alarm: %s (%d writes)" % (r, len(puts)))
-ok(len(puts) == 2 and puts[1]["values"] == [["=NEW_TAX(B2)", None]] and puts[1]["range"] == puts[0]["range"], "only that cell, with the same formula: %s" % puts[1:])
+ok(r.endswith("Checked: 2 formulas, no errors (C2 shows 3.2)."), "a brand-new function: no false alarm: %s" % r)
+ok([p["values"] for p in puts[1:]] == [[["", None]], [["=NEW_TAX(B2)", None]]] and all(p["range"] == puts[0]["range"] for p in puts), "emptied and entered again, only that cell: %s" % puts[1:])
 puts.clear()
 r = wrote("C2", [["=NOBODY(B2)"]])["result_summary"]
-ok(r.endswith("Careful: C2 shows #NAME?. Google may need a minute to know a new function.") and len(puts) == 2, "still unknown: once more, not again and again: %s" % r)
+ok(r.endswith("Careful: C2 shows #NAME?. Google may need a minute to know a new function.") and len(puts) == 1, "a name Google doesn't know: entering it again doesn't help, so it isn't done: %s" % r)
 puts.clear()
 r = wrote("C2", [["=SUM(B2,,)"]])["result_summary"]
-ok(r.endswith("Careful: C2 shows #ERROR!.") and len(puts) == 1, "Google's own function: a real mistake, not entered again: %s" % r)
+ok(r.endswith("Careful: C2 shows #ERROR!.") and len(puts) == 1, "Google's own function: a real mistake: %s" % r)
+puts.clear()
+r = wrote("C2", [["=ADD_TAX(B3)"]])["result_summary"]
+ok(r.endswith("Careful: C2 shows #ERROR!.") and len(puts) == 3 and t_sheet_grid(fx, "Sheet1")[1][2] == "=ADD_TAX(B3)", "a real mistake in a script's function: tried once more, then said, and the formula is still there: %s" % r)
 
 
 def he_types(f, g, how, **k):
@@ -1995,9 +2007,39 @@ def he_types(f, g, how, **k):
 
 puts.clear()
 files_live._sheet_values = he_types
-wrote("C2", [["=NOBODY(B2)"]])
-files_live._sheet_values, files_live._google_call = real_values, real_call
+wrote("C2", [["=ADD_TAX(B3)"]])
+files_live._sheet_values = real_values
 ok(len(puts) == 1 and t_sheet_grid(fx, "Sheet1")[1][2] == "mine", "he typed there meanwhile: his stays")
+
+
+def google_fails(from_put, times):
+    left = [times]
+
+    def call(method, url, **k):
+        if method == "PUT":
+            puts.append(k.get("body"))
+            if len(puts) >= from_put and left[0] > 0:
+                left[0] -= 1
+                return 500, None, {"ok": False, "code": "files_http"}
+        return real_call(method, url, **k)
+    return call
+
+
+FAKE.hiccuped.clear()
+puts.clear()
+files_live._sheet_values = lambda f, g, how, **k: ([["#ERROR!"]], g, None)
+note = files_live._formula_note(fx, "Sheet1!C2", "Sheet1", [["=ADD_TAX(B3)"]], since=files_live.time.monotonic() - 9.0)
+files_live._sheet_values = real_values
+ok(note == "Careful: C2 shows #ERROR!." and not puts, "the change itself was slow: no second try, his phone is waiting: %s" % note)
+files_live._google_call = google_fails(3, 1)       # her formula doesn't go back in at the first try
+r = wrote("C2", [["=NEW_TAX(B2)"]])["result_summary"]
+ok(r.endswith("Checked: C2 shows 3.2.") and t_sheet_grid(fx, "Sheet1")[1][2] == "=NEW_TAX(B2)", "Google stumbles once: entered again: %s" % r)
+FAKE.hiccuped.clear()
+puts.clear()
+files_live._google_call = google_fails(3, 9)
+r = wrote("C2", [["=NEW_TAX(B2)"]])["result_summary"]
+files_live._google_call = real_call
+ok(r.endswith("Careful: C2 is empty now, Google didn't take the formula back. Ask me to enter it again."), "the worst case is said plainly, never hidden: %s" % r)
 ok("shows 3.2" not in "\n".join(x for x in t_log_dump().splitlines() if "connector_pending" not in x), "what comes out isn't written into her day log")
 
 google.CONNECTOR_HTTP = ORIG_HTTP

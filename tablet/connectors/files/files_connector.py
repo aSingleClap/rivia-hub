@@ -2765,7 +2765,8 @@ CHECK_WAITS_S = (0.0, 2.0, 3.0)      # a script's function takes Google a moment
 CHECK_FOR_S = 8.0                    # all looks together; his phone waits 30 s at the tap, and the change itself needs some of that
 CHECK_UNTIL_S = 18.0                 # counted from the start of the change: later than this there is no look
 ONE_LOOK_S = 5.0
-AGAIN_AFTER_S = 2.0                  # right after a script was added Google may not know its function yet
+AGAIN_IF_WITHIN_S = 8.0              # the second try takes a few seconds itself: only after a change that went quickly
+AGAIN_AFTER_S = 2.0                  # right after a script was added Google doesn't always know its function yet
 GOOGLE_FUNCTIONS = frozenset("""SUM SUMIF SUMIFS SUMPRODUCT AVERAGE AVERAGEIF AVERAGEIFS COUNT COUNTA COUNTIF COUNTIFS COUNTBLANK COUNTUNIQUE MIN MAX
     MEDIAN MODE ROUND ROUNDUP ROUNDDOWN INT ABS MOD SQRT POWER PRODUCT IF IFS IFERROR IFNA AND OR NOT SWITCH TRUE FALSE ISBLANK ISNUMBER ISTEXT ISERROR
     VLOOKUP HLOOKUP XLOOKUP LOOKUP INDEX MATCH OFFSET INDIRECT ROW ROWS COLUMN COLUMNS FILTER SORT UNIQUE QUERY ARRAYFORMULA TRANSPOSE SEQUENCE
@@ -2794,25 +2795,27 @@ def _bare_grid(grid: list[list]) -> list[list]:
     return out
 
 
-def _enter_again(file_id: str, rng: str, rows: list[list], formulas: set[str], until: float) -> bool:
-    """The same formulas once more in the same cells (Google skips a null, so nothing else is written), and only while the range still holds
-    exactly what she wrote: he may have typed there meanwhile."""
-    left = until - time.monotonic() - AGAIN_AFTER_S
-    if left < 3.0:
-        return False
+def _enter_again(file_id: str, rng: str, rows: list[list], formulas: set[str], until: float) -> str:
+    """A cell filled before Google knew the script's function stays on #ERROR!. The same formula over itself changes nothing: only an emptied
+    cell is calculated anew (tried with real Sheets, Dec 24). So these cells are emptied and filled again, nothing else (Google skips a null), and
+    only while the range still holds exactly what she wrote: he may have typed there meanwhile. "again", "empty" (Google didn't take a formula
+    back) or "" (nothing done)."""
+    if until - time.monotonic() < AGAIN_AFTER_S + 3.0:
+        return ""
     time.sleep(AGAIN_AFTER_S)
-    now, _rr, err = _sheet_values(file_id, rng, "FORMULA", timeout_s=min(ONE_LOOK_S, left))
-    left = until - time.monotonic()
-    if err is not None or left < 2.0 or _bare_grid(now) != _bare_grid(rows):
-        return False
-    _st, _resp, err = _google_call(
-        "PUT",
-        "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(rng)),
-        params={"valueInputOption": "USER_ENTERED"},
-        body={"range": rng, "majorDimension": "ROWS", "values": [[v if isinstance(v, str) and v in formulas else None for v in row] for row in rows]},
-        timeout_s=min(ONE_LOOK_S, left - 1.0),
-    )
-    return err is None
+    now, _rr, err = _sheet_values(file_id, rng, "FORMULA", timeout_s=ONE_LOOK_S)
+    if err is not None or until - time.monotonic() < 2.0 or _bare_grid(now) != _bare_grid(rows):
+        return ""
+
+    def put(what) -> bool:
+        body = {"range": rng, "majorDimension": "ROWS", "values": [[what(v) if isinstance(v, str) and v in formulas else None for v in row] for row in rows]}
+        _st, _resp, perr = _google_call("PUT", "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(rng)),
+                                        params={"valueInputOption": "USER_ENTERED"}, body=body, timeout_s=ONE_LOOK_S)
+        return perr is None
+
+    put(lambda v: "")
+    # Whatever came back: the formula has to be in the cell again.
+    return "again" if put(lambda v: v) or put(lambda v: v) else "empty"
 
 
 def _formula_note(file_id: str, rng: str, default_sheet: str, rows: list[list], since: float) -> str | None:
@@ -2844,8 +2847,14 @@ def _formula_note(file_id: str, rng: str, default_sheet: str, rows: list[list], 
     shown = look()
     if not shown:
         return None
-    unknown = {formulas[c] for c in cells if shown.get(c) in ("#NAME?", "#ERROR!") and _calls_script(formulas[c])}
-    if unknown and _enter_again(file_id, rng, rows, unknown, until):
+    stuck = [c for c in cells if shown.get(c) == "#ERROR!" and _calls_script(formulas[c])]
+    quick = time.monotonic() - since < AGAIN_IF_WITHIN_S
+    done = _enter_again(file_id, rng, rows, {formulas[c] for c in stuck}, until) if stuck and quick else ""
+    if done == "empty":
+        return "Careful: %s %s empty now, Google didn't take the formula back. Ask me to enter it again." % (
+            " and ".join(stuck[:2]) if len(stuck) < 3 else "%d cells" % len(stuck), "is" if len(stuck) == 1 else "are")
+    if done:
+        until = max(until, time.monotonic() + ONE_LOOK_S)
         shown = look() or shown
     wrong = [c for c in cells if shown.get(c) in SHEET_ERRORS]
     if wrong:
