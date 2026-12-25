@@ -164,23 +164,24 @@ def _summary(now=None):
     with closing(db):
         if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
             return 0, 0
-        rows = db.execute(
-            "select source, source_id, ignored_at, topic, why from talk_queue where status='waiting' order by id"
-        ).fetchall()
-        rows = [r for r in rows if not _switched_off(r[0], r[1])]
+        fields = ("id", "source", "source_id", "ignored_at", "topic", "why")
+        rows = [dict(zip(fields, r)) for r in db.execute(
+            "select %s from talk_queue where status='waiting' order by id" % ", ".join(fields))]
+        rows = [r for r in rows if not _switched_off(r["source"], r["source_id"])]
         if not rows:
             return 0, 0
         gone = forgotten()
         ts = routines._now(now)
         import rivia_followups as followups
+        _whole_notes(db, rows)   # judged by all of it, as in read_waiting
         fresh = held = 0
-        for src, sid, ign, topic, why in rows:
-            if _followup(src, sid):
-                if not followups.waiting_deliverable(db, sid, ts, gone):
+        for r in rows:
+            if _followup(r["source"], r["source_id"]):
+                if not followups.waiting_deliverable(db, r["source_id"], ts, gone):
                     continue
-            elif gone.hides("%s %s" % (topic, why)):
+            elif gone.hides("%s %s" % (r["topic"], r["why"])):
                 continue
-            if ign is None:
+            if r["ignored_at"] is None:
                 fresh += 1
             else:
                 held += 1
@@ -322,6 +323,18 @@ def acknowledge(action, ids, *, now=None):
         ).rowcount
 
 
+def _whole_notes(db, rows):
+    """A routine's note waits in the queue with its first 120 characters. She gets all of it. Returns the notes' ids."""
+    ids = {}
+    for row in rows:
+        if row["source"] in ("routine", "goal") and str(row["source_id"]).isdigit():
+            note = db.execute("select text from notes where id=?", (int(row["source_id"]),)).fetchone()
+            if note is not None and note[0].strip()[:120] == row["topic"]:
+                row["topic"] = note[0]
+                ids[row["id"]] = int(row["source_id"])
+    return ids
+
+
 def read_waiting(*, now=None):
     if routines.in_practice_mode() or rules.current_origin() != "chat" or not speaking_enabled():
         return []
@@ -344,6 +357,7 @@ def read_waiting(*, now=None):
             "select id,created,topic,why,source,source_id,untrusted from talk_queue "
             "where status='waiting' and ignored_at is null order by id"
         )]
+        notes = _whole_notes(db, raw_rows)
         off = [r["source_id"] for r in raw_rows if _switched_off(r["source"], r["source_id"])]
         drop_waiting(source="checkin", source_ids=off, con=db)
         # What he asked her to forget stays waiting (a follow-up is checked by its own text, in deliver_waiting).
@@ -361,6 +375,9 @@ def read_waiting(*, now=None):
         else:
             db.executemany("update talk_queue set status='told', told_at=? where id=?", [(ts, r["id"]) for r in raw_rows])
             rows = raw_rows
+        # Told now, so it doesn't wait a second time among her routine notes.
+        db.executemany("update notes set status='seen', seen_at=? where id=? and status='waiting'",
+                       [(ts, notes[row["id"]]) for row in rows if row["id"] in notes])
         if any(row["untrusted"] for row in rows):
             import rivia_taint
             rivia_taint.mark("routine_note", now=routines._taint_now(now))

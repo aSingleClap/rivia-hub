@@ -21,6 +21,7 @@
 #   - Gate 5 practice_mode fakes every "acts" tool without running, confirming, writing Google, or logging day-log rows.
 import contextlib
 import contextvars
+import importlib
 import inspect
 import json
 import math
@@ -53,6 +54,13 @@ ROUTINE_KEYS = frozenset({
 })
 TOOL_RUNS_KEYS = frozenset({"type", "tool", "args"})
 SKILL_RUNS_KEYS = frozenset({"type", "skill"})
+JOB_RUNS_KEYS = frozenset({"type", "job"})
+# Core jobs Jordan's plan asked for (not tools): nothing outside this table can be named in a job routine.
+JOBS = {
+    "blocked_mail": ("rivia_mail_sort", "run_blocked"),
+    "tech_news": ("rivia_mail_sort", "run_tech_news"),
+}
+READY_NOTE = "__ready_note__"
 SCHEDULE_KEYS = frozenset({"daily_at", "weekly", "every_min", "on_trigger"})
 WEEKLY_KEYS = frozenset({"days", "at"})
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -477,8 +485,22 @@ def _check_runs(
                 known_sk = _known_skills(connectors_root=connectors_root, skills_root=skills_root)
                 if sname not in known_sk:
                     problems.append("Unknown skill '%s' in runs." % sname)
+    elif rtype == "job":
+        keys = set(runs.keys())
+        missing = sorted(JOB_RUNS_KEYS - keys)
+        if missing:
+            problems.append("Missing key(s) in runs: %s." % ", ".join(missing))
+        extra = sorted(keys - JOB_RUNS_KEYS)
+        if extra:
+            problems.append("Unknown key(s) in runs: %s." % ", ".join(extra))
+        if "job" in runs:
+            jname = runs["job"]
+            if not isinstance(jname, str) or not jname.strip():
+                problems.append("runs.job must be a non-empty job name.")
+            elif jname not in JOBS:
+                problems.append("Unknown job '%s' in runs." % jname)
     else:
-        problems.append("runs.type must be 'tool' or 'skill'.")
+        problems.append("runs.type must be 'tool', 'skill', or 'job'.")
 
 
 def check_routine(
@@ -879,8 +901,11 @@ def clear_presence() -> None:
         _PRESENCE = None
 
 
-def _cap_note(text: str, limit: int = NOTE_MAX) -> str:
-    clean = " ".join((text or "").split())
+def _cap_note(text: str, limit: int = NOTE_MAX, *, keep_lines: bool = False) -> str:
+    if keep_lines:
+        clean = "\n".join(" ".join(line.split()) for line in (text or "").splitlines() if line.strip())
+    else:
+        clean = " ".join((text or "").split())
     if not clean:
         clean = "(empty note)"
     if len(clean) <= limit:
@@ -900,12 +925,13 @@ def add_note(
     source: str = "routine",
     queued=None,
     now=None,
+    keep_lines: bool = False,
 ) -> dict:
     """Store a note and its optional talk topic atomically."""
     if not isinstance(speak, bool):
         raise ValueError("speak must be a boolean")
     ts = _now(now)
-    clean_text = _cap_note(text, NOTE_MAX)
+    clean_text = _cap_note(text, NOTE_MAX, keep_lines=keep_lines)
     unt = 1 if untrusted else 0
     spk = 1 if (presence_speak_ok(now=ts) if speak_ok is None else bool(speak_ok)) else 0
     con = _open_rw()
@@ -929,7 +955,8 @@ def add_note(
                                 (nid, routine, queued["started"]))
             if speak:
                 import rivia_speak
-                rivia_speak.enqueue(clean_text, str(routine), source, nid, now=ts, con=con, untrusted=bool(unt))
+                why = _ROUTINES.get(routine, {}).get("label") or str(routine)
+                rivia_speak.enqueue(clean_text, why, source, nid, now=ts, con=con, untrusted=bool(unt))
             con.execute("commit")
         except Exception:
             con.execute("rollback")
@@ -1159,9 +1186,22 @@ def write_notes():
             return
         db.row_factory = sqlite3.Row
         while not _stopping.is_set():
-            row = db.execute("select * from note_queue order by id limit 1").fetchone()
-            if not row or active(_now()):
+            if active(_now()):
+                row = db.execute("select * from note_queue where prompt=? order by id limit 1",
+                                 (READY_NOTE,)).fetchone()
+            else:
+                row = db.execute("select * from note_queue order by id limit 1").fetchone()
+            if not row:
                 return
+            if row["prompt"] == READY_NOTE:
+                text = (row["results"] or "").strip()
+                if not text:
+                    with contextlib.closing(_open_rw()) as wdb:
+                        wdb.execute("delete from note_queue where id=?", (row["id"],))
+                    continue
+                add_note(row["name"], text, untrusted=bool(row["outside"]), speak=bool(row["speak"]),
+                         source="goal" if row["job_run"] else "routine", queued=row, keep_lines=True)
+                continue
             text = local_note(row["name"], row["results"], row["prompt"], outside=row["outside"])
             if _stopping.is_set():
                 return
@@ -1455,6 +1495,82 @@ def _execute_skill_step(
                               prompt=prompt, skipped=skipped_tools))
 
 
+def _execute_job_step(
+    routine_name: str,
+    job_name: str,
+    *,
+    now_ts: float,
+    practice: bool = False,
+    speak: bool = False,
+    force_outside: bool = False,
+) -> dict:
+    spec = JOBS.get(job_name)
+    if spec is None:
+        return {
+            "status": "failed",
+            "calls": [{"tool": job_name, "args": {}, "result": None, "practice": bool(practice), "untrusted": False}],
+            "skipped_tools": [],
+            "note": None,
+            "note_id": None,
+            "error": "unknown job %r" % job_name,
+        }
+    mod_name, fn_name = spec
+    try:
+        mod = importlib.import_module(mod_name)
+        fn = getattr(mod, fn_name)
+        res = fn(now=now_ts, practice=practice)
+    except Exception as exc:  # noqa: BLE001
+        _log("job %s failed (%s)" % (job_name, type(exc).__name__))
+        res = {"status": "failed", "note": "", "untrusted": False}
+    if not isinstance(res, dict):
+        res = {"status": "failed", "note": "", "untrusted": False}
+    status = str(res.get("status") or "failed")
+    if status not in ("ok", "blocked", "failed"):
+        status = "failed"
+    raw_note = res.get("note")
+    note_text = raw_note.strip() if isinstance(raw_note, str) else ""
+    is_unt = bool(res.get("untrusted") or force_outside)
+    call_rec = {
+        "tool": job_name,
+        "args": {},
+        "result": {"status": status},
+        "practice": bool(practice),
+        "untrusted": is_unt,
+    }
+    if practice:
+        note = (
+            {
+                "routine": routine_name,
+                "text": note_text,
+                "untrusted": is_unt,
+                "speak_ok": presence_speak_ok(now=now_ts),
+            }
+            if note_text else None
+        )
+        return {
+            "status": status,
+            "calls": [call_rec],
+            "skipped_tools": [],
+            "note": note,
+            "note_id": None,
+        }
+    out = {
+        "status": status,
+        "calls": [call_rec],
+        "skipped_tools": [],
+        "note": None,
+        "note_id": None,
+    }
+    if note_text:
+        out["deferred"] = {
+            "results": note_text,
+            "outside": is_unt,
+            "speak": speak,
+            "prompt": READY_NOTE,
+        }
+    return out
+
+
 def _execute_routine(
     rec: dict,
     *,
@@ -1474,6 +1590,15 @@ def _execute_routine(
             practice=practice,
             ignore_switch=ignore_switch,
             origin="routine", speak=rec.get("speak", False), force_outside=force_outside,
+        )
+    if runs["type"] == "job":
+        return _execute_job_step(
+            rec["name"],
+            runs["job"],
+            now_ts=now_ts,
+            practice=practice,
+            speak=rec.get("speak", False),
+            force_outside=force_outside,
         )
     return _execute_skill_step(
         rec["name"],
@@ -1651,7 +1776,7 @@ def _finish_run(name, due, at_ts, finished_ts, status, res):
         db.executemany("insert into job_runs(routine,at,step,tool,status) values(?,?,?,?,?)",
                        [(name, at_ts, i, c["tool"], status)
                         for i, c in enumerate(res.get("calls", []))])
-        if status == "ok" and res.get("deferred"):
+        if res.get("deferred"):
             queue_note(db, name, due=due, started=at_ts, **res["deferred"])
 
 

@@ -205,6 +205,9 @@ try:
     print("2. Equality with line_after and context_after (with ?after and without ?after)")
     # =========================================================================
     line_wait.mark_done("m-turn-1")
+    # Sections 2 to 4 compare whole answers: they all get the same moment ("Right now: ... 3:45 PM" changes every minute).
+    real_time, moment = time.time, time.time()
+    time.time = lambda: moment
 
     st_t, r_turn = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
     r_line = asyncio.run(eapp.line_after("m-turn-1"))
@@ -231,6 +234,10 @@ try:
     took_no = time.monotonic() - t0
     r_line_no = asyncio.run(eapp.line_after(None))
     r_mem_no = asyncio.run(mapp.context_after(None, record=True))
+    for _ in range(2):                      # a wait would show every time, a busy machine only now and then
+        t0 = time.monotonic()
+        http(BASE, "/phone/v1/turn/context?preview=1", APP)
+        took_no = min(took_no, time.monotonic() - t0)
 
     ok(st_tn == 200 and took_no < 0.5,
        "without ?after: 200 and fast (%.2fs, no waits)" % took_no)
@@ -252,26 +259,30 @@ try:
     orig_log_line = memory.log_line
     orig_context_after = mapp.context_after
 
+    ran = {}                                # when each half ran: (start, end)
+
     async def spy_wait_for(mid, timeout=None):
         wait_calls.append(mid)
+        t0 = time.monotonic()
         await asyncio.sleep(0.35)
+        ran["line"] = (t0, time.monotonic())
         return "done", 350
 
     def spy_log_line(after_id, mood, style, now=None, con=None):
         log_calls.append((after_id, mood, style))
         return orig_log_line(after_id, mood, style, now=now, con=con)
 
-    async def slow_context_after(after=None, record=True):
+    async def slow_context_after(after=None, record=True, **kw):
+        t0 = time.monotonic()
         await asyncio.sleep(0.35)
-        return await orig_context_after(after, record=record)
+        ran["memory"] = (t0, time.monotonic())
+        return await orig_context_after(after, record=record, **kw)
 
     line_wait.wait_for = spy_wait_for
     memory.log_line = spy_log_line
     mapp.context_after = slow_context_after
     try:
-        t0 = time.monotonic()
         st_c, r_c = http(BASE, "/phone/v1/turn/context?after=m-turn-1", APP)
-        took = time.monotonic() - t0
     finally:
         line_wait.wait_for = orig_wait_for
         memory.log_line = orig_log_line
@@ -281,7 +292,11 @@ try:
        "line_wait.wait_for ran exactly once per turn/context call (%r)" % wait_calls)
     ok(len(log_calls) == 1 and log_calls[0][0] == "m-turn-1",
        "memory.log_line ran exactly once per turn/context call (%r)" % log_calls)
-    ok(0.3 <= took < 0.65, "both halves ran concurrently (0.35s + 0.35s took %.2fs)" % took)
+    ok(r_c["read"] == "done" and r_c["memory"].get("ok") is True and set(ran) == {"line", "memory"},
+       "both halves waited and answered, neither failed quietly (%s, memory %r)" % (sorted(ran), r_c["memory"].get("code")))
+    (a0, a1), (b0, b1) = ran.get("line", (0, 0)), ran.get("memory", (0, 0))
+    both = min(a1, b1) - max(a0, b0)        # not the total time: that hangs on how fast the machine is right now
+    ok(both > 0, "both halves ran at the same time (%.2fs of their 0.35s)" % both)
 
     # Without ?after: neither wait_for nor log_line runs
     wait_calls.clear()
@@ -301,7 +316,7 @@ try:
     # =========================================================================
     orig_line_after = eapp.line_after
 
-    async def boom_mem(after=None, record=True):
+    async def boom_mem(after=None, record=True, **kw):
         raise RuntimeError("memory db exploded")
 
     async def boom_line(after=None):
@@ -343,8 +358,10 @@ try:
     finally:
         eapp.line_after = orig_line_after
         mapp.context_after = orig_context_after
-    ok(st_both == 500 and r_both["ok"] is False and r_both["code"] == "internal",
+    ok(st_both == 500 and r_both["ok"] is False and r_both["code"] == "internal" and r_both["error"] == "RuntimeError; RuntimeError",
        "both halves failing returns 500: %r" % r_both)
+
+    time.time = real_time
 
     # =========================================================================
     print("5. preview=1 doesn't record")

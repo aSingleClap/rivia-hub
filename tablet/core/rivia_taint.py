@@ -123,7 +123,7 @@ import math
 AFTER_MARK = "(after reading outside text)"
 WAITS_FOR_TAP = frozenset({"research_start", "request_agent_job", "hand_off", "suggest_goal", "suggest_rule",
                            "suggest_trigger", "add_trigger"})
-OWN_WORDS_ONLY = frozenset({"track_promise", "close_followup", "add_note"})
+OWN_WORDS_ONLY = frozenset({"track_promise", "close_followup", "add_note", "set_mail_rule"})
 OWN_WORDS_SHARE = 2.0 / 3.0
 _WORD_RE = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
 

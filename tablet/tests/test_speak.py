@@ -139,7 +139,7 @@ for delay in (0, 1799, 1800, 3600, 7 * 86400):
             assert speak.context(now=at, preview=preview) == {"waiting": 0, "held": 1, "mode": "wait"}
         assert not registry.my_talk_queue()
 assert phone.handle_talk({"action": "asked", "ids": [1]})[1]["updated"] == 1
-assert len(registry.my_talk_queue()[0]["topic"]) == 120
+assert registry.my_talk_queue()[0]["topic"] == "a" * 150   # the whole note (T295), not the 120 characters the queue keeps
 
 
 def ignored_topic():

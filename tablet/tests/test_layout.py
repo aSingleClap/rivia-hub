@@ -43,7 +43,7 @@ LAYOUT = {
              "rivia_google", "rivia_google_scripts", "rivia_script_guard", "rivia_gcal", "rivia_connectors", "rivia_appkit", "rivia_connector_settings", "rivia_connector_compat", "rivia_taint",
              "rivia_skillbook", "rivia_rules", "rivia_builder", "rivia_routines", "rivia_jobs", "rivia_speak", "rivia_context", "rivia_triggers", "rivia_followups", "rivia_activity",
              "rivia_approval_feed", "rivia_agent_pause", "rivia_agent_usage", "rivia_agent_risk", "rivia_agent_jobs",
-             "rivia_handoff", "rivia_mail_watch", "rivia_plugins", "rivia_research", "rivia_history", "rivia_action_gate"],
+             "rivia_handoff", "rivia_mail_watch", "rivia_mail_sort", "rivia_plugins", "rivia_research", "rivia_history", "rivia_action_gate"],
     "doors": ["rivia_registry", "rivia_admin", "rivia_phone_paths", "rivia_ping_app", "rivia_turn_app",
               "rivia_appraisal_app", "rivia_connectors_app", "rivia_emotion_app", "rivia_memory_app", "rivia_progress_app",
               "rivia_reading_app", "rivia_style_app", "rivia_toggles_app", "rivia_trust_app", "rivia_agent_jobs_app", "rivia_speak_app", "rivia_triggers_app", "rivia_followups_app", "rivia_activity_app", "rivia_sense_app",

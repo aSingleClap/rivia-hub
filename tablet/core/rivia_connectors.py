@@ -2578,7 +2578,7 @@ def screen_view(*, now=None) -> dict:
                 sw_state = "off"
         else:
             sw_state = "off"
-        needs = list(rec.get("google_scopes") or [])
+        needs = [s for s in rec.get("google_scopes") or () if google.scope_wanted(s)]
         missing = [s for s in needs if s not in granted]
         dep_list = [dict(d) for d in (rec.get("depends") or ())]
         dep_met, dep_missing = depends_status(name)
