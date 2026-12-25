@@ -204,6 +204,59 @@ ok(guard.read("function f() { DocumentApp.getUi(); }")["problem"] is None and gu
    "the app has to fit the file")
 ok("instanceof Date" in str(problem("function f(x) { return Object.prototype.toString.call(x) === 'x'; }")), "a hint for the usual way to check for a date")
 
+print("5. Allowed, and still it would never work in a real file (tried by hand in real Google files, Dec 24)")
+
+
+def wont(code, kind="sheet"):
+    r = guard.read(code, kind)
+    ok(r["problem"] is None, "allowed: %s" % r["problem"])
+    return r["wont_work"]
+
+
+def menu(app, name):
+    return "function onOpen() { %s.getUi().createMenu('Mine').addItem('Go', '%s').addToUi(); } " % (app, name)
+
+
+TICK = ("function checkAll() { DocumentApp.getActiveDocument().getBody().%s.forEach(p => { if (%s) { p.setText('x ' + p.getText()); } }); }")
+w = wont(menu("DocumentApp", "checkAll") + TICK % ("getParagraphs()", "p.getGlyphType() !== null"), "doc")
+ok("getListItems" in str(w), "a list point's method on every paragraph: p.getGlyphType is not a function: %s" % w)
+ok(wont(menu("DocumentApp", "checkAll") + TICK % ("getListItems()", "p.getGlyphType() !== null"), "doc") is None, "on the list points it works")
+ok(wont(menu("DocumentApp", "checkAll") + TICK % ("getParagraphs()", "p.getType() == DocumentApp.ElementType.LIST_ITEM && p.getGlyphType()"), "doc") is None,
+   "or after asking what it is")
+
+TOTAL = "function addTotals() { SpreadsheetApp.getActiveSheet().getRange('A5').setValue('Total'); }"
+w = wont(TOTAL)
+ok("addTotals" in str(w) and "addItem" in str(w), "nobody can start it: %s" % w)
+ok(wont(menu("SpreadsheetApp", "addTotals") + TOTAL) is None, "with a menu entry he can")
+ok(wont("function onEdit(e) { addTotals(); } " + TOTAL) is None, "a helper of something that runs by itself")
+ok(wont("function ADD_TAX(amount) { return amount * 0.08; }") is None, "a function for a cell needs no menu")
+ok(wont("function f() { const r = SpreadsheetApp.getActiveRange(); if (!r) { return; } r.setValue(1); }") is not None, "a bare return isn't a cell's answer")
+ok("getWords" in str(wont("function getWords(t) { return t.length; }", "doc")), "a Doc has no cells")
+ok("tidy" in str(wont("function tidy() { const s = SpreadsheetApp.getActiveSheet(); s.getRange('A2:A9').getValues().map(function (r) { return r[0]; }); s.sort(1); }")),
+   "a return inside .map isn't the cell's answer either")
+ok("tidy" in str(wont("function tidy() { const s = SpreadsheetApp.getActiveSheet(); s.getRange('A2:A9').getValues().map(r => { return r[0]; }); s.sort(1); }")), "nor one inside an arrow")
+w = wont("function onFormSubmit(e) { SpreadsheetApp.getActiveSheet().sort(1); }")
+ok("onFormSubmit" in str(w) and "trigger" in str(w) and "addItem" not in str(w), "what needs a trigger of its own gets no menu as advice: %s" % w)
+
+BUILD = "function build() { SlidesApp.getActivePresentation().getSlides()[0].insertTextBox('Hello'); }"
+ok("onOpen" in str(wont("function onOpen() { SlidesApp.getActivePresentation().getSlides()[0].insertTextBox('Hello'); }", "slides")),
+   "Slides: Authorization is required to perform that action")
+ok("onOpen" in str(wont("function onOpen() { build(); } " + BUILD, "slides")), "not through a helper either")
+ok("onOpen" in str(wont("function onOpen() { first(); } function first() { build(); } " + BUILD, "slides")), "nor through two")
+ok(wont("function onOpen() { addMenu(); } function addMenu() { SlidesApp.getUi().createMenu('Mine').addItem('Go', 'build').addToUi(); } " + BUILD, "slides") is None,
+   "a helper that only makes the menu is fine (Grok Bot's reading, T276)")
+ok(wont("function onOpen() { SlidesApp.getUi().createMenu(SlidesApp.getActivePresentation().getName()).addItem('Go', 'build').addToUi(); } " + BUILD, "slides") is None,
+   "only reading isn't refused: nobody has shown that it fails")
+ok(wont(menu("SlidesApp", "build") + BUILD, "slides") is None, "from the menu it works")
+ok(wont("function onOpen() { SpreadsheetApp.getActiveSheet().getRange('A1').setValue('Hi'); }") is None
+   and wont("function onOpen() { DocumentApp.getActiveDocument().getBody().appendParagraph('Hi'); }", "doc") is None, "in a Sheet and a Doc onOpen may write")
+for kind, app in (("doc", "DocumentApp"), ("slides", "SlidesApp")):
+    w = wont("function onEdit(e) { %s.getUi().alert('x'); }" % app, kind)
+    ok("onEdit" in str(w) and "Sheets" in str(w), "onEdit exists only in Sheets: %s" % w)
+ok(guard.read(menu("SpreadsheetApp", "addTotals") + TOTAL, "sheet")["menu"] is True and guard.read(TOTAL, "sheet")["menu"] is False, "whether it has a menu")
+ok(guard.read("function f() { UrlFetchApp.fetch('x'); }", "sheet")["wont_work"] is None, "what isn't allowed has its own sentence")
+ok(guard.read(TOTAL)["wont_work"] is None, "without the kind of file nothing is said")
+
 print("\n%d checks, %d failed" % (CHECKS, len(FAILED)))
 for f in FAILED:
     print("FAILED:", f[:300])
