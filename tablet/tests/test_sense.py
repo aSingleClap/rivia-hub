@@ -172,13 +172,19 @@ with (
     send(now + 20, location(now + 20, .005))
     assert core(on_event.call_args.args[0]) == {"signal": "place", "value": None, "transition": "leave",
                                                "previous": home_id}
-    assert context.current(now + 20)["distance"] == {"place": "home", "minutes": 1}
+    assert context.current(now + 20)["distance"] == {"place": "home", "minutes": 1, "by": "car"}
     send(now + 21, activity(now + 21, transition="exit"))
     assert core(on_event.call_args.args[0]) == {"signal": "motion", "value": "unknown", "previous": "in_vehicle"}
-    assert context.current(now + 21)["distance"] == {"place": "home", "minutes": 7}
-    assert "about 7 minutes from home" in context.situation_line(now + 21)
+    assert context.current(now + 21)["distance"] == {"place": "home", "minutes": 7, "by": "foot"}
+    assert "about 7 minutes' walk from home" in context.situation_line(now + 21)
     assert context.current(now + 1220)["distance"] is None
     assert context.current(now + 1821)["motion"] is None
+
+    # Dec 25: at work, 5 miles from home and walking around, she told him "about 96 minutes from home".
+    send(now + 22, location(now + 22, .073), activity(now + 22, "walking"))
+    assert context.current(now + 22)["motion"]["type"] == "walking"
+    assert context.current(now + 22)["distance"] == {"place": "home", "minutes": 14, "by": "car"}
+    assert "about 14 minutes' drive from home" in context.situation_line(now + 22)
 
     on_event.reset_mock()
     send(now + 30, fence(now + 30, home_id, "enter"), location(now + 30, .0005))
