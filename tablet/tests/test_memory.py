@@ -247,6 +247,8 @@ ok(by_id["M4"]["switch"] == "l9.dream_live" and by_id["M4"]["on"] == _tg.runs("l
    "M4 is on exactly when 9.4 runs, and saves_on says the same")
 ok(by_id["M6"]["switch"] is None and by_id["M6"]["on"] is True, "the memory screen has no switch: always on")
 ok(all(by_id[i]["on"] == _tg.runs(by_id[i]["switch"]) for i in ("M1", "M2", "M3", "M5")), "the others follow their switches")
+ok(v["dream_at"] == "03:30" and "Each night at 3:30 AM" in by_id["M3"]["what"]
+   and "Each night at 3:30 AM" in _tg.NOTES["l9.dream"], "dream_at stays HH:MM; sentences use 12-hour time")
 dumped = json.dumps(v)
 ok("long week" not in dumped and "clinic" not in dumped, "the screen's data never carries a message")
 ok([r.path for r in mapp.routes()] == ["/phone/v1/screens/memory", "/phone/v1/screens/memory/items",

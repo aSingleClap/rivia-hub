@@ -86,6 +86,19 @@ def hour12(h):
     return '%d %s' % (hh % 12 or 12, 'AM' if hh < 12 else 'PM')
 
 
+def clock12(hhmm):
+    """12-hour clock time from 'HH:MM', like '19:30' -> '7:30 PM'."""
+    if not isinstance(hhmm, str):
+        return '' if hhmm is None else str(hhmm)
+    parts = hhmm.strip().split(':')
+    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit() and len(parts[1]) == 2):
+        return hhmm
+    h, m = int(parts[0]), int(parts[1])
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return hhmm
+    return '%d:%02d %s' % (h % 12 or 12, m, 'AM' if h < 12 else 'PM')
+
+
 def min_words(m):
     if m < 90:
         return '%d %s' % (m, 'minute' if m == 1 else 'minutes')

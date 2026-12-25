@@ -409,7 +409,7 @@ def describe(trigger):
             day_text = "on weekends"
         else:
             day_text = "on " + ", ".join(d.capitalize() for d in days)
-        return "%s at %s" % (day_text, when.get("at"))
+        return "%s at %s" % (day_text, rtime.clock12(when.get("at")))
     kind = trigger.get("when_kind")
     if kind in PLACE_KINDS:
         return "when you %s a saved place (#%s)" % (kind, when.get("place_id"))
@@ -834,8 +834,8 @@ def tool_suggest(name, when_kind, when, then_text, cooldown_min=None, now=None):
                        "on until he approves it in the app." % rivia_taint.AFTER_MARK}
     return {"ok": True, "id": trig["id"], "status": "suggested",
             "say": "Suggested, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until "
-                   "he approves it. Tell him it is in the app: Settings, then Triggers, under \"Waiting for you\" "
-                   "(also under Approvals, \"Triggers Rivia suggested\"), where he taps Approve."}
+                   "he approves it. Tell him it is in the app: Settings, Speaking up, Triggers, under \"Waiting for you\" "
+                   "(also under Activity, Approvals, \"Triggers\"), where he taps Approve."}
 
 
 def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=None, now=None):
@@ -864,8 +864,8 @@ def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=Non
     if after_outside:
         return {"ok": True, "id": trig["id"], "status": "suggested", "author": author, "after_outside_text": True,
                 "say": "Filed %s, not on yet: it is waiting for Jordan's OK. Never say it is set up, added or on "
-                       "until he approves it in the app: Settings, then Triggers, under \"Waiting for you\" "
-                       "(also under Approvals), where he taps Approve." % rivia_taint.AFTER_MARK}
+                       "until he approves it in the app: Settings, Speaking up, Triggers, under \"Waiting for you\" "
+                       "(also under Activity, Approvals), where he taps Approve." % rivia_taint.AFTER_MARK}
     if status == "active":
         return {"ok": True, "id": trig["id"], "status": "active", "author": "rivia",
                 "note": "Tell Jordan in this same reply that you added this trigger. It shows in his list as "
@@ -873,8 +873,8 @@ def tool_add(name, when_kind, when, then_text, author="jordan", cooldown_min=Non
                 "say": "Added. Jordan can switch it off in his trigger list."}
     return {"ok": True, "id": trig["id"], "status": "suggested", "author": "jordan",
             "say": "Filed, not on yet — it is waiting for Jordan's OK. Never say it is set up, added or on until he "
-                   "approves it. Tell him it is in the app: Settings, then Triggers, under \"Waiting for you\" "
-                   "(also under Approvals, \"Triggers Rivia suggested\"), where he taps Approve."}
+                   "approves it. Tell him it is in the app: Settings, Speaking up, Triggers, under \"Waiting for you\" "
+                   "(also under Activity, Approvals, \"Triggers\"), where he taps Approve."}
 
 
 # ---------- firing ----------

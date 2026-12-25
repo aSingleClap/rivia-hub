@@ -333,7 +333,7 @@ def request_agent_job(agent, kind, goal, targets, capabilities):
     out = {"ok": True, "id": job_id, "route": route, "status": status}
     if after_outside:
         out["after_outside_text"] = True
-        out["say"] = ("Filed %s. It waits for your OK in Approvals; nothing starts before you tap it."
+        out["say"] = ("Filed %s. It waits for your OK under Activity, Approvals; nothing starts before you tap it."
                       % rivia_taint.AFTER_MARK)
     return out
 

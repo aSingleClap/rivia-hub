@@ -314,7 +314,7 @@ def listing():
 
 
 NOTES = {
-    "8.1": ["Your text is read on the tablet and dropped. Only counts are kept (how many swears, caps words).",
+    "8.1": ["Your text is read and dropped. Only counts are kept (how many swears, caps words).",
             "Worked up is judged against your normal from Step 7. Until a situation has enough messages, only "
             "you saying you're annoyed or stressed counts."],
     "8.2": ["She never rises with you. She holds her own level first, then eases down. 0 calm steps means she "

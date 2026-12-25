@@ -884,7 +884,7 @@ ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     # "a plugin piece" is always the bundle piece type (decision 45 wording)
     re.compile(r'\bplugin\s+piece\b', re.I),
     # Wave 2 (T170): the my_plugins tool is about @-bundles
-    re.compile(r'plugins_on|startswith\("plugin\."\)|my_plugins|rivia_plugins|plugins Jordan has switched on|plugin\'s instructions|A plugin only suggests'),
+    re.compile(r'plugins_on|startswith\("plugin\."\)|my_plugins|rivia_plugins|plugins Jordan has switched on|plugin\'s instructions|A plugin only suggests|A plugin has its switch under Connectors, Plugins'),
 )
 
 

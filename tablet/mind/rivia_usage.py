@@ -49,9 +49,8 @@ _MODULE_FEATURE = {"rivia_reading_flash": "flash_read", "rivia_dream": "dream", 
                    "rivia_agent_risk": "risk_check", "rivia_embeddings": "embed"}
 
 SEEN = ["tablet", "phone"]
-SEEN_NOTE = ("Counts the Gemini calls the tablet makes and the calls the phone app reports after each chat or Live "
-             "turn. A phone call that couldn't reach the tablet shows up once the app reaches it again. Arrival "
-             "speech (shelved) isn't counted.")
+SEEN_NOTE = ("Counts the calls Rivia makes herself and the ones the app reports after a chat or a call. "
+             "What couldn't be reported yet shows up later.")
 
 PHONE_MAX_BATCH = 200          # calls in one POST
 PHONE_MAX_TOKENS = 2_000_000   # per number in one call; anything bigger is a bad value

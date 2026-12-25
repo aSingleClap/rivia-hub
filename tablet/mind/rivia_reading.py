@@ -276,7 +276,7 @@ def lexicon():
                 raise FileNotFoundError(p)
             _LEX["lex"] = baseline.Lexicon(Path(p))
         except (Exception, SystemExit) as e:  # noqa: BLE001
-            _LEX["problem"] = ("the NRC word list isn't on the tablet, so there are no word-list scores"
+            _LEX["problem"] = ("the NRC word list isn't installed, so there are no word-list scores"
                                if isinstance(e, FileNotFoundError) else
                                "the NRC word list couldn't be read (%s)" % type(e).__name__)
     return _LEX["lex"], _LEX["problem"]
@@ -1194,7 +1194,7 @@ def view(con=None, now=None, tune=None):
     return {
         "ok": True, "layer": 7, "shadow": False,
         "note": None if any(n["messages"] for n in norms.values()) else
-        "nothing read yet: Step 7 reads the copies of your typed Rivia messages (Step 6), and none have arrived",
+        "nothing read yet: she reads your typed messages, and none have arrived",
         "situations": [{"id": s, "words": w, "messages": norms[s]["messages"],
                         "enough": any(x.get("enough") for x in norms[s]["measures"].values()),
                         "normal": {k: {"words": MEASURES[k]["words"], "unit": MEASURES[k]["unit"],

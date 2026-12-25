@@ -311,7 +311,7 @@ NOTES = {
     "3.1": ["Her own tool calls, your thumbs and the plan checks always count. A plan miss that was yours or "
             "chance's never counts against her mood.",
             "Over the Layer 5 limit for 3.8 Flash, events from your messages are skipped; the others still count.",
-            "Her questions are only tracked once the app copies her replies to the tablet."],
+            "Her questions are only tracked while the app sends her replies back."],
     "3.2": ["Cursing at her and a thumbs down start at a third of the biggest event. Rough words count as a glitch, "
             "never an attack, and she never brings them up."],
     "3.3": ["Live: these move her real mood. One message moves each mood number at most this much."],

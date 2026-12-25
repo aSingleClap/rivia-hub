@@ -2,7 +2,7 @@
   "name": "calendar",
   "label": "Calendar",
   "version": "1.2.0",
-  "description": "Reads your Main, Rivia, and US Holidays Google Calendars and adds, changes or deletes events on Main or Rivia when you confirm. Also sets, lists and deletes reminders on a separate Rivia Reminders calendar.",
+  "description": "Events, free time and reminders. Reads your Main, Rivia and US Holidays calendars, and adds, changes or deletes events on Main or Rivia when you confirm. Reminders stand in their own calendar, Rivia Reminders.",
   "switch_title": "Calendar connector",
   "module": "calendar_connector.py",
   "remember_default": "details",

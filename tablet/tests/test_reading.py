@@ -88,7 +88,7 @@ ok(rd.said_label("am I tired?") is None and rd.said_label("Am i stressed?") is N
 ok(rd.said_label("I’m wiped") == "tired", "curly apostrophes count")
 ok(rd.is_personal("my son has a game tonight") and not rd.is_personal("move the gym to 6"),
    "personal stand-in: family yes, scheduling no")
-ok(rd.lexicon()[0] is None and "isn't on the tablet" in rd.lexicon()[1], "no NRC file: said plainly, no scores")
+ok(rd.lexicon()[0] is None and "isn't installed" in rd.lexicon()[1], "no NRC file: said plainly, no scores")
 
 con = db()
 row = rd.take({"message_id": "m1", "text": "Secret words about my week", "sent_at": ts(2026, 11, 21, 10) * 1000},

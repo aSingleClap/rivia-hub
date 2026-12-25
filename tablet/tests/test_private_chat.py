@@ -14,6 +14,7 @@ Runs against throwaway folders; never touches ~/rivia or live code.
     python test_private_chat.py
 """
 import hashlib
+import http.client as http_client
 import json
 import os
 import secrets
@@ -24,8 +25,7 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 
 import _paths  # tests/_paths.py: the one place tests learn where the code is
 TMP = tempfile.mkdtemp()
@@ -115,16 +115,25 @@ def unused_port():
 
 def http(base, path, token=None, body=None, method=None, raw=None, content_type=None):
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-    req = urllib.request.Request(base + path, data=data, method=method or ("POST" if data is not None else "GET"))
-    if token:
-        req.add_header("authorization", "Bearer " + token)
-    if data is not None:
-        req.add_header("content-type", content_type or ("image/jpeg" if raw is not None else "application/json"))
+    u = urllib.parse.urlsplit(base)
+    conn = http_client.HTTPConnection(u.hostname, u.port, timeout=20)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            text, status = resp.read().decode(), resp.status
-    except urllib.error.HTTPError as e:
-        text, status = e.read().decode(), e.code
+        conn.putrequest(method or ("POST" if data is not None else "GET"), path)
+        if token:
+            conn.putheader("authorization", "Bearer " + token)
+        if data is not None:
+            conn.putheader("content-type", content_type or ("image/jpeg" if raw is not None else "application/json"))
+            conn.putheader("content-length", str(len(data)))
+        conn.endheaders()
+        if data is not None:
+            try:
+                conn.send(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the server said 413 and hung up before the oversized body was through
+        resp = conn.getresponse()
+        text, status = resp.read().decode(), resp.status
+    finally:
+        conn.close()
     try:
         return status, json.loads(text)
     except ValueError:

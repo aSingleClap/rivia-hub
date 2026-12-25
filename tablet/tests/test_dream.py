@@ -243,7 +243,7 @@ tcon.close()
 ok(dream.tick(ts(2026, 12, 9, 4, 55)) == "wait", "still chatting at 04:55: it waits")
 ok(dream.tick(ts(2026, 12, 9, 5, 1)) == "skipped", "still chatting at 05:00: the night is skipped")
 r = dream.last_report()
-ok(r["status"] == "skipped" and "still chatting" in r["lines"][0] and "both days" in r["lines"][0],
+ok(r["status"] == "skipped" and "still chatting at 5:00 AM" in r["lines"][0] and "both days" in r["lines"][0],
    "that skip is reported plainly")
 ok(dream.tick(ts(2026, 12, 9, 6, 0)) == "no", "and only once")
 

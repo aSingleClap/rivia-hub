@@ -465,7 +465,7 @@ def from_flash(con, message_id, status, raw_text, now=None, tune=None, live=None
             _log(con, "skip", now, {"why": "message events are switched off on the Layer 3 card"}, message_id)
             return None
         if status != "ok":
-            why = {"at_limit": "3.8 Flash was at your Layer 5 limit", "no_key": "no Gemini key on the tablet",
+            why = {"at_limit": "3.8 Flash was at your Layer 5 limit", "no_key": "no Gemini key",
                    "off": "the Flash read is off on the Layer 7 card", "failed": "the Flash call failed",
                    "unusable": "Flash's answer couldn't be used"}.get(status, status)
             _log(con, "skip", now, {"why": why + ": message events skipped, code events still count"}, message_id)
@@ -730,8 +730,8 @@ def view(con=None, now=None, tune=None, live=None):
         "would_be_numbers": {layer: {k: round(state[layer][k], 3) for k in "vad"} for layer in ("emotion", "mood")}
         if state else None,
         "real_mood": real,
-        "note": None if pushes else "no events yet: message events come from the Flash read of your typed messages "
-                                    "(Step 7), code events from her tool calls, thumbs and plan checks",
+        "note": None if pushes else "no events yet: they come from your typed messages, her tool calls and your "
+                                    "thumbs",
         "recent_pushes": pushes[-10:],
         "event_counts_14d": counts,
         "skips": skips[-10:],

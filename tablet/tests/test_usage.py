@@ -74,7 +74,10 @@ ok(list(v["models"])[:3] == list(ml.MODELS), "1 Rivia's models first")
 ok(v["models"]["gemini-4-neon"][0] == {"requests": 0, "peak_rpm": 0, "peak_tpm": 0, "tokens_in": 0, "tokens_out": 0,
                                         "phone_requests": 0}, "1 empty model day")
 ok(v["seen"] == ["tablet", "phone"], "1 seen: tablet and phone")
-ok("phone app reports" in v["seen_note"] and "Arrival speech" in v["seen_note"], "1 seen note says what's counted")
+ok(v["seen_note"] == "Counts the calls Rivia makes herself and the ones the app reports after a chat or a call. "
+   "What couldn't be reported yet shows up later."
+   and all(w not in v["seen_note"].lower() for w in ("tablet", "arrival speech", "shelved")),
+   "1 seen note says what's counted in plain words")
 json.dumps(v)
 ok(True, "1 JSON-safe")
 

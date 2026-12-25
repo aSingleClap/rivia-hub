@@ -2,7 +2,7 @@
   "name": "scripts",
   "label": "Scripts",
   "version": "1.2.0",
-  "description": "Adds, reads, and updates one small Google Apps Script inside a Google Doc, Sheet, or Slides file that Rivia made herself, locked to that file only. Never runs, deploys, publishes, schedules, or deletes scripts.",
+  "description": "Small scripts in her own files. Adds, reads and updates one small Google Apps Script inside a Doc, Sheet or Slides file that Rivia made herself, locked to that file only. Never runs, publishes, schedules or deletes scripts.",
   "switch_title": "Scripts in files connector",
   "module": "scripts_connector.py",
   "remember_default": "note",

@@ -202,7 +202,7 @@ def main():
        "names show: goal, blueprint, agent job he wrote himself (first line), trigger, Confirm tool label")
     ok("NAME-SHOWN job running" not in text and "NAME-SHOWN job done" not in text and "Coding job #" in text,
        "a job Rivia filed is named by number, never by the first line of its goal")
-    ok("NAME-SHOWN trig2" in text and "every day at 09:00" in text, "trigger detail uses describe()")
+    ok("NAME-SHOWN trig2" in text and "every day at 9:00 AM" in text, "trigger detail uses describe() in 12-hour time")
     ok(v["unavailable"] == [], "full: nothing unavailable: %s" % v["unavailable"])
     ids = lambda key: [i["id"] for i in v[key]]  # noqa: E731
     ok(ids("waiting") == ["confirm:p4", "confirm:p1", "blueprint:2", "trigger:2", "blueprint:1", "goal:2", "goal:1",
@@ -226,6 +226,10 @@ def main():
     sched = {i["id"]: i for i in v["scheduled"]}
     ok(sched["routine:daily_brief"]["at"] == int(nxt), "routine next run is its next_due")
     ok(sched["trigger:1"]["at"] == int(ny(2026, 12, 23, 9, 0)), "time trigger at 09:00 tomorrow (after 12:00 today)")
+    ok(sched["trigger:1"]["detail"] == "Every day at 9:00 AM.",
+       "scheduled trigger detail starts with a capital letter and 12-hour time: %r" % sched["trigger:1"]["detail"])
+    ok(sched["goal:5"]["detail"] == "Approved; starting soon.",
+       "ready goal detail is plain words: %r" % sched["goal:5"]["detail"])
     ok("routine:off_one" not in sched and "routine:bad_one" not in sched, "switched-off and invalid routines not scheduled")
     ok("trigger:4" not in sched and "trigger:3" not in sched, "off and sensed triggers are not scheduled")
     done_ids = ids("done")
@@ -236,7 +240,8 @@ def main():
     ok(states["routine:1"] == "ok" and states["routine:2"] == "failed" and states["agent_job:5"] == "failed",
        "done states are ok/failed")
     ok("Failed" in next(i for i in v["done"] if i["id"] == "routine:2")["detail"], "failed is said in plain words")
-    ok("Missed" in next(i for i in v["done"] if i["id"] == "routine:3")["detail"], "missed is said in plain words")
+    missed_detail = next(i for i in v["done"] if i["id"] == "routine:3")["detail"]
+    ok("Missed" in missed_detail and "tablet" not in missed_detail.lower(), "missed is said in plain words: %r" % missed_detail)
     ok("routine:4" not in done_ids, "a run older than 7 days is not done")
     ok(all(set(i) == {"id", "source", "title", "detail", "at", "state", "open"} for k in
            ("waiting", "running", "scheduled", "done") for i in v[k]), "every item has exactly the contract keys")

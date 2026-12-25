@@ -172,7 +172,7 @@ _p("l9.dream_live", 9, "9.4", "Dream saves memories and clears the day", "switch
    default=False)
 # Dec 4 (Jordan: "Set it up now so it's ready ... one of the fast smaller models not the 3b"): a 36 MB local embedding
 # model finds memories by meaning, not only by shared words. Off: word matching only.
-_p("l9.meaning", 9, "9.5", "Search memories by meaning (on the tablet)", "switch", needs=[("l9.recall", H)],
+_p("l9.meaning", 9, "9.5", "Search memories by meaning", "switch", needs=[("l9.recall", H)],
    default=True)
 # T186 (Dec 22): Codex's adaptive memory and personality layer. Off by default; app-only switch;
 # RIVIA_ADAPTIVE_MEMORY=0 forces it off.
@@ -180,10 +180,10 @@ _p("l9.adaptive", 9, "9.6", "Adaptive memory", "switch", needs=[("l9.recall", H)
    default=False, env="RIVIA_ADAPTIVE_MEMORY")
 
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
-_p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)
+_p("agent.jobs.on", 10, None, "Coding helpers", "switch", default=False)
 # Dec 19 (Jordan: context awareness, decisions 58-60): sensing and triggers, each with its own switch (S3).
-_p("ctx", 10, None, "Sense where I am and what I'm doing", "switch", default=True)
-_p("ctx.presence", 10, None, "Phone state (headphones, calls, Do Not Disturb)", "switch", needs=[("ctx", H)],
+_p("ctx", 10, None, "Know where you are and what you're doing", "switch", default=True)
+_p("ctx.presence", 10, None, "Phone state", "switch", needs=[("ctx", H)],
    default=True)
 _p("triggers", 10, None, "Triggers", "switch", needs=[("ctx", H)], default=True)
 # Dec 19 (Phase B, decision 61): off until Jordan turns each on in the app's Sensing screen, after the permission.
@@ -404,7 +404,7 @@ NOTES = {"l8": "Live through 8.10: the style for each reply goes to Gemini besid
          "l3.6": "Shadow: tries the rewording and keeps it for spot-checks; her real reply always stands.",
          "l9": "Keeps today's chat word for word in today.db until the nightly dream. Off pauses it; nothing is "
                "deleted.",
-         "l9.dream": "Each night at 03:30 it writes a dream report. With 9.4 on it also saves her memories and "
+         "l9.dream": "Each night at 3:30 AM it writes a dream report. With 9.4 on it also saves her memories and "
                      "clears the day (kept 3 nights in the archive)."}
 
 
@@ -680,7 +680,7 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
     if p is None:
         raise ToggleError("unknown_id", "there's no piece called %s" % piece_id)
     if p["kind"] == "phone":
-        raise ToggleError("phone_piece", "%s is switched on the phone, not the tablet" % p["title"])
+        raise ToggleError("phone_piece", "%s is switched on the phone" % p["title"])
     if p["kind"] != "switch":
         raise ToggleError("not_switchable", "%s can't be switched" % p["title"])
     if on:
