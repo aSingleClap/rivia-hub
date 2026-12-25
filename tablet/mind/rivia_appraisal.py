@@ -730,8 +730,8 @@ def view(con=None, now=None, tune=None, live=None):
         "would_be_numbers": {layer: {k: round(state[layer][k], 3) for k in "vad"} for layer in ("emotion", "mood")}
         if state else None,
         "real_mood": real,
-        "note": None if pushes else "no events yet: message events come from the Flash read of your typed messages "
-                                    "(Step 7), code events from her tool calls, thumbs and plan checks",
+        "note": None if pushes else "no events yet: they come from your typed messages, her tool calls and your "
+                                    "thumbs",
         "recent_pushes": pushes[-10:],
         "event_counts_14d": counts,
         "skips": skips[-10:],

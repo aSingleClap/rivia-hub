@@ -110,7 +110,7 @@ def view(con=None, now=None):
     return {
         "ok": True, "layer": tsettings.LAYER, "shadow": True,
         "state": state,
-        "note": None if state else "nothing yet: Step 6 reads your thumbs, words and corrections as they come in",
+        "note": None if state else "nothing yet: your thumbs, words and corrections count as they come in",
         "kill": trust.kill_state(),
         "hard_limits": trust.HARD_LIMITS,
         # The adjustable values, in /phone/v1/screens/progress's shape (layers, notes, locked, history, changed, problems).

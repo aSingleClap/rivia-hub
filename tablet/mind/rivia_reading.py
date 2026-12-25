@@ -1194,7 +1194,7 @@ def view(con=None, now=None, tune=None):
     return {
         "ok": True, "layer": 7, "shadow": False,
         "note": None if any(n["messages"] for n in norms.values()) else
-        "nothing read yet: Step 7 reads the copies of your typed Rivia messages (Step 6), and none have arrived",
+        "nothing read yet: she reads your typed messages, and none have arrived",
         "situations": [{"id": s, "words": w, "messages": norms[s]["messages"],
                         "enough": any(x.get("enough") for x in norms[s]["measures"].values()),
                         "normal": {k: {"words": MEASURES[k]["words"], "unit": MEASURES[k]["unit"],

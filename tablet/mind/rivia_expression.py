@@ -438,6 +438,5 @@ def view(con=None, now=None, tune=None):
                         "style": s} for m, a, p, r, o, w, md, s in recent],
         "questions_14d": asked,
         "kept_replies": total,
-        "note": None if total else "no replies yet: the app copies each finished typed reply of hers here after you "
-                                   "see it (needs the app change in the Step 3 passes)",
+        "note": None if total else "no replies yet: each finished typed reply of hers counts here once you've seen it",
     }
