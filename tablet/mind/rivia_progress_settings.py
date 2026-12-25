@@ -470,8 +470,8 @@ def view():
                     "set still stop her.",
                     "Nothing goes past the runaway ceiling: 4 hours, 1M tokens, 200 model calls, 400 tool calls, $5.",
                     "Tries can only go lower than 3."],
-            "models": ["Google applies these per project, so the phone's Live calls share them, but Rivia "
-                       "can't see those calls.",
+            "models": ["Google applies these per project, so live calls on the phone use them up too, but those "
+                       "aren't counted here.",
                        "RPD starts over at midnight Pacific, 3 AM your time."],
             "goals": ["Every goal only reads and reports. That stays fixed."],
         },

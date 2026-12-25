@@ -182,8 +182,8 @@ _p("l9.adaptive", 9, "9.6", "Adaptive memory", "switch", needs=[("l9.recall", H)
 _p("speak.on_own", 10, None, "Speak on her own", "switch", default=True)
 _p("agent.jobs.on", 10, None, "Agent jobs", "switch", default=False)
 # Dec 19 (Jordan: context awareness, decisions 58-60): sensing and triggers, each with its own switch (S3).
-_p("ctx", 10, None, "Sense where I am and what I'm doing", "switch", default=True)
-_p("ctx.presence", 10, None, "Phone state (headphones, calls, Do Not Disturb)", "switch", needs=[("ctx", H)],
+_p("ctx", 10, None, "Know where you are and what you're doing", "switch", default=True)
+_p("ctx.presence", 10, None, "Phone state", "switch", needs=[("ctx", H)],
    default=True)
 _p("triggers", 10, None, "Triggers", "switch", needs=[("ctx", H)], default=True)
 # Dec 19 (Phase B, decision 61): off until Jordan turns each on in the app's Sensing screen, after the permission.

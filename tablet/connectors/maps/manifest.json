@@ -2,7 +2,7 @@
   "name": "maps",
   "label": "Maps",
   "version": "1.0.0",
-  "description": "Read-only travel times, route comparisons, place search, place details, and address geocoding. Never accesses or shares your live location.",
+  "description": "Travel times, routes and places. Read-only: compares ways to get somewhere and finds places and addresses. Never uses or shares your live location.",
   "switch_title": "Maps connector",
   "module": "maps_connector.py",
   "remember_default": "note",

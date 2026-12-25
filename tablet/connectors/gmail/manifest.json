@@ -2,7 +2,7 @@
   "name": "gmail",
   "label": "Gmail",
   "version": "1.0.0",
-  "description": "Tells you which emails matter and what they ask of you. Read-only: never sends, replies or deletes.",
+  "description": "Finds the emails that matter. Tells you what they ask of you. Read-only: never sends, replies or deletes.",
   "switch_title": "Gmail connector",
   "module": "gmail_connector.py",
   "remember_default": "note",

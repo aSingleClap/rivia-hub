@@ -56,7 +56,7 @@ def view(con=None, now=None, live=None):
     out = {"ok": True, "layer": 3, **a, "rewording": x, **asettings.view(),
             "waits_on": ["Her replies aren't reworded until that is switched on, later and by hand.",
                          "Events from your messages ride on Step 7's Flash read, so they need a Gemini key and Step 7's word list.",
-                         "Typed chat only: Live voice messages aren't copied to Rivia."]}
+                         "Typed chat only: what you say in a live call isn't read for this."]}
     try:  # the layer switches: Layer 3 or 3.6 off is said plainly; the card still shows what's stored
         import rivia_toggles as toggles
         if not toggles.runs("l3"):
