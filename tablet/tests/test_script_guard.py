@@ -232,11 +232,21 @@ ok(wont("function onEdit(e) { addTotals(); } " + TOTAL) is None, "a helper of so
 ok(wont("function ADD_TAX(amount) { return amount * 0.08; }") is None, "a function for a cell needs no menu")
 ok(wont("function f() { const r = SpreadsheetApp.getActiveRange(); if (!r) { return; } r.setValue(1); }") is not None, "a bare return isn't a cell's answer")
 ok("getWords" in str(wont("function getWords(t) { return t.length; }", "doc")), "a Doc has no cells")
+ok("tidy" in str(wont("function tidy() { const s = SpreadsheetApp.getActiveSheet(); s.getRange('A2:A9').getValues().map(function (r) { return r[0]; }); s.sort(1); }")),
+   "a return inside .map isn't the cell's answer either")
+ok("tidy" in str(wont("function tidy() { const s = SpreadsheetApp.getActiveSheet(); s.getRange('A2:A9').getValues().map(r => { return r[0]; }); s.sort(1); }")), "nor one inside an arrow")
+w = wont("function onFormSubmit(e) { SpreadsheetApp.getActiveSheet().sort(1); }")
+ok("onFormSubmit" in str(w) and "trigger" in str(w) and "addItem" not in str(w), "what needs a trigger of its own gets no menu as advice: %s" % w)
 
 BUILD = "function build() { SlidesApp.getActivePresentation().getSlides()[0].insertTextBox('Hello'); }"
 ok("onOpen" in str(wont("function onOpen() { SlidesApp.getActivePresentation().getSlides()[0].insertTextBox('Hello'); }", "slides")),
    "Slides: Authorization is required to perform that action")
 ok("onOpen" in str(wont("function onOpen() { build(); } " + BUILD, "slides")), "not through a helper either")
+ok("onOpen" in str(wont("function onOpen() { first(); } function first() { build(); } " + BUILD, "slides")), "nor through two")
+ok(wont("function onOpen() { addMenu(); } function addMenu() { SlidesApp.getUi().createMenu('Mine').addItem('Go', 'build').addToUi(); } " + BUILD, "slides") is None,
+   "a helper that only makes the menu is fine (Grok Bot's reading, T276)")
+ok(wont("function onOpen() { SlidesApp.getUi().createMenu(SlidesApp.getActivePresentation().getName()).addItem('Go', 'build').addToUi(); } " + BUILD, "slides") is None,
+   "only reading isn't refused: nobody has shown that it fails")
 ok(wont(menu("SlidesApp", "build") + BUILD, "slides") is None, "from the menu it works")
 ok(wont("function onOpen() { SpreadsheetApp.getActiveSheet().getRange('A1').setValue('Hi'); }") is None
    and wont("function onOpen() { DocumentApp.getActiveDocument().getBody().appendParagraph('Hi'); }", "doc") is None, "in a Sheet and a Doc onOpen may write")

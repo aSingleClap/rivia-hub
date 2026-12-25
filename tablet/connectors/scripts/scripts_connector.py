@@ -26,6 +26,10 @@ MAX_LOG_TITLE = 60
 
 READ_TIMEOUT_S = 14.0
 WRITE_TIMEOUT_S = 16.0
+# Google's script service answers 500 now and then when a script is made, above all in the first seconds of a new file (6 of 21 times, Dec 24;
+# one try takes it 6 to 11 seconds, and his phone waits 30 at the tap). So once more, and only when there is time for it.
+CREATE_AGAIN_AFTER_S = 3.0
+CREATE_AGAIN_UNTIL_S = 12.0
 SEEN_FOR_S = 30 * 60      # how long she counts as knowing a script's code after reading or writing it
 
 # What he'll see, as real files showed it on Dec 24.
@@ -52,6 +56,7 @@ TAP_NOTES = {
     "not_connected": "Google isn't connected. Sign in with Google in the app first.",
     "file_gone": "I can't find that file in your Google Drive any more.",
     "not_found": "That script or file isn't there any more.",
+    "google_not_ready": "Nothing added yet: Google wasn't ready for this file, which happens when it's brand new. Ask me again in a minute.",
     "empty": "The place for the script is ready, but the code didn't go in. Ask me to try again.",
 }
 TAP_NOTE_ELSE = "That didn't work: Google didn't take the script. Ask me to try again."
@@ -646,15 +651,23 @@ def _script_add(file: str, what: str, code: str, chat_id: str) -> dict:
             return err
     else:
         proj_title = (file_info["title"] or "Rivia script").strip()[:200]
-        st_c, created, err_c = _google_call(
-            "POST",
-            SCRIPT_PROJECTS_URL,
-            body={"title": proj_title, "parentId": file_info["id"]},
-            timeout_s=WRITE_TIMEOUT_S,
-        )
+        since = time.monotonic()
+        for last in (False, True):
+            st_c, created, err_c = _google_call(
+                "POST",
+                SCRIPT_PROJECTS_URL,
+                body={"title": proj_title, "parentId": file_info["id"]},
+                timeout_s=WRITE_TIMEOUT_S,
+            )
+            if st_c < 500 or last or time.monotonic() - since > CREATE_AGAIN_UNTIL_S:
+                break
+            time.sleep(CREATE_AGAIN_AFTER_S)
         if err_c is not None:
             if st_c == 404:
                 return _fail("file_gone", "I can't find that file in your Google Drive any more.")
+            if st_c >= 500:
+                return _fail("google_not_ready", "Google wasn't ready to take a script for this file; that happens when the file was just made. "
+                                                 "Nothing was added. Offer it again in about a minute.")
             return err_c
         script_id = str((created or {}).get("scriptId") or "").strip()
         if not script_id:

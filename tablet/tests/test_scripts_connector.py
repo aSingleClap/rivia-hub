@@ -136,6 +136,7 @@ class FakeAppsScript:
         self.seq = 0
         self.projects = {}   # scriptId -> {"title", "parentId", "createTime", "files": [...]}
         self.next_error = None  # optional (status, error_dict) or {"verb": ..., "status": ..., "error": ...}
+        self.errors = []        # the next answers, one after the other
 
     def _next_id(self):
         self.seq += 1
@@ -158,6 +159,9 @@ class FakeAppsScript:
         host = u.hostname
         path = u.path
 
+        if self.errors:
+            st_e, payload_e = self.errors.pop(0)
+            return st_e, {}, json.dumps(payload_e).encode()
         if self.next_error is not None:
             ne = self.next_error
             if isinstance(ne, dict):
@@ -707,6 +711,34 @@ try:
            and posts_after == posts_mid
            and r_fill["message"].startswith("Reload the file, then it works."),
            "next scripts_add fills same empty project without creating a second one")
+
+        # Now and then Google's script service answers 500 when a script is made, above all in the first seconds of a new file (6 of 21 times, Dec 24).
+        # Once more, then a plain word: the phone waits 30 seconds at his tap, and one try takes Google 6 to 11.
+        BUSY = (500, {"error": {"code": 500, "message": "Internal error encountered.", "status": "INTERNAL"}})
+        creates = lambda: sum(1 for m, u, _ in FAKE.calls if m == "POST" and u.endswith("/v1/projects"))  # noqa: E731
+        pause, mod_scripts.CREATE_AGAIN_AFTER_S = mod_scripts.CREATE_AGAIN_AFTER_S, 0
+        seed_files_db([("fresh_1", "sheet", "Fresh one", "https://docs.google.com/spreadsheets/d/fresh_1/edit"),
+                       ("fresh_2", "sheet", "Fresh two", "https://docs.google.com/spreadsheets/d/fresh_2/edit")])
+        n_c, FAKE.errors = creates(), [BUSY]
+        r = mod_scripts.script_add("Fresh one", "Track rows", "function track() { return 1; }")
+        ok(r["ok"] is True and creates() == n_c + 2 and sum(1 for x in FAKE.projects.values() if x["parentId"] == "fresh_1") == 1, "a hiccup of Google's: the second try works, one project: %s" % r)
+        n_c, FAKE.errors = creates(), [BUSY, BUSY]
+        r = mod_scripts.script_add("Fresh two", "Track rows", "function track() { return 1; }")
+        ok(r["ok"] is False and r["code"] == "google_not_ready" and creates() == n_c + 2 and "fresh_2" not in {x["file_id"] for x in mod_scripts.script_list()["scripts"]},
+           "twice in a row: nothing is added and nothing is written down: %s" % r)
+        ok(r["tap_note"].startswith("Nothing added yet") and "a minute" in r["tap_note"] and len(r["tap_note"]) <= 160, "he reads when to try again: %s" % r["tap_note"])
+        clock = [0.0]
+        real_mono, mod_scripts.time.monotonic = mod_scripts.time.monotonic, lambda: clock.__setitem__(0, clock[0] + 13) or clock[0]
+        try:
+            n_c, FAKE.errors = creates(), [BUSY, BUSY]
+            r = mod_scripts.script_add("Fresh two", "Track rows", "function track() { return 1; }")
+        finally:
+            mod_scripts.time.monotonic = real_mono
+        ok(r["code"] == "google_not_ready" and creates() == n_c + 1, "when the first try took long there's no time for a second one")
+        n_c, FAKE.errors = creates(), [(400, {"error": {"code": 400, "message": "Bad", "status": "INVALID_ARGUMENT"}})]
+        r = mod_scripts.script_add("Fresh two", "Track rows", "function track() { return 1; }")
+        ok(r["ok"] is False and creates() == n_c + 1, "a real refusal isn't repeated: %s" % r["code"])
+        mod_scripts.CREATE_AGAIN_AFTER_S = pause
 
         # Gone project (404 in Google): forget it in scripts.db and say so
         del FAKE.projects[empty_sid]
