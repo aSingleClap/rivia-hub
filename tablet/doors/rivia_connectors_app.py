@@ -247,12 +247,17 @@ def handle_notifications_note(body, *, door=DOOR, now=None):
 
 
 def _screen_with_permissions():
-    """screen_view plus what the saved Google token still lacks (T171), so the app asks Google for exactly those
-    permissions in one step. New fields only; nothing the app reads today changes. Never fails the screen."""
+    """screen_view plus what the saved Google token still lacks (T171), so the app asks Google for the permissions in
+    one step. What is missing stands in missing_permissions, by connector. missing_scopes is what the app asks Google
+    for (besides its base set), and a new sign-in holds only what was asked for: so as soon as one is missing it names
+    all that are needed. With the missing one alone the new sign-in would hold less than the saved one, and login()
+    keeps the fuller one (Jordan, Dec 24: he approved Scripts, and nothing changed). Never fails the screen."""
     out = connectors.screen_view()
     try:
         import rivia_google as google
         out.update(google.permissions_payload())
+        if out["missing_scopes"]:
+            out["missing_scopes"] = list(out["needed_scopes"])
         out["google_signed_in"] = bool(google.granted_scopes())
     except Exception:  # noqa: BLE001
         pass
