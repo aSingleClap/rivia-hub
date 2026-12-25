@@ -119,6 +119,8 @@ _CLEARS_RE = re.compile(r"(?:clear|delete|remove)[A-Z]?|(?:clear|remove)\Z")
 _ALSO_CLEARS = _words("moveTo merge mergeAcross mergeVertically")      # in a sheet: leaves its old place empty; keeps only one cell
 _WRITES = _words("setValue setValues setFormula setFormulas setFormulaR1C1 setFormulasR1C1 setText setNote setNotes replaceText replaceAllText "
                  "replaceAllWith replaceWith")
+_LIST_POINT_METHODS = _words("getGlyphType setGlyphType getNestingLevel setNestingLevel getListId setListId")       # a paragraph hasn't got them
+_KNOWS_LIST_POINTS = _words("getListItems asListItem LIST_ITEM appendListItem insertListItem addListItem copyListItem")
 _FORMULA_METHODS = _words("setFormula setFormulas setFormulaR1C1 setFormulasR1C1 setValue setValues appendRow whenFormulaSatisfied")
 _NUMBER_METHODS = _words("indexOf lastIndexOf findIndex findLastIndex search getRow getColumn getLastRow getLastColumn getNumRows getNumColumns getMaxRows "
                          "getMaxColumns getHeight getWidth getRowIndex getColumnIndex getFrozenRows getFrozenColumns getIndex getTime getDate getDay "
@@ -834,15 +836,50 @@ class _Code:
             return self.t[a].text
         return "0" if self.is_number(a, b) else None
 
+    # -- 5. allowed, and still it would never work: what real Google files answered on Dec 24 --
+    def names_outside(self, a: int, b: int) -> set[str]:
+        """The names in [a, b) that aren't behind a dot."""
+        return {self.name(i) for i in range(a, b) if self.name(i) and not self.is_member(i)}
+
+    def wont_work(self) -> str | None:
+        app = APPS[self.kind]
+        file = {"sheet": "Sheet", "doc": "Doc", "slides": "Slides"}[self.kind]
+        members = {self.name(i) for i in range(len(self.t)) if self.is_member(i)}
+        started = {t.text for t in self.t if t.kind == "text"}          # .addItem("Sort", "sortRows")
+        bodies = {}
+        for i, t in enumerate(self.t):
+            if t.kind == "name" and not self.is_member(i):
+                if self.name(i - 1) != "function":
+                    started.add(t.text)
+                elif t.text in self.top:
+                    o = self.t[i + 1].pair + 1
+                    bodies[t.text] = (o + 1, self.t[o].pair)
+        for f, (a, b) in bodies.items():
+            if f in TRIGGERS:
+                if f != "onOpen" and self.kind != "sheet":
+                    return "Google starts %s only in Sheets, never in a %s. Use a menu entry instead (onOpen with addItem)." % (f, file)
+                if self.kind == "slides" and (self.names_outside(a, b) & self.functions or "getActivePresentation" in {self.name(i) for i in range(a, b)}):
+                    return "In Slides onOpen may only make the menu: Google doesn't let it touch the slides by itself. Put the rest into a function with a menu entry."
+                continue
+            answers = any(self.name(i) == "return" and not self.is_sign(i + 1, ";", "}") for i in range(a, b))
+            if f not in started and not (self.kind == "sheet" and answers):
+                return ("Nothing starts %s, so he couldn't use it. Give it a menu entry: function onOpen() { %s.getUi().createMenu(\"...\").addItem(\"...\", \"%s\").addToUi(); }"
+                        % (f, app, f))
+        of_a_list = sorted(members & _LIST_POINT_METHODS)
+        if self.kind == "doc" and of_a_list and not members & _KNOWS_LIST_POINTS:
+            return "In a Doc only list points have .%s(): take them from body.getListItems(), not from getParagraphs()." % of_a_list[0]
+        return None
+
 
 # ---------- the one entrance ----------
 
 def read(source, kind: str | None = None) -> dict:
     """{"problem": one plain sentence or None, "names": its top-level functions, "runs": the TRIGGERS in it, "clears": it clears or deletes
-    something in the file}. A trigger counts wherever its name stands, so a card can only say too much."""
+    something in the file, "menu": it has a menu, "wont_work": why it would never work although it's allowed (only with the kind of file)}.
+    A trigger counts wherever its name stands, so a card can only say too much."""
     text = source if isinstance(source, str) else ""
     words = set(_IDENT_RE.findall(text))
-    out = {"problem": None, "names": [], "runs": [t for t in TRIGGERS if t in words], "clears": False}
+    out = {"problem": None, "names": [], "runs": [t for t in TRIGGERS if t in words], "clears": False, "menu": "addItem" in words, "wont_work": None}
     try:
         if not text.strip():
             raise _No("Script code must be non-empty JavaScript text.")
@@ -860,6 +897,8 @@ def read(source, kind: str | None = None) -> dict:
         out["clears"] = code.clears
         if not code.top:
             raise _No("Script code must define at least one top-level function.")
+        if kind in APPS:
+            out["wont_work"] = code.wont_work()
     except _No as e:
         out["problem"] = str(e)
     except RecursionError:

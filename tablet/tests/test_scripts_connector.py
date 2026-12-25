@@ -300,7 +300,7 @@ try:
     def confirm_tool(tool, args):
         card = reg.call_tool_guarded(tool, args)
         ok(card.get("ok") is True and card.get("status") == "needs_confirm" and card.get("confirm_id"),
-           "%s shows Confirm card: %s" % (tool, card.get("summary")))
+           "%s shows Confirm card: %s" % (tool, card.get("summary") or card.get("msg")))
         st, rep = connectors.decide_pending(card["confirm_id"], "confirm", door="app_button")
         return card, st, rep
 
@@ -326,10 +326,14 @@ try:
         "  return DocumentApp.getActiveDocument().getName();\n"
         "}\n"
     )
-    onedit_code = (
-        "function onEdit(e) {\n"
+    onedit_code = "function onEdit(e) { return e; }"
+    slides_code = (
+        "function onOpen() {\n"
         "  // " + SECRET_CODE_3 + "\n"
-        "  return e;\n"
+        "  SlidesApp.getUi().createMenu('Deck').addItem('Count', 'countSlides').addToUi();\n"
+        "}\n"
+        "function countSlides() {\n"
+        "  SlidesApp.getUi().alert('Slides: ' + SlidesApp.getActivePresentation().getSlides().length);\n"
         "}\n"
     )
 
@@ -364,20 +368,25 @@ try:
        and len(card_m["summary"]) <= 300,
        "menu card matches spec: %s" % card_m["summary"])
 
-    # onEdit script on Slides
+    # onEdit: Google starts it in Sheets only, so in Slides he never gets a card for it.
+    never = reg.call_tool_guarded("scripts_add", {"file": "Weekly Deck", "what": "Log edits in the active deck", "code": onedit_code})
+    ok(never.get("code") == "bad_code" and "only in Sheets" in never.get("msg", "") and not never.get("confirm_id"), "no card for onEdit in Slides: %s" % never.get("msg"))
+    ok("Runs by itself when you edit it." in sys.modules["rivia_connector_scripts"].script_add_summary("Budget", "Log edits", onedit_code), "in a Sheet the card says when it runs")
+
+    # Menu script on Slides
     card_e, st_e, rep_e = confirm_tool("scripts_add", {
         "file": "Weekly Deck",
-        "what": "Log edits in the active deck",
-        "code": onedit_code,
+        "what": "Count the slides from a menu",
+        "code": slides_code,
     })
-    ok(st_e == 200 and rep_e["state"] == "confirmed", "Slides onEdit scripts_add confirmed: %s" % rep_e)
+    ok(st_e == 200 and rep_e["state"] == "confirmed", "Slides menu scripts_add confirmed: %s" % rep_e)
     ok(card_e["summary"].startswith('Add a script to Google Slides "Weekly Deck":')
-       and "Runs by itself when you edit it." in card_e["summary"]
-       and "New functions:" not in card_e["summary"]
+       and "The first time you use its menu, Google asks for your permission." in card_e["summary"]
+       and "New functions: countSlides." in card_e["summary"]
        and card_e["summary"].endswith("It can't reach anything outside this file.")
        and SECRET_CODE_3 not in card_e["summary"]
        and len(card_e["summary"]) <= 300,
-       "onEdit card matches spec: %s" % card_e["summary"])
+       "Slides card matches spec: %s" % card_e["summary"])
 
     # scripts_list
     lst = reg.call_tool_guarded("scripts_list", {})
@@ -418,7 +427,7 @@ try:
         chg_ok = mod_scripts.script_change("Budget", "Change tax rate to 8 percent", "function TAXED(p) { return p * 1.08; }")
         ok(chg_ok["ok"] is True
            and "spreadsheets/d/" in chg_ok.get("link", "")
-           and "Reload the file to see it. The first time a menu item runs, Google asks you to allow it." in chg_ok.get("message", ""),
+           and chg_ok.get("message") == "Reload the file, then it works. Google asks nothing for this one.",
            "scripts_change succeeds after read_first counted as seen, returns link + reload notice")
     finally:
         connectors._CURRENT_KIND.reset(cv_k)
@@ -439,21 +448,21 @@ try:
     # scripts_change through full card -> tap flow after scripts_read (tainted card!)
     updated_doc_code = (
         "function onOpen() {\n"
-        "  DocumentApp.getUi().createMenu('Tools').addItem('Clean', 'cleanDoc').addToUi();\n"
+        "  DocumentApp.getUi().createMenu('Tools').addItem('Clean', 'cleanDoc').addItem('Count', 'countWords').addToUi();\n"
         "}\n"
-        "function onEdit(e) { return e; }\n"
+        "function countWords() { return 1; }\n"
         "function cleanDoc() { return 'ok'; }\n"
     )
     card_ch, st_ch, rep_ch = confirm_tool("scripts_change", {
         "file": "Notes",
-        "what": "Add onEdit helper alongside the Tools menu",
+        "what": "Add a word count to the Tools menu",
         "code": updated_doc_code,
     })
     ok(st_ch == 200 and rep_ch["state"] == "confirmed", "scripts_change confirmed: %s" % rep_ch)
     ok("(after reading outside text)" in card_ch["summary"]
        and 'Change the script in Google Doc "Notes":' in card_ch["summary"]
-       and "Runs by itself when you open the file and when you edit it." in card_ch["summary"]
-       and "New functions: cleanDoc." in card_ch["summary"],
+       and "Runs by itself when you open the file." in card_ch["summary"]
+       and "New functions: countWords, cleanDoc." in card_ch["summary"],
        "scripts_change card after scripts_read carries taint prefix and Change wording: %s" % card_ch["summary"])
 
     # Clash: someone edits the script directly in Google after Rivia's last seen version
@@ -696,7 +705,7 @@ try:
         posts_after = sum(1 for m, u, _ in FAKE.calls if m == "POST" and u.endswith("/v1/projects"))
         ok(r_fill["ok"] is True and r_fill["script_id"] == empty_sid and r_fill["state"] == "ready"
            and posts_after == posts_mid
-           and "Reload the file to see it." in r_fill["message"],
+           and r_fill["message"].startswith("Reload the file, then it works."),
            "next scripts_add fills same empty project without creating a second one")
 
         # Gone project (404 in Google): forget it in scripts.db and say so
@@ -829,10 +838,19 @@ try:
         ("code that reaches out", asked("scripts_add", file="Tracker", what="Send it away", code="function f() { MailApp.sendEmail('x'); }"), "bad_code"),
         ("a second script in one file", asked("scripts_add", file="Budget", what="Another script", code="function f() {}"), "has_script"),
         ("changing a script that isn't there", asked("scripts_change", file="Tracker", what="Change nothing", code="function f() {}"), "no_script"),
+        ("a script nobody could start", asked("scripts_add", file="Tracker", what="Write the total", code="function addTotal() { SpreadsheetApp.getActiveSheet().getRange('A9').setValue('Total'); }"), "bad_code"),
     ):
         ok(rep.get("code") == code and not rep.get("confirm_id"), "no card for %s: %s" % (label, rep.get("msg") or rep))
 
-    first = asked("scripts_add", file="Tracker", what="Count the rows", code="function rowsNow() { return 1; }\nfunction helper() {}")
+    # With a menu Google asks him for permission the first time; without one it asks nothing (real files, Dec 24).
+    MENU = "function onOpen() { SpreadsheetApp.getUi().createMenu('Mine').addItem('Total', 'addTotal').addToUi(); } function addTotal() { SpreadsheetApp.getActiveSheet().getRange('A9').setValue('Total'); }"
+    ok("The first time you use its menu, Google asks for your permission." in mod_scripts.script_add_summary("Tracker", "Write the total", MENU)
+       and "permission" not in mod_scripts.script_add_summary("Tracker", "Count the rows", "function rowsNow() { return 1; }"), "the card tells him beforehand: %s"
+       % mod_scripts.script_add_summary("Tracker", "Write the total", MENU))
+    ok(len(mod_scripts.script_add_summary("Tracker", "x" * 200, MENU.replace("addTotal", "addTotal" + "y" * 60))) <= 300, "a card stays short")
+    ok(mod_scripts._how_to_use(MENU).startswith("Reload the file: after about five seconds") and "whether it's really you" in mod_scripts._how_to_use(MENU), "and she knows what he'll see")
+
+    first = asked("scripts_add", file="Tracker", what="Count the rows", code="function rowsNow() { return 1; }\nfunction helper() { return 2; }")
     ok(tapped(first).get("state") == "confirmed", "added after his tap")
     tr_id = next(x["script_id"] for x in mod_scripts.script_list()["scripts"] if x["file_id"] == EMPTY_SHEET_ID)
 
@@ -881,8 +899,19 @@ try:
     ok(asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 8; }").get("code") == "his_own_files", "settings he changed are")
     FAKE.projects[tr_id]["files"][0]["source"] = json.dumps(man)
 
+    # A function of his own that nothing starts is his business: her change beside it isn't refused for it.
+    LONELY = "function myTest() { SpreadsheetApp.getActiveSheet().getRange('A1').setValue('x'); }"
+    ok(asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 8; } " + LONELY).get("code") == "bad_code", "a new function that nothing starts: she hears it")
+    keep = FAKE.projects[tr_id]["files"][1]["source"]
+    FAKE.projects[tr_id]["files"][1]["source"] = "function rowsNow() { return 1; } " + LONELY
+    asked("scripts_read", file="Tracker")
+    his = asked("scripts_change", file="Tracker", what="Count again", code="function rowsNow() { return 8; } " + LONELY)
+    ok(his.get("status") == "needs_confirm", "his own stays, and she may change hers: %s" % (his.get("msg") or his.get("status")))
+    FAKE.projects[tr_id]["files"][1]["source"] = keep
+    asked("scripts_read", file="Tracker")
+
     # What a script clears or deletes stands on the card.
-    clr = asked("scripts_change", file="Tracker", what="Tidy up", code="function tidy() { SpreadsheetApp.getActiveSheet().getRange('A2:C9').clearContent(); }")
+    clr = asked("scripts_change", file="Tracker", what="Tidy up", code="function onOpen() { SpreadsheetApp.getUi().createMenu('Mine').addItem('Tidy', 'tidy').addToUi(); } function tidy() { SpreadsheetApp.getActiveSheet().getRange('A2:C9').clearContent(); }")
     ok("It clears or deletes things in the file." in (card_he_sees(clr) or ""), "the card says that it clears something: %s" % card_he_sees(clr))
 
     # A project that stayed empty, and he wrote something into it meanwhile.
