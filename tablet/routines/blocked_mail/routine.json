@@ -1,0 +1,15 @@
+{
+  "name": "blocked_mail",
+  "label": "Blocked senders",
+  "summary": "Moves mail from senders you blocked out of your inbox and asks about new promo senders.",
+  "version": "1.0.0",
+  "author": "claude-code",
+  "connector": "gmail",
+  "runs": {
+    "type": "job",
+    "job": "blocked_mail"
+  },
+  "schedule": {
+    "daily_at": "19:10"
+  }
+}

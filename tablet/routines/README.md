@@ -17,6 +17,7 @@ Each routine lives in `tablet/routines/<name>/` (or `$RIVIA_ROUTINES_DIR/<name>/
   - `runs`:
     - `{"type": "tool", "tool": "<name>", "args": {...}}`: `<name>` must be a known `"reads"` tool (acting tools are refused in R1).
     - or `{"type": "skill", "skill": "<name>"}`: `<name>` must be a valid skillbook skill.
+    - or `{"type": "job", "job": "<name>"}`: `<name>` must stand in the fixed `JOBS` table in `core/rivia_routines.py` (core code Jordan's plan asked for, not a tool). Nothing outside that table can be named, and acting tools stay refused in routines.
   - `schedule` (New York time, `America/New_York`, exactly one key):
     - `{"daily_at": "HH:MM"}` (`00:00`–`23:59`);
     - or `{"weekly": {"days": ["mon", ...], "at": "HH:MM"}}` (weekdays `mon`..`sun`);

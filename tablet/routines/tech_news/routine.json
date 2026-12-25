@@ -1,0 +1,15 @@
+{
+  "name": "tech_news",
+  "label": "Tech news",
+  "summary": "Sorts news from AI and tech companies and tells you the big changes.",
+  "version": "1.0.0",
+  "author": "claude-code",
+  "connector": "gmail",
+  "runs": {
+    "type": "job",
+    "job": "tech_news"
+  },
+  "schedule": {
+    "daily_at": "19:15"
+  }
+}
