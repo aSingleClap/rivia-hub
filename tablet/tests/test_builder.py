@@ -55,12 +55,15 @@ os.environ.update(
 import _paths  # noqa: E402
 _paths.add_code_to_path()
 
+from unittest.mock import patch  # noqa: E402
+
 import uvicorn  # noqa: E402
 from fastmcp import Client  # noqa: E402
 
 import rivia_connectors as connectors  # noqa: E402
 import rivia_connectors_app as connectors_app  # noqa: E402
 import rivia_connector_settings as connector_settings  # noqa: E402
+import rivia_approval_feed as feed  # noqa: E402
 import rivia_auth as ra  # noqa: E402
 import rivia_builder as builder  # noqa: E402
 import rivia_embed as embed  # noqa: E402
@@ -894,18 +897,20 @@ try:
 
     before = builder.get_request(2)
     st_blocked, blocked = http(BASE, settings_path, APP_TOK, {"id": 2, "decision": "approve"})
-    ok(st_blocked == 200 and blocked.get("status") == "needs_jordan"
-       and blocked.get("grants_needed") == before["gate1"]["questions"]
-       and any("maps.maps_find_place" in grant for grant in blocked["grants_needed"])
-       and builder.get_request(2) == before,
-       "approval with outstanding grants returns the grant questions and preserves the request")
+    ok(st_blocked == 200 and blocked.get("status") == "needs_jordan" and builder.get_request(2) == before,
+       "approval with open points: the first tap changes nothing")
+    shown = blocked.get("grants_needed")
+    ok(any(g.startswith("Maps: ") and "Connectors" in g for g in shown) and shown[-1] == builder.TAP_AGAIN and blocked.get("problems") == [],
+       "it says in plain words what is missing, and that a second tap says yes: %s" % shown)
+    ok(not any(w in json.dumps(shown) for w in ("catalog", "connector.", "maps_find_place", "Grant it")), "no words of ours in it: %s" % shown)
+    builder._SHOWN.clear()   # the second tap is tried further below
 
     goal = jobs.suggest("Review local notes", [{"tool": "check_myself"}], "Reason " * 40)
     ok(goal.get("status") == "pending", "Rivia can only file a pending goal suggestion")
     approvals_path = "/phone/v1/screens/approvals"
-    st_feed, feed = http(BASE, approvals_path, APP_TOK)
-    items = feed.get("items", [])
-    ok(st_feed == 200 and feed.get("agent_jobs") == [] and feed.get("approvals_waiting") == len(items) == 10
+    st_feed, feed_now = http(BASE, approvals_path, APP_TOK)
+    items = feed_now.get("items", [])
+    ok(st_feed == 200 and feed_now.get("agent_jobs") == [] and feed_now.get("approvals_waiting") == len(items) == 10
        and {item["id"] for item in items if item["kind"] == "blueprint"} == {1, 2, 3, 4, 5, 6, 8, 9, 10}
        and [item["id"] for item in items if item["kind"] == "goal_suggestion"] == [goal.get("id")]
        and [item["created"] for item in items] == sorted((item["created"] for item in items), reverse=True)
@@ -1080,7 +1085,35 @@ ok(r_same["status"] == "reuse_suggested" and "isn't under Approvals" in r_same["
    "something like it exists: she says that instead of sending him to Approvals: %s" % r_same["say"])
 con_ = builder._open_rw(); con_.execute("delete from requests where id > ?", (rows_before + 6,)); con_.commit(); con_.close()
 
-FAKE_NOW[0] = ny_ts(2026, 12, 21, 10)
+# A plan that needs something new could only be declined: "Approve" showed questions, and nothing could answer them (found Dec 25).
+FAKE_NOW[0] = ny_ts(2026, 12, 21, 9)
+r_gym = reg.request_blueprint(goal="Keep track of his workouts", his_answers="sets and weights, I tell you after each one", reads=["other:workout log"],
+                              changes=["other:workout log", "maps.maps_find_place"],
+                              pieces=[{"type": "tool", "name": "log_set", "status": "to_build", "what": "Stores one set"}])
+gym = r_gym["id"]
+ok(r_gym["status"] == "needs_jordan" and "second one says yes" in r_gym["next"], "she can tell him how to approve it: %s" % r_gym["next"])
+card = next(i for i in feed.screen()["items"] if i["kind"] == "blueprint" and i["id"] == gym)
+ok("workout log (doesn't exist yet)" in card["why"] and "catalog" not in card["why"] and "second" in card["approve_effect"], "the card says it plainly: %s" % card)
+t = FAKE_NOW[0]
+one = builder.decide_request(gym, "approve", door="app_button", now=t)
+ok(one["status"] == "needs_jordan" and one["grants_needed"][0] == "workout log (doesn't exist yet)" and one["grants_needed"].count(one["grants_needed"][0]) == 1,
+   "first tap: what is missing, each thing once: %s" % one["grants_needed"])
+late = builder.decide_request(gym, "approve", door="app_button", now=t + 16 * 60)
+ok(late["status"] == "needs_jordan", "a tap a quarter of an hour later is a first tap again")
+try:
+    builder.decide_request(gym, "approve", door="rivia", now=t + 16 * 60 + 5)
+    ok(False, "her own door can't give the second tap")
+except builder.BuilderError as exc:
+    ok(exc.status == 403, "her own door can't give the second tap")
+two = builder.decide_request(gym, "approve", door="app_button", now=t + 16 * 60 + 9)
+row = builder.get_request(gym)
+ok(two["status"] == row["status"] == "approved" and "workout log" in row["note"], "the second tap is his yes, and the builder reads to what: %s" % row["note"])
+r_maps = reg.request_blueprint(goal="Tell him how long the drive takes", his_answers="when I ask", reads=["maps.maps_find_place"], pieces=planner_piece)
+with patch.object(builder, "build_catalog", lambda real=builder.build_catalog: {k: dict(v, granted=True, failed=[]) for k, v in real().items() if not v["never_grantable"]}):
+    ok(builder.decide_request(r_maps["id"], "approve", door="app_button", now=t)["status"] == "approved", "switched on meanwhile: one tap is enough")
+con_ = builder._open_rw(); con_.execute("delete from requests where id >= ?", (gym,)); con_.commit(); con_.close()
+
+FAKE_NOW[0] = ny_ts(2026, 12, 22, 10)
 r_day_planner = reg.request_blueprint(
     his_answers="the night before, around work",
     goal="Bundle calendar tools and a day planning skill into a single switchable plugin bundle",
