@@ -203,6 +203,8 @@ def says(kind, when, want):
     ok(got == want, "describe: %s" % want if got == want else "describe: %r, not %r" % (got, want))
 
 
+says("time", {"days": ["sun"], "at": "17:00"}, "on Sundays at 5:00 PM")
+says("time", {"days": ["sat", "sun"], "at": "09:00"}, "on weekends at 9:00 AM")
 says("change", {"signal": "headphones", "to": True, "for_min": 5}, "when your headphones are on for 5 minutes")
 says("change", {"signal": "headphones", "to": False}, "when your headphones are off")
 says("change", {"signal": "dnd", "to": True, "for_min": 1}, "when Do Not Disturb is on for 1 minute")

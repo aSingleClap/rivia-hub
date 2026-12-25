@@ -38,6 +38,7 @@ PRESENCE_FLAGS = (
     "app_open", "live_open", "headphones", "in_call", "dnd", "ringer_silent", "quiet_place", "live", "audio_on",
 )
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DAY_NAMES = dict(zip(DAYS, ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")))
 PLACE_KINDS = ("arrive", "leave")
 WHEN_KINDS = ("time", "change", "arrive", "leave", "wifi", "motion", "email", "webhook")
 # Kinds whose moment is chosen by someone else (a stranger's email, whoever holds a secret address): what they start
@@ -434,6 +435,8 @@ def describe(trigger):
             day_text = "on weekdays"
         elif list(days) == list(DAYS[5:]):
             day_text = "on weekends"
+        elif len(days) == 1:
+            day_text = "on %ss" % DAY_NAMES[days[0]]
         else:
             day_text = "on " + ", ".join(d.capitalize() for d in days)
         return "%s at %s" % (day_text, rtime.clock12(when.get("at")))
