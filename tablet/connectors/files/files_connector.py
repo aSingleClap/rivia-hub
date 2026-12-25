@@ -1287,6 +1287,7 @@ def file_create(kind: str, title: str, content: dict | list | str = "", chat_id:
 
 
 def _file_create(kind: str, title: str, content: dict | list | str = "", chat_id: str = "") -> dict:
+    since = time.monotonic()
     k = str(kind or "").strip().lower()
     if k not in VALID_KINDS:
         return _fail("bad_input", "kind must be 'doc', 'sheet', or 'slides'.")
@@ -1365,7 +1366,7 @@ def _file_create(kind: str, title: str, content: dict | list | str = "", chat_id
                 return terr
     elif k == "sheet" and sheet_rows:
         target_range = _format_a1_end(1, sheet_rows, sheet_name)
-        _st2, _resp2, err2 = _google_call(
+        _st2, resp2, err2 = _google_call(
             "PUT",
             "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
             params={"valueInputOption": "USER_ENTERED", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
@@ -1397,13 +1398,14 @@ def _file_create(kind: str, title: str, content: dict | list | str = "", chat_id
 
     _remember_created(file_id, k, sheet_name)
     note = "Created %s: %s" % (KIND_LABELS[k], _safe_log_title(clean_title))
-    return _with_tap_note(kit.ok(
+    made = kit.ok(
         id=file_id,
         kind=k,
         title=clean_title,
         link=link,
         log={"note": note, "details": ""},
-    ))
+    )
+    return _with_formula_note(made, file_id, resp2, target_range, sheet_name, sheet_rows, since) if k == "sheet" and sheet_rows else made
 
 
 # ---------- Tool 3: files_read (file_read) ----------
@@ -1846,7 +1848,7 @@ def _check_sheet_seen(rec: dict, change: dict, target_range: str, default_sheet:
     return None
 
 
-def _edit_sheet(rec: dict, change: dict) -> dict:
+def _edit_sheet(rec: dict, change: dict, since: float) -> dict:
     file_id = rec["id"]
     op = str(change.get("op") or "").strip().lower()
     if op in _FORBIDDEN_OPS:
@@ -1871,7 +1873,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
         unchanged = _sheet_unchanged_since_seen(file_id, sheet_name)
         had_reads = bool(_db_sheet_reads(file_id))
         target_range = "%s!A1" % sheet_name
-        _st, _resp, err = _google_call(
+        _st, resp, err = _google_call(
             "POST",
             "%s/%s/values/%s:append" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
             params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
@@ -1886,7 +1888,8 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
             _db_set_sheet_stale(file_id, True)
         _db_touch_updated(file_id)
         summary_op = _describe_edit_op("sheet", change)
-        return kit.ok(
+        written = resp.get("updates") if isinstance(resp, dict) and isinstance(resp.get("updates"), dict) else {}
+        return _with_formula_note(kit.ok(
             id=file_id,
             kind="sheet",
             title=rec["title"],
@@ -1894,7 +1897,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
             rows_written=len(rows),
             change_summary=summary_op,
             log={"note": "Edited Google Sheet: %s (%s)" % (_safe_log_title(rec["title"]), summary_op), "details": ""},
-        )
+        ), file_id, written, written.get("updatedRange"), sheet_name, rows, since)
 
     target_range, terr = _sheet_target(change, op, rows, sheet_name)
     if terr is not None:
@@ -1906,7 +1909,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
     if bad is not None:
         return bad
 
-    _st_put, _resp_put, err_put = _google_call(
+    _st_put, resp_put, err_put = _google_call(
         "PUT",
         "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(target_range)),
         params={"valueInputOption": "USER_ENTERED", "includeValuesInResponse": "true", "responseValueRenderOption": "FORMULA"},
@@ -1919,7 +1922,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
     _remember_sheet_after_write(file_id, sheet_name)
     _db_touch_updated(file_id)
     summary_op = _describe_edit_op("sheet", change)
-    return kit.ok(
+    return _with_formula_note(kit.ok(
         id=file_id,
         kind="sheet",
         title=rec["title"],
@@ -1928,7 +1931,7 @@ def _edit_sheet(rec: dict, change: dict) -> dict:
         rows_written=len(rows),
         change_summary=summary_op,
         log={"note": "Edited Google Sheet: %s (%s)" % (_safe_log_title(rec["title"]), summary_op), "details": ""},
-    )
+    ), file_id, resp_put, target_range, sheet_name, rows, since)
 
 
 def _slides_seen_fail(rec: dict, pres: dict, code: str, msg: str, she_sees_it: bool = True) -> dict:
@@ -2134,6 +2137,7 @@ def file_edit(file: str, change: dict | str) -> dict:
 
 
 def _file_edit(file: str, change: dict | str) -> dict:
+    since = time.monotonic()
     rec, err = _resolve_file(file)
     if err is not None:
         return err
@@ -2152,7 +2156,7 @@ def _file_edit(file: str, change: dict | str) -> dict:
     if kind == "doc":
         return _edit_doc(rec, parsed)
     if kind == "sheet":
-        return _edit_sheet(rec, parsed)
+        return _edit_sheet(rec, parsed, since)
     return _edit_slides(rec, parsed)
 
 
@@ -2563,8 +2567,10 @@ def _col_letters_to_index(letters: str) -> int:
 
 def _split_sheet_range(rng: str, default_sheet: str) -> tuple[str, str]:
     s = (rng or "").strip()
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1], ""
     if "!" in s:
-        sh, cells = s.split("!", 1)
+        sh, cells = s.rsplit("!", 1)       # the cells never hold a "!", a sheet's name may
         sh = sh.strip()
         if len(sh) >= 2 and sh[0] == "'" and sh[-1] == "'":
             sh = sh[1:-1]
@@ -2728,12 +2734,12 @@ def _sheet_default_name(file_id: str) -> tuple[str | None, list[str], str, dict 
     return (names[0] if names else "Sheet1"), names, title, None
 
 
-def _sheet_values(file_id: str, rng: str, render: str) -> tuple[list[list] | None, str, dict | None]:
+def _sheet_values(file_id: str, rng: str, render: str, timeout_s: float = READ_TIMEOUT_S) -> tuple[list[list] | None, str, dict | None]:
     _st, vdata, err = _google_call(
         "GET",
         "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(rng)),
         params={"valueRenderOption": render},
-        timeout_s=READ_TIMEOUT_S,
+        timeout_s=timeout_s,
     )
     if err is not None:
         return None, rng, err
@@ -2751,6 +2757,129 @@ def _sheet_formulas_map(rng: str, default_sheet: str, formula_rows: list[list]) 
             if isinstance(v, str) and v.lstrip().startswith("="):
                 out["%s%d" % (_col_index_to_letters(c1 + dc), r1 + dr)] = v
     return out
+
+
+SHEET_ERRORS = frozenset("#ERROR! #NAME? #REF! #VALUE! #DIV/0! #N/A #NUM! #NULL!".split())
+_PLAIN_NUMBER_RE = re.compile(r"[-+(]?[$€£]?\d[\d.,]{0,15}\)?%?\Z")
+CHECK_WAITS_S = (0.0, 2.0, 3.0)      # a script's function takes Google a moment: until then its cell shows "Loading..."
+CHECK_FOR_S = 8.0                    # all looks together; his phone waits 30 s at the tap, and the change itself needs some of that
+CHECK_UNTIL_S = 18.0                 # counted from the start of the change: later than this there is no look
+ONE_LOOK_S = 5.0
+AGAIN_IF_WITHIN_S = 8.0              # the second try takes a few seconds itself: only after a change that went quickly
+AGAIN_AFTER_S = 2.0                  # right after a script was added Google doesn't always know its function yet
+GOOGLE_FUNCTIONS = frozenset("""SUM SUMIF SUMIFS SUMPRODUCT AVERAGE AVERAGEIF AVERAGEIFS COUNT COUNTA COUNTIF COUNTIFS COUNTBLANK COUNTUNIQUE MIN MAX
+    MEDIAN MODE ROUND ROUNDUP ROUNDDOWN INT ABS MOD SQRT POWER PRODUCT IF IFS IFERROR IFNA AND OR NOT SWITCH TRUE FALSE ISBLANK ISNUMBER ISTEXT ISERROR
+    VLOOKUP HLOOKUP XLOOKUP LOOKUP INDEX MATCH OFFSET INDIRECT ROW ROWS COLUMN COLUMNS FILTER SORT UNIQUE QUERY ARRAYFORMULA TRANSPOSE SEQUENCE
+    TODAY NOW DATE DATEVALUE DATEDIF DAY MONTH YEAR WEEKDAY WEEKNUM EDATE EOMONTH NETWORKDAYS WORKDAY TIME HOUR MINUTE SECOND TEXT VALUE CONCAT
+    CONCATENATE JOIN TEXTJOIN SPLIT LEFT RIGHT MID LEN TRIM UPPER LOWER PROPER FIND SEARCH SUBSTITUTE REPLACE REGEXMATCH REGEXEXTRACT REGEXREPLACE
+    HYPERLINK IMAGE SPARKLINE IMPORTRANGE GOOGLEFINANCE GOOGLETRANSLATE PMT FV PV NPV IRR RATE STDEV VAR LARGE SMALL RANK LET LAMBDA MAP""".split())
+
+
+def _loading(shown: str) -> bool:
+    return shown.strip("# .").lower().startswith("loading")
+
+
+def _calls_script(formula: str) -> bool:
+    """Whether it calls a function that isn't one of Google's own, so one out of a script."""
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", "", formula)
+    return any(n.upper() not in GOOGLE_FUNCTIONS for n in re.findall(r"([A-Za-z_][\w.]*)\s*\(", bare))
+
+
+def _bare_grid(grid: list[list]) -> list[list]:
+    out = [["" if v is None else v for v in row] for row in grid]
+    for row in out:
+        while row and row[-1] == "":
+            row.pop()
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _enter_again(file_id: str, rng: str, rows: list[list], formulas: set[str], until: float) -> str:
+    """A cell filled before Google knew the script's function stays on #ERROR!. The same formula over itself changes nothing: only an emptied
+    cell is calculated anew (tried with real Sheets, Dec 24). So these cells are emptied and filled again, nothing else (Google skips a null), and
+    only while the range still holds exactly what she wrote: he may have typed there meanwhile. "again", "empty" (Google didn't take a formula
+    back) or "" (nothing done)."""
+    if until - time.monotonic() < AGAIN_AFTER_S + 3.0:
+        return ""
+    time.sleep(AGAIN_AFTER_S)
+    now, _rr, err = _sheet_values(file_id, rng, "FORMULA", timeout_s=ONE_LOOK_S)
+    if err is not None or until - time.monotonic() < 2.0 or _bare_grid(now) != _bare_grid(rows):
+        return ""
+
+    def put(what) -> bool:
+        body = {"range": rng, "majorDimension": "ROWS", "values": [[what(v) if isinstance(v, str) and v in formulas else None for v in row] for row in rows]}
+        _st, _resp, perr = _google_call("PUT", "%s/%s/values/%s" % (SHEETS_BASE, file_id, _quote_sheet_range(rng)),
+                                        params={"valueInputOption": "USER_ENTERED"}, body=body, timeout_s=ONE_LOOK_S)
+        return perr is None
+
+    put(lambda v: "")
+    # Whatever came back: the formula has to be in the cell again.
+    return "again" if put(lambda v: v) or put(lambda v: v) else "empty"
+
+
+def _formula_note(file_id: str, rng: str, default_sheet: str, rows: list[list], since: float) -> str | None:
+    """One sentence for him about the formulas she just wrote: what Google shows in their cells now (Jordan, Dec 24: she should test her own
+    formulas). None when there are none and when the look didn't work: then nothing is claimed. What comes out is named only when it is a plain
+    number; any other text in a cell is outside text. since: when the change began (time.monotonic)."""
+    formulas = _sheet_formulas_map(rng, default_sheet, rows)
+    cells = list(formulas)
+    if not cells:
+        return None
+    _sh, r1, c1, _r2, _c2 = _range_box(rng, default_sheet)
+    until = min(time.monotonic() + CHECK_FOR_S, since + CHECK_UNTIL_S)
+
+    def look() -> dict[str, str]:
+        shown: dict[str, str] = {}
+        for wait in CHECK_WAITS_S:
+            left = until - time.monotonic() - wait
+            if left < 1.0:
+                break
+            time.sleep(wait)
+            seen, _rr, err = _sheet_values(file_id, rng, "FORMATTED_VALUE", timeout_s=min(ONE_LOOK_S, left))
+            if err is not None:
+                return {}
+            shown = {"%s%d" % (_col_index_to_letters((c1 or 1) + dc), (r1 or 1) + dr): str(v) for dr, row in enumerate(seen) for dc, v in enumerate(row)}
+            if not any(_loading(shown.get(c, "")) for c in cells):
+                break
+        return shown
+
+    shown = look()
+    if not shown:
+        return None
+    stuck = [c for c in cells if shown.get(c) == "#ERROR!" and _calls_script(formulas[c])]
+    quick = time.monotonic() - since < AGAIN_IF_WITHIN_S
+    done = _enter_again(file_id, rng, rows, {formulas[c] for c in stuck}, until) if stuck and quick else ""
+    if done == "empty":
+        return "Careful: %s %s empty now, Google didn't take the formula back. Ask me to enter it again." % (
+            " and ".join(stuck[:2]) if len(stuck) < 3 else "%d cells" % len(stuck), "is" if len(stuck) == 1 else "are")
+    if done:
+        until = max(until, time.monotonic() + ONE_LOOK_S)
+        shown = look() or shown
+    wrong = [c for c in cells if shown.get(c) in SHEET_ERRORS]
+    if wrong:
+        more = "" if len(wrong) < 4 else " and 1 more shows an error" if len(wrong) == 4 else " and %d more show an error" % (len(wrong) - 3)
+        new = " Google may need a minute to know a new function." if any(shown[c] == "#NAME?" and _calls_script(formulas[c]) for c in wrong) else ""
+        return "Careful: %s%s.%s" % (", ".join("%s shows %s" % (c, shown[c]) for c in wrong[:3]), more, new)
+    waiting = [c for c in cells if _loading(shown.get(c, ""))]
+    if waiting:
+        return "%s %s still loading: ask me to look again in a minute." % (" and ".join(waiting[:2]) if len(waiting) < 3 else "%d formulas" % len(waiting), "is" if len(waiting) == 1 else "are")
+    number = next(("%s shows %s" % (c, shown[c]) for c in cells if _PLAIN_NUMBER_RE.match(shown.get(c, ""))), None)
+    if len(cells) == 1:
+        return "Checked: %s." % (number or "%s shows no error" % cells[0])
+    return "Checked: %d formulas, no errors%s." % (len(cells), " (%s)" % number if number else "")
+
+
+def _with_formula_note(rep: dict, file_id: str, written, rng, default_sheet: str, rows: list[list], since: float) -> dict:
+    """The answer to a change that was made, with one sentence about its formulas. written: Google's own word on what is in the cells now
+    ("+SUM(1,2)" has become "=SUM(1,2)"); without it what she sent. The change counts, whatever happens while looking."""
+    data = written.get("updatedData") if isinstance(written, dict) else None
+    stored = data.get("values") if isinstance(data, dict) else None
+    try:
+        note = _formula_note(file_id, rng, default_sheet, stored if isinstance(stored, list) else rows, since) if isinstance(rng, str) and rng else None
+    except Exception:  # noqa: BLE001
+        note = None
+    return dict(rep, tap_note=note) if note else rep
 
 
 def _remember_sheet_after_write(file_id: str, default_sheet: str) -> None:

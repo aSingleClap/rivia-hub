@@ -1282,7 +1282,10 @@ def _compact_result(state: str, result_obj: object) -> dict:
             return {"ok": False, "code": str(st)}
         ok_flag = bool(result_obj.get("ok")) if "ok" in result_obj else (state == "confirmed")
         if ok_flag:
-            return {"ok": True, "code": None}
+            good = {"ok": True, "code": None}
+            if _tap_note_of(result_obj) is not None:
+                good["tap_note"] = _tap_note_of(result_obj)
+            return good
         err = result_obj.get("error")
         code = (
             (err.get("code") if isinstance(err, dict) else None)
@@ -1302,8 +1305,9 @@ CARD_TEXT_MAX = 400
 
 
 def _tap_note_of(result_obj: object) -> str | None:
-    """T253: a connector's fixed one-sentence tap_note on a failed answer (max 160 characters), else None."""
-    if not isinstance(result_obj, dict) or result_obj.get("ok") is not False:
+    """A connector's own sentence for him about how his tap ended (tap_note, max 160 characters), else None. On a failed answer it says why (T253),
+    on a good one what he should know now: what a formula shows, how to use a script. Never text out of a file."""
+    if not isinstance(result_obj, dict) or not isinstance(result_obj.get("ok"), bool):
         return None
     note = result_obj.get("tap_note")
     if not isinstance(note, str):
@@ -1531,11 +1535,11 @@ _GONE = {
 
 
 def _decided_summary(summary: str, state: str, result_json) -> str:
-    """One decided action for turn/context: its summary, with what happened in front when it wasn't done."""
+    """One decided action for turn/context: its summary, with what happened in front when it wasn't done or there's something to know."""
     for mark in TAINT_SUMMARY_PREFIXES.values():        # that note is for him, on the card
         summary = summary.removeprefix(mark)
     note = _GONE.get(state)
-    if state == "failed" and result_json:
+    if state in ("failed", "confirmed") and result_json:
         try:
             res = json.loads(result_json)
         except ValueError:
@@ -2101,6 +2105,9 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
         else:
             final_state = "confirmed"
             result_summary = holder["note"] or summary
+            tap_note = _tap_note_of(res)
+            if tap_note is not None:
+                result_summary = "%s. %s" % (result_summary.rstrip(". "), tap_note)
 
         _finalize_pending(pid, final_state, res, ts)
         finalized = True

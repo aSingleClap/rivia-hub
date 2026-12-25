@@ -32,10 +32,10 @@ CREATE_AGAIN_AFTER_S = 3.0
 CREATE_AGAIN_UNTIL_S = 12.0
 SEEN_FOR_S = 30 * 60      # how long she counts as knowing a script's code after reading or writing it
 
-# What he'll see, as real files showed it on Dec 24.
-USE_NOTICE = "Reload the file, then it works. Google asks nothing for this one."
-MENU_NOTICE = ("Reload the file: after about five seconds its menu is there. The first time you use it, Google says \"Authorization required\" and asks "
-               "for your permission, and sometimes whether it's really you.")
+# What he reads right after his tap, as real files showed it on Dec 24 (tap_note: at most 160 characters).
+ITSELF_NOTICE = "Reload the file, then it works by itself."
+MENU_NOTICE = "Reload the file: its menu is there after about five seconds. The first time, Google asks for your permission and maybe if it's really you."
+CELL_NOTICE = "Ready for a cell, like =%s(...). Ask me to put it in, and I'll check what it shows."
 MENU_ON_THE_CARD = "The first time you use its menu, Google asks for your permission. "
 OUTSIDE_TEXT_NOTICE = (
     "This script's code is outside text (others with access to the file may have edited it). "
@@ -57,6 +57,7 @@ TAP_NOTES = {
     "file_gone": "I can't find that file in your Google Drive any more.",
     "not_found": "That script or file isn't there any more.",
     "google_not_ready": "Nothing added yet: Google wasn't ready for this file, which happens when it's brand new. Ask me again in a minute.",
+    "google_limit": "Nothing added: Google's limit of 50 new scripts a day is used up. It works again tomorrow. Changing a script that's there still works.",
     "empty": "The place for the script is ready, but the code didn't go in. Ask me to try again.",
 }
 TAP_NOTE_ELSE = "That didn't work: Google didn't take the script. Ask me to try again."
@@ -132,8 +133,11 @@ def _runs_when_list(triggers: list[str]) -> list[str]:
     return [TRIGGER_DESCRIPTIONS[t] for t in triggers if t in TRIGGER_DESCRIPTIONS]
 
 
-def _how_to_use(code: str) -> str:
-    return MENU_NOTICE if kit.describe_script(code)["menu"] else USE_NOTICE
+def _how_to_use(code: str, kind: str) -> str:
+    facts = kit.describe_script(code, kind)
+    if facts["menu"]:
+        return MENU_NOTICE
+    return CELL_NOTICE % facts["cells"][0][:60] if facts["cells"] else ITSELF_NOTICE
 
 
 def _join_clauses(parts: list[str]) -> str:
@@ -665,6 +669,9 @@ def _script_add(file: str, what: str, code: str, chat_id: str) -> dict:
         if err_c is not None:
             if st_c == 404:
                 return _fail("file_gone", "I can't find that file in your Google Drive any more.")
+            if st_c == 429:
+                return _fail("google_limit", "Google takes 50 new scripts a day for one account, and today's are used up. Nothing was added. "
+                                             "Changing a script that is already there still works. Offer it again tomorrow.")
             if st_c >= 500:
                 return _fail("google_not_ready", "Google wasn't ready to take a script for this file; that happens when the file was just made. "
                                                  "Nothing was added. Offer it again in about a minute.")
@@ -708,7 +715,7 @@ def _script_add(file: str, what: str, code: str, chat_id: str) -> dict:
         state="ready",
         names=facts["names"],
         runs_when=_runs_when_list(facts["runs"]),
-        message=_how_to_use(code),
+        tap_note=_how_to_use(code, kind),
         log={"note": "Added script to %s: %s" % (KIND_LABELS[kind], _safe_log_title(file_info["title"])), "details": ""},
     )
 
@@ -797,6 +804,6 @@ def _script_change(file: str, what: str, code: str, seen: str) -> dict:
         state="ready",
         names=facts["names"],
         runs_when=_runs_when_list(facts["runs"]),
-        message=_how_to_use(code),
+        tap_note=_how_to_use(code, kind),
         log={"note": "Changed script in %s: %s" % (KIND_LABELS[kind], _safe_log_title(file_info["title"])), "details": ""},
     )
