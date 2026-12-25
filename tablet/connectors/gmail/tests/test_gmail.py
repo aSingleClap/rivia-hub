@@ -58,6 +58,7 @@ gmail = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gmail)
 
 SCOPE_READ = "https://www.googleapis.com/auth/gmail.readonly"
+SCOPE_CHANGE = "https://www.googleapis.com/auth/gmail.modify"
 SCOPE_CAL = "https://www.googleapis.com/auth/calendar.events.readonly"
 SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.file"
 MESSAGES_URL = "https://www.googleapis.com/gmail/v1/users/me/messages"
@@ -169,10 +170,10 @@ try:
     # =========================================================================
     manifest_raw = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
     norm = connectors.validate_manifest(manifest_raw, CONNECTOR_DIR)
-    ok(norm["name"] == "gmail" and norm["label"] == "Gmail" and norm["version"] == "1.0.0"
+    ok(norm["name"] == "gmail" and norm["label"] == "Gmail" and norm["version"] == "1.1.0"
        and norm["switch_title"] == "Gmail connector" and norm["remember_default"] == "note"
-       and norm["google_scopes"] == [SCOPE_READ],
-       "manifest passes validate_manifest with expected metadata and gmail.readonly scope")
+       and norm["google_scopes"] == [SCOPE_READ, SCOPE_CHANGE],
+       "manifest passes validate_manifest with expected metadata, the read permission and the mail routines' own")
 
     tool_map = {t["name"]: t for t in norm["tools"]}
     ok(list(tool_map.keys()) == [
@@ -914,7 +915,8 @@ try:
     manifest = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
     fn_names = {t["fn"] for t in manifest["tools"]}
     ok(fn_names == {"check_important", "read_email", "search_email"}, "the manifest still has only the three read tools")
-    ok(manifest["google_scopes"] == [SCOPE_READ], "still only the gmail.readonly scope")
+    ok(all(t["needs_scopes"] == [SCOPE_READ] for t in manifest["tools"]) and manifest["google_scopes"] == [SCOPE_READ, SCOPE_CHANGE],
+       "every tool still needs only gmail.readonly; the second permission is the mail routines' (tests/test_mail_limits.py)")
     for helper in ("watch_poll",):
         ok(hasattr(gmail, helper) and helper not in fn_names, "%s exists and is not a tool" % helper)
     try:

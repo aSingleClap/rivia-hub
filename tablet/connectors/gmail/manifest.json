@@ -1,13 +1,14 @@
 {
   "name": "gmail",
   "label": "Gmail",
-  "version": "1.0.0",
-  "description": "Tells you which emails matter and what they ask of you. Read-only: never sends, replies or deletes.",
+  "version": "1.1.0",
+  "description": "Finds the emails that matter. Tells you what they ask of you. Sorts mail by your rules once you switch its routines on. Never sends, replies or deletes.",
   "switch_title": "Gmail connector",
   "module": "gmail_connector.py",
   "remember_default": "note",
   "google_scopes": [
-    "https://www.googleapis.com/auth/gmail.readonly"
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify"
   ],
   "tools": [
     {
