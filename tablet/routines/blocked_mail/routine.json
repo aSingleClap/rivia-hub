@@ -5,6 +5,7 @@
   "version": "1.0.0",
   "author": "claude-code",
   "connector": "gmail",
+  "speak": true,
   "runs": {
     "type": "job",
     "job": "blocked_mail"

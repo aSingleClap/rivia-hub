@@ -535,15 +535,15 @@ def _find_label_id(name, timeout_s):
     return None, None
 
 
-def _list_ids(params, timeout_fn):
-    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err when ANY page failed (the
+def _list_ids(params, timeout_fn, cap=WATCH_PAGE_MAX):
+    """Page through a message list, up to cap ids. {"ids", "err", "dropped"}: err when ANY page failed (the
     ids from the earlier pages are still returned, but the list is not complete); dropped = how many more there were
     beyond the cap, oldest first (an estimate, at least 1 when there are more)."""
     ids = []
     page = dict(params)
     page["maxResults"] = str(WATCH_LIST_MAX)
     dropped = 0
-    for _ in range(WATCH_PAGE_MAX // WATCH_LIST_MAX + 1):
+    for _ in range(cap // WATCH_LIST_MAX + 1):
         status, data, err = _watch_get(MESSAGES_URL, page, timeout_fn())
         if err is not None:
             return {"ids": ids, "err": err, "dropped": dropped}
@@ -555,14 +555,14 @@ def _list_ids(params, timeout_fn):
         nxt = kit.google_next_page(page, data)
         if nxt is None:
             break
-        if len(ids) >= WATCH_PAGE_MAX:
+        if len(ids) >= cap:
             est = data.get("resultSizeEstimate") if isinstance(data, dict) else None
             dropped = max(1, est - len(ids)) if type(est) is int else 1
-            ids = ids[:WATCH_PAGE_MAX]
+            ids = ids[:cap]
             break
         page = nxt
         page["maxResults"] = str(WATCH_LIST_MAX)
-    return {"ids": ids[:WATCH_PAGE_MAX], "err": None, "dropped": dropped}
+    return {"ids": ids[:cap], "err": None, "dropped": dropped}
 
 
 def _a_record(msg):
@@ -724,6 +724,7 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
 
 SCOPE_CHANGE = "https://www.googleapis.com/auth/gmail.modify"
 BATCH_MODIFY_URL = "https://www.googleapis.com/gmail/v1/users/me/messages/batchModify"
+SORT_LIST_MAX = 400   # a week of his mail and then some
 
 
 def sort_labels(timeout_s: float) -> tuple[dict[str, str], dict | None]:
@@ -749,7 +750,7 @@ def sort_labels(timeout_s: float) -> tuple[dict[str, str], dict | None]:
 
 def sort_list(query: str, timeout_fn) -> tuple[dict, dict | None]:
     """List message ids matching query via _list_ids. Returns ({'ids', 'err', 'dropped'}, err)."""
-    res = _list_ids({"q": query}, timeout_fn)
+    res = _list_ids({"q": query}, timeout_fn, cap=SORT_LIST_MAX)
     return res, res["err"]
 
 

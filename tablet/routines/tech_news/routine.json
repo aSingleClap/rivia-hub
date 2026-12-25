@@ -5,11 +5,12 @@
   "version": "1.0.0",
   "author": "claude-code",
   "connector": "gmail",
+  "speak": true,
   "runs": {
     "type": "job",
     "job": "tech_news"
   },
   "schedule": {
-    "daily_at": "19:15"
+    "daily_at": "19:10"
   }
 }

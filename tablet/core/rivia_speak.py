@@ -322,6 +322,18 @@ def acknowledge(action, ids, *, now=None):
         ).rowcount
 
 
+def _whole_notes(db, rows):
+    """A routine's note waits in the queue with its first 120 characters. She gets all of it. Returns the notes' ids."""
+    ids = {}
+    for row in rows:
+        if row["source"] in ("routine", "goal") and str(row["source_id"]).isdigit():
+            note = db.execute("select text from notes where id=?", (int(row["source_id"]),)).fetchone()
+            if note is not None and note[0].strip()[:120] == row["topic"]:
+                row["topic"] = note[0]
+                ids[row["id"]] = int(row["source_id"])
+    return ids
+
+
 def read_waiting(*, now=None):
     if routines.in_practice_mode() or rules.current_origin() != "chat" or not speaking_enabled():
         return []
@@ -344,6 +356,7 @@ def read_waiting(*, now=None):
             "select id,created,topic,why,source,source_id,untrusted from talk_queue "
             "where status='waiting' and ignored_at is null order by id"
         )]
+        notes = _whole_notes(db, raw_rows)
         off = [r["source_id"] for r in raw_rows if _switched_off(r["source"], r["source_id"])]
         drop_waiting(source="checkin", source_ids=off, con=db)
         # What he asked her to forget stays waiting (a follow-up is checked by its own text, in deliver_waiting).
@@ -361,6 +374,9 @@ def read_waiting(*, now=None):
         else:
             db.executemany("update talk_queue set status='told', told_at=? where id=?", [(ts, r["id"]) for r in raw_rows])
             rows = raw_rows
+        # Told now, so it doesn't wait a second time among her routine notes.
+        db.executemany("update notes set status='seen', seen_at=? where id=? and status='waiting'",
+                       [(ts, notes[row["id"]]) for row in rows if row["id"] in notes])
         if any(row["untrusted"] for row in rows):
             import rivia_taint
             rivia_taint.mark("routine_note", now=routines._taint_now(now))

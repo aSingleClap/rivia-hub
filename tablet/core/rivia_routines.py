@@ -955,7 +955,8 @@ def add_note(
                                 (nid, routine, queued["started"]))
             if speak:
                 import rivia_speak
-                rivia_speak.enqueue(clean_text, str(routine), source, nid, now=ts, con=con, untrusted=bool(unt))
+                why = _ROUTINES.get(routine, {}).get("label") or str(routine)
+                rivia_speak.enqueue(clean_text, why, source, nid, now=ts, con=con, untrusted=bool(unt))
             con.execute("commit")
         except Exception:
             con.execute("rollback")
