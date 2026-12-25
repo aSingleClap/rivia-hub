@@ -353,6 +353,8 @@ class FakeGoogle:
         """USER_ENTERED: what Google stores for what she typed."""
         if isinstance(v, str):
             t = v.strip()
+            if re.match(r"^\+[A-Za-z(]", t):
+                return "=" + t[1:]
             m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", t)
             if m:
                 import datetime as _dt
@@ -458,7 +460,7 @@ class FakeGoogle:
     def _parse_sheet_range(self, raw_range):
         rng = urllib.parse.unquote(raw_range)
         if "!" in rng:
-            sh, cells = rng.split("!", 1)
+            sh, cells = rng.rsplit("!", 1)
             sh = sh.strip("'")
         else:
             sh, cells = rng.strip("'"), ""
@@ -633,7 +635,8 @@ class FakeGoogle:
                     n_new = len((body or {}).get("values") or [])
                     wide = max([len(r) for r in (body or {}).get("values") or [[]]] + [1])
                     where = "%s!A%d:%s%d" % (sh, len(grid) - n_new + 1, chr(ord("A") + wide - 1), len(grid))
-                    return 200, {}, json.dumps({"spreadsheetId": fid, "updates": {"updatedRange": where, "updatedRows": n_new}}).encode()
+                    return 200, {}, json.dumps({"spreadsheetId": fid, "updates": {"updatedRange": where, "updatedRows": n_new,
+                                                    "updatedData": {"range": where, "majorDimension": "ROWS", "values": [list(r) for r in grid[len(grid) - n_new:]]}}}).encode()
                 sh, box = self._parse_sheet_range(raw_rng)
                 grid = s["values"].setdefault(sh, [])
                 if method == "GET":
@@ -680,7 +683,9 @@ class FakeGoogle:
                             else:
                                 fm.pop((rr, cc), None)
                     s["rev"] = s.get("rev", 1) + 1
-                    return 200, {}, json.dumps({"spreadsheetId": fid, "updatedRange": urllib.parse.unquote(raw_rng)}).encode()
+                    stored_now = [[self._store_cell(v) for v in row] for row in new_rows]
+                    return 200, {}, json.dumps({"spreadsheetId": fid, "updatedRange": urllib.parse.unquote(raw_rng),
+                                                "updatedData": {"range": urllib.parse.unquote(raw_rng), "majorDimension": "ROWS", "values": stored_now}}).encode()
 
         # Slides
         if host == "slides.googleapis.com":
@@ -1909,6 +1914,46 @@ taint.clear()
 r = t_tap(t_card(fx, {"op": "append_rows", "rows": [["Bus", 3, "=ADD_TAX(B2)"]]})["confirm_id"])[1]
 files_live._sheet_values = real_values
 ok(r["state"] == "confirmed" and "hecked" not in r["result_summary"] and "Careful" not in r["result_summary"], "the look failed: the change counts, and nothing is claimed: %s" % r["result_summary"])
+files_live._sheet_values = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the look broke"))
+real_remember = files_live._remember_sheet_after_write
+files_live._remember_sheet_after_write = lambda *a, **k: None
+taint.clear()
+rep_b = files_live._with_formula_note({"ok": True}, fx, None, "Sheet1!C2", "Sheet1", [["=ADD_TAX(B2)"]], files_live.time.monotonic())
+files_live._sheet_values, files_live._remember_sheet_after_write = real_values, real_remember
+ok(rep_b == {"ok": True}, "whatever goes wrong while looking: the change was made, and the answer says so: %s" % rep_b)
+# Grok Bot's reading (T277): a slow Google must not keep his phone waiting (it waits 30 s at the tap).
+clock, asked_for = [1000.0], []
+real_mono, real_sleep = files_live.time.monotonic, files_live.time.sleep
+
+
+def slow_look(f, g, how, timeout_s=14.0):
+    asked_for.append(timeout_s)
+    clock[0] += min(6.0, timeout_s)
+    return [["Loading..."]], g, None
+
+
+files_live.time.monotonic, files_live.time.sleep = lambda: clock[0], lambda sec: clock.__setitem__(0, clock[0] + sec)
+files_live._sheet_values, files_live.CHECK_WAITS_S = slow_look, (0.0, 2.0, 3.0)
+try:
+    t_0 = clock[0]
+    note = files_live._formula_note(fx, "Sheet1!C2", "Sheet1", [["=SLOW(B2)"]], since=t_0)
+    fresh = clock[0] - t_0
+    n_asked, t_1 = len(asked_for), clock[0]
+    late = files_live._formula_note(fx, "Sheet1!C2", "Sheet1", [["=SLOW(B2)"]], since=t_1 - 19.5)
+finally:
+    files_live.time.monotonic, files_live.time.sleep = real_mono, real_sleep
+    files_live._sheet_values, files_live.CHECK_WAITS_S = real_values, (0, 0, 0)
+ok(fresh <= 9.0 and max(asked_for) <= 6.0 and "still loading" in note, "a slow Google: %.1f s at most, then he reads that it's still loading: %s" % (fresh, note))
+ok(late is None and len(asked_for) == n_asked, "when the change itself took that long there is no look at all")
+ok(wrote("C3", [["+ADD_TAX(B3)"]])["result_summary"].endswith("Careful: C3 shows #ERROR!."), "a formula that starts with a plus is one too")
+ok("hecked" not in wrote("C3", [["+1 555 010 0199"]])["result_summary"], "a phone number isn't")
+r = wrote("C2:C5", [["=NOBODY(B2)"], ["=NOBODY(B2)"], ["=NOBODY(B2)"], ["=NOBODY(B2)"]])["result_summary"]
+ok(r.endswith("and 1 more shows an error."), "one more, not \"1 more show\": %s" % r)
+FAKE.shows["=STUCK(B2)"] = "#LOADING..."
+ok(wrote("D2", [["=STUCK(B2)"]])["result_summary"].endswith("D2 is still loading: ask me to look again in a minute."), "however Google writes it")
+split = files_live._split_sheet_range
+ok(split("'A!B'!C5:D5", "x") == ("A!B", "C5:D5") and split("'My Sheet'", "x") == ("My Sheet", "") and split("Sheet1!A1", "x") == ("Sheet1", "A1") and split("B2", "x") == ("x", "B2"),
+   "a sheet's name may hold an exclamation mark: %s" % (split("'A!B'!C5:D5", "x"),))
 ok("shows 3.2" not in "\n".join(x for x in t_log_dump().splitlines() if "connector_pending" not in x), "what comes out isn't written into her day log")
 
 google.CONNECTOR_HTTP = ORIG_HTTP
