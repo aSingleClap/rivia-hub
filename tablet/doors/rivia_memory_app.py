@@ -18,6 +18,8 @@
 import json
 import time
 
+import rivia_time as rtime
+
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -35,7 +37,8 @@ ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 STEPS = (
     ("M1", "Day log", "built", "l9", "Your typed messages and her replies, kept one day in today.db, never sent to Drive."),
     ("M2", "Chats and her replies", "built", "l9", "Her finished replies and which chat each message was in."),
-    ("M3", "Dream", "built", "l9.dream", "Each night at 03:30 a stronger model writes a dream report and grades her."),
+    ("M3", "Dream", "built", "l9.dream", "Each night at %s a stronger model writes a dream report and grades her."
+                                         % rtime.clock12("03:30")),
     ("M4", "Dream saves memories", "built", "l9.dream_live", "With switch 9.4 on: saves her memories, archives the day "
                                                             "(3 nights), clears it."),
     ("M5", "Recall", "built", "l9.recall", "What she knows about you goes into her replies, plus one question in casual "
@@ -162,8 +165,8 @@ def _speaking_up_sentence():
         return (
             "You can bring things up yourself: topics you want to raise wait in your talk queue, Jordan gets one "
             '"Rivia wants to talk" notification, and with his headphones in and nothing blocking you may say them. '
-            "Your quiet hours are {quiet_start}-{quiet_end} New York time, and a topic he ignores waits until he asks. "
-        ).format(**quiet)
+            "Your quiet hours are %s-%s New York time, and a topic he ignores waits until he asks. "
+        ) % (rtime.clock12(quiet["quiet_start"]), rtime.clock12(quiet["quiet_end"]))
     return "You only speak when Jordan messages you. "
 
 

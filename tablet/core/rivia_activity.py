@@ -48,7 +48,7 @@ TITLE_MAX = 120
 DETAIL_MAX = 200
 TOOL_MAX_PER_LIST = 10
 _NAME_RE = re.compile(r"^[a-z0-9_]{1,64}$")
-_ROUTINE_DONE = {"ok": "Finished fine", "failed": "Failed", "missed": "Missed (the tablet was not running it)",
+_ROUTINE_DONE = {"ok": "Finished fine", "failed": "Failed", "missed": "Missed (Rivia wasn't running then)",
                  "blocked": "Blocked by a safety rule"}
 
 
@@ -113,7 +113,7 @@ def _blueprints(now):
     for req in builder.list_requests(statuses=builder.WAITING_STATUSES, limit=None):
         status = req["status"]
         detail = ("The blueprint needs your decision." if status == "needs_jordan"
-                  else "Both blueprint checks passed; it waits for your yes.")
+                  else "Checked and waiting for your yes.")
         out["waiting"].append(_item("blueprint", req["id"], str(req["goal"])[:120], detail, req["at"], status,
                                     "approvals", untrusted=bool(req.get("after_outside_text", False))))
     # After his yes a plan leaves Approvals. It stays in sight here until it is built (Jordan, Dec 25: "where is it in the app").
@@ -153,7 +153,7 @@ def _goals(now):
             out["running"].append(_item("goal", jid, label, "Waiting for a Confirm card you tap.",
                                         ran or approved or created, "waiting_confirm", "job_log", u))
         elif status == "ready":
-            out["scheduled"].append(_item("goal", jid, label, "Approved; it runs on the next jobs check.",
+            out["scheduled"].append(_item("goal", jid, label, "Approved; starting soon.",
                                           now, "ready", "job_log", u))
         else:
             word = "Finished" if status == "done" else "Stopped"
@@ -241,7 +241,8 @@ def _trigger_rows(now):
             except (ValueError, KeyError, TypeError):
                 nxt = None
             if nxt is not None:
-                out["scheduled"].append(_item("trigger", tid, label, "Next time it can fire: %s." % about,
+                detail = ("%s." % (about[:1].upper() + about[1:])) if about else ""
+                out["scheduled"].append(_item("trigger", tid, label, detail,
                                               nxt.timestamp(), "scheduled", "triggers"))
     return out
 

@@ -1082,7 +1082,7 @@ said = builder.get_request(r_told["id"])["next"]
 ok("Activity" in said and "Claude Code" in said and "intake" not in said, "approved: she can say where it is and who builds it: %s" % said)
 r_same = builder.submit_request("Build a skill that summarizes readiness at dawn.", [
     {"type": "skill", "name": "morning_brief", "status": "to_build", "what": "Briefing at dawn"}], his_answers="like the one I have")
-ok(r_same["status"] == "reuse_suggested" and "isn't under Approvals" in r_same["say"] and "morning_brief" in r_same["say"],
+ok(r_same["status"] == "reuse_suggested" and "isn't under Activity, Approvals" in r_same["say"] and "morning_brief" in r_same["say"],
    "something like it exists: she says that instead of sending him to Approvals: %s" % r_same["say"])
 con_ = builder._open_rw(); con_.execute("delete from requests where id > ?", (rows_before + 6,)); con_.commit(); con_.close()
 

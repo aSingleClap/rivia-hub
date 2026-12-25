@@ -35,6 +35,8 @@ for needle in (
     "gets tool pieces and no plugin piece",
     "'other:<short text>'",
     "no colons",
+    "A plugin has its switch under Connectors, Plugins (app version 128 and later).",
+    "a skill: Connectors, at the bottom, under Skills",
 ):
     assert needle in desc, "missing %r" % needle
 # The words match the builder: the same piece keys, types and statuses.

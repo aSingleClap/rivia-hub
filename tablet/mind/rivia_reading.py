@@ -276,7 +276,7 @@ def lexicon():
                 raise FileNotFoundError(p)
             _LEX["lex"] = baseline.Lexicon(Path(p))
         except (Exception, SystemExit) as e:  # noqa: BLE001
-            _LEX["problem"] = ("the NRC word list isn't on the tablet, so there are no word-list scores"
+            _LEX["problem"] = ("the NRC word list isn't installed, so there are no word-list scores"
                                if isinstance(e, FileNotFoundError) else
                                "the NRC word list couldn't be read (%s)" % type(e).__name__)
     return _LEX["lex"], _LEX["problem"]

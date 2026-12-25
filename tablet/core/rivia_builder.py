@@ -1174,9 +1174,9 @@ def _gate2_has_duplicates(gate2: list[dict]) -> bool:
 
 def _next_step(status: str, gate1: dict | None = None, gate2: list | None = None, *, note: str | None = None) -> str:
     if status == "checked":
-        return "Both checks passed. It waits for his yes in the app, under Approvals."
+        return "Both checks passed. It waits for his yes in the app, under Activity, Approvals."
     if status == "needs_jordan":
-        return ("It waits for his yes in the app, under Approvals. It needs something that isn't there or isn't switched on yet: "
+        return ("It waits for his yes in the app, under Activity, Approvals. It needs something that isn't there or isn't switched on yet: "
                 "his first tap on Approve shows him what, a second one says yes to it.")
     if status == "reuse_suggested":
         advices = [item.get("advice") for item in (gate2 or ()) if isinstance(item, dict) and item.get("advice") != "new"]
@@ -1186,7 +1186,7 @@ def _next_step(status: str, gate1: dict | None = None, gate2: list | None = None
     if status == "imported":
         return "Claude Code is building it. The app's Activity screen shows it."
     if status == "approved":
-        return ("Jordan approved it. It's no longer under Approvals: the app's Activity screen shows it, under Running, until it's built. "
+        return ("Jordan approved it. It's no longer under Activity, Approvals: the app's Activity screen shows it, under Running, until it's built. "
                 "Claude Code builds it when Jordan next has it work on you, so it isn't there at once.")
     if status == "declined":
         return ("Declined by Jordan: %s" % note) if note else "Declined by Jordan."
@@ -1361,7 +1361,7 @@ def submit_request(
         "gate2": g2,
         "next": _next_step(status, g1, g2),
         "say": (
-            "Filed as plan #%d, but it isn't under Approvals: %s Tell him what there is already and ask if that will do." % (req_id, _next_step(status, g1, g2))
+            "Filed as plan #%d, but it isn't under Activity, Approvals: %s Tell him what there is already and ask if that will do." % (req_id, _next_step(status, g1, g2))
             if status == "reuse_suggested" else
             "Filed blueprint request #%d (%s). Jordan and the builder decide what gets built; "
             "nothing is built or turned on by filing." % (req_id, status)

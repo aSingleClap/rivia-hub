@@ -121,14 +121,14 @@ off = registry.switched_off_clause()
 ok("Off right now" not in clause and "Switched off right now" not in clause,
    f"self_facts_tools_clause no longer carries the switched-off sentence")
 ok(off.startswith("Off right now: ")
-   and "deep research (Settings -> Deep research)" in off
-   and "health data (Settings -> Health data)" in off
-   and "coding jobs (Approvals -> Agent jobs)" in off
+   and "deep research (Settings -> What she can use -> Deep research)" in off
+   and "health data (Settings -> What she can use -> Health data)" in off
+   and "coding jobs (Activity -> Approvals -> Agent jobs)" in off
    and "never pretend" in off,
    f"switched_off_clause names exact app screens for default-off features")
 with patch.object(toggles, "runs", return_value=False):
     off_all = registry.switched_off_clause()
-ok("notebooks (Notebooks)" in off_all and "triggers (Settings -> Triggers)" in off_all,
+ok("notebooks (Notebooks)" in off_all and "triggers (Settings -> Speaking up -> Triggers)" in off_all,
    f"switched_off_clause names exact app screens for notebooks & triggers when off")
 class _Listed:
     def __init__(self, name):

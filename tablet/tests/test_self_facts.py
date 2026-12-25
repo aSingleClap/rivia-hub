@@ -20,6 +20,7 @@ _paths.add_code_to_path()
 import rivia_memory_app as memory_app  # noqa: E402
 import rivia_registry as registry  # noqa: E402
 import rivia_speak as speak  # noqa: E402
+import rivia_time as rtime  # noqa: E402
 import rivia_toggles as toggles  # noqa: E402
 
 
@@ -64,13 +65,14 @@ assert "You can bring things up yourself: topics you want to raise wait in your 
 assert '"Rivia wants to talk" notification' in facts
 assert "with his headphones in and nothing blocking you may say them" in facts
 assert "a topic he ignores waits until he asks" in facts
-assert "Your quiet hours are {quiet_start}-{quiet_end} New York time".format(**defaults) in facts
+default_quiet = "%s-%s" % (rtime.clock12(defaults["quiet_start"]), rtime.clock12(defaults["quiet_end"]))
+assert ("Your quiet hours are %s New York time" % default_quiet) in facts
 assert "You only speak when Jordan messages you." not in facts
 
 speak.update_settings({"quiet_start": "21:45", "quiet_end": "07:15"})
 changed = facts_in_memory()
-assert "Your quiet hours are 21:45-07:15 New York time" in changed, "live quiet hours, no re-import needed"
-assert "Your quiet hours are {quiet_start}-{quiet_end} New York time".format(**defaults) not in changed
+assert "Your quiet hours are 9:45 PM-7:15 AM New York time" in changed, "live quiet hours, no re-import needed"
+assert ("Your quiet hours are %s New York time" % default_quiet) not in changed
 
 toggles.set_switch("speak.on_own", False, door="app_button")
 off = facts_in_memory()
@@ -91,10 +93,11 @@ import rivia_registry as _reg  # noqa: E402
 _facts = memory_app.self_facts()
 assert "Trigger ladder: level 1 (you file triggers he asks for and they wait for his yes)." in _facts
 _desc = {e.name: e.description for e in _reg.REGISTRY}
-assert "Approvals, Blueprints" in _desc["request_blueprint"] and "installs switched off" in _desc["request_blueprint"]
+assert "Activity, Approvals, Blueprints" in _desc["request_blueprint"] and "installs switched off" in _desc["request_blueprint"]
+assert "a skill: Connectors, at the bottom, under Skills" in _desc["request_blueprint"]
 assert "routine on its own; it needs no trigger" in _desc["request_blueprint"]
 assert "never invent a screen or switch" in _desc["request_blueprint"]
-assert "Settings, Triggers, Add trigger" in _desc["my_triggers"]
+assert "Settings, Speaking up, Triggers, Add trigger" in _desc["my_triggers"]
 print("how-to facts ok")
 
 def test_self_facts_switched_off_clause():

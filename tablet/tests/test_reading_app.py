@@ -110,7 +110,7 @@ print("1. GET")
 st, r = http("/phone/v1/screens/reading", APP)
 ok(st == 200 and r["ok"] and r["shadow"] is False and "none have arrived" in r["note"], "nothing read yet: says why")
 ok([s["id"] for s in r["situations"]] == ["before_shift", "after_shift", "day_off", "other"], "four situations")
-ok(any("isn't on the tablet" in p for p in r["problems"]), "no NRC word list: said plainly")
+ok(any("isn't installed" in p for p in r["problems"]), "no NRC word list: said plainly")
 ok([p["piece"] for p in r["layers"][0]["pieces"]] == ["7.1", "7.2", "7.3", "7.4", "7.7", "7.8"]
    and r["layers"][0]["layer"] == 7, "a small card of values per piece")
 ok(set(r) >= {"layers", "notes", "locked", "history", "changed", "problems"},
