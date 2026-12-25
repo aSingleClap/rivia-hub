@@ -3,6 +3,7 @@ for the question he just asked. Everything she remembers comes along from the st
 import json
 import os
 import tempfile
+import time
 from datetime import datetime
 
 tmp = tempfile.TemporaryDirectory()
@@ -187,6 +188,7 @@ def get(query):
     return TestClient(flagged).get(turn.PATH + "?" + query).json()
 
 
+time.time = lambda: NOW + 60     # the route asks the clock itself; everything above happened on the day of NOW
 r = get("preview=1&live=1&chat=call&mem_max=16000")
 ok(all(t in r["memory"]["text"] for t in FACTS) and "The dentist" not in r["memory"]["text"] and "I moved the dentist to Friday." in r["memory"]["text"],
    "GET turn/context?live=1 gives the whole block")

@@ -265,6 +265,12 @@ try:
         await asyncio.sleep(0.35)
         return await orig_context_after(after, record=record)
 
+    plain = []                              # what the answer itself takes on this machine right now: the best of three
+    for _ in range(3):
+        t0 = time.monotonic()
+        http(BASE, "/phone/v1/turn/context", APP)
+        plain.append(time.monotonic() - t0)
+    plain = min(plain)
     line_wait.wait_for = spy_wait_for
     memory.log_line = spy_log_line
     mapp.context_after = slow_context_after
@@ -281,7 +287,7 @@ try:
        "line_wait.wait_for ran exactly once per turn/context call (%r)" % wait_calls)
     ok(len(log_calls) == 1 and log_calls[0][0] == "m-turn-1",
        "memory.log_line ran exactly once per turn/context call (%r)" % log_calls)
-    ok(0.3 <= took < 0.65, "both halves ran concurrently (0.35s + 0.35s took %.2fs)" % took)
+    ok(0.3 <= took < 0.6 + plain, "both halves ran concurrently (0.35s + 0.35s took %.2fs, the answer alone %.2fs)" % (took, plain))
 
     # Without ?after: neither wait_for nor log_line runs
     wait_calls.clear()
