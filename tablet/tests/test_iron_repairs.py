@@ -173,6 +173,15 @@ ok(mapp._units(registry.switched_off_clause()) + 2 <= room_before, "at 8000 the 
 mem_lines = [ln for ln in without.split("\n") if ln.startswith("- ")]
 ok(mem_lines and all(ln in wide for ln in mem_lines), "at 8000 every memory line is still there with the Off right now line")
 ok(mapp._units(wide) <= 8000, "at 8000 the whole block stays within 8000 units")
+# Dec 25: how she finds the weather ("I can't check the live weather", his live call) stands right behind "Right now: ...", by the same rule.
+import rivia_context as situation
+hint = situation.TOWN_HINT
+ok(hint in pieces[1] and pieces[1].startswith("Right now: ") and pieces[1].endswith(hint), "at 8000 the weather hint stands behind the Right now line: %r" % pieces[1][-140:])
+ok(all(hint not in t for t in small.values()), "below 6000 units it isn't there: it never costs a memory")
+with patch.object(situation, "TOWN_HINT", " " + "w" * 9000):
+    ok(mapp.context_view(record=False, limit=8000)["text"] == wide.replace(hint, ""), "no room left for it: everything else is exactly as it was")
+with patch.object(situation, "situation_line", return_value=""):
+    ok(hint.strip() not in mapp.context_view(record=False, limit=8000)["text"], "no Right now line (sensing off): no hint")
 # When the room left is too small for the line, the block is exactly what it would be without it.
 with patch.object(registry, "switched_off_clause", return_value=""):
     wide_without = mapp.context_view(record=False, limit=8000)["text"]

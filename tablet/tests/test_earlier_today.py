@@ -153,11 +153,10 @@ mapp.TEXT_MAX = _cap
 # phones send 8000, so the tests below use the raised limit on purpose.
 # Wave 1 (Dec 22): her tool list grew by four tools and "Right now" can say location is off, so at the legacy 4000 cap
 # nothing is left for Earlier today once the profile is long (an app older than v105, which sends no mem_max). With
-# 200 more units it is kept ahead of the profile, as before (100 until Dec 25: "Right now" also says how to find the weather);
-# current phones send 8000 (checked below).
-mid = mapp.context_view("m5", now=at(15, 1), record=False, limit=4200)
+# 100 more units it is kept ahead of the profile, as before; current phones send 8000 (checked below).
+mid = mapp.context_view("m5", now=at(15, 1), record=False, limit=4100)
 ok("Earlier today (word for word):" in mid["text"] and mid["counts"]["profile"] < roomy["counts"]["profile"],
-   "earlier today is kept ahead of the long profile (cap 4200: the profile is still cut)")
+   "earlier today is kept ahead of the long profile (cap 4100: the profile is still cut)")
 ok("Earlier today (word for word):" in mapp.context_view("m5", now=at(15, 1), record=False, limit=8000)["text"],
    "and with the 8000 current phones send it is there too")
 ok(len(roomy["text"]) > _cap, "without the limit this memory would be too long for the phone (%d)" % len(roomy["text"]))

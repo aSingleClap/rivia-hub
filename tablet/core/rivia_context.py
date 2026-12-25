@@ -591,7 +591,7 @@ def _since_label(at):
 
 
 # Coordinates never go to Gemini, so she can't see the town, with location on or off. Without this she says that she can't check the weather
-# (his live call, Dec 24) although she can search the web.
+# (his live call, Dec 24) although she can search the web. The memory block puts it behind the line below when there is room (rivia_memory_app).
 TOWN_HINT = " For the weather or places nearby you need his town: use the one he told you or ask him, then look it up."
 
 
@@ -633,6 +633,6 @@ def situation_line(now=None) -> str:
                 continue
             if len(line + f", {clause}, and {quiet}.") <= 240:
                 line += f", {clause}"
-        return f"{line}, and {quiet}.{TOWN_HINT}"
+        return f"{line}, and {quiet}."
     except Exception:
         return ""

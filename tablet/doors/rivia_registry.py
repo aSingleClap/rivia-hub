@@ -769,7 +769,7 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Files a blueprint request for a new tool, skill, routine or plugin (goal, pieces marked existing or "
             "to_build, proposed hard_rules/soft_rules, depends, reads and changes) and runs Gate 1 (access) and "
-            "Gate 2 (reuse) right away. ASK HIM FIRST: a wish like 'a plugin that schedules my day' says what it is, not how he "
+            "Gate 2 (reuse) right away. ASK HIM FIRST: a wish like 'something that schedules my day' says what it is, not how he "
             "wants it. Don't file in that reply: ask him in one short message the two or three things you can't know (what "
             "exactly it should do for him, when or how he'd use it, what it may change), without explaining the steps. When he "
             "has answered, file it with his answers in his_answers (his words, short) and let the goal and the pieces follow "
