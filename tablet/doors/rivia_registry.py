@@ -562,6 +562,24 @@ def my_routine_notes() -> list[dict]:
     return routines.read_waiting_notes()
 
 
+def my_mail_rules() -> dict:
+    """Read-only. Jordan's own mail rules: blocked/kept senders, tech news companies, and waiting promo senders."""
+    import rivia_mail_sort as mail_sort
+
+    return mail_sort.my_mail_rules()
+
+
+def set_mail_rule(senders: list[str], rule: str) -> dict:
+    """Blocks senders, keeps them, or forgets a rule (rule: block, keep, none) when Jordan says so in chat."""
+    import rivia_mail_sort as mail_sort
+    import rivia_rules as rules
+
+    if rules.current_origin() != "chat":
+        return {"ok": False, "code": "not_from_here",
+                "say": "I only change mail rules when he asks me in a chat."}
+    return mail_sort.set_mail_rule(senders, rule)
+
+
 # ---- Wave 2 wrappers (Dec 22) ----
 
 def hand_off(jobs: list[HandoffJob]) -> dict:
@@ -863,6 +881,33 @@ REGISTRY: list[ToolEntry] = [
         time_budget_s=5,
         fn=my_routine_notes,
         summary="waiting routine notes",
+    ),
+    ToolEntry(
+        name="my_mail_rules",
+        description=(
+            "Read-only. Jordan's own mail rules: which senders he blocked or keeps, the tech companies whose news "
+            "you sort, and new promo senders that wait for his answer. Call it when he asks about them."
+        ),
+        label="Self",
+        switch=None,
+        kind="reads",
+        time_budget_s=5,
+        fn=my_mail_rules,
+        summary="his mail rules",
+    ),
+    ToolEntry(
+        name="set_mail_rule",
+        description=(
+            "Blocks senders, keeps them, or forgets a rule (rule: block, keep, none) when Jordan says so. From the "
+            "next evening on, mail from a blocked sender leaves his inbox under the label Blocked senders; nothing is "
+            "deleted. Only from a chat with him."
+        ),
+        label="Self",
+        switch=None,
+        kind="acts",
+        time_budget_s=5,
+        fn=set_mail_rule,
+        summary="update his mail rules",
     ),
     ToolEntry(
         name="my_talk_queue",
@@ -1285,6 +1330,7 @@ _LIST_ONLY_ACTS = frozenset({"track_promise", "close_followup"})
 # Wave 2: these tools are named by group in her self-description (it has 3,500 units; her memories come before tool names).
 _GROUPED = (
     ("jobs he hands you", ("hand_off", "my_handoffs")),
+    ("mail rules", ("my_mail_rules", "set_mail_rule")),
     ("notebooks", ("my_notebooks", "search_notebook", "add_note")),
     ("projects", ("my_projects",)),
     ("plugins", ("my_plugins",)),
@@ -1455,8 +1501,15 @@ def _acting_pause_reply(entry, call_args=None):
 
 
 def _his_own_words(name, call_args):
-    """For track_promise / add_note: the text she would write. For close_followup: the text of the item she would close."""
+    """For track_promise / add_note: the text she would write. For close_followup: the text of the item she would close.
+    For set_mail_rule: every sender is waiting for his answer or in his own recent words."""
     call_args = call_args or {}
+    if name == "set_mail_rule":
+        try:
+            import rivia_mail_sort as mail_sort
+            return bool(mail_sort.may_set_after_outside(call_args.get("senders")))
+        except Exception:  # noqa: BLE001
+            return False
     if name == "close_followup":
         try:
             import rivia_followups as followups

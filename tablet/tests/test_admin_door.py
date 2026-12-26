@@ -288,6 +288,7 @@ SAFE_STATUS_STR = re.compile(
     r"\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?"  # date or ISO timestamp
     r"|[A-Za-z0-9_./:-]{1,64}"                                          # names, codes, tz, commit sha
     r"|Not charging|not charging"                                        # Android battery status code
+    r"|Blocked senders|Tech news"                                        # shipped routine labels
     r")$"
 )
 
@@ -313,7 +314,7 @@ async def main():
     ok(set(at) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
     }, "Rivia's door lists exactly the 15 built-in tools")
     for name in admin.ADMIN_TOOLS:
         ok(name not in at, "hub tool %s is off Rivia's door" % name)
@@ -391,7 +392,7 @@ async def main():
            and set(st["parts"]["rivia_tools"]) == {
                "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-               "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+               "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
            },
            "status reports loaded phone route groups and Rivia's fifteen registry built-ins")
         ok(st["skills"] == [], "status reports empty skills list when no skills are shipped")
@@ -401,7 +402,8 @@ async def main():
             "checked": 0, "needs_jordan": 0, "reuse_suggested": 0,
             "approved": 0, "imported": 0, "declined": 0, "done": 0,
         }, "status reports zero builder counts when no requests exist")
-        ok(st["routines"] == [], "status reports empty routines list when no routines are shipped")
+        ok(sorted(r["name"] for r in st["routines"]) == ["blocked_mail", "tech_news"],
+           "status reports shipped routines: %s" % [r["name"] for r in st["routines"]])
         zero_scores = {
             "claude": {"approved": 0, "rejected": 0},
             "codex": {"approved": 0, "rejected": 0},
@@ -554,7 +556,7 @@ async def main():
         ok(set(rivia_map.keys()) == {
             "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-            "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+            "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
         }, "doors rivia lists Rivia's fifteen built-in tools from the registry: %s" % sorted(rivia_map.keys()))
         ok(rivia_map.get("check_myself") == {"name": "check_myself", "uses": 3, "failures": 1, "median_ms": 20.0},
            "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("check_myself"))

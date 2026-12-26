@@ -785,7 +785,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
         "hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},

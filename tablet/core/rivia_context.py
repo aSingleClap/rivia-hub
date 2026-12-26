@@ -35,6 +35,10 @@ _SWITCHES = {"location": "ctx.location", "wifi": "ctx.wifi", "activity": "ctx.mo
              "geofence": "ctx.location"}
 _ACTIVITIES = ("still", "walking", "running", "cycling", "in_vehicle", "unknown")
 _SETTINGS = {"keep_days": (30, 90), "trigger_level": (1, 3)}
+WALK_MAX_M = 1500            # farther from home than this he drives, whatever he is doing right now
+WALK_M_PER_MIN = 5000 / 60
+DRIVE_M_PER_MIN = 45000 / 60
+ROAD_DETOUR = 1.3            # the road against the straight line
 _DOOR = "app_button"
 _LOCK = Lock()
 _PRESENCE_WRITE_LOCK = Lock()
@@ -515,12 +519,14 @@ def _inferences(db, ts, switches, latest):
     location = _location(db)
     if location and ts - location[0] < 1200:
         place = picture["place"]
-        home = db.execute("select lat, lon from places where lower(name)='home' order by id limit 1").fetchone()
+        home = db.execute("select lat, lon, radius_m from places where lower(name)='home' order by id limit 1").fetchone()
         if home and (place is None or place["name"].lower() != "home"):
-            driving = (picture["motion"] or {}).get("type") == "in_vehicle"
-            minutes = round(_meters(*location[1:], *home) * 60 / (50000 if driving else 5000))
-            if minutes < 120:
-                picture["distance"] = {"place": "home", "minutes": minutes}
+            # How he would get home: on foot only from close by. Someone walking around at work still drives home.
+            meters = _meters(*location[1:], *home[:2])
+            driving = meters > WALK_MAX_M or (picture["motion"] or {}).get("type") == "in_vehicle"
+            minutes = round(meters * (ROAD_DETOUR / DRIVE_M_PER_MIN if driving else 1 / WALK_M_PER_MIN))
+            if meters > home[2] and minutes < 120:   # inside home's circle he is home, also before the phone says "arrived"
+                picture["distance"] = {"place": "home", "minutes": minutes, "by": "car" if driving else "foot"}
     return picture
 
 
@@ -632,7 +638,8 @@ def situation_line(now=None) -> str:
         distance = snapshot["distance"]
         if distance:
             minutes = max(1, int(distance["minutes"]))
-            clauses.append(f"about {minutes} minute{'' if minutes == 1 else 's'} from home")
+            unit = "minute's" if minutes == 1 else "minutes'"
+            clauses.append(f"about {minutes} {unit} {'drive' if distance['by'] == 'car' else 'walk'} from home")
         presence = snapshot["presence"] or {}
         for signal in _LINE_SIGNALS:
             if presence.get(signal):

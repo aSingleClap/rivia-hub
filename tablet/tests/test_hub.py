@@ -310,8 +310,9 @@ if os.path.isfile(PRIVACY):
     ok("locked" in priv_low and "deleting an event always needs your tap to confirm" in priv_low
        and "unless you choose to let rivia do it on her own" in priv_low,
        "privacy page says Calendar changes stay locked, deletes always need a tap, and adds/changes may not once Jordan allows")
-    ok("gmail.readonly" in priv and "read-only" in priv_low and "never sends" in priv_low,
-       "privacy page says Gmail is read-only and never sends")
+    ok("gmail.readonly" in priv and "gmail.modify" in priv and "only when you switch mail sorting on" in priv_low
+       and "takes it out of the inbox" in priv_low and "never sends or deletes email" in priv_low,
+       "privacy page says what the second Gmail permission is for, that it is only asked for with mail sorting, and never sends or deletes")
     ok("drive.file" in priv and "only the files it created itself" in priv_low,
        "privacy page says drive.file covers only the files Rivia created")
     ok("gemini" in priv_low,

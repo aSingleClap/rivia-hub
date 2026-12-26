@@ -535,15 +535,15 @@ def _find_label_id(name, timeout_s):
     return None, None
 
 
-def _list_ids(params, timeout_fn):
-    """Page through a message list, up to WATCH_PAGE_MAX ids. {"ids", "err", "dropped"}: err when ANY page failed (the
+def _list_ids(params, timeout_fn, cap=WATCH_PAGE_MAX):
+    """Page through a message list, up to cap ids. {"ids", "err", "dropped"}: err when ANY page failed (the
     ids from the earlier pages are still returned, but the list is not complete); dropped = how many more there were
     beyond the cap, oldest first (an estimate, at least 1 when there are more)."""
     ids = []
     page = dict(params)
     page["maxResults"] = str(WATCH_LIST_MAX)
     dropped = 0
-    for _ in range(WATCH_PAGE_MAX // WATCH_LIST_MAX + 1):
+    for _ in range(cap // WATCH_LIST_MAX + 1):
         status, data, err = _watch_get(MESSAGES_URL, page, timeout_fn())
         if err is not None:
             return {"ids": ids, "err": err, "dropped": dropped}
@@ -555,14 +555,14 @@ def _list_ids(params, timeout_fn):
         nxt = kit.google_next_page(page, data)
         if nxt is None:
             break
-        if len(ids) >= WATCH_PAGE_MAX:
+        if len(ids) >= cap:
             est = data.get("resultSizeEstimate") if isinstance(data, dict) else None
             dropped = max(1, est - len(ids)) if type(est) is int else 1
-            ids = ids[:WATCH_PAGE_MAX]
+            ids = ids[:cap]
             break
         page = nxt
         page["maxResults"] = str(WATCH_LIST_MAX)
-    return {"ids": ids[:WATCH_PAGE_MAX], "err": None, "dropped": dropped}
+    return {"ids": ids[:cap], "err": None, "dropped": dropped}
 
 
 def _a_record(msg):
@@ -718,6 +718,122 @@ def watch_poll(*, seed, seen_a, done_b, retry_ids=(), after_ts, want_a, label_na
         if len(bad) >= 2 and not out["ids_a"] and not out["ids_b"]:
             out["error"] = "fetch_failed"   # several, and nothing could be read at all: probably an outage, so back off
     return out
+
+
+# ---------- Mail sorting (T295): internal helpers for core/rivia_mail_sort.py. NOT tools ----------
+
+SCOPE_CHANGE = "https://www.googleapis.com/auth/gmail.modify"
+BATCH_MODIFY_URL = "https://www.googleapis.com/gmail/v1/users/me/messages/batchModify"
+SORT_LIST_MAX = 400   # a week of his mail and then some
+
+
+def sort_labels(timeout_s: float) -> tuple[dict[str, str], dict | None]:
+    """{label name: id} of his own (type 'user') labels, plus error dict or None."""
+    _status, data, err = _watch_get(LABELS_URL, None, timeout_s)
+    if err is not None:
+        return {}, err
+    if not isinstance(data, dict) or not isinstance(data.get("labels"), list):
+        return {}, _fail("gmail_http", "Unexpected Gmail labels response.")
+    out: dict[str, str] = {}
+    for item in data["labels"]:
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "user"
+            and isinstance(item.get("name"), str)
+            and item["name"].strip()
+            and isinstance(item.get("id"), str)
+            and item["id"].strip()
+        ):
+            out[item["name"].strip()] = item["id"].strip()
+    return out, None
+
+
+def sort_list(query: str, timeout_fn) -> tuple[dict, dict | None]:
+    """List message ids matching query via _list_ids. Returns ({'ids', 'err', 'dropped'}, err)."""
+    res = _list_ids({"q": query}, timeout_fn, cap=SORT_LIST_MAX)
+    return res, res["err"]
+
+
+def sort_meta(mid: str, timeout_s: float) -> tuple[dict | None, dict | None]:
+    """Metadata for one message: {'id', 'addr', 'domain', 'subject', 'labels', 'at'}. 404 -> (None, None)."""
+    clean_mid = _clean_message_id(mid)
+    if clean_mid is None:
+        return None, _fail("bad_input", "Invalid message_id.")
+    status, msg, err = _watch_get(
+        _message_url(clean_mid),
+        {"format": "metadata", "metadataHeaders": list(WATCH_META_HEADERS)},
+        timeout_s,
+    )
+    if status == 404:
+        return None, None
+    if err is not None:
+        return None, err
+    if not isinstance(msg, dict):
+        return None, _fail("gmail_http", "Unexpected Gmail message response.")
+    rec = _a_record(msg)
+    return {
+        "id": rec["id"] or clean_mid,
+        "addr": rec["from_addr"],
+        "domain": rec["from_domain"],
+        "subject": rec["subject"],
+        "labels": _labels_set(msg),
+        "at": rec["at"],
+    }, None
+
+
+def sort_text(mid: str, timeout_s: float) -> tuple[str, dict | None]:
+    """Masked body text (format=full, at most 4000 characters). 404 -> ('', None)."""
+    clean_mid = _clean_message_id(mid)
+    if clean_mid is None:
+        return "", _fail("bad_input", "Invalid message_id.")
+    status, msg, err = _watch_get(_message_url(clean_mid), {"format": "full"}, timeout_s)
+    if status == 404:
+        return "", None
+    if err is not None:
+        return "", err
+    if not isinstance(msg, dict):
+        return "", _fail("gmail_http", "Unexpected Gmail message response.")
+    body_text, _attachments = _extract_body_and_attachments(msg.get("payload"))
+    return mask_secrets(body_text)[:MAX_BODY_CHARS], None
+
+
+def sort_move(
+    ids: list[str],
+    add_label_id: str,
+    out_of_inbox: bool,
+    timeout_s: float,
+) -> tuple[int, dict | None]:
+    """Apply one own label to 1..100 ids (and optionally remove INBOX) in one batchModify call."""
+    if not isinstance(ids, (list, tuple)) or not ids:
+        return 0, None
+    clean_ids: list[str] = []
+    seen: set[str] = set()
+    for raw in ids:
+        cid = _clean_message_id(raw)
+        if cid is None:
+            return 0, _fail("bad_input", "Invalid message_id.")
+        if cid not in seen:
+            seen.add(cid)
+            clean_ids.append(cid)
+    if not isinstance(add_label_id, str) or not add_label_id.strip():
+        return 0, _fail("bad_input", "Invalid label id.")
+    body = {
+        "ids": clean_ids,
+        "addLabelIds": [add_label_id.strip()],
+        "removeLabelIds": ["INBOX"] if out_of_inbox else [],
+    }
+    status, data = kit.google_request(
+        CONNECTOR_NAME,
+        "POST",
+        BATCH_MODIFY_URL,
+        body=body,
+        scopes=[SCOPE_CHANGE],
+        timeout_s=timeout_s,
+    )
+    err = _check_google_response(status, data)
+    if err is not None:
+        return 0, err
+    return len(clean_ids), None
 
 
 # ---------- Tools ----------

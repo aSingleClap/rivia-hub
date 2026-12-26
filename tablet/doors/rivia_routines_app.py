@@ -8,12 +8,15 @@ App only (door app_button). Plain HTTP routes, never MCP tools: Rivia has no too
 Replies carry names and states, never note text.
 """
 import asyncio
+from datetime import datetime, timedelta
+import sqlite3
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import rivia_routines as routines
+import rivia_time as rtime
 from rivia_phone_paths import ALL_METHODS
 
 SCREEN_PATH = "/phone/v1/screens/routines"
@@ -21,16 +24,106 @@ SETTINGS_PATH = "/phone/v1/settings/routines"
 DOOR = "app_button"
 ACTIONS = ("allow_trigger", "disallow_trigger")
 _STATUS_FOR = {"not_found": 404, "no_trigger": 409, "outside_text": 409, "not_allowed": 403}
+_STATUS_WORDS = {
+    "ok": "went fine",
+    "running": "running now",
+    "blocked": "couldn't run",
+    "failed": "didn't work",
+    "missed": "missed, the tablet was off",
+}
 
 
 def _error(code, message):
     return {"ok": False, "code": code, "error": message}
 
 
+def _parse_iso(raw) -> float | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt_obj = datetime.fromisoformat(raw)
+        if dt_obj.tzinfo is None:
+            dt_obj = dt_obj.replace(tzinfo=rtime.TZ)
+        return float(dt_obj.timestamp())
+    except ValueError:
+        return None
+
+
+def _format_when(when_ts: float, now_ts: float) -> str:
+    now_d = datetime.fromtimestamp(now_ts, tz=rtime.TZ).date()
+    dt_obj = datetime.fromtimestamp(when_ts, tz=rtime.TZ)
+    d = dt_obj.date()
+    clock_str = rtime.time_of_day(when_ts)
+    if d == now_d:
+        return "today, %s" % clock_str
+    if d == now_d + timedelta(days=1):
+        return "tomorrow, %s" % clock_str
+    if d == now_d - timedelta(days=1):
+        return "yesterday, %s" % clock_str
+    return "%s, %s %d, %s" % (dt_obj.strftime("%a"), dt_obj.strftime("%b"), dt_obj.day, clock_str)
+
+
+def _last_run_times() -> dict[str, float]:
+    """Latest run timestamp per routine from routines.db without creating the file."""
+    con = routines._open_ro()
+    if con is None:
+        return {}
+    try:
+        try:
+            rows = con.execute(
+                "select name, status, due_at, started, finished from runs "
+                "where id in (select max(id) from runs group by name)"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        out: dict[str, float] = {}
+        for name, status, due_at, started, finished in rows:
+            ts = None
+            if status == "missed":
+                ts = _parse_iso(due_at)
+                if ts is None and isinstance(finished, (int, float)):
+                    ts = float(finished)
+            elif status == "running":
+                if isinstance(started, (int, float)):
+                    ts = float(started)
+                else:
+                    ts = _parse_iso(due_at)
+            else:
+                if isinstance(finished, (int, float)):
+                    ts = float(finished)
+                elif isinstance(started, (int, float)):
+                    ts = float(started)
+                else:
+                    ts = _parse_iso(due_at)
+            if ts is not None:
+                out[str(name)] = ts
+        return out
+    finally:
+        con.close()
+
+
 def handle_get(*, door=DOOR, now=None):
     if door != DOOR:
         return 403, _error("not_allowed", "app only")
-    return 200, {"ok": True, "routines": routines.hub_status(now=now)}
+    now_ts = routines._now(now)
+    items = routines.hub_status(now=now_ts)
+    last_times = _last_run_times()
+    out = []
+    for rec in items:
+        row = dict(rec)
+        nd_ts = _parse_iso(row.get("next_due"))
+        if nd_ts is not None:
+            row["next_due"] = _format_when(nd_ts, now_ts)
+        st = row.get("last_run_status")
+        if isinstance(st, str) and st:
+            words = _STATUS_WORDS.get(st, st)
+            when_ts = last_times.get(row["name"])
+            row["last_run_status"] = (
+                "%s, %s" % (words, _format_when(when_ts, now_ts))
+                if when_ts is not None else words
+            )
+        out.append(row)
+    return 200, {"ok": True, "routines": out}
 
 
 def handle_post(body, *, door=DOOR, now=None):

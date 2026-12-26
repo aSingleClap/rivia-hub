@@ -316,7 +316,8 @@ real_subdirs = [
     e for e in os.listdir(real_routines_dir)
     if not e.startswith(".") and e != "__pycache__" and os.path.isdir(os.path.join(real_routines_dir, e))
 ]
-ok(real_subdirs == [], "tablet/routines/ ships with NO routine folders: %s" % real_subdirs)
+ok(sorted(real_subdirs) == ["blocked_mail", "tech_news"],
+   "tablet/routines/ ships with blocked_mail and tech_news: %s" % real_subdirs)
 ok(not os.path.exists(routines.db_path()), "routines.db does not exist at startup")
 ok(routines.waiting_notes_count() == 0 and not os.path.exists(routines.db_path()),
    "waiting_notes_count() returns 0 without creating routines.db")
@@ -843,7 +844,7 @@ try:
             ok(listed_bi == {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-                "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
             }, "tools/list includes both note tools: %s" % sorted(listed_bi))
 
             # Call my_routine_notes: returns newest 10 and marks them seen

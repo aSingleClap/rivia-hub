@@ -58,6 +58,7 @@ gmail = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gmail)
 
 SCOPE_READ = "https://www.googleapis.com/auth/gmail.readonly"
+SCOPE_CHANGE = "https://www.googleapis.com/auth/gmail.modify"
 SCOPE_CAL = "https://www.googleapis.com/auth/calendar.events.readonly"
 SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.file"
 MESSAGES_URL = "https://www.googleapis.com/gmail/v1/users/me/messages"
@@ -169,10 +170,10 @@ try:
     # =========================================================================
     manifest_raw = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
     norm = connectors.validate_manifest(manifest_raw, CONNECTOR_DIR)
-    ok(norm["name"] == "gmail" and norm["label"] == "Gmail" and norm["version"] == "1.0.0"
+    ok(norm["name"] == "gmail" and norm["label"] == "Gmail" and norm["version"] == "1.1.0"
        and norm["switch_title"] == "Gmail connector" and norm["remember_default"] == "note"
-       and norm["google_scopes"] == [SCOPE_READ],
-       "manifest passes validate_manifest with expected metadata and gmail.readonly scope")
+       and norm["google_scopes"] == [SCOPE_READ, SCOPE_CHANGE],
+       "manifest passes validate_manifest with expected metadata, the read permission and the mail routines' own")
 
     tool_map = {t["name"]: t for t in norm["tools"]}
     ok(list(tool_map.keys()) == [
@@ -222,7 +223,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
     }, "with connector.gmail OFF (default), Rivia's door still lists only the 28 built-ins")
 
     scr_gmail = [a for a in connectors.screen_view()["connectors"] if a["name"] == "gmail"][0]
@@ -715,7 +716,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "gmail_check_important", "gmail_read_email", "gmail_search_email",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "gmail_check_important", "gmail_read_email", "gmail_search_email",
     }, "turning connector.gmail ON lists all 3 read-only Gmail tools alongside the 28 built-ins")
 
     # Missing gmail.readonly scope -> needs_google_permission, zero Google calls, NO taint
@@ -914,7 +915,8 @@ try:
     manifest = json.load(open(os.path.join(CONNECTOR_DIR, "manifest.json"), encoding="utf-8"))
     fn_names = {t["fn"] for t in manifest["tools"]}
     ok(fn_names == {"check_important", "read_email", "search_email"}, "the manifest still has only the three read tools")
-    ok(manifest["google_scopes"] == [SCOPE_READ], "still only the gmail.readonly scope")
+    ok(all(t["needs_scopes"] == [SCOPE_READ] for t in manifest["tools"]) and manifest["google_scopes"] == [SCOPE_READ, SCOPE_CHANGE],
+       "every tool still needs only gmail.readonly; the second permission is the mail routines' (tests/test_mail_limits.py)")
     for helper in ("watch_poll",):
         ok(hasattr(gmail, helper) and helper not in fn_names, "%s exists and is not a tool" % helper)
     try:

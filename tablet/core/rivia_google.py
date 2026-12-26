@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import fcntl
 import hashlib
 import http.client
@@ -45,6 +46,11 @@ OIDC_SCOPES = frozenset({
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
 })
+# Changing labels in his Gmail (T295). Google has no smaller permission for it: this one would also cover sending, so
+# _check_gmail_change below lets exactly one kind of request through.
+SCOPE_GMAIL_CHANGE = "https://www.googleapis.com/auth/gmail.modify"
+# Permissions only a routine needs: Google is asked for them once Jordan has switched one of its routines on, not before.
+ROUTINE_SCOPES = {SCOPE_GMAIL_CHANGE: ("blocked_mail", "tech_news")}
 # Legacy scope still requested by the current Android APK (GoogleRiviaAuthHelper.kt) until the next app build
 # drops it; expected on phone sign-in, never added to allowed_scopes() or connector manifests.
 LEGACY_PHONE_SCOPES = frozenset({"https://www.googleapis.com/auth/calendar.app.created"})
@@ -344,8 +350,29 @@ def _connector_switched_on(name):
     return choice is True and toggles.env_allows("RIVIA_CONNECTORS")
 
 
+def scope_wanted(scope):
+    """False for a permission only a routine needs (ROUTINE_SCOPES) while none of those routines is switched on, or
+    when the switches can't be read. True for every other scope. Never raises."""
+    names = ROUTINE_SCOPES.get(scope)
+    if names is None:
+        return True
+    try:
+        import rivia_toggles as toggles
+        known, unknown, _problem, broken = ({}, {}, None, False)
+        if any("routine.%s" % n not in toggles.BY_ID for n in names):   # a separate process: his saved choice
+            known, unknown, _problem, broken = toggles._read_file_parts()
+        for n in names:
+            pid = "routine.%s" % n
+            if (toggles.runs(pid) if pid in toggles.BY_ID else not broken and known.get(pid, unknown.get(pid)) is True):
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def needed_permissions():
-    """What the saved Google token must grant: REQUIRED_SCOPES plus the scopes of every connector switched on.
+    """What the saved Google token must grant: REQUIRED_SCOPES plus the scopes of every connector switched on
+    (without those only a routine needs, while its routines are off).
     Returns {"groups": [{"connector", "label", "scopes"}], "needed": [scope, ...], "checked": bool}. The first group
     is always the base set. A scope two connectors share is listed under both. If the connector list, a switched-on
     connector's manifest or the switches can't be read, only the base set is returned and checked is False.
@@ -354,7 +381,7 @@ def needed_permissions():
     checked = True
     try:
         for name, label, scopes in _connector_manifests():
-            extra = [x for x in scopes if x not in REQUIRED_SCOPES]
+            extra = [x for x in scopes if x not in REQUIRED_SCOPES and scope_wanted(x)]
             if not extra or not all(_connector_scope_ok(x) for x in extra):
                 continue
             if _connector_switched_on(name):
@@ -836,6 +863,13 @@ def _is_drive_path(path: str) -> bool:
     return False
 
 
+def _is_gmail_path(path: str) -> bool:
+    """True when a URL path targets Gmail, however it is written."""
+    raw = (path or "").lower()
+    dec = urllib.parse.unquote(path or "").lower()
+    return any("/gmail/" in p + "/" for p in (raw, dec, posixpath.normpath(raw or "/"), posixpath.normpath(dec or "/")))
+
+
 def _parse_connector_url(url):
     """Parse and syntax-check a connector HTTPS URL. Returns SplitResult or None."""
     if not isinstance(url, str) or not url:
@@ -1189,6 +1223,8 @@ def _check_connector_url_policy(connector_name: str, verb: str, url, params, is_
         return "bad_url", "URL must start with https://www.googleapis.com/"
     if _is_drive_path(u.path):
         return "bad_url", "Google Drive URLs are reserved for the backup"
+    if connector_name != "gmail" and _is_gmail_path(u.path):   # the sign-in is shared, his mail isn't (T295)
+        return "bad_url", "only the Gmail connector may reach Gmail"
 
     rule = CONNECTOR_API_RULES.get(connector_name)
     if rule is not None:
@@ -1197,6 +1233,47 @@ def _check_connector_url_policy(connector_name: str, verb: str, url, params, is_
         prefixes = rule.get("path_prefixes") or ()
         if prefixes and not any(u.path.startswith(p) for p in prefixes):
             return "bad_url", "disallowed Google API path for connector %s" % connector_name
+    return None, None
+
+
+# ---------- The one change in his Gmail (T295) ----------
+
+GMAIL_CHANGE_URL = "https://www.googleapis.com/gmail/v1/users/me/messages/batchModify"
+GMAIL_CHANGE_MAX = 100
+_GMAIL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}\Z")
+_OWN_LABEL_RE = re.compile(r"^Label_[A-Za-z0-9_-]{1,64}\Z")   # labels he made; Gmail's own (TRASH, SPAM, INBOX...) never look like this
+_GMAIL_CHANGE: contextvars.ContextVar[bool] = contextvars.ContextVar("rivia_gmail_change", default=False)
+
+
+@contextlib.contextmanager
+def gmail_change_open():
+    """The door to that change. Only core/rivia_mail_sort.py opens it, around its one label call. No tool and no
+    connector can: a connector may import nothing but the kit. tests/test_mail_limits.py looks for anyone else."""
+    mark = _GMAIL_CHANGE.set(True)
+    try:
+        yield
+    finally:
+        _GMAIL_CHANGE.reset(mark)
+
+
+def _check_gmail_change(verb, url, params, body):
+    """What may ever be changed in Jordan's Gmail: put ONE of his own labels on up to 100 emails and, if asked, take
+    them out of the inbox. Everything else that isn't a GET (trash, delete, spam, send, drafts, filters, new labels,
+    read marks) is refused here, before any token or network. Returns (None, None) or (code, message)."""
+    if not _GMAIL_CHANGE.get():
+        return "bad_method", "method %s is not allowed for connector gmail" % verb
+    if verb != "POST" or url != GMAIL_CHANGE_URL or params:
+        return "bad_url", "in Gmail only the label call is allowed"
+    if not isinstance(body, dict) or set(body) != {"ids", "addLabelIds", "removeLabelIds"}:
+        return "bad_body", "the label call takes ids, addLabelIds and removeLabelIds"
+    ids, add, remove = body["ids"], body["addLabelIds"], body["removeLabelIds"]
+    if not isinstance(ids, list) or not 1 <= len(ids) <= GMAIL_CHANGE_MAX \
+            or not all(isinstance(x, str) and _GMAIL_ID_RE.match(x) for x in ids) or len(set(ids)) != len(ids):
+        return "bad_body", "1 to %d different email ids" % GMAIL_CHANGE_MAX
+    if not isinstance(add, list) or len(add) != 1 or not isinstance(add[0], str) or not _OWN_LABEL_RE.match(add[0]):
+        return "bad_body", "exactly one of his own labels"
+    if remove not in ([], ["INBOX"]):
+        return "bad_body", "nothing but the inbox mark may be taken off"
     return None, None
 
 
@@ -1302,6 +1379,8 @@ def connector_api_request(connector_name, method, url, *, params=None, body=None
             import rivia_google_scripts as scripts_guard   # its own address and its own rules, the content included
             pol_err, pol_msg = scripts_guard.check_call(verb, url, params, body,
                                                         installed=connectors.is_installed_connector("scripts"))
+        elif connector_name == "gmail" and verb != "GET":
+            pol_err, pol_msg = _check_gmail_change(verb, url, params, body)
         else:
             pol_err, pol_msg = _check_connector_url_policy(connector_name, verb, url, params, is_installed_files)
         if pol_err is not None:
