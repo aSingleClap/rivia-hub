@@ -33,7 +33,8 @@ for needle in (
     "A new service, sign-in or data store needs a tool piece.",
     "'other:<short text>'",
     "no colons",
-    "a skill: Connectors, at the bottom, under Skills",
+    "only for an ability you lack entirely",
+    "pass withdraw",
 ):
     assert needle in desc, "missing %r" % needle
 # The words match the builder: the same piece keys, types and statuses.
@@ -60,4 +61,10 @@ assert _errs and any("depends" in e for e in _errs), _errs
 _body, _errs = builder.validate_request(
     "x", [{"type": "skill", "name": "plan_my_day", "status": "to_build", "what": "x"}], reads=["calendar"])
 assert _errs and any("reads" in e for e in _errs), _errs
+for kind in ("routine", "skill", "plugin"):
+    reply = reg.request_blueprint("Talk through the coming week on Sundays", [
+        {"type": kind, "name": "week_review", "status": "to_build", "what": "Review the week together"},
+    ], his_answers="Sundays at 7 PM")
+    assert reply["code"] == "plugin_draft" and "change_plugin_draft" in reply["say"], reply
+assert builder.my_blueprints() == []
 print("BLUEPRINT TOOL TEXT PASS")

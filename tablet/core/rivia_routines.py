@@ -1802,7 +1802,8 @@ def tick(now=None) -> list[dict]:
     now_ts = _now(now)
     try:
         import rivia_own_plugins
-        rivia_own_plugins.tick(now_ts)
+        previous = _LAST_TICK_BY_DB.get(db_path())
+        rivia_own_plugins.tick(now_ts, previous_tick=previous[0] if previous else None)
     except Exception as exc:  # noqa: BLE001
         _log("plugin routine tick failed (%s)" % type(exc).__name__)
     try:

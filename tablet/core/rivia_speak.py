@@ -85,10 +85,11 @@ def update_settings(changes):
         return _settings(db)
 
 
-def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False, legacy_slot_id=None):
+def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False, legacy_slot_id=None,
+            legacy_slot_at=None):
     """Join the note writer's transaction when present. once=True: the queue itself refuses a second item with the
     same source and source id (one insert-if-absent, so two processes or a retry can never add it twice, whatever its
-    status now); it then returns None. A legacy slot id identifies the same due time only within this minute."""
+    status now); it then returns None. A legacy slot id identifies the same due time within the scheduled minute."""
     if source not in ("routine", "goal", "checkin", "reminder"):
         raise ValueError("invalid talk source")
     if type(source_id) not in (str, int) or not str(source_id).strip():
@@ -99,7 +100,7 @@ def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=Fals
     with nullcontext(con) if con is not None else closing(routines._open_rw()) as db:
         db.execute(SCHEMA)
         if once:
-            ts = values[0]
+            ts = values[0] if legacy_slot_at is None else legacy_slot_at
             minute_start = ts - ts % 60
             cur = db.execute(
                 "insert into talk_queue(created,topic,why,source,source_id,untrusted) "

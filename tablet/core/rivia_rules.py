@@ -334,6 +334,34 @@ def _parse_hhmm(value: object, field: str) -> tuple[str, int]:
     return value, h * 60 + m
 
 
+def chat_clock(value):
+    """Accept conversational clock strings while leaving invalid values for validation."""
+    if not isinstance(value, str):
+        return value
+    match = re.fullmatch(r"(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?", value.strip(), re.I)
+    if match:
+        hour, minute, period = match.groups()
+        hour = int(hour)
+        if period and 1 <= hour <= 12:
+            return f"{hour % 12 + (12 if period.lower() == 'pm' else 0):02d}:{minute or '00'}"
+        if not period and minute and hour < 24:
+            return f"{hour:02d}:{minute}"
+    return value
+
+
+def chat_check(check):
+    if not isinstance(check, dict) or not isinstance(check.get("type"), str):
+        return check
+    clean = {**check, "type": check["type"].strip().lower().replace("-", "_").replace(" ", "_")}
+    if clean["type"] == "quiet_hours":
+        for key in ("start", "end"):
+            if key in clean:
+                clean[key] = chat_clock(clean[key])
+        if isinstance(clean.get("tools"), str):
+            clean["tools"] = [clean["tools"]]
+    return clean
+
+
 def _check_owned_tool(connector: str, tool: object, connector_tools: dict[str, str]) -> str:
     if not isinstance(tool, str) or not tool.strip():
         raise RuleError("bad_check", "tool must be a non-empty string")
@@ -922,11 +950,24 @@ def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *
     }
 
 
+def withdraw_suggestion(connector: str, suggestion_id: int, *, now=None) -> dict:
+    """All entries in suggestions are Rivia's. A withdrawal can only close a pending one."""
+    import rivia_taint
+
+    if current_origin() != "chat" or rivia_taint.is_tainted(now=now):
+        raise RuleError("not_allowed", "You can only take back a suggestion in chat before reading outside text.", status=403)
+    return _decide_suggestion(connector, suggestion_id, "decline", by="rivia", now=now)
+
+
 def decide_suggestion(connector: str, suggestion_id: int, decision: str, *, by: str = DOOR, now=None) -> dict:
     """Accept or decline a pending suggestion (Jordan only, door 'app_button').
     Accepting creates the rule (source='suggestion') through write_rule() in the same transaction."""
     if by != DOOR:
         raise RuleError("not_allowed", "only Jordan's app can decide rule suggestions", status=403)
+    return _decide_suggestion(connector, suggestion_id, decision, by=by, now=now)
+
+
+def _decide_suggestion(connector, suggestion_id, decision, *, by, now):
     clean_connector = _check_connector_format(connector)
     cmap = _connector_tools_map()
     if clean_connector not in cmap:

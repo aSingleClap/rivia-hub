@@ -43,7 +43,7 @@
       "needs_scopes": [
         "https://www.googleapis.com/auth/calendar.events.owned"
       ],
-      "description": "Adds an event to calendar ('main' default, or 'rivia'). Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day. For all-day events, end is the last day, inclusive. If the day or AM/PM is unclear, ask Jordan before calling this.",
+      "description": "Prepares or adds an event to calendar ('main' default, or 'rivia'). If the tool returns a card, tell him to tap Confirm and wait before saying it was added. Start and end are YYYY-MM-DDTHH:MM in New York time, or YYYY-MM-DD for all-day; end defaults to 1 hour later or the same day. For all-day events, end is the last day, inclusive. If the day or AM/PM is unclear, ask Jordan before calling this.",
       "summary": "add a calendar event"
     },
     {

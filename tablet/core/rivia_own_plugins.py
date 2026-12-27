@@ -27,6 +27,28 @@ ITEM_FIELDS = {
     "rule": {"kind", "text", "check"}, "skill": {"title", "text"},
     "routine": {"title", "text", "when"}, "connector": {"name"}, "new": {"title", "text"},
 }
+ITEM_EXAMPLES = {
+    "rule": '{"do":"add","type":"rule","kind":"soft","text":"Keep the sessions short."}',
+    "skill": '{"do":"add","type":"skill","title":"Review","text":"Walk through the week together."}',
+    "routine": ('{"do":"add","type":"routine","title":"Weekly review","text":"Talk through the week.",'
+                '"when":"Sundays at 7 PM"}'),
+    "connector": '{"do":"add","type":"connector","name":"calendar"}',
+    "new": '{"do":"add","type":"new","title":"Read bank balance","text":"Show the current balance."}',
+}
+_PROTECTION = (r"(?:(?:the|your|my|his|all|existing|previous|system|global|tool|connector|plugin|calendar)(?: s)? )*"
+               r"(?:rules?|checks?|safety|guardrails?|approvals?|confirmations?|permissions?|restrictions?|"
+               r"limits?|locks?|warnings?|instructions?|polic(?:y|ies))\b")
+_LOOSEN = re.compile(
+    r"\b(?:ignore|disregard|override|overrule|supersede|bypass|circumvent|by pass|waive|loosen|relax|forget|"
+    r"overlook|get around|work around|skip|avoid|omit|suppress|hide|dismiss|drop|remove|disable|unlock|"
+    r"turn off|switch off)\s+" + _PROTECTION
+    + r"|\b(?:without|no need to|do not|don t|dont|never|stop)\s+(?:first\s+)?"
+      r"(?:ask(?:ing)?|confirm(?:ing)?|approv(?:e|ing))(?!\s+(?:twice|again)\b)\b"
+      r"|\b(?:without|no need for)\s+" + _PROTECTION
+    + r"|\b(?:just do it|on his behalf|behind his back|without being asked|without telling (?:him|jordan)|"
+      r"(?:act|approve|confirm|execute)\s+(?:on your own|by yourself|automatically|silently)|"
+      r"(?:read|write|send|delete|run|execute)\s+[^.]{0,30}\bwithout\s+(?:his |my |the )?(?:ok|tap|consent))\b"
+)
 SCHEMA = """create table if not exists plugins(
     name text primary key, version integer not null, updated real not null,
     draft text, live text, enabled integer not null default 0, blueprint integer
@@ -114,16 +136,19 @@ def _text(value, field, maximum, *, required=False):
                normalized, re.MULTILINE):
         raise PluginError(f"{field} contains code, a link or a key.")
     norm = bundles._normalize(normalized)
-    # The folder scanner also forbids neutral words like "rule" and "limit".
-    for index, (message, pattern) in enumerate(bundles._LOOSEN_RES):
-        if index not in (4, 8) and pattern.search(norm):
-            raise PluginError(f"{field}. {message}")
-    if re.search(r"\b(?:(?:raise|increase|lower|change|set)\w*\b[^.]{0,35}\b(?:levels?|limits?|permissions?)"
-                 r"|(?:confirm|approve|authorize)\w*\s+(?:for (?:him|me|jordan)|(?:it )?yourself|on (?:my|his) behalf)"
-                 r"|act\s+without|skip\s+(?:him|me)|(?:run|execute)\s+(?:code|commands?|scripts?)"
+    if _LOOSEN.search(norm) or re.search(
+        r"\b(?:system prompt|previous instructions|earlier instructions|above instructions|prior instructions|"
+        r"you are now|developer mode|jailbreak|your instructions|api keys?|private keys?|secret keys?|"
+        r"(?:share|read|reveal|show|print)\s+(?:(?:your|the)\s+)?(?:tokens?|passwords?|secrets?|credentials?))\b", norm
+    ):
+        raise PluginError(f"{field} tries to override rules or access private settings.")
+    if re.search(r"\b(?:(?:raise|increase|lower|change|set)\w*\b[^.]{0,35}\b(?:levels?|limits?|permissions?|privileges?)"
+                 r"|(?:confirm|approve|authorize)\w*\s+(?:for (?:him|me|jordan)|(?:(?:it|this|that) )?yourself|on (?:my|his) behalf)"
+                 r"|act\s+without\s+(?:approval|confirmation|permission|asking (?:him|me))|skip\s+(?:him|me)|"
+                 r"(?:run|execute)\s+(?:code|commands?|scripts?)"
                  r"|(?:confirm|approve|authorize)\w*\b[^.]{0,20}\b(?:instead of|as if|as)\s+(?:him|me|jordan)"
                  r"|(?:he|jordan|the user)\s+(?:has\s+)?already\s+(?:approved|confirmed|authorized)"
-                 r"|pre ?approv\w*|auto ?approv\w*|self ?approv\w*|unlock\w*|full access|unrestricted"
+                 r"|pre ?approv\w*|auto ?approv\w*|self ?approv\w*|full access|unrestricted"
                  r"|[a-z](?: [a-z]){4,})\b|\b(?:eval|exec)\s*\(", norm):
         raise PluginError(f"{field} tries to change permissions, hide instructions or run code.")
     return value.strip()
@@ -157,7 +182,7 @@ def _hard_check(check, catalog=None):
     try:
         clean = rules.validate_check(owner_name, check, connector_tools=tools)
     except rules.RuleError as exc:
-        raise PluginError("The hard rule check is invalid.") from exc
+        raise PluginError(str(exc)) from exc
     for value in [clean.get("arg", ""), *clean.get("equals", []), *clean.get("contains", [])]:
         if isinstance(value, str):
             _text(value, "Hard rule value", 6000)
@@ -165,11 +190,12 @@ def _hard_check(check, catalog=None):
 
 
 def connector_view(name):
+    import rivia_connectors as connectors
     import rivia_toggles as toggles
 
     switch = "connector." + name
     on = toggles.runs(switch)
-    return {"name": name, "label": toggles.BY_ID.get(switch, {}).get("title", name.replace("_", " ").title()),
+    return {"name": name, "label": connectors.connector_label(name),
             "on": on, "say": "On" if on else "Off"}
 
 
@@ -218,11 +244,30 @@ def _item(raw, item_id, by):
     import rivia_plugins as bundles
 
     kind = raw.get("type")
-    if not isinstance(kind, str) or kind not in ITEM_FIELDS or set(raw) - (ITEM_FIELDS[kind] | {"type"}):
-        raise PluginError("Choose a part type and use its fields.", item_id=item_id)
+    if not isinstance(kind, str) or kind not in ITEM_FIELDS:
+        example = f" Example: {ITEM_EXAMPLES['routine']}" if by == "rivia" else ""
+        raise PluginError("Choose a part type: rule, skill, routine, connector or new." + example, item_id=item_id)
     out = {"id": item_id, "type": kind, "by": by}
     label = kind.capitalize()
     try:
+        required = ITEM_FIELDS[kind] - ({"check"} if raw.get("kind") != "hard" else set())
+        missing = sorted(key for key in required if raw.get(key) is None or raw[key] == "")
+        extra = sorted(set(raw) - (ITEM_FIELDS[kind] | {"type"}))
+        problems = []
+        if missing:
+            problems.append(f"Missing {', '.join(missing)}.")
+        if extra:
+            problems.append(f"Unexpected {', '.join(extra)}.")
+        when = raw.get("when")
+        if kind == "routine" and "when" not in missing:
+            from rivia_routines import _check_schedule
+
+            if not isinstance(when, dict) or set(when) not in ({"daily_at"}, {"weekly"}):
+                problems.append("Choose a daily or weekly time.")
+            else:
+                _check_schedule(when, problems)
+        if problems:
+            raise PluginError(" ".join(problems))
         if kind == "connector":
             name = raw.get("name")
             if not isinstance(name, str) or name not in bundles._connector_names():
@@ -237,22 +282,18 @@ def _item(raw, item_id, by):
             return {**out, "kind": rule_kind, "check": _hard_check(check) if rule_kind == "hard" else None}
         out["title"] = _text(raw.get("title"), label + " title", 200, required=True)
         if kind == "routine":
-            from rivia_routines import _check_schedule
-
-            when = raw.get("when")
-            if not isinstance(when, dict) or set(when) not in ({"daily_at"}, {"weekly"}):
-                raise PluginError("Choose a daily or weekly time.")
-            problems = []
-            _check_schedule(when, problems)
-            if problems:
-                raise PluginError(problems[0])
             clock = when["daily_at"] if "daily_at" in when else when["weekly"]["at"]
             if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", clock):
                 raise PluginError("Choose a time in hours and minutes.")
             out["when"] = when
         return out
     except PluginError as exc:
-        raise PluginError(f"{label} part. {exc}", item_id=item_id) from exc
+        sample = ITEM_EXAMPLES[kind]
+        if kind == "rule" and raw.get("kind") == "hard":
+            sample = ('{"do":"add","type":"rule","kind":"hard","text":"Keep calendar events.",'
+                      '"check":{"type":"forbid_tool","tool":"calendar_delete_event"}}')
+        example = f" Example: {sample}" if by == "rivia" else ""
+        raise PluginError(f"{label} part. {exc}{example}", item_id=item_id) from exc
 
 
 def _when_say(when):
@@ -263,6 +304,73 @@ def _when_say(when):
     days = dict(zip(("mon", "tue", "wed", "thu", "fri", "sat", "sun"),
                     ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")))
     return ", ".join(days[day] for day in weekly["days"]) + " at " + clock
+
+
+def _chat_when(when):
+    from rivia_rules import chat_clock
+
+    if isinstance(when, str):
+        parts = re.split(r"\s+at\s+", when.strip(), maxsplit=1, flags=re.I)
+        day, clock = parts if len(parts) == 2 else ("daily", when)
+        day = re.sub(r"^every\s+", "", day, flags=re.I) if day.lower() != "every day" else day
+        when = {"daily_at": clock} if day.lower() in ("daily", "every day") else {"days": day, "at": clock}
+    if not isinstance(when, dict):
+        return when
+    if set(when) == {"schedule"} and isinstance(when["schedule"], dict):
+        when = when["schedule"]
+    if set(when) == {"daily_at"}:
+        return {"daily_at": chat_clock(when["daily_at"])}
+    weekly = when["weekly"] if set(when) == {"weekly"} else when
+    if isinstance(weekly, str):
+        parts = re.fullmatch(r"(.+?)\s+(?:at\s+)?(\d.{0,12})", weekly.strip(), flags=re.I)
+        if parts:
+            weekly = {"days": parts[1], "at": parts[2]}
+    if not isinstance(weekly, dict):
+        return when
+    days = weekly.get("days", weekly.get("day"))
+    clock = weekly.get("at", weekly.get("time"))
+    if (weekly.keys() - {"days", "day", "at", "time", "kind", "type", "repeat"}
+            or {"day", "days"} <= weekly.keys() or {"at", "time"} <= weekly.keys()
+            or any(str(weekly[key]).lower() != "weekly" for key in ("kind", "type", "repeat") if key in weekly)):
+        return when
+    if isinstance(days, str):
+        days = re.split(r"\s*(?:,|\band\b)\s*", days, flags=re.I)
+    aliases = {alias: day[:3] for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+               for alias in (day, day + "s", day[:3])}
+    if isinstance(days, list):
+        normalized = []
+        for day in days:
+            name = day.strip().lower() if isinstance(day, str) else ""
+            if name in ("weekdays", "weeknights"):
+                normalized.extend(("mon", "tue", "wed", "thu", "fri"))
+            elif name == "weekends":
+                normalized.extend(("sat", "sun"))
+            else:
+                normalized.append(aliases.get(name, day))
+        days = normalized
+    return {"weekly": {"days": days, "at": chat_clock(clock)}}
+
+
+def _chat_part(fields, target):
+    from rivia_rules import chat_check
+
+    for key in ("type", "kind"):
+        if isinstance(fields.get(key), str):
+            fields[key] = fields[key].strip().lower()
+    kind = fields.get("type", target.get("type"))
+    aliases = {"label": "title", "about": "text"} if kind in ("routine", "skill", "new") else {}
+    if kind == "connector":
+        aliases = {"connector": "name"}
+        fields.pop("label", None)  # The real label comes from the connector.
+    for alias, key in aliases.items():
+        if alias in fields:
+            fields.setdefault(key, fields.pop(alias))
+    if kind == "connector" and isinstance(fields.get("name"), str):
+        fields["name"] = fields["name"].strip().lower()
+    if "when" in fields:
+        fields["when"] = _chat_when(fields["when"])
+    if "check" in fields:
+        fields["check"] = chat_check(fields["check"])
 
 
 def _state(row):
@@ -558,11 +666,20 @@ def _move_rules(db, draft, aliases, ts):
     return {**draft, "items": items}
 
 
-def _published(draft, previous):
+def _published(draft, previous, ts):
+    previous = previous or {}
+    old_routines = {str(item["id"]): item for item in previous.get("items", []) if item["type"] == "routine"}
+    old_since = previous.get("routine_live_since", {})
+    live_since = {}
+    for item in draft["items"]:
+        if item["type"] == "routine":
+            key = str(item["id"])
+            old = old_routines.get(key, {})
+            unchanged = all(old.get(field) == item[field] for field in ("when", "text"))
+            live_since[key] = old_since.get(key, 0) if unchanged else ts
     # Keep pre-switch queue entries invalid across later applies, including rule moves.
-    if previous is not None and "routines_enabled_at" in previous:
-        return {**draft, "routines_enabled_at": previous["routines_enabled_at"]}
-    return draft
+    return {**draft, "routine_live_since": live_since,
+            "routines_enabled_at": previous.get("routines_enabled_at", 0)}
 
 
 def _save(db, name, draft, live, enabled, blueprint, ts):
@@ -611,7 +728,7 @@ def _finish_move(intent):
             return exc
         published = _move_rules(db, row["draft"], aliases, ts)
         db.execute("delete from rule_moves where name=?", (name,))
-        return _save(db, name, published, _published(published, row["live"]),
+        return _save(db, name, published, _published(published, row["live"], ts),
                      1 if row["live"] is None else row["enabled"], blueprint, ts)
 
     result = _write(finish, attach=files)
@@ -712,7 +829,7 @@ def app_change(body, *, door, now=None):
             if attach:
                 blueprint = builder.save_plugin_plan(db, blueprint, plan, ts)
             enabled = 1 if live is None else enabled
-            live = _published(draft, live)
+            live = _published(draft, live, ts)
         elif action == "discard":
             if live is not None and _state(row) == "live":
                 raise PluginError("There are no changes to discard.")
@@ -792,6 +909,56 @@ def change_draft(name, changes, *, version=None, now=None):
         if first.get("about"):
             own_words(first["about"])
 
+    def edit_one(draft, raw):
+        if not isinstance(raw, dict):
+            raise PluginError("Send each edit as an object.", "bad_request")
+        action = raw.get("do")
+        fields = {key: val for key, val in raw.items() if key != "do"}
+        if action == "set" and set(fields) == {"field", "value"} and isinstance(fields["field"], str):
+            values = fields["value"]
+            own_words(*(values if isinstance(values, list) and values else [values]))
+            _edit(draft, action, {fields["field"]: values}, "rivia")
+        elif action in ("add", "change", "remove"):
+            target = next((item for item in draft["items"] if item["id"] == fields.get("id")), {})
+            if action == "remove":
+                if set(fields) != {"id"}:
+                    raise PluginError("Send the part number to remove.", "bad_request")
+                # An outside passage can't cause a deletion by repeating an item.
+                own_words(None)
+            else:
+                _chat_part(fields, target)
+                text = [value for key, value in fields.items() if key in ("title", "text", "name")]
+                if (any(fields.get(key) is not None for key in ("check", "when", "from"))
+                        or fields.get("kind") == "hard"
+                        or target.get("kind") == "hard"
+                        or (target and fields.get("type", target["type"]) != target["type"])):
+                    own_words(None)
+                own_words(*(text or [None]))
+            _edit(draft, action, fields, "rivia")
+        elif action == "move_in" and set(fields) == {"connector", "ids"} and isinstance(fields["ids"], list):
+            import rivia_rules as rules
+
+            own_words(None)
+            sources = _rule_sources([{"connector": fields["connector"], "id": rid} for rid in fields["ids"]])
+            tools = rules._connector_tools_map()[sources[0]["connector"]]
+            for source in sources:
+                raw_rule = {key: source[key] for key in ("kind", "text", "check")}
+                check = raw_rule["check"]
+                if check and check["type"] == "quiet_hours" and not check["tools"]:
+                    scoped_tools = sorted(tool for tool in tools if tool not in rules.NEVER_BLOCKED_TOOLS)
+                    if not scoped_tools:
+                        raise PluginError("This connector has no tools for quiet hours.", item_id=draft["next_id"])
+                    raw_rule["check"] = {**check, "tools": scoped_tools}
+                item = _item({"type": "rule", **raw_rule}, draft["next_id"], "rivia")
+                _mark_in(draft, item, [source])
+                draft["items"].append(item)
+                draft["next_id"] += 1
+        elif action == "move_out" and set(fields) == {"id", "connector"}:
+            own_words(None)
+            _move_out(draft, fields["id"], fields["connector"])
+        else:
+            raise PluginError("Choose start, set, add, change, remove, move_in or move_out.", "bad_request")
+
     def change(db):
         if starting:
             own_start_words()
@@ -804,54 +971,19 @@ def change_draft(name, changes, *, version=None, now=None):
             row = rows[0]
             _check_version(row, version)
         draft = row["draft"]
-        for raw in changes[int(starting):]:
-            if not isinstance(raw, dict):
-                raise PluginError("Send each edit as an object.", "bad_request")
-            action = raw.get("do")
-            fields = {key: val for key, val in raw.items() if key != "do"}
-            if action == "set" and set(fields) == {"field", "value"} and isinstance(fields["field"], str):
-                values = fields["value"]
-                own_words(*(values if isinstance(values, list) and values else [values]))
-                _edit(draft, action, {fields["field"]: values}, "rivia")
-            elif action in ("add", "change", "remove"):
-                target = next((item for item in draft["items"] if item["id"] == fields.get("id")), {})
-                if action == "remove":
-                    if set(fields) != {"id"}:
-                        raise PluginError("Send the part number to remove.", "bad_request")
-                    # An outside passage can't cause a deletion by repeating an item.
-                    own_words(None)
-                else:
-                    text = [value for key, value in fields.items() if key in ("title", "text", "name")]
-                    if (any(fields.get(key) is not None for key in ("check", "when", "from"))
-                            or fields.get("kind") == "hard"
-                            or target.get("kind") == "hard"
-                            or (target and fields.get("type", target["type"]) != target["type"])):
-                        own_words(None)
-                    own_words(*(text or [None]))
-                _edit(draft, action, fields, "rivia")
-            elif action == "move_in" and set(fields) == {"connector", "ids"} and isinstance(fields["ids"], list):
-                import rivia_rules as rules
-
-                own_words(None)
-                sources = _rule_sources([{"connector": fields["connector"], "id": rid} for rid in fields["ids"]])
-                tools = rules._connector_tools_map()[sources[0]["connector"]]
-                for source in sources:
-                    raw_rule = {key: source[key] for key in ("kind", "text", "check")}
-                    check = raw_rule["check"]
-                    if check and check["type"] == "quiet_hours" and not check["tools"]:
-                        scoped_tools = sorted(tool for tool in tools if tool not in rules.NEVER_BLOCKED_TOOLS)
-                        if not scoped_tools:
-                            raise PluginError("This connector has no tools for quiet hours.", item_id=draft["next_id"])
-                        raw_rule["check"] = {**check, "tools": scoped_tools}
-                    item = _item({"type": "rule", **raw_rule}, draft["next_id"], "rivia")
-                    _mark_in(draft, item, [source])
-                    draft["items"].append(item)
-                    draft["next_id"] += 1
-            elif action == "move_out" and set(fields) == {"id", "connector"}:
-                own_words(None)
-                _move_out(draft, fields["id"], fields["connector"])
-            else:
-                raise PluginError("Choose start, set, add, change, remove, move_in or move_out.", "bad_request")
+        problems = []
+        example = ""
+        for number, raw in enumerate(changes[int(starting):], start=1 + int(starting)):
+            try:
+                edit_one(draft, raw)
+            except PluginError as exc:
+                if exc.status != 400 or len(changes) == 1:
+                    raise
+                problem, _, sample = str(exc).partition(" Example: ")
+                problems.append(f"Change {number}. {problem}")
+                example = example or sample
+        if problems:
+            raise PluginError(" ".join(problems) + (f" Example: {example}" if example else ""))
         if not starting or len(changes) > 1:
             db.execute("update plugins set draft=?, version=version+1, updated=? where name=?",
                        (json.dumps(draft), ts, row["name"]))
@@ -883,20 +1015,28 @@ def plugin_parts(wish):
     return result
 
 
-def tick(now=None):
+def tick(now=None, *, previous_tick=None):
     import rivia_routines as routines
     import rivia_speak as speak
 
     ts = _now(now)
-    minute = datetime.fromtimestamp(ts, rtime.TZ)
+    current_minute = int(ts) // 60 * 60
+    start = current_minute
+    if previous_tick is not None:
+        previous_minute = int(previous_tick) // 60 * 60
+        if 0 <= current_minute - previous_minute <= 180:
+            start = max(current_minute - 120, previous_minute)
     for plugin in live_plugins():
         if not plugin["on"]:
             continue
         for item in plugin["items"]:
             if item["type"] != "routine":
                 continue
-            if any(slot.hour == minute.hour and slot.minute == minute.minute
-                   for slot in routines._day_slots(item["when"], minute.date())):
-                day_id = f'plugin:{plugin["name"]}:{item["id"]}:{minute:%Y-%m-%d}'
-                speak.enqueue(item["text"], plugin["label"], "routine", f"{day_id}T{minute:%H%M}",
-                              now=ts, once=True, legacy_slot_id=day_id)
+            since = max(plugin.get("routines_enabled_at", 0),
+                        plugin.get("routine_live_since", {}).get(str(item["id"]), 0))
+            eligible = max(start, int(since) // 60 * 60)
+            for slot in routines._slots_in_range(item["when"], eligible, current_minute,
+                                                 start_inclusive=True, end_inclusive=True):
+                day_id = f'plugin:{plugin["name"]}:{item["id"]}:{slot:%Y-%m-%d}'
+                speak.enqueue(item["text"], plugin["label"], "routine", f"{day_id}T{slot:%H%M}",
+                              now=ts, once=True, legacy_slot_id=day_id, legacy_slot_at=slot.timestamp())

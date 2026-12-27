@@ -875,6 +875,8 @@ BUNDLE_PLUGIN_FILES = {
     "core/rivia_gcal.py",
     "core/rivia_routines.py",
     "core/rivia_rules.py",
+    "doors/rivia_memory_app.py",
+    "tests/test_earlier_today.py",
 }
 ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     # Piece-type tuple / prompt / docstring listing ("tool", "skill", "routine", "plugin")
@@ -896,6 +898,9 @@ ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     re.compile(r'plugin (draft|parts fit|needs|plan|routine tick|rules unavailable|transaction)|plugin.s rules couldn.t|his plugins|plugins with him|Connectors, Plugins|wants a plugin in chat|plugin name and version', re.I),
     re.compile(r'== "plugin"$|version, plugin =|"plugin": plugin,|and plugin is None|plugin = "plugin"|column plugin text|if "plugin" not in columns|builder.requests.*decided_at,plugin|from requests.*|prepare_plugin_plan|save_plugin_plan|for item in plugin\["items"\]'),
     re.compile(r'Open the plugin to change its plan|plugin building to drafts|A plugin starts as a draft|^BACKUP_DBS = '),
+    re.compile(r'plugin="", changes=|even if he never says plugin|p\.get\("type"\) == "plugin"|'
+               r'for kind in \("routine", "skill", "plugin"\)|cur_status, cur_note, cur_version, plugin|'
+               r'if withdraw and \(plugin is not None'),
 )
 
 

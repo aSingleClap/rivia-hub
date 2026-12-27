@@ -1053,7 +1053,7 @@ ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
 # Submit after the history assertions so these requests do not change their IDs or counts.
 FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
 # Jordan, Dec 25: "I said I wanted to build a plug in and she didn't ask me any details on it". Without his answers nothing is filed.
-planner_piece = [{"type": "skill", "name": "plan_his_day", "status": "to_build", "what": "How to plan his day"}]
+planner_piece = [{"type": "tool", "name": "read_shift_roster", "status": "to_build", "what": "Reads a work roster"}]
 rows_before = len(builder.list_requests(limit=None))
 for empty in ({}, {"his_answers": ""}, {"his_answers": "  \n "}):
     r_ask = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, **empty)
@@ -1136,7 +1136,7 @@ r_day_planner = reg.request_blueprint(
 ok(r_day_planner.get("ok") is False and r_day_planner.get("code") == "plugin_draft",
    "staging a day planner plugin starts with change_plugin_draft: %s" % r_day_planner)
 
-r_skill_reuse = reg.request_blueprint(
+r_skill_reuse = builder.submit_request(
     his_answers="at dawn, one sentence",
     goal="Build a skill that summarizes readiness at dawn.",
     pieces=[{"type": "skill", "name": "dawn_readiness", "status": "to_build",

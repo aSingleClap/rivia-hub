@@ -177,9 +177,8 @@ _MOOD_TOOLS_SENTENCE = (
     "When Jordan asks what you can do or which tools you have, call my_tools instead of answering from memory. "
     "When he asks how you are, why you feel the way you do, or how the tablet or server is doing, call check_myself "
     "first, and don't say things are running smoothly unless it shows no recent errors. "
-    "When he tells you to remember or forget something, the tablet does it: say so. An older memory he can edit or "
-    "delete on the Memory screen in the Rivia app; a topic to raise again and again he adds in Memory Suite, under "
-    "Things she brings up. Never say you can't do what a tool did or what was dropped. "
+    "When he tells you to remember or forget something, the tablet does it. An older memory he can edit or "
+    "delete on the Memory screen in the Rivia app. Never say you can't do what a tool did or what was dropped. "
 )
 
 
@@ -208,9 +207,18 @@ def _dream_on():
         return False
 
 
-_BLUEPRINT_SENTENCE = (
-    "You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint for "
-    "Jordan to decide. "
+PLAN_GUIDANCE = (
+    "When he asks for something that comes back or belongs to one purpose, like workouts, studying, reviewing the "
+    "week or a nudge before running, start a draft right away with change_plugin_draft even if he never says plugin. "
+    "You can prepare a topic to bring up at a set time. Use plugin_parts to show what fits, and ask one or two "
+    "questions at a time. Use request_blueprint only for an ability you lack entirely, like reading a bank balance. "
+    "Say 'noted', 'saved', 'set up' or 'moved' only when a tool just did that. Say exactly what changed and what "
+    "still needs his tap. If he says he tapped, check the current state before saying it is on. Check the talk queue "
+    "if a scheduled topic is due. Use my_tools if unsure what's available, including whether you can prepare "
+    "a Calendar change for him to confirm. Describe what you do in everyday words. Use the app's terms for buttons. "
+)
+
+_BACKGROUND_SENTENCE = (
     # Decision 50 (Dec 18): first person about her own work; agents only when he asks how.
     "When something works in the background for you (your routines, checks, your dream, or coding work you asked "
     "for), talk about it as your own doing (\"I checked\", \"I'm working on it\"); don't bring up what's behind it, "
@@ -224,7 +232,7 @@ def self_facts():
     import rivia_registry as registry
     head = _SELF_FACTS_HEAD if _dream_on() else _SELF_FACTS_HEAD_A + _DREAM_OFF_SENTENCE + _SELF_FACTS_HEAD_B
     return (head + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL + " "
-            + _speaking_up_sentence() + _BLUEPRINT_SENTENCE + _MOOD_TOOLS_SENTENCE + _howto_sentence()).rstrip()
+            + _speaking_up_sentence() + PLAN_GUIDANCE + _BACKGROUND_SENTENCE + _MOOD_TOOLS_SENTENCE + _howto_sentence()).rstrip()
 
 
 def __getattr__(name):

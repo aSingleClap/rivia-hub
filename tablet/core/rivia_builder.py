@@ -1606,6 +1606,19 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
     quarter of an hour, says yes to it. A yes never grants or switches on anything; what is never allowed was refused when she filed it."""
     if door != DOOR:
         raise BuilderError("not_allowed", "Only Jordan's app can decide blueprint requests.", status=403)
+    return _decide_request(req_id, decision, note=note, now=now)
+
+
+def withdraw_request(req_id, *, now=None):
+    import rivia_rules
+    import rivia_taint
+
+    if rivia_rules.current_origin() != "chat" or rivia_taint.is_tainted(now=now):
+        raise BuilderError("not_allowed", "You can only take back a request in chat before reading outside text.", status=403)
+    return _decide_request(req_id, "decline", note=None, now=now, withdraw=True)
+
+
+def _decide_request(req_id, decision, *, note, now, withdraw=False):
     if decision not in ("approve", "decline"):
         raise BuilderError("bad_value", "Decision must be 'approve' or 'decline'.")
     rid = _validate_id(req_id)
@@ -1624,12 +1637,14 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
     try:
         con.execute("begin immediate")
         try:
-            row = con.execute("select status, note, version from requests where id = ?", (rid,)).fetchone()
+            row = con.execute("select status, note, version, plugin from requests where id = ?", (rid,)).fetchone()
             if row is None:
                 raise BuilderError("not_found", "No such plan.", status=404)
-            cur_status, cur_note, cur_version = row
+            cur_status, cur_note, cur_version, plugin = row
             if plan is None or str(cur_version) != plan["version"]:
                 raise BuilderError("changed", "This changed. Look again.", status=409)
+            if withdraw and (plugin is not None or cur_status not in WAITING_STATUSES):
+                raise BuilderError("cannot_withdraw", "Only your own waiting requests can be taken back.", status=409)
             if missing and clean_note is None:
                 clean_note = ("He said yes although it needs: %s" % "; ".join(missing))[:NOTE_MAX]
             if decision == "approve" and cur_status not in ("checked", "needs_jordan"):
