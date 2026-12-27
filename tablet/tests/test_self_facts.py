@@ -50,8 +50,8 @@ def facts_in_memory():
             "memory.") in facts
     assert "You can't see your own code" in facts
     assert "When the tablet offers you tools in a reply, you can use them: " + registry.self_facts_tools_clause() in facts
-    assert ("You can't connect a new service or account (for example a bank) yourself, but you can file a blueprint "
-            "for Jordan to decide.") in facts
+    assert "start a draft right away with change_plugin_draft" in facts
+    assert "Use request_blueprint only for missing abilities." in facts
     assert "talk about it as your own doing" in facts
     assert "don't bring up what's behind it, such as agents, unless Jordan asks about it, and then answer truthfully" in facts
     return facts
@@ -93,9 +93,9 @@ import rivia_registry as _reg  # noqa: E402
 _facts = memory_app.self_facts()
 assert "Trigger ladder: level 1 (you file triggers he asks for and they wait for his yes)." in _facts
 _desc = {e.name: e.description for e in _reg.REGISTRY}
-assert "Activity, Approvals, Plans" in _desc["request_blueprint"] and "installs switched off" in _desc["request_blueprint"]
-assert "a skill: Connectors, at the bottom, under Skills" in _desc["request_blueprint"]
-assert "routine on its own; it needs no trigger" in _desc["request_blueprint"]
+assert "Activity, Approvals, Plans" in _desc["request_blueprint"]
+assert "Nothing is built or turned on by filing." in _desc["request_blueprint"]
+assert "He submits under Connectors, Plugins." in _desc["request_blueprint"]
 assert "never invent a screen or switch" in _desc["request_blueprint"]
 assert "Settings, Speaking up, Triggers, Add trigger" in _desc["my_triggers"]
 print("how-to facts ok")

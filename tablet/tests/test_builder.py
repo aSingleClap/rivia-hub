@@ -1053,7 +1053,8 @@ ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
 # Submit after the history assertions so these requests do not change their IDs or counts.
 FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
 # Jordan, Dec 25: "I said I wanted to build a plug in and she didn't ask me any details on it". Without his answers nothing is filed.
-planner_piece = [{"type": "tool", "name": "read_shift_roster", "status": "to_build", "what": "Reads a work roster"}]
+planner_piece = [{"type": "tool", "name": "read_shift_roster", "status": "to_build",
+                  "what": "Imports employer shift rosters from a punch clock"}]
 rows_before = len(builder.list_requests(limit=None))
 for empty in ({}, {"his_answers": ""}, {"his_answers": "  \n "}):
     r_ask = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, **empty)

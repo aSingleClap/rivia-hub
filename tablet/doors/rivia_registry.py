@@ -873,6 +873,8 @@ REGISTRY: list[ToolEntry] = [
     ToolEntry(
         name="suggest_rule",
         description=(
+            "Rules are Jordan's. You can check and search them, and only suggest changes. "
+            "A hard rule always wins over a skill or a request. "
             "Suggest what to keep in mind every time he uses a service. For one purpose, start or edit its plugin draft. "
             "Ask where it belongs if unclear. Pass connector, kind, text and why. It waits for his tap. "
             "Use kind hard only when a check enforces exactly what he wants. Quiet hours mean when the tool is "
@@ -928,7 +930,8 @@ REGISTRY: list[ToolEntry] = [
             "'other:<short text>' for anything not in the catalog. depends lists lowercase names of what it needs, like "
             "calendar or maps (letters, digits, _, . or -; no colons). "
             "Say what you asked to have added and what it would let you do. It waits for his tap under Activity, "
-            "Approvals, Plans, and takes time to build after he approves. Use app terms only for buttons he needs. "
+            "Approvals, Plans, and takes time to build after he approves. Use app terms only for buttons he needs and "
+            "never invent a screen or switch. "
             "When he asks to take back one of your waiting requests, pass withdraw (its number from my_blueprints) "
             "by itself. You can take it back in chat before approval only, and never after reading outside text."
         ),

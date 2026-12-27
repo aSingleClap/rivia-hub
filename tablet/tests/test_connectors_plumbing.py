@@ -697,13 +697,15 @@ try:
        "two concurrent confirms on the same id: exactly one runs fn (200), other gets 409: %s" % (race_results,))
     http(BASE, "/phone/v1/turn/context", APP_TOK)
 
-    # 3h. Mood safety & no registry tool mentions confirm/decline
+    # 3h. Mood safety and no confirm/decline controls in registry tool text.
     ok(emo.read() == mood_before, "Confirm/decline/expiry never touched Rivia's mood")
     bad_mentions = [
         e.name for e in reg.all_entries()
-        if any(w in (e.name + " " + e.description).lower() for w in ("confirm", "decline"))
+        # needs_confirm is a rule type for the connector tool in the example.
+        if any(w in (e.name + " " + e.description.replace('"type":"needs_confirm"', "")).lower()
+               for w in ("confirm", "decline"))
     ]
-    ok(not bad_mentions, "no registry tool name or description mentions confirm or decline: %s" % bad_mentions)
+    ok(not bad_mentions, "no registry tool name or description advertises confirm or decline: %s" % bad_mentions)
 
     # 3i. Locking again hides tool, changes tools_version, refuses direct call, and refuses+expires pending row at decide
     m_pre_lock = asyncio.run(call_rivia("hello_mark", {"note": "created-before-lock"}))
