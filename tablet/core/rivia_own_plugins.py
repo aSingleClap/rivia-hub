@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -343,6 +344,10 @@ def _when_say(when):
     return ", ".join(days[day] for day in weekly["days"]) + " at " + clock
 
 
+_DAY_ALIASES = {alias: day[:3] for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+                for alias in (day, day + "s", day[:3])}
+
+
 def _chat_when(when):
     from rivia_rules import chat_clock
 
@@ -388,8 +393,6 @@ def _chat_when(when):
         return when
     if isinstance(days, str):
         days = re.split(r"\s*(?:,|\band\b)\s*", days, flags=re.I)
-    aliases = {alias: day[:3] for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-               for alias in (day, day + "s", day[:3])}
     if isinstance(days, list):
         normalized = []
         for day in days:
@@ -399,7 +402,7 @@ def _chat_when(when):
             elif name == "weekends":
                 normalized.extend(("sat", "sun"))
             else:
-                normalized.append(aliases.get(name, day))
+                normalized.append(_DAY_ALIASES.get(name, day))
         days = normalized
     return {"weekly": {"days": days, "at": clock_at(clock)}}
 
@@ -472,6 +475,12 @@ def _submit_problems(name, draft):
     return problems
 
 
+def _updated_say(row):
+    updated = datetime.fromtimestamp(row["updated"], rtime.TZ)
+    clock = updated.strftime("%I:%M %p").lstrip("0")
+    return f"{updated:%A, %b} {updated.day}, {clock}"
+
+
 def _view(row):
     draft = row["draft"]
     items = []
@@ -507,7 +516,8 @@ def _view(row):
     return {
         "name": row["name"], **{field: draft[field] for field in FIELDS}, "items": items,
         "state": state, "building": _building(row), "on": bool(row["enabled"]),
-        "version": str(row["version"]), "can_submit": state != "live" and not problems,
+        "version": str(row["version"]), "updated_say": _updated_say(row),
+        "can_submit": state != "live" and not problems,
         "submit_say": " ".join(submit_say) or "Works right after your tap.",
         "problems": problems,
     }
@@ -521,17 +531,14 @@ def screen(name=None, *, now=None):
         if not rows:
             raise PluginError("There is no plugin with that name.", "not_found", 404)
         return {"ok": True, "plugin": _view(rows[0])}
-    today = datetime.fromtimestamp(_now(now), rtime.TZ).date()
     plugins = []
     for row in _rows():
         draft = row["draft"]
-        updated = datetime.fromtimestamp(row["updated"], rtime.TZ)
-        day = "today" if updated.date() == today else updated.strftime("%b %d")
         plugins.append({
             "name": row["name"], "label": draft["label"], "about": draft["about"], "state": _state(row),
             "building": _building(row), "on": bool(row["enabled"]),
             "counts": {kind: sum(item["type"] == kind for item in draft["items"]) for kind in ITEM_FIELDS},
-            "updated_say": day + ", " + updated.strftime("%I:%M %p").lstrip("0"),
+            "updated_say": _updated_say(row),
         })
     return {"ok": True, "plugins": plugins, "types": TYPES}
 
@@ -947,6 +954,55 @@ def app_change(body, *, door, now=None):
     return {"ok": True, "plugin": _view(row)} if row else {"ok": True, "deleted": name}
 
 
+_OWN_CLOCK = re.compile(r"(?<!\d)(?:\d{1,2}:[0-5]\d(?!\d)(?:[ \t]*[ap]m\b)?|\d{1,2}[ \t]*[ap]m\b)")
+_OWN_NUMBER = re.compile(r"(?:(?<!\w)[+\-−])?\d+(?:\.\d+)?")
+_OWN_WORD = re.compile(r"[^\W\d_]{3,}")
+_OWN_DAY_WORDS = {*_DAY_ALIASES, "weekday", "weekdays", "weekend", "weekends", "weeknight", "weeknights"}
+_OWN_FILLER = {word[:4] for word in (
+    "about after again and are before bring daily day did does doing each every for from had has have how its "
+    "let might minute min more remind say should some talk tell than that the them then there these they this "
+    "time too use want was were what when where which who will with would you your"
+).split()}
+
+
+def _draft_terms(text):
+    from rivia_rules import chat_clock
+
+    text = unicodedata.normalize("NFKC", text).casefold().replace("−", "-")
+    text = re.sub(r"(?<=\d)([ \t]*)([ap])\.m\b\.?", r"\1\2m", text)
+    clocks = []
+    for match in _OWN_CLOCK.finditer(text):
+        raw = match[0]
+        clock = chat_clock(raw)
+        choices = {clock}
+        # Without a period, his conversational clock can mean either half of the day.
+        if raw[-1].isdigit() and raw[0] != "0" and re.fullmatch(r"(?:0[1-9]|1[0-2]):\d\d", clock):
+            hour, minute = clock.split(":")
+            choices.add(f"{(int(hour) + 12) % 24:02d}:{minute}")
+        clocks.append(choices)
+    text = _OWN_CLOCK.sub(" ", text)
+    numbers = {Decimal(number) for number in _OWN_NUMBER.findall(text)}
+    words = {word[:4] for word in _OWN_WORD.findall(text) if word not in _OWN_DAY_WORDS} - _OWN_FILLER
+    return words, numbers, clocks
+
+
+def _schedule_words(value):
+    if isinstance(value, dict):
+        value = value.values()
+    elif not isinstance(value, list):
+        return str(value)
+    return " ".join(_schedule_words(part) for part in value)
+
+
+def _recent_draft_terms(now):
+    import rivia_action_gate as gate
+
+    recent = [row for row in reversed(tuple(gate.RECENT_MESSAGES))
+              if 0 <= now - row[0] <= gate.RECENT_WINDOW_S and not row[4]]
+    chat = max(recent, key=lambda row: row[0])[1] if recent else None
+    return _draft_terms("\n".join(row[3] for row in recent if chat is not None and row[1] == chat))
+
+
 def change_draft(name, changes, *, version=None, now=None):
     import rivia_taint as taint
 
@@ -963,10 +1019,15 @@ def change_draft(name, changes, *, version=None, now=None):
         raise PluginError("There is no plugin with that name.", "not_found", 404)
 
     def own_words(*values):
-        if taint.is_tainted(now=now) and not all(
-            isinstance(value, str) and taint.said_himself(value, now=now, exact=True) for value in values
-        ):
-            raise PluginError(taint.refused_say(now=ts), "after_untrusted", 409)
+        if not taint.is_tainted(now=None if now is None else ts):
+            return
+        said_words, said_numbers, said_clocks = _recent_draft_terms(ts)
+        for value in values:
+            words, numbers, clocks = _draft_terms(value if isinstance(value, str) else "")
+            if (not (words or numbers or clocks) or not numbers <= said_numbers
+                    or any(not any(clock & said for said in said_clocks) for clock in clocks)
+                    or 2 * len(words & said_words) < len(words)):
+                raise PluginError(taint.refused_say(now=ts), "after_untrusted", 409)
 
     def own_start_words():
         own_words(first.get("label"))
@@ -994,11 +1055,13 @@ def change_draft(name, changes, *, version=None, now=None):
                 if action == "change" and set(fields) == {"id"}:
                     raise PluginError("No fields to change.", item_id=target.get("id"))
                 text = [value for key, value in fields.items() if key in ("title", "text", "name")]
-                if (any(fields.get(key) is not None for key in ("check", "when", "from"))
+                if (any(fields.get(key) is not None for key in ("check", "from"))
                         or fields.get("kind") == "hard"
                         or target.get("kind") == "hard"
                         or (target and fields.get("type", target["type"]) != target["type"])):
                     own_words(None)
+                if fields.get("when") is not None:
+                    text.append(_schedule_words(fields["when"]))
                 own_words(*(text or [None]))
             _edit(draft, action, fields, "rivia")
         elif action == "move_in" and set(fields) == {"connector", "ids"} and isinstance(fields["ids"], list):
@@ -1037,11 +1100,15 @@ def change_draft(name, changes, *, version=None, now=None):
             row = rows[0]
             _check_version(row, version)
         draft = row["draft"]
+        about_changed = starting and bool(draft["about"])
+        removed = False
         problems = []
         example = ""
         for number, raw in enumerate(changes[int(starting):], start=1 + int(starting)):
             try:
                 edit_one(draft, raw)
+                removed |= raw["do"] == "remove"
+                about_changed |= raw["do"] == "set" and raw["field"] == "about"
             except PluginError as exc:
                 if exc.status != 400 or len(changes) == 1:
                     raise
@@ -1050,16 +1117,24 @@ def change_draft(name, changes, *, version=None, now=None):
                 example = example or sample
         if problems:
             raise PluginError(" ".join(problems) + (f" Example: {example}" if example else ""))
+        if removed and not draft["items"] and row["live"] is None:
+            return _save(db, row["name"], None, None, 0, None, ts), ""
         if not starting or len(changes) > 1:
             db.execute("update plugins set draft=?, version=version+1, updated=? where name=?",
                        (json.dumps(draft), ts, row["name"]))
-        return _rows(row["name"], db=db)[0]
+        return _rows(row["name"], db=db)[0], draft["about"] if removed and not about_changed else ""
 
     if starting:
         _field("label", first.get("label"))
         _field("about", first.get("about", ""))
         own_start_words()
-    return {"ok": True, "plugin": _view(_write(change))}
+    row, about = _write(change)
+    if not row:
+        return {"ok": True, "deleted": name}
+    reply = {"ok": True, "plugin": _view(row)}
+    if about:
+        reply["say"] = f"The description still says: {about}. Change it if it no longer fits."
+    return reply
 
 
 def plugin_parts(wish):

@@ -1254,34 +1254,33 @@ REGISTRY: list[ToolEntry] = [
     ),
     ToolEntry(
         name="my_plugin_drafts",
-        description=("In chat, list his plugins or read one whole by name, including its current version. "
+        description=("In chat, list his plugins or read one by name. Use its version and the date it was last saved. "
                      "Read it back to him when he asks."),
         label="Self", switch=None, kind="reads", time_budget_s=5, fn=my_plugin_drafts,
         summary="look at his plugins",
     ),
     ToolEntry(
         name="change_plugin_draft",
-        description=("Start a draft as soon as he asks for something recurring or for one purpose, such as workouts, "
-                     "studying, a weekly conversation or a nudge before a run, even if he never says plugin. Send "
-                     "plugin empty and changes containing {do: start, label, about}. For each wish, use plugin_parts "
-                     "and explain how it fits. When he agrees or has already asked you to add it, use his details. "
-                     "Edit with the plugin name and version you read. Changes are "
+        description=("Start a draft as soon as he asks for something recurring or for one purpose, even if he never says plugin. "
+                     "Start with plugin=\"\", changes=[{do: start, label, about}]. Use plugin_parts and explain how it fits. "
+                     "Use his details when he asks or agrees. Edit with the plugin name and version you read. Use "
                      "{do: set, field, value}, {do: add, type, ...part fields}, {do: change, id, ...changed fields}, "
-                     "or {do: remove, id}. For a scheduled topic add "
+                     "or {do: remove, id}. For a scheduled topic use "
                      '{"do":"add","type":"routine","title":"Weekly review","text":"Talk through the week.","when":"Sundays at 7 PM"}. '
-                     "A connector part takes name (like calendar), a skill takes title and text, and a rule takes "
-                     "kind and text (plus check for hard, in the suggest_rule format). Change an existing part "
-                     "when his new request contradicts it. If an edit is refused, use the error to fix all the fields "
-                     "or ask him what is missing. Reply even if the edit failed. "
-                     "For a rule for one plan or job suggest a plugin draft, and for every use suggest a connector rule. "
-                     "If the scope is unclear, ask. Use search_rules to find connector rule numbers. When he asks "
-                     "to move them, prepare {do: move_in, connector, ids} to keep each rule, or add one rule with "
-                     "from: [{connector, id}, ...] to combine them. This lets him replace several conflicting active "
-                     "reminders with one chosen version in one tap. Use {do: move_out, id, connector} to move a rule "
-                     "out. Explain where it will count. Rules stay where they are until his tap. "
-                     "Read the whole draft back when he asks. Say what you just saved and what still needs his tap "
-                     "in Connectors, Plugins. Describe the schedule or rules in ordinary words. "
-                     "That tap files any new parts for the builder. After outside text, use only the words he said himself."),
+                     "A skill takes title and text. A rule takes kind and text, plus check for hard as in suggest_rule. "
+                     "Put later details, like a deadline or this month's topic, into the part they belong to. "
+                     "Edit the part when his plans change. Add a connector by name only when a part needs it. "
+                     "Make calendar cards only once the days and times are settled. "
+                     "Update about when removing parts. Removing the last part deletes a draft that never went live. "
+                     "If he asks to forget a live plan or one with unapplied changes, tell him in the same reply to tap Delete on its page in Connectors, Plugins. "
+                     "For one plan or job suggest a plugin draft. For every use suggest a connector rule. Ask if the scope is unclear. "
+                     "Find rule numbers with search_rules. When asked, use {do: move_in, connector, ids} to move them, "
+                     "or add a rule with from: [{connector, id}, ...] to combine them. Use {do: move_out, id, connector} "
+                     "to move one out. Explain where they will count after his tap. "
+                     "Fix refused edits or ask what's missing. Reply even if the edit failed. Read the draft back when asked. "
+                     "Use the saved date when asked about timing. Say what was saved or deleted and what needs his tap in Connectors, Plugins. "
+                     "Use plain words for schedules and rules. His tap files new parts for the builder. "
+                     "After outside text, use details he said himself."),
         label="Self", switch=None, kind="acts", time_budget_s=5, fn=change_plugin_draft,
         summary="work on a plugin draft",
     ),
