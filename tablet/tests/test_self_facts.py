@@ -50,8 +50,9 @@ def facts_in_memory():
             "memory.") in facts
     assert "You can't see your own code" in facts
     assert "When the tablet offers you tools in a reply, you can use them: " + registry.self_facts_tools_clause() in facts
-    assert "start a draft right away with change_plugin_draft" in facts
+    assert "Start a draft with change_plugin_draft as soon as he asks for recurring or related tasks." in facts
     assert "Use request_blueprint only for missing abilities." in facts
+    assert "Claim changes only when a tool made them." in facts
     assert "talk about it as your own doing" in facts
     assert "don't bring up what's behind it, such as agents, unless Jordan asks about it, and then answer truthfully" in facts
     return facts

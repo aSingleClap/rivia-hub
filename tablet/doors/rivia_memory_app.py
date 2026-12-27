@@ -208,10 +208,8 @@ def _dream_on():
 
 
 PLAN_GUIDANCE = (
-    "For recurring or related tasks, start a draft right away with change_plugin_draft. "
-    "Show options with plugin_parts. Ask one or two questions at a time. Use request_blueprint only for missing abilities. "
-    "Claim changes only after a tool did them. Say what needs his tap. If he says he tapped, verify it. Check for due topics. "
-    "Use everyday words and the app's button names. "
+    "Start a draft with change_plugin_draft as soon as he asks for recurring or related tasks. "
+    "Use request_blueprint only for missing abilities. Claim changes only when a tool made them. "
 )
 
 _BACKGROUND_SENTENCE = (

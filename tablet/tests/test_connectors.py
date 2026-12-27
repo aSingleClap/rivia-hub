@@ -877,6 +877,7 @@ BUNDLE_PLUGIN_FILES = {
     "core/rivia_rules.py",
     "doors/rivia_memory_app.py",
     "tests/test_earlier_today.py",
+    "tests/test_self_facts.py",
 }
 ALLOWED_BUNDLE_PLUGIN_PATTERNS = (
     # Piece-type tuple / prompt / docstring listing ("tool", "skill", "routine", "plugin")
