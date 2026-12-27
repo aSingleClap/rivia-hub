@@ -1503,7 +1503,12 @@ def edit_request(req_id, version, fields, *, door, now=None):
     gate2 = run_gate2(body)
     for key in ("after_outside_text", "outside_text_source"):
         body[key] = plan[key]
-    status = "checked" if gate1["ok"] else "needs_jordan"
+    if not gate1["ok"]:
+        status = "needs_jordan"
+    elif _gate2_has_duplicates(gate2):
+        status = "reuse_suggested"
+    else:
+        status = "checked"
     with closing(_open_rw()) as con, con:
         con.execute("begin immediate")
         current = con.execute(_request_query(con) + " where id = ?", (rid,)).fetchone()

@@ -1505,24 +1505,24 @@ def evaluate(
     blocked: list[dict] = []
     needs_confirm: list[dict] = []
     pending_reservations: list[tuple[int, str, str, str, list[tuple[int, str, int]]]] = []
-    from rivia_own_plugins import PluginError
-    from rivia_plugins import in_use
-
     plugin_rules = []
     unreadable_plugins = False
-    try:
-        plugin_rules = [{**item, "scope": {"plugin": plugin["name"]}} for plugin in in_use()
-                        for item in plugin["items"] if item["type"] == "rule"]
-        # A damaged check must not quietly stop applying.
-        from rivia_own_plugins import _hard_check
-        for rule in plugin_rules:
-            if rule["kind"] == "hard":
-                rule["check"] = _hard_check(rule["check"], cmap)
-            elif rule["kind"] != "soft":
-                raise PluginError("Unknown plugin rule.")
-    except (PluginError, KeyError, TypeError):
-        plugin_rules = []
-        unreadable_plugins = True
+    if origin == "chat":
+        from rivia_own_plugins import PluginError, _hard_check
+        from rivia_plugins import in_use
+
+        try:
+            plugin_rules = [{**item, "scope": {"plugin": plugin["name"]}} for plugin in in_use()
+                            for item in plugin["items"] if item["type"] == "rule"]
+            # A damaged check must not quietly stop applying.
+            for rule in plugin_rules:
+                if rule["kind"] == "hard":
+                    rule["check"] = _hard_check(rule["check"], cmap)
+                elif rule["kind"] != "soft":
+                    raise PluginError("Unknown plugin rule.")
+        except (PluginError, KeyError, TypeError):
+            plugin_rules = []
+            unreadable_plugins = True
 
     def _hard_rules(connector: str) -> list[dict]:
         if connector not in hard_cache:

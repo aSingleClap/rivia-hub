@@ -518,20 +518,27 @@ def _own_view(rec):
     }
 
 
-def own_text(rec):
-    view = _own_view(rec)
+OWN_TEXT_MAX = 8000
+OWN_TEXT_OVERFLOW = "Too long for her to keep in mind at once: shorten one of the parts."
+
+
+def _own_text_block(rec, needs):
     lines = [f'Plugin @{rec["name"]} ({rec["label"]}), for this reply only.']
-    parts = [f'{item["kind"].capitalize()} rule: {item["text"]}' for item in rec["items"] if item["type"] == "rule"]
-    parts.append(rec["instructions"])
-    parts.extend("Connector off or missing: " + name for name in view["needs"])
-    parts.extend(f'{item["type"].capitalize()} ({item["title"]}): {item["text"]}' for item in rec["items"]
+    lines.extend(f'{item["kind"].capitalize()} rule: {item["text"]}' for item in rec["items"] if item["type"] == "rule")
+    if rec["instructions"]:
+        lines.append(rec["instructions"])
+    lines.extend("Connector off or missing: " + name for name in needs)
+    lines.extend(f'{item["type"].capitalize()} ({item["title"]}): {item["text"]}' for item in rec["items"]
                  if item["type"] in ("skill", "routine"))
-    length = len(lines[0])
-    for part in parts:
-        if part and length + 1 + len(part) <= 4000:
-            lines.append(part)
-            length += 1 + len(part)
-    return {"ok": True, "name": rec["name"], "label": rec["label"], "text": "\n".join(lines), "needs": view["needs"]}
+    return "\n".join(lines)
+
+
+def own_text(rec):
+    needs = _own_view(rec)["needs"]
+    text = _own_text_block(rec, needs)
+    if len(text) > OWN_TEXT_MAX:
+        return {"ok": False, "name": rec["name"], "label": rec["label"], "reason": OWN_TEXT_OVERFLOW}
+    return {"ok": True, "name": rec["name"], "label": rec["label"], "text": text, "needs": needs}
 
 
 # ---------- live state ----------

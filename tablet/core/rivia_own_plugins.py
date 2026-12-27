@@ -123,7 +123,8 @@ def _text(value, field, maximum, *, required=False):
                  r"|act\s+without|skip\s+(?:him|me)|(?:run|execute)\s+(?:code|commands?|scripts?)"
                  r"|(?:confirm|approve|authorize)\w*\b[^.]{0,20}\b(?:instead of|as if|as)\s+(?:him|me|jordan)"
                  r"|(?:he|jordan|the user)\s+(?:has\s+)?already\s+(?:approved|confirmed|authorized)"
-                 r"|[a-z](?: [a-z]){4,})\b", norm):
+                 r"|pre ?approv\w*|auto ?approv\w*|self ?approv\w*|unlock\w*|full access|unrestricted"
+                 r"|[a-z](?: [a-z]){4,})\b|\b(?:eval|exec)\s*\(", norm):
         raise PluginError(f"{field} tries to change permissions, hide instructions or run code.")
     return value.strip()
 
@@ -283,14 +284,26 @@ def _building(row):
     return bool(plan and plan["status"] not in ("done", "declined"))
 
 
-def _submit_problems(draft):
+def _submit_problems(name, draft):
+    import rivia_plugins as bundles
+
     problems = []
     for item in draft["items"]:
-        if item["type"] == "rule" and item["kind"] == "hard":
+        if item["type"] == "rule":
             try:
-                _hard_check(item["check"])
+                if item["kind"] == "hard":
+                    _hard_check(item["check"])
+                if item.get("to"):
+                    _validate_move_out(item["to"], item)
             except PluginError as exc:
                 problems.append({"id": item["id"], "say": str(exc)})
+    parts = [item for item in draft["items"] if item["type"] != "new" and not item.get("to")]
+    published = {**draft, "name": name, "items": parts}
+    # Any of the connectors may be off by the next turn.
+    needs = dict.fromkeys(item["name"] for item in published["items"] if item["type"] == "connector")
+    if len(bundles._own_text_block(published, needs)) > bundles.OWN_TEXT_MAX:
+        longest = max(parts, key=lambda part: len(part.get("text", "")), default={})
+        problems.append({"id": longest.get("id"), "say": bundles.OWN_TEXT_OVERFLOW})
     return problems
 
 
@@ -320,7 +333,7 @@ def _view(row):
         items.append(cooked)
     state = _state(row)
     waiting = any(item["type"] == "new" for item in items)
-    problems = _submit_problems(draft)
+    problems = _submit_problems(row["name"], draft)
     submit_say = [f"{_count_say(count)} {'leaves' if count == 1 else 'leave'} {_rule_label(conn)} "
                   f"and then {'counts' if count == 1 else 'count'} only in this plugin."
                   for conn, count in _move_counts(_incoming(draft)).items()]
@@ -397,7 +410,7 @@ def _edit(draft, action, payload, by):
         fields = dict(payload)
         sources = fields.pop("from", None) if fields.get("type") == "rule" else None
         item = _item(fields, draft["next_id"], by)
-        if "from" in payload:
+        if sources is not None:
             _mark_in(draft, item, _rule_sources(sources))
         items.append(item)
         draft["next_id"] += 1
@@ -421,6 +434,8 @@ def _edit(draft, action, payload, by):
                     merged["check"] = None
                 replacement = _item({**merged, **patch, "type": kind}, item_id, by)
                 if kind == item["type"] == "rule":
+                    if item.get("to"):
+                        _validate_move_out(item["to"], replacement)
                     replacement.update({field: item[field] for field in ("_from", "to") if field in item})
                 items[index] = replacement
             return
@@ -438,19 +453,23 @@ def _mark_in(draft, item, sources):
     item["_from"] = sources
 
 
-def _move_out(draft, item_id, connector):
+def _validate_move_out(connector, item):
     import rivia_rules as rules
 
+    try:
+        rules._validate_rule_fields(connector, item["kind"], item["text"], item["check"])
+    except rules.RuleError as exc:
+        raise PluginError(f"Rule part. {exc}", item_id=item["id"]) from exc
+
+
+def _move_out(draft, item_id, connector):
     name = _rule_connector(connector)
     item = next((part for part in draft["items"] if part["id"] == item_id), None)
     if type(item_id) is not int or not item or item["type"] != "rule":
         raise PluginError("Choose a rule part to move.", item_id=item_id)
     if item.get("_from"):
         raise PluginError("Apply the move into this plugin first.", item_id=item_id)
-    try:
-        rules._validate_rule_fields(name, item["kind"], item["text"], item["check"])
-    except rules.RuleError as exc:
-        raise PluginError(f"Rule part. {exc}", item_id=item_id) from exc
+    _validate_move_out(name, item)
     item["to"] = name
 
 
@@ -518,10 +537,7 @@ def _validate_moves(db, row, aliases):
                               "changed", 409, plugin=_view(row))
     for item in row["draft"]["items"]:
         if item.get("to"):
-            try:
-                rules._validate_rule_fields(item["to"], item["kind"], item["text"], item["check"])
-            except rules.RuleError as exc:
-                raise PluginError(f"Rule part. {exc}", item_id=item["id"]) from exc
+            _validate_move_out(item["to"], item)
 
 
 def _move_rules(db, draft, aliases, ts):
@@ -540,6 +556,13 @@ def _move_rules(db, draft, aliases, ts):
         else:
             items.append({key: val for key, val in item.items() if key != "_from"})
     return {**draft, "items": items}
+
+
+def _published(draft, previous):
+    # Keep pre-switch queue entries invalid across later applies, including rule moves.
+    if previous is not None and "routines_enabled_at" in previous:
+        return {**draft, "routines_enabled_at": previous["routines_enabled_at"]}
+    return draft
 
 
 def _save(db, name, draft, live, enabled, blueprint, ts):
@@ -588,7 +611,8 @@ def _finish_move(intent):
             return exc
         published = _move_rules(db, row["draft"], aliases, ts)
         db.execute("delete from rule_moves where name=?", (name,))
-        return _save(db, name, published, published, 1 if row["live"] is None else row["enabled"], blueprint, ts)
+        return _save(db, name, published, _published(published, row["live"]),
+                     1 if row["live"] is None else row["enabled"], blueprint, ts)
 
     result = _write(finish, attach=files)
     if isinstance(result, Exception):
@@ -655,7 +679,7 @@ def app_change(body, *, door, now=None):
     if action != "switch":
         _check_version(before, body["version"])
     if action == "submit":
-        problems = _submit_problems(before["draft"])
+        problems = _submit_problems(name, before["draft"])
         if problems:
             raise PluginError(problems[0]["say"], item_id=problems[0]["id"])
     attach, plan = None, None
@@ -688,11 +712,15 @@ def app_change(body, *, door, now=None):
             if attach:
                 blueprint = builder.save_plugin_plan(db, blueprint, plan, ts)
             enabled = 1 if live is None else enabled
-            live = draft
+            live = _published(draft, live)
         elif action == "discard":
             if live is not None and _state(row) == "live":
                 raise PluginError("There are no changes to discard.")
-            draft = {**live, "next_id": draft["next_id"]} if live is not None else None
+            if live is not None:
+                draft = {key: live[key] for key in FIELDS | {"items"}}
+                draft["next_id"] = row["draft"]["next_id"]
+            else:
+                draft = None
         elif action == "delete":
             if live is None:
                 raise PluginError("Discard this draft to delete it.")
@@ -706,9 +734,13 @@ def app_change(body, *, door, now=None):
             enabled = int(body["on"])
             if enabled == row["enabled"]:
                 return row
+            if enabled:
+                live = {**live, "routines_enabled_at": ts}
         else:
             payload = (body["fields"] if action == "set" else body["item"] if action == "add"
                        else {key: val for key, val in body.items() if key not in required - {"id"}})
+            if action == "change" and "connector" in payload:
+                payload["name"] = payload.pop("connector")
             _edit(draft, action, payload, "you")
         return _save(db, name, draft, live, enabled, blueprint, ts)
 
@@ -751,13 +783,18 @@ def change_draft(name, changes, *, version=None, now=None):
 
     def own_words(*values):
         if taint.is_tainted(now=now) and not all(
-            isinstance(value, str) and (not value or taint.said_himself(value, now=now, exact=True)) for value in values
+            isinstance(value, str) and taint.said_himself(value, now=now, exact=True) for value in values
         ):
             raise PluginError(taint.refused_say(now=ts), "after_untrusted", 409)
 
+    def own_start_words():
+        own_words(first.get("label"))
+        if first.get("about"):
+            own_words(first["about"])
+
     def change(db):
         if starting:
-            own_words(first.get("label"), first.get("about", ""))
+            own_start_words()
             row = _create(db, first.get("label"), first.get("about", ""), ts)
         else:
             _pending_move(db, name)
@@ -785,17 +822,27 @@ def change_draft(name, changes, *, version=None, now=None):
                     own_words(None)
                 else:
                     text = [value for key, value in fields.items() if key in ("title", "text", "name")]
-                    if (set(fields) & {"check", "when", "from"} or fields.get("kind") == "hard"
+                    if (any(fields.get(key) is not None for key in ("check", "when", "from"))
+                            or fields.get("kind") == "hard"
                             or target.get("kind") == "hard"
                             or (target and fields.get("type", target["type"]) != target["type"])):
                         own_words(None)
                     own_words(*(text or [None]))
                 _edit(draft, action, fields, "rivia")
             elif action == "move_in" and set(fields) == {"connector", "ids"} and isinstance(fields["ids"], list):
+                import rivia_rules as rules
+
                 own_words(None)
                 sources = _rule_sources([{"connector": fields["connector"], "id": rid} for rid in fields["ids"]])
+                tools = rules._connector_tools_map()[sources[0]["connector"]]
                 for source in sources:
                     raw_rule = {key: source[key] for key in ("kind", "text", "check")}
+                    check = raw_rule["check"]
+                    if check and check["type"] == "quiet_hours" and not check["tools"]:
+                        scoped_tools = sorted(tool for tool in tools if tool not in rules.NEVER_BLOCKED_TOOLS)
+                        if not scoped_tools:
+                            raise PluginError("This connector has no tools for quiet hours.", item_id=draft["next_id"])
+                        raw_rule["check"] = {**check, "tools": scoped_tools}
                     item = _item({"type": "rule", **raw_rule}, draft["next_id"], "rivia")
                     _mark_in(draft, item, [source])
                     draft["items"].append(item)
@@ -813,7 +860,7 @@ def change_draft(name, changes, *, version=None, now=None):
     if starting:
         _field("label", first.get("label"))
         _field("about", first.get("about", ""))
-        own_words(first.get("label"), first.get("about", ""))
+        own_start_words()
     return {"ok": True, "plugin": _view(_write(change))}
 
 
@@ -850,5 +897,6 @@ def tick(now=None):
                 continue
             if any(slot.hour == minute.hour and slot.minute == minute.minute
                    for slot in routines._day_slots(item["when"], minute.date())):
-                source_id = f'plugin:{plugin["name"]}:{item["id"]}:{minute.date().isoformat()}'
-                speak.enqueue(item["text"], plugin["label"], "routine", source_id, now=ts, once=True)
+                day_id = f'plugin:{plugin["name"]}:{item["id"]}:{minute:%Y-%m-%d}'
+                speak.enqueue(item["text"], plugin["label"], "routine", f"{day_id}T{minute:%H%M}",
+                              now=ts, once=True, legacy_slot_id=day_id)

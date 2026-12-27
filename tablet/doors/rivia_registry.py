@@ -365,9 +365,12 @@ def suggest_rule(
     import rivia_rules as rules
 
     import rivia_taint
-    # T247 A: after outside text the suggestion is still filed (pending) and carries the mark in its why.
-    if isinstance(why, str) and why.strip() and rivia_taint.is_tainted():
-        why = rivia_taint.marked(why.strip())[:300]
+    # A pending suggestion can wait for a tap. Replacing one withdraws it immediately.
+    if rivia_taint.is_tainted():
+        if replaces:
+            return {"ok": False, "code": "after_untrusted", "say": rivia_taint.refused_say()}
+        if isinstance(why, str) and why.strip():
+            why = rivia_taint.marked(why.strip())[:300]
     try:
         item = rules.add_suggestion(connector, kind, text, why, check=check, replaces=replaces)
     except rules.RuleError as e:
