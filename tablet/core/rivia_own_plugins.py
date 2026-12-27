@@ -1,5 +1,6 @@
 """User-built plugins. Draft and published snapshots are replaced in SQLite transactions."""
 
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 import json
@@ -29,6 +30,9 @@ ITEM_FIELDS = {
 SCHEMA = """create table if not exists plugins(
     name text primary key, version integer not null, updated real not null,
     draft text, live text, enabled integer not null default 0, blueprint integer
+)"""
+MOVE_SCHEMA = """create table if not exists rule_moves(
+    name text primary key, version integer not null, tapped real not null, builder text
 )"""
 
 
@@ -168,6 +172,47 @@ def connector_view(name):
             "on": on, "say": "On" if on else "Off"}
 
 
+def _rule_connector(name):
+    import rivia_rules as rules
+
+    if not isinstance(name, str) or name not in rules.known_connectors():
+        raise PluginError("Choose an existing place for that rule.")
+    return name
+
+
+def _rule_label(name):
+    return "Rivia" if name == "rivia" else connector_view(name)["label"]
+
+
+def _rule_sources(refs):
+    import rivia_rules as rules
+
+    if not isinstance(refs, list) or not refs:
+        raise PluginError("Choose connector rules to move.")
+    sources = []
+    for ref in refs:
+        if (not isinstance(ref, dict) or set(ref) != {"connector", "id"}
+                or type(ref["id"]) is not int or not 0 < ref["id"] < 2**63):
+            raise PluginError("Choose a connector and rule number for each rule.")
+        name, rid = _rule_connector(ref["connector"]), ref["id"]
+        try:
+            snapshot = rules.rule_snapshot(name, rid)
+        except sqlite3.Error as exc:
+            raise PluginError(f"Couldn't read the rules in {_rule_label(name)}.", "unavailable", 503) from exc
+        if not snapshot or not snapshot["active"]:
+            raise PluginError(f"Rule {rid} in {_rule_label(name)} needs to be active before it can move.")
+        sources.append({"connector": name, **snapshot})
+    return sources
+
+
+def _move_counts(sources):
+    return Counter(source["connector"] for source in sources)
+
+
+def _count_say(count):
+    return f"{count} rule" + ("" if count == 1 else "s")
+
+
 def _item(raw, item_id, by):
     import rivia_plugins as bundles
 
@@ -261,15 +306,31 @@ def _view(row):
             cooked["when_say"] = _when_say(item["when"])
         elif item["type"] == "new":
             cooked["say"] = "Has to be built"
+        elif item["type"] == "rule":
+            sources, target = cooked.pop("_from", []), item.get("to")
+            cooked["from"] = [{"connector": source["connector"], "label": _rule_label(source["connector"]),
+                               "id": source["id"], "text": source["text"]} for source in sources]
+            cooked.update(to=target, move_say=None)
+            if sources:
+                places = ", ".join(f"{_rule_label(conn)} ({_count_say(count)})"
+                                   for conn, count in _move_counts(sources).items())
+                cooked["move_say"] = "Moves here from " + places
+            elif target:
+                cooked["move_say"] = f"Moves to {_rule_label(target)} and then counts everywhere"
         items.append(cooked)
     state = _state(row)
     waiting = any(item["type"] == "new" for item in items)
     problems = _submit_problems(draft)
+    submit_say = [f"{_count_say(count)} {'leaves' if count == 1 else 'leave'} {_rule_label(conn)} "
+                  f"and then {'counts' if count == 1 else 'count'} only in this plugin."
+                  for conn, count in _move_counts(_incoming(draft)).items()]
+    if waiting:
+        submit_say.append("Parts that need building go to the builder.")
     return {
         "name": row["name"], **{field: draft[field] for field in FIELDS}, "items": items,
         "state": state, "building": _building(row), "on": bool(row["enabled"]),
         "version": str(row["version"]), "can_submit": state != "live" and not problems,
-        "submit_say": "Parts that need building go to the builder." if waiting else "Works right after your tap.",
+        "submit_say": " ".join(submit_say) or "Works right after your tap.",
         "problems": problems,
     }
 
@@ -333,7 +394,12 @@ def _edit(draft, action, payload, by):
     if action == "add":
         if not isinstance(payload, dict):
             raise PluginError("Send a part object.", "bad_request")
-        items.append(_item(payload, draft["next_id"], by))
+        fields = dict(payload)
+        sources = fields.pop("from", None) if fields.get("type") == "rule" else None
+        item = _item(fields, draft["next_id"], by)
+        if "from" in payload:
+            _mark_in(draft, item, _rule_sources(sources))
+        items.append(item)
         draft["next_id"] += 1
         return
     item_id = payload.get("id")
@@ -353,9 +419,39 @@ def _edit(draft, action, payload, by):
                 merged = {key: value for key, value in raw.items() if key in ITEM_FIELDS[kind]}
                 if kind == "rule" and patch.get("kind") == "soft":
                     merged["check"] = None
-                items[index] = _item({**merged, **patch, "type": kind}, item_id, by)
+                replacement = _item({**merged, **patch, "type": kind}, item_id, by)
+                if kind == item["type"] == "rule":
+                    replacement.update({field: item[field] for field in ("_from", "to") if field in item})
+                items[index] = replacement
             return
     raise PluginError("There is no part with that number.", "not_found", 404, item_id=item_id)
+
+
+def _incoming(draft):
+    return [source for item in draft["items"] for source in item.get("_from", [])]
+
+
+def _mark_in(draft, item, sources):
+    keys = [(source["connector"], source["id"]) for source in _incoming(draft) + sources]
+    if len(set(keys)) != len(keys):
+        raise PluginError("Each connector rule can move only once in a draft.", item_id=item["id"])
+    item["_from"] = sources
+
+
+def _move_out(draft, item_id, connector):
+    import rivia_rules as rules
+
+    name = _rule_connector(connector)
+    item = next((part for part in draft["items"] if part["id"] == item_id), None)
+    if type(item_id) is not int or not item or item["type"] != "rule":
+        raise PluginError("Choose a rule part to move.", item_id=item_id)
+    if item.get("_from"):
+        raise PluginError("Apply the move into this plugin first.", item_id=item_id)
+    try:
+        rules._validate_rule_fields(name, item["kind"], item["text"], item["check"])
+    except rules.RuleError as exc:
+        raise PluginError(f"Rule part. {exc}", item_id=item_id) from exc
+    item["to"] = name
 
 
 def _check_version(row, version):
@@ -371,12 +467,16 @@ def _write(operation, *, attach=None):
         with closing(sqlite3.connect(path, timeout=10, isolation_level=None)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute(SCHEMA)
-            if attach is not None:
-                db.execute("attach database ? as builder", (attach,))
-                # SQLite guarantees an atomic commit across attached files in rollback-journal mode.
-                for schema in ("main", "builder"):
-                    if db.execute(f"pragma {schema}.journal_mode=delete").fetchone()[0] != "delete":
+            db.execute(MOVE_SCHEMA)
+            if attach:
+                for schema, filename in attach.items():
+                    db.execute(f"attach database ? as {schema}", (filename,))
+                # SQLite's super-journal recovers all databases to the same side of the commit.
+                for schema in ("main", *attach):
+                    mode = db.execute(f"pragma {schema}.journal_mode").fetchone()[0]
+                    if mode != "delete" and db.execute(f"pragma {schema}.journal_mode=delete").fetchone()[0] != "delete":
                         raise _unreadable()
+                    db.execute(f"pragma {schema}.synchronous=extra")
             db.execute("begin immediate")
             return operation(db)
     except (OSError, sqlite3.Error) as exc:
@@ -385,6 +485,141 @@ def _write(operation, *, attach=None):
 
 def _new_parts(snapshot):
     return [item for item in snapshot["items"] if item["type"] == "new"] if snapshot else []
+
+
+def _move_databases(draft, builder_path):
+    import rivia_rules as rules
+
+    outgoing = {item["to"] for item in draft["items"] if item.get("to")}
+    owners = outgoing | {ref["connector"] for ref in _incoming(draft)}
+    aliases, files = {}, {"builder": builder_path} if builder_path else {}
+    for owner in sorted(owners):
+        if owner in outgoing:
+            try:
+                with closing(rules._open_rw(owner)):
+                    pass
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                raise PluginError(f"Couldn't open the rules in {_rule_label(owner)}.", "unavailable", 503) from exc
+        path = rules.db_path(owner)
+        if os.path.isfile(path):
+            alias = f"move_{len(aliases)}"
+            aliases[owner], files[alias] = alias, path
+    return aliases, files
+
+
+def _validate_moves(db, row, aliases):
+    import rivia_rules as rules
+
+    for source in _incoming(row["draft"]):
+        conn, rid = source["connector"], source["id"]
+        snapshot = rules.rule_snapshot(conn, rid, con=db, schema=aliases[conn]) if conn in aliases else None
+        if not snapshot or {"connector": conn, **snapshot} != source:
+            raise PluginError(f"Rule {rid} in {_rule_label(conn)} changed or was removed: {source['text']}",
+                              "changed", 409, plugin=_view(row))
+    for item in row["draft"]["items"]:
+        if item.get("to"):
+            try:
+                rules._validate_rule_fields(item["to"], item["kind"], item["text"], item["check"])
+            except rules.RuleError as exc:
+                raise PluginError(f"Rule part. {exc}", item_id=item["id"]) from exc
+
+
+def _move_rules(db, draft, aliases, ts):
+    import rivia_rules as rules
+
+    for source in _incoming(draft):
+        conn = source["connector"]
+        rules.write_rule(conn, "delete", rule_id=source["id"], by=DOOR, now=ts,
+                         con=db, in_transaction=True, schema=aliases[conn])
+    items = []
+    for item in draft["items"]:
+        conn = item.get("to")
+        if conn:
+            rules.write_rule(conn, "add", kind=item["kind"], text=item["text"], check=item["check"], by=DOOR,
+                             now=ts, con=db, in_transaction=True, schema=aliases[conn])
+        else:
+            items.append({key: val for key, val in item.items() if key != "_from"})
+    return {**draft, "items": items}
+
+
+def _save(db, name, draft, live, enabled, blueprint, ts):
+    db.execute("update plugins set draft=?, live=?, enabled=?, blueprint=?, version=version+1, updated=? where name=?",
+               (json.dumps(draft) if draft is not None else None, json.dumps(live) if live is not None else None,
+                enabled, blueprint, ts, name))
+    return _rows(name, db=db)[0] if draft is not None else None
+
+
+def _pending_move(db, name):
+    if db.execute("select 1 from rule_moves where name=?", (name,)).fetchone():
+        raise PluginError("A rule move is being finished. Look again.", "changed", 409)
+
+
+def _finish_move(intent):
+    import rivia_builder as builder
+
+    name, version, ts, blueprint_intent = intent
+    rows = _rows(name)
+    if not rows:
+        raise PluginError("There is no plugin with that name.", "not_found", 404)
+    before = rows[0]
+    if before["version"] != version:
+        return before
+    attach_builder, plan = json.loads(blueprint_intent)
+    aliases, files = _move_databases(before["draft"], builder.db_path() if attach_builder else None)
+
+    def finish(db):
+        rows = _rows(name, db=db)
+        if not rows:
+            raise PluginError("There is no plugin with that name.", "not_found", 404)
+        row = rows[0]
+        pending = db.execute("select version from rule_moves where name=?", (name,)).fetchone()
+        if pending is None or pending[0] != version:
+            return row
+        blueprint = row["blueprint"]
+        try:
+            _check_version(row, str(version))
+            _validate_moves(db, row, aliases)
+            if attach_builder:
+                blueprint = builder.save_plugin_plan(db, blueprint, plan, ts)
+        except (PluginError, builder.BuilderError) as exc:
+            if exc.status >= 500:
+                raise
+            db.execute("delete from rule_moves where name=?", (name,))
+            return exc
+        published = _move_rules(db, row["draft"], aliases, ts)
+        db.execute("delete from rule_moves where name=?", (name,))
+        return _save(db, name, published, published, 1 if row["live"] is None else row["enabled"], blueprint, ts)
+
+    result = _write(finish, attach=files)
+    if isinstance(result, Exception):
+        raise result
+    return result
+
+
+def recover_rule_moves(name=None):
+    path = Path(db_path())
+    if not path.exists():
+        return
+    try:
+        # Opening read-write also lets SQLite recover a hot journal left by an interrupted commit.
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=10)) as db:
+            if not db.execute("select 1 from sqlite_master where name='rule_moves'").fetchone():
+                return
+            query = "select name, version, tapped, builder from rule_moves"
+            intents = db.execute(query + " order by name" if name is None else query + " where name=?",
+                                 () if name is None else (name,)).fetchall()
+    except sqlite3.Error as exc:
+        raise _unreadable() from exc
+    failure = None
+    for intent in intents:
+        try:
+            _finish_move(intent)
+        except Exception as exc:
+            # A refused move has kept its draft. Temporary storage failures retain the intent for retry.
+            if getattr(exc, "status", 500) >= 500:
+                failure = failure or exc
+    if failure:
+        raise failure
 
 
 def app_change(body, *, door, now=None):
@@ -412,6 +647,7 @@ def app_change(body, *, door, now=None):
         return {"ok": True, "plugin": _view(_write(lambda db: _create(db, body["label"], "", ts)))}
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise PluginError("Choose a plugin name.", "bad_request")
+    recover_rule_moves(name)
     rows = _rows(name)
     if not rows:
         raise PluginError("There is no plugin with that name.", "not_found", 404)
@@ -437,6 +673,7 @@ def app_change(body, *, door, now=None):
                 raise PluginError("The builder's store couldn't be read.", "unavailable", 503) from exc
 
     def change(db):
+        _pending_move(db, name)
         rows = _rows(name, db=db)
         if not rows:
             raise PluginError("There is no plugin with that name.", "not_found", 404)
@@ -473,12 +710,27 @@ def app_change(body, *, door, now=None):
             payload = (body["fields"] if action == "set" else body["item"] if action == "add"
                        else {key: val for key, val in body.items() if key not in required - {"id"}})
             _edit(draft, action, payload, "you")
-        db.execute("update plugins set draft=?, live=?, enabled=?, blueprint=?, version=version+1, updated=? where name=?",
-                   (json.dumps(draft) if draft is not None else None, json.dumps(live) if live is not None else None,
-                    enabled, blueprint, ts, name))
-        return _rows(name, db=db)[0] if draft is not None else None
+        return _save(db, name, draft, live, enabled, blueprint, ts)
 
-    row = _write(change, attach=attach)
+    draft = before["draft"]
+    if action == "submit" and (_incoming(draft) or any(item.get("to") for item in draft["items"])):
+        aliases, files = _move_databases(draft, attach)
+        intent = (name, before["version"], ts, json.dumps([bool(attach), plan]))
+
+        def record(db):
+            _pending_move(db, name)
+            rows = _rows(name, db=db)
+            if not rows:
+                raise PluginError("There is no plugin with that name.", "not_found", 404)
+            row = rows[0]
+            _check_version(row, body["version"])
+            _validate_moves(db, row, aliases)
+            db.execute("insert into rule_moves(name, version, tapped, builder) values (?,?,?,?)", intent)
+
+        _write(record, attach=files)
+        row = _finish_move(intent)
+    else:
+        row = _write(change, attach={"builder": attach} if attach else None)
     return {"ok": True, "plugin": _view(row)} if row else {"ok": True, "deleted": name}
 
 
@@ -492,6 +744,8 @@ def change_draft(name, changes, *, version=None, now=None):
     starting = isinstance(first, dict) and first.get("do") == "start"
     if starting and (set(first) - {"do", "label", "about"} or name):
         raise PluginError("Start with a label and an empty plugin name.", "bad_request")
+    if not starting and NAME_RE.fullmatch(name):
+        recover_rule_moves(name)
     if not starting and (not NAME_RE.fullmatch(name) or not _rows(name)):
         raise PluginError("There is no plugin with that name.", "not_found", 404)
 
@@ -506,6 +760,7 @@ def change_draft(name, changes, *, version=None, now=None):
             own_words(first.get("label"), first.get("about", ""))
             row = _create(db, first.get("label"), first.get("about", ""), ts)
         else:
+            _pending_move(db, name)
             rows = _rows(name, db=db)
             if not rows:
                 raise PluginError("There is no plugin with that name.", "not_found", 404)
@@ -530,14 +785,26 @@ def change_draft(name, changes, *, version=None, now=None):
                     own_words(None)
                 else:
                     text = [value for key, value in fields.items() if key in ("title", "text", "name")]
-                    if (set(fields) & {"check", "when"} or fields.get("kind") == "hard"
+                    if (set(fields) & {"check", "when", "from"} or fields.get("kind") == "hard"
                             or target.get("kind") == "hard"
                             or (target and fields.get("type", target["type"]) != target["type"])):
                         own_words(None)
                     own_words(*(text or [None]))
                 _edit(draft, action, fields, "rivia")
+            elif action == "move_in" and set(fields) == {"connector", "ids"} and isinstance(fields["ids"], list):
+                own_words(None)
+                sources = _rule_sources([{"connector": fields["connector"], "id": rid} for rid in fields["ids"]])
+                for source in sources:
+                    raw_rule = {key: source[key] for key in ("kind", "text", "check")}
+                    item = _item({"type": "rule", **raw_rule}, draft["next_id"], "rivia")
+                    _mark_in(draft, item, [source])
+                    draft["items"].append(item)
+                    draft["next_id"] += 1
+            elif action == "move_out" and set(fields) == {"id", "connector"}:
+                own_words(None)
+                _move_out(draft, fields["id"], fields["connector"])
             else:
-                raise PluginError("Choose start, set, add, change or remove.", "bad_request")
+                raise PluginError("Choose start, set, add, change, remove, move_in or move_out.", "bad_request")
         if not starting or len(changes) > 1:
             db.execute("update plugins set draft=?, version=version+1, updated=? where name=?",
                        (json.dumps(draft), ts, row["name"]))

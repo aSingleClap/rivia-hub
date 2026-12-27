@@ -1133,13 +1133,8 @@ r_day_planner = reg.request_blueprint(
          "what": "Bundles calendar tools and day planning skill into one switchable feature"},
     ],
 )
-ok(r_day_planner.get("ok") is True
-   and r_day_planner["status"] == ("checked" if r_day_planner["gate1"]["ok"] else "needs_jordan")
-   and r_day_planner["gate2"] == [
-       {"piece": "plan_my_day", "matches": [], "advice": "new"},
-       {"piece": "day_planner", "matches": [], "advice": "new"},
-   ],
-   "staging day planner blueprint has no Gate 2 reuse suggestions: %s" % r_day_planner)
+ok(r_day_planner.get("ok") is False and r_day_planner.get("code") == "plugin_draft",
+   "staging a day planner plugin starts with change_plugin_draft: %s" % r_day_planner)
 
 r_skill_reuse = reg.request_blueprint(
     his_answers="at dawn, one sentence",

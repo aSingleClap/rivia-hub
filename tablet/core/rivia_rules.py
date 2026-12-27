@@ -669,6 +669,26 @@ def _fts_query(text: str, max_terms: int = 16) -> str:
 
 # ---------- Single rule-write function (atomic with rules_log) ----------
 
+def rule_snapshot(connector, rule_id, *, con=None, schema="main"):
+    """Read a rule and its latest log entry together, including edits that restore its old text."""
+    if con is None:
+        current = _open_ro(connector)
+        if current is None:
+            return None
+        try:
+            return rule_snapshot(connector, rule_id, con=current)
+        finally:
+            current.close()
+    if not re.fullmatch(r"main|move_[0-9]+", schema):
+        raise ValueError("Invalid rule database alias")
+    row = con.execute(
+        f"select id, kind, text, check_json, source, active, created, updated, "
+        f"(select max(id) from {schema}.rules_log where rule_id = ?) "
+        f"from {schema}.rules where id = ?", (rule_id, rule_id),
+    ).fetchone()
+    return {**_row_to_rule(row[:-1]), "revision": row[-1]} if row else None
+
+
 def write_rule(
     connector: str,
     action: str,
@@ -683,6 +703,7 @@ def write_rule(
     now=None,
     con: sqlite3.Connection | None = None,
     in_transaction: bool = False,
+    schema: str = "main",
 ) -> dict | None:
     """The single writer for the `rules` table. Always writes one `rules_log` row in the same transaction.
 
@@ -693,6 +714,9 @@ def write_rule(
         raise RuleError("not_allowed", "only Jordan's app can change rules", status=403)
     if action not in ACTIONS:
         raise RuleError("bad_request", "action must be one of: add, edit, disable, enable, delete")
+    if schema != "main" and (con is None or not in_transaction or not re.fullmatch(r"move_[0-9]+", schema)):
+        raise ValueError("Invalid rule database alias")
+    table, log, vectors = (f"{schema}.{name}" for name in ("rules", "rules_log", "rule_vectors"))
     clean_connector = _check_connector_format(connector)
     cmap = _connector_tools_map()
     if clean_connector not in cmap:
@@ -721,25 +745,25 @@ def write_rule(
         try:
             if action == "add":
                 cur = con.execute(
-                    "insert into rules(kind, text, check_json, source, active, created, updated) "
+                    f"insert into {table}(kind, text, check_json, source, active, created, updated) "
                     "values (?, ?, ?, ?, 1, ?, ?)",
                     (norm_kind, norm_text, norm_check_json, source, ts, ts),
                 )
                 new_id = int(cur.lastrowid)
                 row = con.execute(
-                    "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                    f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                     (new_id,),
                 ).fetchone()
                 result_rule = _row_to_rule(row)
                 con.execute(
-                    "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                    f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                     "values (?, 'add', ?, ?, ?, ?, ?)",
                     (new_id, None, _snapshot_json(result_rule), by, ts, clean_note),
                 )
                 index_target = (new_id, norm_text)
             else:
                 row = con.execute(
-                    "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                    f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                     (rid,),
                 ).fetchone()
                 if row is None:
@@ -759,51 +783,51 @@ def write_rule(
                         clean_connector, new_kind, new_text, new_check
                     )
                     con.execute(
-                        "update rules set kind = ?, text = ?, check_json = ?, updated = ? where id = ?",
+                        f"update {table} set kind = ?, text = ?, check_json = ?, updated = ? where id = ?",
                         (norm_kind, norm_text, norm_check_json, ts, rid),
                     )
-                    con.execute("delete from rule_vectors where rule_id = ?", (rid,))
+                    con.execute(f"delete from {vectors} where rule_id = ?", (rid,))
                     after_row = con.execute(
-                        "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                        f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                         (rid,),
                     ).fetchone()
                     result_rule = _row_to_rule(after_row)
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'edit', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), _snapshot_json(result_rule), by, ts, clean_note),
                     )
                     index_target = (rid, norm_text)
                 elif action == "disable":
-                    con.execute("update rules set active = 0, updated = ? where id = ?", (ts, rid))
+                    con.execute(f"update {table} set active = 0, updated = ? where id = ?", (ts, rid))
                     after_row = con.execute(
-                        "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                        f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                         (rid,),
                     ).fetchone()
                     result_rule = _row_to_rule(after_row)
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'disable', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), _snapshot_json(result_rule), by, ts, clean_note),
                     )
                 elif action == "enable":
-                    con.execute("update rules set active = 1, updated = ? where id = ?", (ts, rid))
+                    con.execute(f"update {table} set active = 1, updated = ? where id = ?", (ts, rid))
                     after_row = con.execute(
-                        "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                        f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                         (rid,),
                     ).fetchone()
                     result_rule = _row_to_rule(after_row)
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'enable', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), _snapshot_json(result_rule), by, ts, clean_note),
                     )
                 elif action == "delete":
-                    con.execute("delete from rule_vectors where rule_id = ?", (rid,))
-                    con.execute("delete from rules where id = ?", (rid,))
+                    con.execute(f"delete from {vectors} where rule_id = ?", (rid,))
+                    con.execute(f"delete from {table} where id = ?", (rid,))
                     result_rule = None
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'delete', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), None, by, ts, clean_note),
                     )
@@ -1487,7 +1511,7 @@ def evaluate(
     plugin_rules = []
     unreadable_plugins = False
     try:
-        plugin_rules = [{**item, "plugin": plugin["name"]} for plugin in in_use()
+        plugin_rules = [{**item, "scope": {"plugin": plugin["name"]}} for plugin in in_use()
                         for item in plugin["items"] if item["type"] == "rule"]
         # A damaged check must not quietly stop applying.
         from rivia_own_plugins import _hard_check
@@ -1680,7 +1704,7 @@ def evaluate(
         allow_subprocess_embed=(not count),
     )
     if origin != "proactive":
-        reminders.extend({**_owner_fields(None), "plugin": rule["plugin"], "rule_id": rule["id"], "rule": rule["text"]}
+        reminders.extend({**_owner_fields(None), **rule["scope"], "rule_id": rule["id"], "rule": rule["text"]}
                          for rule in plugin_rules if rule["kind"] == "soft")
 
     return {

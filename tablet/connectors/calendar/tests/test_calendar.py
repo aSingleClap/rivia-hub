@@ -566,8 +566,8 @@ try:
     for act_name in ("calendar_add_event", "calendar_change_event", "calendar_delete_event",
                      "calendar_reminder_add", "calendar_reminder_delete"):
         connector_settings.set_unlocked("calendar", act_name, True, door="app_button", note="calendar test unlock")
-    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 38,
-       "unlocking calendar acting tools lists all 8 calendar tools alongside the 30 built-ins")
+    ok("calendar_add_event" in reg.listed_names() and len(reg.listed_names()) == 41,
+       "unlocking calendar acting tools lists all 8 calendar tools alongside the 33 built-ins")
 
     add_entry = reg.entry_by_name("calendar_add_event")
     add_wrapped = add_entry.fn

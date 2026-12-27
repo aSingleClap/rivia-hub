@@ -374,7 +374,7 @@ async def run_http_checks():
 
     async with Client(RIVIA_URL, auth=APP_TOK) as c:
         mt = (await c.call_tool("my_tools", {}, raise_on_error=False)).structured_content or {}
-    ok(mt.get("ok") is True and len(mt.get("tools") or []) == 30, "my_tools returns the 30 listed built-in tools")
+    ok(mt.get("ok") is True and len(mt.get("tools") or []) == 33, "my_tools returns the 33 listed built-in tools")
     mt_by = {t["name"]: t for t in mt["tools"]}
     ok(mt_by["check_myself"]["label"] == "Self" and mt_by["check_myself"]["kind"] == "reads"
        and mt_by["check_myself"]["mode"] == 2 and mt_by["check_myself"]["mode_words"] == sk.MODES[2]

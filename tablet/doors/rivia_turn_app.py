@@ -229,6 +229,22 @@ async def _run_routine_notes_waiting():
         return 0
 
 
+async def _run_approvals_waiting():
+    try:
+        import rivia_approval_feed
+        return await asyncio.to_thread(rivia_approval_feed.waiting_count)
+    except Exception:
+        return 0
+
+
+async def _run_talk(preview):
+    try:
+        import rivia_speak
+        return await asyncio.to_thread(rivia_speak.context, preview=preview)
+    except Exception:
+        return {"waiting": 0, "held": 0, "mode": "wait"}
+
+
 async def context(request: Request):
     if request.method not in ("GET", "HEAD"):
         return _err(405, "method_not_allowed", "use GET")
@@ -287,18 +303,10 @@ async def context(request: Request):
             if tone == "overload":
                 delivery["voice"] += " Give one practical step. At most one soft tag in the whole reply."
             out["delivery"] = delivery
-        out["actions"] = await _run_actions(record)
-        out["routine_notes_waiting"] = await _run_routine_notes_waiting()
-        try:
-            import rivia_approval_feed
-            out["approvals_waiting"] = await asyncio.to_thread(rivia_approval_feed.waiting_count)
-        except Exception:  # noqa: BLE001
-            out["approvals_waiting"] = 0
-        try:
-            import rivia_speak
-            out["talk"] = await asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD")
-        except Exception:
-            out["talk"] = {"waiting": 0, "held": 0, "mode": "wait"}
+        out["actions"], out["routine_notes_waiting"], out["approvals_waiting"], out["talk"] = await asyncio.gather(
+            _run_actions(record), _run_routine_notes_waiting(), _run_approvals_waiting(),
+            _run_talk(not record or request.method == "HEAD"),
+        )
         if use:
             try:
                 out.update(await asyncio.to_thread(rivia_plugins.for_turn, use, mark=False))

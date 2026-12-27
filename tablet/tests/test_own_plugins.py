@@ -221,6 +221,85 @@ def main(root):
     assert not reg.suggest_rule("rivia", "invalid", "Invalid.", "Revised.", replaces=[s2["id"]])["ok"]
     assert [item["id"] for item in rules.list_suggestions("rivia")] == [s2["id"]]
 
+    original = plan[0]
+    plan[0] = plugin_app.handle_builder_post({"action": "create", "label": "Garden moves"}, now=now)[1]["plugin"]
+    moving = plan[0]["name"]
+    calendar = "calendar"
+    check = {"type": "forbid_tool", "tool": "calendar_add_event"}
+    first = rules.add_rule(calendar, "soft", "Water the garden at dawn.", now=now)
+    second = rules.add_rule(calendar, "soft", "Water the garden after lunch.", now=now)
+    hard_rule = rules.add_rule(calendar, "hard", "Keep planting off the calendar.", check=check, now=now)
+    combined = {"do": "add", "type": "rule", "kind": "soft", "text": "Water the garden before lunch.",
+                "from": [{"connector": calendar, "id": row["id"]} for row in (first, second)]}
+    move_hard = {"do": "move_in", "connector": calendar, "ids": [hard_rule["id"]]}
+    plan[0] = chat([combined, move_hard])["plugin"]
+    assert rules.list_rules(calendar) == [first, second, hard_rule]
+    assert plan[0]["items"][0]["move_say"] == "Moves here from Calendar (2 rules)"
+    assert plan[0]["items"][0]["from"][0]["text"] == first["text"]
+    assert plan[0]["submit_say"] == "3 rules leave Calendar and then count only in this plugin."
+    assert not bundles.bundle_text(moving)["ok"]
+    edited = rules.edit_rule(calendar, second["id"], text="Water the garden in the evening.", now=now)
+    stale = button("submit", status=409)
+    assert f"Rule {second['id']} in Calendar" in stale["error"] and second["text"] in stale["error"]
+    assert rules.list_rules(calendar) == [first, edited, hard_rule]
+    button("discard")
+    assert rules.list_rules(calendar) == [first, edited, hard_rule]
+
+    # Die after a connector write, with the durable tap already recorded. SQLite rolls back the
+    # interrupted transaction and startup replays the whole move, including the second database.
+    plan[0] = chat([{"do": "start", "label": "Garden transfer"}, combined, move_hard], plugin="")["plugin"]
+    moving = plan[0]["name"]
+    crash = """
+import os, sys
+import rivia_own_plugins as own
+import rivia_rules as rules
+name, version, now = sys.argv[1:]
+real_write = rules.write_rule
+def die_after_delete(*args, **kwargs):
+    real_write(*args, **kwargs)
+    os._exit(42)
+rules.write_rule = die_after_delete
+own.app_change({'action': 'submit', 'name': name, 'version': version}, door=own.DOOR, now=float(now))
+"""
+    died = subprocess.run([sys.executable, "-c", crash, moving, plan[0]["version"], str(now)], timeout=30)
+    assert died.returncode == 42
+    assert own.screen(moving)["plugin"]["state"] == "draft"
+    assert rules.list_rules(calendar) == [first, edited, hard_rule]
+    subprocess.run([sys.executable, "-c", "import rivia_own_plugins as own; own.recover_rule_moves()"], check=True, timeout=30)
+    own.recover_rule_moves()
+    plan[0] = own.screen(moving)["plugin"]
+    assert plan[0]["state"] == "live" and plan[0]["on"] and not rules.list_rules(calendar)
+    assert [entry["action"] for entry in rules.list_log(calendar)[:3]] == ["delete"] * 3
+    soft_part, hard_part = plan[0]["items"]
+    assert soft_part["text"] == combined["text"] and soft_part["from"] == []
+    assert hard_part["check"] == check and hard_part["move_say"] is None
+    bundles.for_turn([moving])
+    assert not evaluation("calendar_add_event")["allowed"]
+    bundles.for_turn([])
+    assert evaluation("calendar_add_event")["allowed"]
+
+    out = [{"do": "move_out", "id": part["id"], "connector": calendar} for part in (soft_part, hard_part)]
+    plan[0] = chat(out)["plugin"]
+    assert plan[0]["state"] == "changed" and not rules.list_rules(calendar)
+    assert plan[0]["items"][0]["move_say"] == "Moves to Calendar and then counts everywhere"
+    bundles.for_turn([moving])
+    assert not evaluation("calendar_add_event")["allowed"]
+    bundles.for_turn([])
+    assert evaluation("calendar_add_event")["allowed"]
+    button("discard")
+    assert not rules.list_rules(calendar) and all(part["to"] is None for part in plan[0]["items"])
+    plan[0] = chat(out)["plugin"]
+    button("submit")
+    assert not plan[0]["items"]
+    returned = rules.list_rules(calendar)
+    assert [(row["text"], row["check"]) for row in returned] == [(combined["text"], None), (hard_rule["text"], check)]
+    assert all(row["active"] for row in returned) and not evaluation("calendar_add_event")["allowed"]
+    assert all(entry["by"] == own.DOOR for entry in rules.list_log(calendar)[:2])
+    for row in returned:
+        rules.delete_rule(calendar, row["id"], now=now)
+    button("delete")
+    plan[0] = original
+
     before = plan[0]["version"]
     child = """
 import sys
