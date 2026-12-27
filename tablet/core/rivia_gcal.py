@@ -993,7 +993,7 @@ ADAPTIVE_DBS = {
     "adaptive": "state.sqlite",
     "adaptive-mask": "mask.sqlite",
 }
-BACKUP_DBS = ("core", "emotion", "body", "auth", "adaptive", "adaptive-mask")
+BACKUP_DBS = ("core", "emotion", "body", "auth", "adaptive", "adaptive-mask", "plugins")
 # Removed with Zones and scheduling (Dec 2026): never backed up again, even if a file is still around, and never sent
 # to the History Ledger as .bak copies (Jordan: no Ledger archive of scheduling or places data). Their last Drive
 # copies (rivia-places.db, rivia-scheduler.db, rivia-approvals.db, rivia-mailbox.db) stay exactly as they are.

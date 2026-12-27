@@ -845,7 +845,7 @@ def delete_rule(connector: str, rule_id: int, *, by: str = DOOR, note=None, now=
 
 # ---------- Suggestions ----------
 
-def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *, now=None) -> dict:
+def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *, replaces=None, now=None) -> dict:
     """Store a PENDING rule suggestion from Rivia. Validated like a real rule; cap 10 pending per connector.
     Never creates or activates a rule."""
     clean_connector, norm_kind, norm_text, norm_check_json = _validate_rule_fields(connector, kind, text, check)
@@ -854,12 +854,18 @@ def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *
     clean_why = why.strip()
     if not (1 <= len(clean_why) <= WHY_MAX):
         raise RuleError("bad_value", "why must be 1-%d characters" % WHY_MAX)
+    if replaces is not None and (not isinstance(replaces, list) or len(replaces) > PENDING_CAP
+                                or any(type(item) is not int or not 0 < item < 2**63 for item in replaces)):
+        raise RuleError("bad_value", "Choose up to ten waiting suggestion numbers to replace.")
     ts = _now_ts(now)
 
     con = _open_rw(clean_connector)
     try:
         con.execute("begin immediate")
         try:
+            if replaces:
+                con.executemany("update suggestions set status='declined', decided_at=? where id=? and status='pending'",
+                                [(ts, sid) for sid in replaces])
             pending_n = con.execute("select count(*) from suggestions where status = 'pending'").fetchone()[0]
             if pending_n >= PENDING_CAP:
                 raise RuleError(
@@ -1475,6 +1481,24 @@ def evaluate(
     blocked: list[dict] = []
     needs_confirm: list[dict] = []
     pending_reservations: list[tuple[int, str, str, str, list[tuple[int, str, int]]]] = []
+    from rivia_own_plugins import PluginError
+    from rivia_plugins import in_use
+
+    plugin_rules = []
+    unreadable_plugins = False
+    try:
+        plugin_rules = [{**item, "plugin": plugin["name"]} for plugin in in_use()
+                        for item in plugin["items"] if item["type"] == "rule"]
+        # A damaged check must not quietly stop applying.
+        from rivia_own_plugins import _hard_check
+        for rule in plugin_rules:
+            if rule["kind"] == "hard":
+                rule["check"] = _hard_check(rule["check"], cmap)
+            elif rule["kind"] != "soft":
+                raise PluginError("Unknown plugin rule.")
+    except (PluginError, KeyError, TypeError):
+        plugin_rules = []
+        unreadable_plugins = True
 
     def _hard_rules(connector: str) -> list[dict]:
         if connector not in hard_cache:
@@ -1519,7 +1543,15 @@ def evaluate(
         if tool_name in NEVER_BLOCKED_TOOLS:
             continue
 
-        hard_rules = _hard_rules(connector)
+        if unreadable_plugins:
+            ask = {"step": idx, **_owner_fields(connector), "rule_id": None,
+                   "rule": "The plugin's rules couldn't be read. Ask first."}
+            if connector != "rivia" and _kind == "acts":
+                needs_confirm.append(ask)
+            else:
+                blocked.append({**ask, "why": "plugin rules unavailable"})
+                continue
+        hard_rules = _hard_rules(connector) + [rule for rule in plugin_rules if rule["kind"] == "hard"]
         if not hard_rules:
             continue
 
@@ -1647,6 +1679,9 @@ def evaluate(
         limit=MAX_REMINDERS,
         allow_subprocess_embed=(not count),
     )
+    if origin != "proactive":
+        reminders.extend({**_owner_fields(None), "plugin": rule["plugin"], "rule_id": rule["id"], "rule": rule["text"]}
+                         for rule in plugin_rules if rule["kind"] == "soft")
 
     return {
         "allowed": len(blocked) == 0,

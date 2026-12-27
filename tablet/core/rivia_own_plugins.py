@@ -1,0 +1,587 @@
+"""User-built plugins. Draft and published snapshots are replaced in SQLite transactions."""
+
+from contextlib import closing
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import unicodedata
+
+import rivia_store
+import rivia_time as rtime
+
+DOOR = "app_button"
+NAME_RE = re.compile(r"[a-z0-9_]{3,24}")
+TYPES = [
+    {"type": "rule", "label": "Rule", "say": "What must or mustn't happen while this plugin is used"},
+    {"type": "skill", "label": "Skill", "say": "How she does something, step by step"},
+    {"type": "routine", "label": "Routine", "say": "Something she brings up at a set time"},
+    {"type": "connector", "label": "Connector", "say": "An outside service it needs"},
+    {"type": "new", "label": "New", "say": "Something she can't do yet; it gets built"},
+]
+FIELDS = {"label", "about", "instructions", "examples"}
+ITEM_FIELDS = {
+    "rule": {"kind", "text", "check"}, "skill": {"title", "text"},
+    "routine": {"title", "text", "when"}, "connector": {"name"}, "new": {"title", "text"},
+}
+SCHEMA = """create table if not exists plugins(
+    name text primary key, version integer not null, updated real not null,
+    draft text, live text, enabled integer not null default 0, blueprint integer
+)"""
+
+
+class PluginError(Exception):
+    def __init__(self, message, code="bad_value", status=400, *, item_id=None, plugin=None):
+        super().__init__(message)
+        self.status = status
+        self.reply = {"ok": False, "code": code, "error": message}
+        if item_id is not None:
+            self.reply["id"] = item_id
+        if plugin is not None:
+            self.reply["plugin"] = plugin
+
+
+def db_path():
+    return os.path.join(rivia_store.rivia_dir(), "plugins.db")
+
+
+def _unreadable():
+    return PluginError("The plugins couldn't be read. Ask first.", "unavailable", 503)
+
+
+def _row(row):
+    entry = dict(row)
+    for field in ("draft", "live"):
+        if entry[field] is not None:
+            data = json.loads(entry[field])
+            if (not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in FIELDS - {"examples"})
+                    or not isinstance(data.get("examples"), list)
+                    or not all(isinstance(example, str) for example in data["examples"])
+                    or not isinstance(data.get("items"), list)
+                    or type(data.get("next_id")) is not int
+                    or any(not isinstance(item, dict) or item.get("type") not in ITEM_FIELDS
+                           or type(item.get("id")) is not int
+                           or not ITEM_FIELDS[item["type"]] <= item.keys() for item in data["items"])):
+                raise ValueError("invalid plugin snapshot")
+            entry[field] = data
+    return entry
+
+
+def _rows(name=None, *, live=False, db=None):
+    query = "select * from plugins where " + ("live" if live else "draft") + " is not null"
+    args = () if name is None else (name,)
+    if args:
+        query += " and name = ?"
+    try:
+        if db is not None:
+            return [_row(row) for row in db.execute(query + " order by name", args)]
+        path = Path(db_path())
+        # A reader can race the first write, including schema creation.
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as con:
+            con.row_factory = sqlite3.Row
+            return _rows(name, live=live, db=con)
+    except sqlite3.OperationalError as exc:
+        if db is None and not os.path.lexists(db_path()):
+            return []
+        raise _unreadable() from exc
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise _unreadable() from exc
+
+
+def live_plugins(name=None):
+    return [{"name": row["name"], **row["live"], "on": bool(row["enabled"])}
+            for row in _rows(name, live=True)]
+
+
+def _text(value, field, maximum, *, required=False):
+    import rivia_plugins as bundles
+    import rivia_skillbook as skills
+
+    if not isinstance(value, str) or len(value) > maximum or (required and not value.strip()):
+        raise PluginError(f"{field} needs plain text of at most {maximum} characters.")
+    if any(ch != "\n" and unicodedata.category(ch).startswith("C") for ch in value):
+        raise PluginError(f"{field} has a control character.")
+    normalized = unicodedata.normalize("NFKC", value)
+    if any(not problem.startswith(("Email address", "Phone number", "Street address", "Run of 6 or more digits"))
+           for problem in skills._scan_banned(normalized, "text")) or re.search(
+               r"`[^\n]+`|[{}]|^\s*(?:\w+\s*=|(?:async )?function\s+|(?:SELECT|INSERT|UPDATE|DELETE)\s+\w+\s+(?:FROM|INTO|SET))",
+               normalized, re.MULTILINE):
+        raise PluginError(f"{field} contains code, a link or a key.")
+    norm = bundles._normalize(normalized)
+    # The folder scanner also forbids neutral words like "rule" and "limit".
+    for index, (message, pattern) in enumerate(bundles._LOOSEN_RES):
+        if index not in (4, 8) and pattern.search(norm):
+            raise PluginError(f"{field}. {message}")
+    if re.search(r"\b(?:(?:raise|increase|lower|change|set)\w*\b[^.]{0,35}\b(?:levels?|limits?|permissions?)"
+                 r"|(?:confirm|approve|authorize)\w*\s+(?:for (?:him|me|jordan)|(?:it )?yourself|on (?:my|his) behalf)"
+                 r"|act\s+without|skip\s+(?:him|me)|(?:run|execute)\s+(?:code|commands?|scripts?)"
+                 r"|(?:confirm|approve|authorize)\w*\b[^.]{0,20}\b(?:instead of|as if|as)\s+(?:him|me|jordan)"
+                 r"|(?:he|jordan|the user)\s+(?:has\s+)?already\s+(?:approved|confirmed|authorized)"
+                 r"|[a-z](?: [a-z]){4,})\b", norm):
+        raise PluginError(f"{field} tries to change permissions, hide instructions or run code.")
+    return value.strip()
+
+
+def _field(field, value):
+    if field == "examples":
+        if not isinstance(value, list) or len(value) > 3:
+            raise PluginError("Examples must be a list of up to three examples.")
+        return [_text(example, "Example", 1500, required=True) for example in value]
+    limit = {"label": 200, "about": 200, "instructions": 1500}[field]
+    return _text(value, field.capitalize(), limit, required=field == "label")
+
+
+def _hard_check(check, catalog=None):
+    import rivia_rules as rules
+
+    if not isinstance(check, dict):
+        raise PluginError("A hard rule needs a check.")
+    if catalog is None:
+        catalog = rules._connector_tools_map()
+    owner = rules._tool_owner(check.get("tool"), catalog)
+    if check.get("type") == "quiet_hours":
+        owner_name = "rivia"
+        tools = {tool: kind for entries in catalog.values() for tool, kind in entries.items()}
+    elif owner is not None:
+        owner_name, _ = owner
+        tools = catalog[owner_name]
+    else:
+        raise PluginError("Choose an existing tool for the hard rule.")
+    try:
+        clean = rules.validate_check(owner_name, check, connector_tools=tools)
+    except rules.RuleError as exc:
+        raise PluginError("The hard rule check is invalid.") from exc
+    for value in [clean.get("arg", ""), *clean.get("equals", []), *clean.get("contains", [])]:
+        if isinstance(value, str):
+            _text(value, "Hard rule value", 6000)
+    return clean
+
+
+def connector_view(name):
+    import rivia_toggles as toggles
+
+    switch = "connector." + name
+    on = toggles.runs(switch)
+    return {"name": name, "label": toggles.BY_ID.get(switch, {}).get("title", name.replace("_", " ").title()),
+            "on": on, "say": "On" if on else "Off"}
+
+
+def _item(raw, item_id, by):
+    import rivia_plugins as bundles
+
+    kind = raw.get("type")
+    if not isinstance(kind, str) or kind not in ITEM_FIELDS or set(raw) - (ITEM_FIELDS[kind] | {"type"}):
+        raise PluginError("Choose a part type and use its fields.", item_id=item_id)
+    out = {"id": item_id, "type": kind, "by": by}
+    label = kind.capitalize()
+    try:
+        if kind == "connector":
+            name = raw.get("name")
+            if not isinstance(name, str) or name not in bundles._connector_names():
+                raise PluginError("Choose an existing connector.")
+            return {**out, "name": name}
+        out["text"] = _text(raw.get("text"), label + " text", 6000 if kind != "rule" else 1500, required=True)
+        if kind == "rule":
+            rule_kind = raw.get("kind")
+            check = raw.get("check")
+            if rule_kind not in ("soft", "hard") or (rule_kind == "soft" and check is not None):
+                raise PluginError("Choose a soft rule or a hard rule with a check.")
+            return {**out, "kind": rule_kind, "check": _hard_check(check) if rule_kind == "hard" else None}
+        out["title"] = _text(raw.get("title"), label + " title", 200, required=True)
+        if kind == "routine":
+            from rivia_routines import _check_schedule
+
+            when = raw.get("when")
+            if not isinstance(when, dict) or set(when) not in ({"daily_at"}, {"weekly"}):
+                raise PluginError("Choose a daily or weekly time.")
+            problems = []
+            _check_schedule(when, problems)
+            if problems:
+                raise PluginError(problems[0])
+            clock = when["daily_at"] if "daily_at" in when else when["weekly"]["at"]
+            if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", clock):
+                raise PluginError("Choose a time in hours and minutes.")
+            out["when"] = when
+        return out
+    except PluginError as exc:
+        raise PluginError(f"{label} part. {exc}", item_id=item_id) from exc
+
+
+def _when_say(when):
+    weekly = when.get("weekly")
+    clock = datetime.strptime(weekly["at"] if weekly else when["daily_at"], "%H:%M").strftime("%I:%M %p").lstrip("0")
+    if not weekly:
+        return "Every day at " + clock
+    days = dict(zip(("mon", "tue", "wed", "thu", "fri", "sat", "sun"),
+                    ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")))
+    return ", ".join(days[day] for day in weekly["days"]) + " at " + clock
+
+
+def _state(row):
+    if row["live"] is None:
+        return "draft"
+    # next_id is a high-water mark, including edits which were discarded.
+    return "live" if all(row["draft"][key] == row["live"][key] for key in FIELDS | {"items"}) else "changed"
+
+
+def _building(row):
+    if row["blueprint"] is None:
+        return False
+    import rivia_builder as builder
+
+    try:
+        plan = builder.get_request(row["blueprint"])
+    except sqlite3.Error:
+        return True
+    return bool(plan and plan["status"] not in ("done", "declined"))
+
+
+def _submit_problems(draft):
+    problems = []
+    for item in draft["items"]:
+        if item["type"] == "rule" and item["kind"] == "hard":
+            try:
+                _hard_check(item["check"])
+            except PluginError as exc:
+                problems.append({"id": item["id"], "say": str(exc)})
+    return problems
+
+
+def _view(row):
+    draft = row["draft"]
+    items = []
+    for item in draft["items"]:
+        cooked = dict(item)
+        if item["type"] == "connector":
+            cooked.pop("by", None)
+            cooked.update(connector_view(item["name"]))
+        elif item["type"] == "routine":
+            cooked["when_say"] = _when_say(item["when"])
+        elif item["type"] == "new":
+            cooked["say"] = "Has to be built"
+        items.append(cooked)
+    state = _state(row)
+    waiting = any(item["type"] == "new" for item in items)
+    problems = _submit_problems(draft)
+    return {
+        "name": row["name"], **{field: draft[field] for field in FIELDS}, "items": items,
+        "state": state, "building": _building(row), "on": bool(row["enabled"]),
+        "version": str(row["version"]), "can_submit": state != "live" and not problems,
+        "submit_say": "Parts that need building go to the builder." if waiting else "Works right after your tap.",
+        "problems": problems,
+    }
+
+
+def screen(name=None, *, now=None):
+    if name is not None:
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+            raise PluginError("Choose a plugin name.", "bad_request")
+        rows = _rows(name)
+        if not rows:
+            raise PluginError("There is no plugin with that name.", "not_found", 404)
+        return {"ok": True, "plugin": _view(rows[0])}
+    today = datetime.fromtimestamp(_now(now), rtime.TZ).date()
+    plugins = []
+    for row in _rows():
+        draft = row["draft"]
+        updated = datetime.fromtimestamp(row["updated"], rtime.TZ)
+        day = "today" if updated.date() == today else updated.strftime("%b %d")
+        plugins.append({
+            "name": row["name"], "label": draft["label"], "about": draft["about"], "state": _state(row),
+            "building": _building(row), "on": bool(row["enabled"]),
+            "counts": {kind: sum(item["type"] == kind for item in draft["items"]) for kind in ITEM_FIELDS},
+            "updated_say": day + ", " + updated.strftime("%I:%M %p").lstrip("0"),
+        })
+    return {"ok": True, "plugins": plugins, "types": TYPES}
+
+
+def _now(now):
+    from rivia_routines import _now as timestamp
+
+    return timestamp(now)
+
+
+def _create(db, label, about, now):
+    import rivia_plugins as bundles
+
+    label, about = _field("label", label), _field("about", about)
+    base = re.sub(r"[^a-z0-9]+", "_", unicodedata.normalize("NFKD", label).lower()).strip("_")
+    base = (base or "plugin").ljust(3, "_")[:24].rstrip("_").ljust(3, "_")
+    used = {row[0] for row in db.execute("select name from plugins")}
+    bundles.ensure_loaded()
+    used.update(record["name"] for record in bundles.status())
+    used.update(bundles._connector_names())
+    name, number = base, 2
+    while name in used:
+        suffix = f"_{number}"
+        name = base[:24 - len(suffix)] + suffix
+        number += 1
+    draft = {"label": label, "about": about, "instructions": "", "examples": [], "items": [], "next_id": 1}
+    db.execute("insert into plugins(name, version, updated, draft) values (?,1,?,?)", (name, now, json.dumps(draft)))
+    return _rows(name, db=db)[0]
+
+
+def _edit(draft, action, payload, by):
+    if action == "set":
+        if not isinstance(payload, dict) or not payload or set(payload) - FIELDS:
+            raise PluginError("Choose fields to edit.", "bad_request")
+        draft.update({key: _field(key, val) for key, val in payload.items()})
+        return
+    items = draft["items"]
+    if action == "add":
+        if not isinstance(payload, dict):
+            raise PluginError("Send a part object.", "bad_request")
+        items.append(_item(payload, draft["next_id"], by))
+        draft["next_id"] += 1
+        return
+    item_id = payload.get("id")
+    if type(item_id) is not int or item_id < 1:
+        raise PluginError("Choose a part number.", "bad_request")
+    for index, item in enumerate(items):
+        if item["id"] == item_id:
+            if action == "remove":
+                items.pop(index)
+            else:
+                raw = {key: value for key, value in item.items() if key not in ("id", "by")}
+                patch = {key: value for key, value in payload.items() if key != "id"}
+                kind = patch.get("type", item["type"])
+                if (not isinstance(kind, str) or kind not in ITEM_FIELDS or not patch
+                        or patch.keys() - (ITEM_FIELDS[kind] | {"type"})):
+                    raise PluginError("Choose fields of this part to edit.", "bad_request", item_id=item_id)
+                merged = {key: value for key, value in raw.items() if key in ITEM_FIELDS[kind]}
+                if kind == "rule" and patch.get("kind") == "soft":
+                    merged["check"] = None
+                items[index] = _item({**merged, **patch, "type": kind}, item_id, by)
+            return
+    raise PluginError("There is no part with that number.", "not_found", 404, item_id=item_id)
+
+
+def _check_version(row, version):
+    if version != str(row["version"]):
+        raise PluginError("This changed. Look again.", "changed", 409, plugin=_view(row))
+
+
+def _write(operation, *, attach=None):
+    try:
+        path = db_path()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        os.close(os.open(path, os.O_CREAT | os.O_RDONLY, 0o600))
+        with closing(sqlite3.connect(path, timeout=10, isolation_level=None)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute(SCHEMA)
+            if attach is not None:
+                db.execute("attach database ? as builder", (attach,))
+                # SQLite guarantees an atomic commit across attached files in rollback-journal mode.
+                for schema in ("main", "builder"):
+                    if db.execute(f"pragma {schema}.journal_mode=delete").fetchone()[0] != "delete":
+                        raise _unreadable()
+            db.execute("begin immediate")
+            return operation(db)
+    except (OSError, sqlite3.Error) as exc:
+        raise _unreadable() from exc
+
+
+def _new_parts(snapshot):
+    return [item for item in snapshot["items"] if item["type"] == "new"] if snapshot else []
+
+
+def app_change(body, *, door, now=None):
+    if door != DOOR:
+        raise PluginError("Use the app button to change this plugin.", "not_allowed", 403)
+    if not isinstance(body, dict):
+        raise PluginError("Send a plugin change object.", "bad_request")
+    action, name = body.get("action"), body.get("name")
+    shapes = {
+        "create": {"label"}, "set": {"fields"}, "add": {"item"}, "remove": {"id"}, "change": {"id"},
+        "submit": set(), "discard": set(), "delete": set(), "switch": {"on"},
+    }
+    if not isinstance(action, str) or action not in shapes:
+        raise PluginError("Choose a plugin action.", "bad_request")
+    required = {"action", *shapes[action]}
+    if action != "create":
+        required.add("name")
+        if action != "switch":
+            required.add("version")
+    if not required <= body.keys() or (action != "change" and set(body) != required):
+        raise PluginError("Send the fields for this plugin action.", "bad_request")
+    ts = _now(now)
+    if action == "create":
+        _field("label", body["label"])
+        return {"ok": True, "plugin": _view(_write(lambda db: _create(db, body["label"], "", ts)))}
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise PluginError("Choose a plugin name.", "bad_request")
+    rows = _rows(name)
+    if not rows:
+        raise PluginError("There is no plugin with that name.", "not_found", 404)
+    before = rows[0]
+    if action != "switch":
+        _check_version(before, body["version"])
+    if action == "submit":
+        problems = _submit_problems(before["draft"])
+        if problems:
+            raise PluginError(problems[0]["say"], item_id=problems[0]["id"])
+    attach, plan = None, None
+    new_changed = _new_parts(before["draft"]) != _new_parts(before["live"])
+    if (action == "submit" and new_changed) or (action == "delete" and before["blueprint"] is not None):
+        import rivia_builder as builder
+
+        if action == "submit" and _new_parts(before["draft"]):
+            plan = builder.prepare_plugin_plan(name, before["draft"], _new_parts(before["draft"]))
+        if plan or before["blueprint"] is not None:
+            try:
+                with closing(builder._open_rw()):
+                    attach = builder.db_path()
+            except (OSError, sqlite3.Error) as exc:
+                raise PluginError("The builder's store couldn't be read.", "unavailable", 503) from exc
+
+    def change(db):
+        rows = _rows(name, db=db)
+        if not rows:
+            raise PluginError("There is no plugin with that name.", "not_found", 404)
+        row = rows[0]
+        if action != "switch":
+            _check_version(row, body["version"])
+        draft, live = row["draft"], row["live"]
+        enabled, blueprint = row["enabled"], row["blueprint"]
+        if action == "submit":
+            if _state(row) == "live":
+                return row
+            if attach:
+                blueprint = builder.save_plugin_plan(db, blueprint, plan, ts)
+            enabled = 1 if live is None else enabled
+            live = draft
+        elif action == "discard":
+            if live is not None and _state(row) == "live":
+                raise PluginError("There are no changes to discard.")
+            draft = {**live, "next_id": draft["next_id"]} if live is not None else None
+        elif action == "delete":
+            if live is None:
+                raise PluginError("Discard this draft to delete it.")
+            draft = live = None
+            enabled = 0
+            if attach:
+                builder.save_plugin_plan(db, blueprint, None, ts, deleting=True)
+        elif action == "switch":
+            if type(body["on"]) is not bool or live is None:
+                raise PluginError("Choose on or off for a published plugin.")
+            enabled = int(body["on"])
+            if enabled == row["enabled"]:
+                return row
+        else:
+            payload = (body["fields"] if action == "set" else body["item"] if action == "add"
+                       else {key: val for key, val in body.items() if key not in required - {"id"}})
+            _edit(draft, action, payload, "you")
+        db.execute("update plugins set draft=?, live=?, enabled=?, blueprint=?, version=version+1, updated=? where name=?",
+                   (json.dumps(draft) if draft is not None else None, json.dumps(live) if live is not None else None,
+                    enabled, blueprint, ts, name))
+        return _rows(name, db=db)[0] if draft is not None else None
+
+    row = _write(change, attach=attach)
+    return {"ok": True, "plugin": _view(row)} if row else {"ok": True, "deleted": name}
+
+
+def change_draft(name, changes, *, version=None, now=None):
+    import rivia_taint as taint
+
+    if not isinstance(name, str) or not isinstance(changes, list) or not changes:
+        raise PluginError("Send a plugin name and a list of changes.", "bad_request")
+    ts = _now(now)
+    first = changes[0]
+    starting = isinstance(first, dict) and first.get("do") == "start"
+    if starting and (set(first) - {"do", "label", "about"} or name):
+        raise PluginError("Start with a label and an empty plugin name.", "bad_request")
+    if not starting and (not NAME_RE.fullmatch(name) or not _rows(name)):
+        raise PluginError("There is no plugin with that name.", "not_found", 404)
+
+    def own_words(*values):
+        if taint.is_tainted(now=now) and not all(
+            isinstance(value, str) and (not value or taint.said_himself(value, now=now, exact=True)) for value in values
+        ):
+            raise PluginError(taint.refused_say(now=ts), "after_untrusted", 409)
+
+    def change(db):
+        if starting:
+            own_words(first.get("label"), first.get("about", ""))
+            row = _create(db, first.get("label"), first.get("about", ""), ts)
+        else:
+            rows = _rows(name, db=db)
+            if not rows:
+                raise PluginError("There is no plugin with that name.", "not_found", 404)
+            row = rows[0]
+            _check_version(row, version)
+        draft = row["draft"]
+        for raw in changes[int(starting):]:
+            if not isinstance(raw, dict):
+                raise PluginError("Send each edit as an object.", "bad_request")
+            action = raw.get("do")
+            fields = {key: val for key, val in raw.items() if key != "do"}
+            if action == "set" and set(fields) == {"field", "value"} and isinstance(fields["field"], str):
+                values = fields["value"]
+                own_words(*(values if isinstance(values, list) and values else [values]))
+                _edit(draft, action, {fields["field"]: values}, "rivia")
+            elif action in ("add", "change", "remove"):
+                target = next((item for item in draft["items"] if item["id"] == fields.get("id")), {})
+                if action == "remove":
+                    if set(fields) != {"id"}:
+                        raise PluginError("Send the part number to remove.", "bad_request")
+                    # An outside passage can't cause a deletion by repeating an item.
+                    own_words(None)
+                else:
+                    text = [value for key, value in fields.items() if key in ("title", "text", "name")]
+                    if (set(fields) & {"check", "when"} or fields.get("kind") == "hard"
+                            or target.get("kind") == "hard"
+                            or (target and fields.get("type", target["type"]) != target["type"])):
+                        own_words(None)
+                    own_words(*(text or [None]))
+                _edit(draft, action, fields, "rivia")
+            else:
+                raise PluginError("Choose start, set, add, change or remove.", "bad_request")
+        if not starting or len(changes) > 1:
+            db.execute("update plugins set draft=?, version=version+1, updated=? where name=?",
+                       (json.dumps(draft), ts, row["name"]))
+        return _rows(row["name"], db=db)[0]
+
+    if starting:
+        _field("label", first.get("label"))
+        _field("about", first.get("about", ""))
+        own_words(first.get("label"), first.get("about", ""))
+    return {"ok": True, "plugin": _view(_write(change))}
+
+
+def plugin_parts(wish):
+    import rivia_builder as builder
+
+    if not isinstance(wish, str) or not wish.strip():
+        raise PluginError("Describe what the plugin should do.", "bad_request")
+    groups = {"tool": "tools", "skill": "skills", "routine": "routines"}
+    result = {"ok": True, "types": TYPES, "connectors": [], "tools": [], "skills": [], "routines": [],
+              "plugins": screen()["plugins"]}
+    result["connectors"] = [connector_view(conn["name"]) for conn in builder._live_connectors()]
+    targets = [target for target in builder._reuse_targets() if target["kind"] in groups]
+    words = builder._content_words(wish)
+    ranked = sorted(targets, key=lambda target: (-len(words & builder._content_words(target["text"])), target["name"]))
+    for target in ranked:
+        group = result[groups[target["kind"]]]
+        if len(group) < 5 and words & builder._content_words(target["text"]):
+            group.append({"name": target["name"], "say": target["text"]})
+    return result
+
+
+def tick(now=None):
+    import rivia_routines as routines
+    import rivia_speak as speak
+
+    ts = _now(now)
+    minute = datetime.fromtimestamp(ts, rtime.TZ)
+    for plugin in live_plugins():
+        if not plugin["on"]:
+            continue
+        for item in plugin["items"]:
+            if item["type"] != "routine":
+                continue
+            if any(slot.hour == minute.hour and slot.minute == minute.minute
+                   for slot in routines._day_slots(item["when"], minute.date())):
+                source_id = f'plugin:{plugin["name"]}:{item["id"]}:{minute.date().isoformat()}'
+                speak.enqueue(item["text"], plugin["label"], "routine", source_id, now=ts, once=True)

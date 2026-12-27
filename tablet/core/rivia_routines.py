@@ -1801,6 +1801,11 @@ def tick(now=None) -> list[dict]:
     import rivia_jobs
     now_ts = _now(now)
     try:
+        import rivia_own_plugins
+        rivia_own_plugins.tick(now_ts)
+    except Exception as exc:  # noqa: BLE001
+        _log("plugin routine tick failed (%s)" % type(exc).__name__)
+    try:
         import rivia_heat
         rivia_heat.tick_check(now_ts)
     except Exception as exc:  # noqa: BLE001

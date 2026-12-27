@@ -1304,6 +1304,16 @@ try:
 finally:
     g.RETIRED_APPS = _orig_retired_apps
 
+# User-built plugins use the same top-level SQLite snapshot and Drive file as other parts.
+touch_db("plugins", "Garden plan")
+plugin_backup = g.run_drive_backup(only=("plugins",))
+ok(plugin_backup["ok"] is True and [f["name"] for f in plugin_backup["files"]] == ["rivia-plugins.db"],
+   "plugins.db is uploaded to its own Drive file")
+with _sq.connect(os.path.join(RIVIA, "backup", "plugins.db")) as plugin_snapshot:
+    ok(plugin_snapshot.execute("select x from test_rows").fetchone() == ("Garden plan",),
+       "the local plugins.db snapshot retains the stored content")
+ok("rivia-plugins.db" in g.restore_text(), "RESTORE.md lists the plugins database")
+
 # rivia.sh routes the command
 sh = open(_paths.rivia_sh()).read()
 ok("backup) sched_gcal" in sh, "rivia.sh has rivia sched backup")

@@ -1,4 +1,4 @@
-"""request_blueprint's description tells Rivia when to add a plugin piece and the exact piece fields (Jordan, Dec 17)."""
+"""The blueprint description covers standalone pieces and sends plugin building to drafts."""
 import os
 import tempfile
 
@@ -22,20 +22,17 @@ import rivia_registry as reg  # noqa: E402
 
 desc = reg.entry_by_name("request_blueprint").description
 for needle in (
-    "one feature Jordan would switch on as a whole",
-    "also add one plugin piece naming that bundle",
+    "A plugin starts as a draft.",
+    "Start it with change_plugin_draft",
+    "He submits under Connectors, Plugins.",
     "{type, name, status, what}",
     "status is existing or to_build",
     "<connector>.<tool>",
     "starts with a lowercase letter and is 3 to 41",
     "Use the smallest type that does the job",  # Jordan's Dec 16 wording is kept
-    "that is a new tool piece, not a plugin",
-    "a new tool it needs is listed as its own tool piece too",
-    "is only a new service (just its own new tools",
-    "gets tool pieces and no plugin piece",
+    "A new service, sign-in or data store needs a tool piece.",
     "'other:<short text>'",
     "no colons",
-    "A plugin has its switch under Connectors, Plugins (app version 128 and later).",
     "a skill: Connectors, at the bottom, under Skills",
 ):
     assert needle in desc, "missing %r" % needle

@@ -231,6 +231,7 @@ try:
         "/phone/v1/screens/connector_rules",
         "/phone/v1/screens/approvals",
         "/phone/v1/screens/blueprints",
+        "/phone/v1/screens/plugin_builder",
         "/phone/v1/settings/connectors",
         "/phone/v1/settings/connectors/confirm",
         "/phone/v1/settings/connectors/taint",
@@ -241,14 +242,15 @@ try:
         "/phone/v1/screens/agent_jobs",
         "/phone/v1/settings/agent_jobs",
         "/phone/v1/settings/blueprints",
+        "/phone/v1/settings/plugin_builder",
         "/phone/v1/turn/notifications_note",
         "/phone/v1/turn/presence",
         "/phone/v1/turn/talk",
     }
     expected_new_paths = set(PR_A_ROUTE_MAP.values()) | connectors_new_paths | pp.STAY_PATHS
     route_map_paths = [p for p, _, _ in pp.ROUTE_MAP]
-    ok(len(route_map_paths) == len(set(route_map_paths)) == 79,
-       "ROUTE_MAP has 79 unique entries (speak, triggers, sense, places and Wi-Fi, Dec 19; follow-ups x2 and activity, wave 1; wave 2 x14; wave 3 x6)")
+    ok(len(route_map_paths) == len(set(route_map_paths)) == 81,
+       "ROUTE_MAP has 81 unique entries, including the two plugin builder paths")
     ok(expected_new_paths <= set(route_map_paths) and len(set(route_map_paths) - expected_new_paths) == 31,
        "ROUTE_MAP includes the established phone paths and 31 newer routes (speak, triggers, sense, places, Wi-Fi, follow-ups x2, activity, wave 2 x14, wave 3 x6)")
 
@@ -583,6 +585,12 @@ try:
             os.environ["RIVIA_CONNECTORS_DIR"] = _prev_conns_dir
         _connectors.load_all()
 
+    st, reply = http(BASE, "/phone/v1/screens/plugin_builder", APP)
+    ok(st == 200 and len(reply["types"]) == 5, "GET plugin builder lists the five part types")
+    st, reply = http(BASE, "/phone/v1/settings/plugin_builder", APP, {"action": "create", "label": "Garden plan"})
+    ok(st == 200 and reply["plugin"]["state"] == "draft", "POST plugin builder creates a draft")
+    tested_new.update({"/phone/v1/screens/plugin_builder", "/phone/v1/settings/plugin_builder"})
+
     # 3c. Stay paths (ping, turn/context, login)
     ok(http(BASE, "/phone/v1/ping", APP)[0] == 200, "GET /phone/v1/ping -> 200")
     ok(http(BASE, "/phone/v1/turn/context", APP)[0] == 200, "GET /phone/v1/turn/context -> 200")
@@ -785,8 +793,8 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
-        "hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
+        "hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
     }, "/rivia/v1/mcp lists only its expected MCP tools: %s" % sorted(app_tools))
     ok(set(hub_tools) == {"status", "doors", "calls", "restart"},
        "/hub/v1/mcp lists only its expected MCP tools: %s" % sorted(hub_tools))

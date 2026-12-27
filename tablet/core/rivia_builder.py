@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 
 import rivia_taint as taint
@@ -249,17 +250,20 @@ def _open_rw() -> sqlite3.Connection:
     try:
         con.executescript(SCHEMA)
         schema_query = "select sql from sqlite_master where type = 'table' and name = 'requests'"
+        con.execute("begin immediate")
         if "'approved'" not in con.execute(schema_query).fetchone()[0]:
-            con.execute("begin immediate")
-            # Recheck under the write lock in case another writer already migrated.
-            if "'approved'" not in con.execute(schema_query).fetchone()[0]:
-                con.execute("alter table requests rename to requests_old")
-                con.execute(REQUESTS_SCHEMA)
-                con.execute("insert into requests select * from requests_old")
-                con.execute("drop table requests_old")
-                con.execute("create index requests_at on requests(at desc, id desc)")
-                con.execute("create index requests_status on requests(status, id desc)")
-            con.commit()
+            con.execute("alter table requests rename to requests_old")
+            con.execute(REQUESTS_SCHEMA)
+            con.execute("insert into requests select * from requests_old")
+            con.execute("drop table requests_old")
+            con.execute("create index requests_at on requests(at desc, id desc)")
+            con.execute("create index requests_status on requests(status, id desc)")
+        columns = {column[1] for column in con.execute("pragma table_info(requests)")}
+        if "version" not in columns:
+            con.execute("alter table requests add column version integer not null default 1")
+        if "plugin" not in columns:
+            con.execute("alter table requests add column plugin text")
+        con.commit()
     except Exception:
         con.close()
         raise
@@ -923,7 +927,7 @@ _MISSING_WORDS = {"connector_switch_off": "switched off under Connectors", "swit
                   "missing_scopes": "needs Google's permission", "unmet_depends": "needs another connector first"}
 TAP_AGAIN = "tap Approve again if it should be built anyway (that switches nothing on)"
 TAP_AGAIN_WITHIN_S = 15 * 60
-_SHOWN: dict[int, float] = {}   # plans whose open points he was just shown; gone after a restart: then he is shown them again
+_SHOWN: dict[int, tuple[str, float]] = {}   # version and time of the plan whose open points he saw
 
 
 def open_points(body: dict, *, catalog: dict[str, dict] | None = None) -> list[str]:
@@ -1196,7 +1200,8 @@ def _next_step(status: str, gate1: dict | None = None, gate2: list | None = None
 
 
 def _row_to_full(row: tuple) -> dict:
-    rid, at, body_json, status, gate1_json, gate2_json, decided_at, note = row
+    rid, at, body_json, status, gate1_json, gate2_json, decided_at, note = row[:8]
+    version, plugin = row[8:] if len(row) > 8 else (1, None)
     try:
         body = json.loads(body_json) if body_json else {}
     except ValueError:
@@ -1211,6 +1216,9 @@ def _row_to_full(row: tuple) -> dict:
         g2 = []
     return {
         "id": int(rid),
+        "version": str(version),
+        "plugin": plugin,
+        "editable": status in OPEN_STATUSES and plugin is None,
         "at": at,
         "goal": str(body.get("goal") or ""),
         "pieces": list(body.get("pieces") or ()),
@@ -1321,7 +1329,7 @@ def submit_request(
         con.execute("begin immediate")
         try:
             today_count = con.execute(
-                "select count(*) from requests where at >= ? and at < ?",
+                "select count(*) from requests where at >= ? and at < ? and plugin is null",
                 (day_start, day_end),
             ).fetchone()[0]
             if today_count >= DAILY_CAP:
@@ -1424,7 +1432,7 @@ def list_requests(*, statuses: tuple[str, ...] | None = None, limit: int | None 
     try:
         try:
             order = "(status = 'approved') desc, " if approved_first else ""
-            query = ("select id, at, body_json, status, gate1_json, gate2_json, decided_at, note from requests")
+            query = _request_query(con)
             params = ()
             if statuses:
                 clean_st = [s for s in statuses if s in STATUSES]
@@ -1451,8 +1459,7 @@ def get_request(req_id: int) -> dict | None:
     try:
         try:
             row = con.execute(
-                "select id, at, body_json, status, gate1_json, gate2_json, decided_at, note "
-                "from requests where id = ?",
+                _request_query(con) + " where id = ?",
                 (req_id,),
             ).fetchone()
         except sqlite3.OperationalError:
@@ -1460,6 +1467,88 @@ def get_request(req_id: int) -> dict | None:
         return _row_to_full(row) if row is not None else None
     finally:
         con.close()
+
+
+def _request_query(con):
+    columns = {column[1] for column in con.execute("pragma table_info(requests)")}
+    version = "version" if "version" in columns else "1"
+    plugin = "plugin" if "plugin" in columns else "null"
+    return f"select id, at, body_json, status, gate1_json, gate2_json, decided_at, note, {version}, {plugin} from requests"
+
+
+def edit_request(req_id, version, fields, *, door, now=None):
+    if door != DOOR:
+        raise BuilderError("not_allowed", "Use the app button to edit a plan.", status=403)
+    rid = _validate_id(req_id)
+    plan = get_request(rid)
+
+    def check(current):
+        if current is None:
+            raise BuilderError("not_found", "No such plan.", status=404)
+        if current["status"] in ("imported", "done"):
+            raise BuilderError("building", "It's being built already. Tell Rivia what should change.", status=409)
+        if not current["editable"]:
+            raise BuilderError("not_editable", "Open the plugin to change its plan." if current["plugin"]
+                               else "This plan is closed.", status=409)
+        if current["version"] != version:
+            raise BuilderError("changed", "This changed. Look again.", status=409)
+
+    check(plan)
+    body, problems = validate_request(**fields, depends=plan["depends"], reads=plan["reads"], changes=plan["changes"])
+    if problems:
+        raise BuilderError("bad_value", " ".join(problems))
+    gate1 = run_gate1(body, request_id=rid)
+    if gate1["refused"]:
+        raise BuilderError("refused", " ".join(gate1["problems"]))
+    gate2 = run_gate2(body)
+    for key in ("after_outside_text", "outside_text_source"):
+        body[key] = plan[key]
+    status = "checked" if gate1["ok"] else "needs_jordan"
+    with closing(_open_rw()) as con, con:
+        con.execute("begin immediate")
+        current = con.execute(_request_query(con) + " where id = ?", (rid,)).fetchone()
+        check(_row_to_full(current) if current else None)
+        con.execute("update requests set body_json=?, gate1_json=?, gate2_json=?, status=?, "
+                    "decided_at=null, note=null, version=version+1 where id=?",
+                    (json.dumps(body), json.dumps(gate1), json.dumps(gate2), status, rid))
+        edited = _row_to_full(con.execute(_request_query(con) + " where id = ?", (rid,)).fetchone())
+    _SHOWN.pop(rid, None)
+    return {"ok": True, "request": edited}
+
+
+def prepare_plugin_plan(name, draft, parts):
+    """Prepare the linked blueprint before taking either SQLite write lock."""
+    body = {
+        "goal": "Build the missing parts for " + draft["label"],
+        "pieces": [{"type": "tool", "name": f"part_{part['id']}", "status": "to_build",
+                    "what": part["title"] + ". " + part["text"]} for part in parts],
+    }
+    return name, json.dumps(body), json.dumps(run_gate1(body)), json.dumps(run_gate2(body))
+
+
+def save_plugin_plan(con, request_id, plan, ts, *, deleting=False):
+    """Write through the plugin transaction's attached builder database."""
+    current = con.execute("select status from builder.requests where id = ?", (request_id,)).fetchone()
+    status = current[0] if current else None
+    if status == "imported":
+        if deleting:
+            return request_id
+        raise BuilderError("building", "It's being built already. Tell Rivia what should change.", status=409)
+    if not plan:
+        if status in OPEN_STATUSES:
+            con.execute("update builder.requests set status='declined', decided_at=?, version=version+1 where id=?",
+                        (ts, request_id))
+        return None
+    name, body, gate1, gate2 = plan
+    if status in OPEN_STATUSES:
+        con.execute("update builder.requests set body_json=?, gate1_json=?, gate2_json=?, "
+                    "status='approved', decided_at=?, version=version+1 where id=?",
+                    (body, gate1, gate2, ts, request_id))
+        return request_id
+    return con.execute(
+        "insert into builder.requests(at,body_json,status,gate1_json,gate2_json,decided_at,plugin) "
+        "values (?,?,'approved',?,?,?,?)", (ts, body, gate1, gate2, ts, name),
+    ).lastrowid
 
 
 def hub_status() -> dict[str, int]:
@@ -1522,17 +1611,20 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
     ts = _now_ts(now)
     plan = get_request(rid)
     missing = open_points(plan) if plan and decision == "approve" and plan["status"] == "needs_jordan" else []
-    if missing and not 0 <= ts - _SHOWN.get(rid, float("-inf")) <= TAP_AGAIN_WITHIN_S:
-        _SHOWN[rid] = ts
+    shown_version, shown_at = _SHOWN.get(rid, (None, float("-inf")))
+    if missing and (shown_version != plan["version"] or not 0 <= ts - shown_at <= TAP_AGAIN_WITHIN_S):
+        _SHOWN[rid] = plan["version"], ts
         return {"id": rid, "decision": decision, "status": plan["status"], "grants_needed": missing + [TAP_AGAIN], "problems": []}
     con = _open_rw()
     try:
         con.execute("begin immediate")
         try:
-            row = con.execute("select status, note from requests where id = ?", (rid,)).fetchone()
+            row = con.execute("select status, note, version from requests where id = ?", (rid,)).fetchone()
             if row is None:
                 raise BuilderError("not_found", "No such plan.", status=404)
-            cur_status, cur_note = row
+            cur_status, cur_note, cur_version = row
+            if plan is None or str(cur_version) != plan["version"]:
+                raise BuilderError("changed", "This changed. Look again.", status=409)
             if missing and clean_note is None:
                 clean_note = ("He said yes although it needs: %s" % "; ".join(missing))[:NOTE_MAX]
             if decision == "approve" and cur_status not in ("checked", "needs_jordan"):
@@ -1542,7 +1634,7 @@ def decide_request(req_id: object, decision: str, *, door: str, note: object = N
             status = "approved" if decision == "approve" else "declined"
             final_note = clean_note if clean_note is not None else cur_note
             con.execute(
-                "update requests set status = ?, decided_at = ?, note = ? where id = ?",
+                "update requests set status = ?, decided_at = ?, note = ?, version=version+1 where id = ?",
                 (status, ts, final_note, rid),
             )
             con.execute("commit")
@@ -1586,7 +1678,7 @@ def mark_request(req_id: object, status: object, *, note: object = None, now=Non
             _cur_status, cur_note = row
             final_note = clean_note if clean_note is not None else cur_note
             con.execute(
-                "update requests set status = ?, decided_at = ?, note = ? where id = ?",
+                "update requests set status = ?, decided_at = ?, note = ?, version=version+1 where id = ?",
                 (status, ts, final_note, rid),
             )
             con.execute("commit")

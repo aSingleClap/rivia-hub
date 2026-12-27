@@ -2061,6 +2061,19 @@ def decide_pending(pending_id: str, decision: str, *, door: str, now=None) -> tu
                 _finalize_pending(pid, "failed", {"ok": False, "code": "goal_blocked"}, ts)
                 finalized = True
                 return 409, {"ok": False, "code": "goal_blocked", "error": "Goal no longer allowed."}
+        else:
+            from rivia_plugins import own_names_in_use
+
+            if own_names_in_use():
+                import rivia_rules as rules
+
+                current_rules = rules.evaluate([{"tool": tool_name, "args": stored_args}], origin=origin,
+                                               already_counted=True, now=ts)
+                if not current_rules["allowed"]:
+                    hit = current_rules["blocked"][0]
+                    _finalize_pending(pid, "failed", {"ok": False, "code": "rule_blocked"}, ts)
+                    finalized = True
+                    return 409, {"ok": False, "code": "rule_blocked", "error": hit["rule"] or hit["why"]}
 
         holder = {"note": None}
 

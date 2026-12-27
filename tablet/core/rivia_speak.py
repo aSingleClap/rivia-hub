@@ -135,10 +135,27 @@ def _raw_summary():
 
 def _switched_off(source, source_id):
     """A check-in question goes when its switch does (rivia_reading). Agent-job lines have the same source and stay."""
+    if source == "routine" and isinstance(source_id, str) and source_id.startswith("plugin:"):
+        return _plugin_routine(source_id) is None
     if source != "checkin":
         return False
     import rivia_reading as reading
     return reading.switched_off(source_id)
+
+
+def _plugin_routine(source_id):
+    import rivia_plugins as plugins
+
+    parts = source_id.split(":")
+    if len(parts) != 4:
+        return None
+    _, name, number, _day = parts
+    for plugin in plugins._own_live(name):
+        if plugin["on"]:
+            for item in plugin["items"]:
+                if item["type"] == "routine" and str(item["id"]) == number:
+                    return plugin, item
+    return None
 
 
 def forgotten():
@@ -363,6 +380,20 @@ def read_waiting(*, now=None):
         # What he asked her to forget stays waiting (a follow-up is checked by its own text, in deliver_waiting).
         raw_rows = [r for r in raw_rows if r["source_id"] not in off and (
             _followup(r["source"], r["source_id"]) or not gone.hides("%s %s" % (r["topic"], r["why"])))]
+        readable = []
+        for row in raw_rows:
+            if row["source"] == "routine" and row["source_id"].startswith("plugin:"):
+                import rivia_plugins as plugins
+
+                found = _plugin_routine(row["source_id"])
+                if found is None:
+                    continue
+                plugin, item = found
+                if item["text"][:120] != row["topic"] or gone.hides(item["text"]):
+                    continue
+                row.update(topic=item["text"], plugin=plugin["name"], plugin_text=plugins.own_text(plugin)["text"])
+            readable.append(row)
+        raw_rows = readable
         if not raw_rows:
             return []
         if has_fu_table and any(

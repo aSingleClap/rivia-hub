@@ -510,11 +510,17 @@ def _flash_value():
         return True
 
 
-def values(choices=None, flash=True):
+def values(choices=None, flash=True, *, own_plugins=True):
     """{switch id: Jordan's saved setting or the code's default}. flash=False leaves the Flash switch out (it's read
     from Step 7's settings only when a state actually needs it)."""
+    if own_plugins:
+        import rivia_plugins
+        own = rivia_plugins.own_switches()
+    else:
+        own = {}
     ch = _read_file()[0] if choices is None else choices
     out = {i: ch.get(i, DEFAULTS[i]) for i in SWITCHES if i != FLASH}
+    out.update(own)
     if flash:
         out[FLASH] = _flash_value()
     return out
@@ -528,7 +534,7 @@ def _title(i):
 
 def states(vals=None, only=None):
     """{id: (state, why)} for every piece, or for `only` and the parents it depends on. Never saved."""
-    vals = values(flash=False) if vals is None else vals
+    vals = values(flash=False, own_plugins=only is None or only.startswith("plugin.")) if vals is None else vals
     out = {}
 
     def value(i):
@@ -676,6 +682,18 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
         raise ToggleError("bad_request", "send id (text) and on (true or false)")
     piece_id = _norm_switch_id(piece_id)
     note = _note(note)
+    if piece_id.startswith("plugin."):
+        import rivia_plugins
+        import rivia_own_plugins as own
+
+        current = rivia_plugins.own_switches()
+        if piece_id in current:
+            old = current[piece_id]
+            try:
+                own.app_change({"action": "switch", "name": piece_id[7:], "on": on}, door=door, now=now)
+            except own.PluginError as exc:
+                raise ToggleError(exc.reply["code"], str(exc), exc.status) from exc
+            return {"changes": [] if old == on else [{"what": piece_id, "old": old, "new": on}]}
     p = BY_ID.get(piece_id)
     if p is None:
         raise ToggleError("unknown_id", "there's no piece called %s" % piece_id)
