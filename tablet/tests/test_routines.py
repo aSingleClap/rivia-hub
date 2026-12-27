@@ -844,7 +844,7 @@ try:
             ok(listed_bi == {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
             }, "tools/list includes both note tools: %s" % sorted(listed_bi))
 
             # Call my_routine_notes: returns newest 10 and marks them seen

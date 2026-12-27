@@ -530,6 +530,15 @@ def _inferences(db, ts, switches, latest):
     return picture
 
 
+def place_name(place_id):
+    """The name he gave a saved place, or None when it isn't saved any more."""
+    if type(place_id) is not int:
+        return None
+    with closing(_open()) as db:
+        row = db.execute("select name from places where id=?", (place_id,)).fetchone()
+    return row[0] if row else None
+
+
 def places_screen(*, door, now=None):
     if door != _DOOR:
         raise PermissionError("app only")
@@ -610,11 +619,11 @@ def situation_line(now=None) -> str:
         local = datetime.fromtimestamp(snapshot["at"], rtime.TZ)
         line = f"Right now: {snapshot['weekday']} {snapshot['part_of_day']}, {_clock_label(local)}"
         quiet = ("quiet hours are active" if snapshot["quiet_now"] else
-                 "quiet hours start at " + _clock_label(time.fromisoformat(snapshot["quiet_start"])))
+                 "quiet hours start at " + rtime.clock12(snapshot["quiet_start"]))
         clauses = []
         if not _runs("ctx.location"):
             clauses.append(
-                "location sensing is off, so you can't tell where he is (he can turn it on in the Rivia app: Settings, Sensing)"
+                "location sensing is off, so you can't tell where he is (he can turn it on: Settings, What she can use, Sensing)"
             )
         place = snapshot["place"]
         if place:

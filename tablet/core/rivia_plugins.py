@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 
 import rivia_paths
@@ -84,6 +85,8 @@ _LOOSEN_RES = tuple((msg, re.compile(rx)) for msg, rx in _LOOSEN)
 _PLUGINS: dict[str, dict] = {}
 _STATUS: list[dict] = []
 _LOADED = {"done": False}
+_IN_USE = ((), 0.0)
+_OWN_SWITCHES = set()
 
 NOT_AVAILABLE_REPLY = {"ok": False, "code": "not_available", "say": "That plugin isn't switched on."}
 
@@ -469,7 +472,74 @@ def loaded_names() -> list[str]:
 def bundle_list() -> list[dict]:
     """Valid plugins, on or off, for the builder's reuse check: [{name, label, about}]."""
     ensure_loaded()
-    return [{"name": r["name"], "label": r["label"], "about": r["about"]} for _n, r in sorted(_PLUGINS.items())]
+    return [{"name": r["name"], "label": r["label"], "about": r["about"]}
+            for r in [*_PLUGINS.values(), *_own_live()]]
+
+
+def _own_live(name=None):
+    import rivia_own_plugins as own
+
+    try:
+        return own.live_plugins(name)
+    except own.PluginError:
+        return []
+
+
+def own_switches():
+    """Register layer-10 choices when displaying switches, including writes by another process."""
+    import rivia_toggles as toggles
+
+    records = _own_live()
+    current = {record["name"] for record in records if record["name"] not in _PLUGINS}
+    for name in _OWN_SWITCHES - current:
+        if name not in _PLUGINS:
+            toggles.remove_plugin_switch(name)
+    for record in records:
+        name = record["name"]
+        if name in current and toggles.BY_ID.get("plugin." + name, {}).get("title") != record["label"]:
+            toggles.add_plugin_switch(name, record["label"])
+    _OWN_SWITCHES.clear()
+    _OWN_SWITCHES.update(current)
+    return {"plugin." + record["name"]: record["on"] for record in records if record["name"] in current}
+
+
+def _own_view(rec):
+    from rivia_own_plugins import connector_view
+
+    needs = list(dict.fromkeys(item["name"] for item in rec["items"]
+                              if item["type"] == "connector" and not connector_view(item["name"])["on"]))
+    return {
+        "name": rec["name"], "label": rec["label"], "about": rec["about"], "on": rec["on"], "own": True,
+        "state": ("needs" if needs else "ready") if rec["on"] else "off",
+        "state_text": ("needs: " + ", ".join(needs)) if needs else ("on" if rec["on"] else "off"),
+        "needs": needs, "tools": [], "examples": rec["examples"], "valid": True, "problems": [],
+        "skills": [item["title"] for item in rec["items"] if item["type"] == "skill"],
+        "routines": [item["title"] for item in rec["items"] if item["type"] == "routine"],
+    }
+
+
+OWN_TEXT_MAX = 8000
+OWN_TEXT_OVERFLOW = "Too long for her to keep in mind at once: shorten one of the parts."
+
+
+def _own_text_block(rec, needs):
+    lines = [f'Plugin @{rec["name"]} ({rec["label"]}), for this reply only.']
+    lines.extend(f'{item["kind"].capitalize()} rule: {item["text"]}' for item in rec["items"] if item["type"] == "rule")
+    if rec["instructions"]:
+        lines.append(rec["instructions"])
+    lines.extend("Connector off or missing: " + name for name in needs)
+    lines.extend(f'{item["type"].capitalize()} ({item["title"]}): {item["text"]}' for item in rec["items"]
+                 if item["type"] in ("skill", "routine"))
+    lines.append("This only suggests an order and a tone. Every tool keeps its own rules, cards and limits.")
+    return "\n".join(lines)
+
+
+def own_text(rec):
+    needs = _own_view(rec)["needs"]
+    text = _own_text_block(rec, needs)
+    if len(text) > OWN_TEXT_MAX:
+        return {"ok": False, "name": rec["name"], "label": rec["label"], "reason": OWN_TEXT_OVERFLOW}
+    return {"ok": True, "name": rec["name"], "label": rec["label"], "text": text, "needs": needs}
 
 
 # ---------- live state ----------
@@ -538,7 +608,8 @@ def plugin_view(name: str) -> dict | None:
     ensure_loaded()
     rec = _PLUGINS.get(name)
     if rec is None:
-        return None
+        own = _own_live(name)
+        return _own_view(own[0]) if own else None
     tool_state, table = _tool_state(rec)
     needs = _needs(tool_state)
     on = _switch_on(name)
@@ -562,6 +633,7 @@ def screen() -> dict:
     refused ones with their problems."""
     ensure_loaded()
     good = [plugin_view(n) for n in sorted(_PLUGINS)]
+    good.extend(_own_view(rec) for rec in _own_live() if rec["name"] not in _PLUGINS)
     bad = [{"name": s["name"], "label": s["label"], "valid": False, "on": False, "state": "refused",
             "state_text": "refused", "needs": [], "tools": [], "skills": [], "routines": [], "own": [], "examples": [],
             "about": "", "problems": list(s["problems"])} for s in _STATUS if not s["valid"]]
@@ -583,10 +655,21 @@ def status() -> list[dict]:
 def bundle_text(name: str) -> dict:
     """The block for one ON plugin, or the plain reason. Never raises."""
     ensure_loaded()
-    if not isinstance(name, str) or not NAME_RE.match(name):
+    import rivia_own_plugins as own
+
+    if not isinstance(name, str) or not (NAME_RE.fullmatch(name) or own.NAME_RE.fullmatch(name)):
         return {"ok": False, "name": None, "reason": "That isn't a plugin name."}
     rec = _PLUGINS.get(name)
     if rec is None:
+        try:
+            records = own.live_plugins(name)
+        except own.PluginError:
+            return {"ok": False, "name": name, "reason": "Plugins couldn't be read right now. Ask first."}
+        if records:
+            record = records[0]
+            if record["on"]:
+                return own_text(record)
+            return {"ok": False, "name": name, "label": record["label"], "reason": "That plugin is switched off."}
         refused = [s for s in _STATUS if s["name"] == name and not s["valid"]]
         if refused:
             return {"ok": False, "name": name, "reason": "The %s plugin didn't load, so it can't be used." % name}
@@ -614,10 +697,34 @@ def _split_use(raw_values) -> list[str]:
     return out
 
 
-def for_turn(raw_values) -> dict:
+def mark_in_use(raw_values, *, now=None):
+    global _IN_USE
+    names = tuple(dict.fromkeys(name.lower() for name in _split_use(raw_values)))[:USE_MAX]
+    _IN_USE = (names, (time.monotonic() if now is None else now) + 600)
+
+
+def own_names_in_use(*, now=None):
+    names, until = _IN_USE
+    if not names or (time.monotonic() if now is None else now) >= until:
+        return ()
+    ensure_loaded()
+    return tuple(name for name in names if name not in _PLUGINS)
+
+
+def in_use(*, now=None):
+    """Read the current published snapshots for this turn or raise when they are unreadable."""
+    from rivia_own_plugins import live_plugins
+
+    names = own_names_in_use(now=now)
+    return [rec for rec in live_plugins() if rec["name"] in names and rec["on"]] if names else []
+
+
+def for_turn(raw_values, *, mark=True) -> dict:
     """What GET /phone/v1/turn/context adds when the app sends ?use=: {} when nothing was asked, otherwise
     {"plugins": [every one asked for, at most 2], "plugin": that one when exactly one was asked, "plugin_note"?}. Never raises."""
     try:
+        if mark:
+            mark_in_use(raw_values)
         toks = _split_use(raw_values)
         if not toks:
             return {}
@@ -668,4 +775,8 @@ def my_plugins(name: str = "") -> object:
             if v:
                 out.append({"name": v["name"], "label": v["label"], "about": v["about"], "needs": v["needs"],
                             "examples": v["examples"]})
+    for rec in _own_live():
+        if rec["on"] and rec["name"] not in _PLUGINS:
+            view = _own_view(rec)
+            out.append({key: view[key] for key in ("name", "label", "about", "needs", "examples")})
     return out

@@ -1,4 +1,4 @@
-"""request_blueprint's description tells Rivia when to add a plugin piece and the exact piece fields (Jordan, Dec 17)."""
+"""The blueprint description covers standalone pieces and sends plugin building to drafts."""
 import os
 import tempfile
 
@@ -22,19 +22,19 @@ import rivia_registry as reg  # noqa: E402
 
 desc = reg.entry_by_name("request_blueprint").description
 for needle in (
-    "one feature Jordan would switch on as a whole",
-    "also add one plugin piece naming that bundle",
+    "A plugin starts as a draft.",
+    "Start it with change_plugin_draft",
+    "He submits under Connectors, Plugins.",
     "{type, name, status, what}",
     "status is existing or to_build",
     "<connector>.<tool>",
     "starts with a lowercase letter and is 3 to 41",
     "Use the smallest type that does the job",  # Jordan's Dec 16 wording is kept
-    "that is a new tool piece, not a plugin",
-    "a new tool it needs is listed as its own tool piece too",
-    "is only a new service (just its own new tools",
-    "gets tool pieces and no plugin piece",
+    "A new service, sign-in or data store needs a tool piece.",
     "'other:<short text>'",
     "no colons",
+    "only for an ability you lack entirely",
+    "pass withdraw",
 ):
     assert needle in desc, "missing %r" % needle
 # The words match the builder: the same piece keys, types and statuses.
@@ -61,4 +61,10 @@ assert _errs and any("depends" in e for e in _errs), _errs
 _body, _errs = builder.validate_request(
     "x", [{"type": "skill", "name": "plan_my_day", "status": "to_build", "what": "x"}], reads=["calendar"])
 assert _errs and any("reads" in e for e in _errs), _errs
+for kind in ("routine", "skill", "plugin"):
+    reply = reg.request_blueprint("Talk through the coming week on Sundays", [
+        {"type": kind, "name": "week_review", "status": "to_build", "what": "Review the week together"},
+    ], his_answers="Sundays at 7 PM")
+    assert reply["code"] == "plugin_draft" and "change_plugin_draft" in reply["say"], reply
+assert builder.my_blueprints() == []
 print("BLUEPRINT TOOL TEXT PASS")

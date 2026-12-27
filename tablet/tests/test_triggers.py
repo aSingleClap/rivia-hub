@@ -191,10 +191,29 @@ ok(trg.add("n", "time", {"days": ["mon"], "at": "07:00"}, "x")["cooldown_s"] == 
 ok(raises(trg.add, "n", "time", {"days": ["mon"], "at": "07:00"}, "x", cooldown_s=True) == "bad_request",
    "a bool is not a cooldown")
 ok(raises(trg.add, "n", "time", {"days": ["mon"], "at": "07:00"}, "x", author="grok") == "bad_request", "bad author")
-ok(trg.describe({"when_kind": "time", "when": {"days": list(trg.DAYS), "at": "08:00"}}) == "every day at 08:00",
+for raw_clock, want_clock in (("00:00", "12:00 AM"), ("00:15", "12:15 AM"), ("09:05", "9:05 AM"),
+                              ("12:00", "12:00 PM"), ("19:30", "7:30 PM"), ("23:59", "11:59 PM")):
+    ok(rtime.clock12(raw_clock) == want_clock, "clock12(%r) == %r" % (raw_clock, want_clock))
+ok(trg.describe({"when_kind": "time", "when": {"days": list(trg.DAYS), "at": "08:00"}}) == "every day at 8:00 AM",
    "describe: every day")
-ok(trg.describe({"when_kind": "change", "when": {"signal": "headphones", "to": True, "for_min": 5}})
-   == "when headphones turns on and stays so for 5 minutes", "describe: change with for_min")
+ok(trg.describe({"when_kind": "time", "when": {"days": ["mon", "wed", "fri"], "at": "19:30"}}) == "on Mon, Wed, Fri at 7:30 PM",
+   "describe: specific days in 12-hour time")
+def says(kind, when, want):
+    got = trg.describe({"when_kind": kind, "when": when})
+    ok(got == want, "describe: %s" % want if got == want else "describe: %r, not %r" % (got, want))
+
+
+says("time", {"days": ["sun"], "at": "17:00"}, "on Sundays at 5:00 PM")
+says("time", {"days": ["sat", "sun"], "at": "09:00"}, "on weekends at 9:00 AM")
+says("change", {"signal": "headphones", "to": True, "for_min": 5}, "when your headphones are on for 5 minutes")
+says("change", {"signal": "headphones", "to": False}, "when your headphones are off")
+says("change", {"signal": "dnd", "to": True, "for_min": 1}, "when Do Not Disturb is on for 1 minute")
+ok(set(trg.SIGNAL_WORDS) == set(trg.PRESENCE_FLAGS), "every phone state has its words")
+with patch.object(trg, "_place_name", {2: "the gym"}.get):
+    says("leave", {"place_id": 2}, "when you leave the gym")
+    says("arrive", {"place_id": 2}, "when you arrive at the gym")
+    says("arrive", {"place_id": 9}, "when you arrive at a place that's no longer saved")
+says("motion", {"to": "in_vehicle", "for_min": 1}, "when you are in a vehicle for 1 minute")
 
 # =============================================================================
 print("2. Switches: ctx and triggers must both be on; an unknown id is off (S3)")
@@ -703,8 +722,8 @@ ok(r.get("ok") is False and r.get("code") == "level_too_low", "level 1: add_trig
 r = trg.tool_add(**args, author="jordan")
 ok(r["ok"] and r["status"] == "suggested", "level 1: add_trigger for Jordan files it, waiting for his yes: %s" % r)
 ok("not on yet" in r["say"].lower() and "never say it is set up, added or on" in r["say"].lower()
-   and 'Settings, then Triggers, under "Waiting for you"' in r["say"]
-   and 'under Approvals, "Triggers Rivia suggested"' in r["say"]
+   and 'Settings, Speaking up, Triggers, under "Waiting for you"' in r["say"]
+   and 'under Activity, Approvals, "Triggers"' in r["say"]
    and "Approve" in r["say"] and "next app update" not in r["say"].lower(),
    "Jordan's requested trigger says not on yet and names the exact approval screens: %s" % r["say"])
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "jordan",
@@ -714,8 +733,8 @@ reset(level=2)
 r = trg.tool_suggest(**args)
 ok(r["ok"] and r["status"] == "suggested", "level 2: suggest_trigger files a suggestion: %s" % r)
 ok("not on yet" in r["say"].lower() and "never say it is set up, added or on" in r["say"].lower()
-   and 'Settings, then Triggers, under "Waiting for you"' in r["say"]
-   and 'under Approvals, "Triggers Rivia suggested"' in r["say"]
+   and 'Settings, Speaking up, Triggers, under "Waiting for you"' in r["say"]
+   and 'under Activity, Approvals, "Triggers"' in r["say"]
    and "Approve" in r["say"] and "next app update" not in r["say"].lower(),
    "the suggestion says not on yet and names the exact approval screens: %s" % r["say"])
 ok(trg.list_triggers()[0]["status"] == "suggested" and trg.list_triggers()[0]["author"] == "rivia", "stored suggested by rivia")
@@ -862,17 +881,17 @@ for name, kind in (("my_triggers", "reads"), ("suggest_trigger", "acts"), ("add_
        "%s describes the current approval flow" % name)
     ok("not on yet" in e.description.lower()
        and "never say it is set up, added or on" in e.description.lower()
-       and 'Settings, then Triggers, under "Waiting for you"' in e.description
-       and 'under Approvals, "Triggers Rivia suggested"' in e.description
+       and 'Settings, Speaking up, Triggers, under "Waiting for you"' in e.description
+       and 'under Activity, Approvals, "Triggers"' in e.description
        and "Approve" in e.description,
        "%s description warns not on yet and names the exact approval screens" % name)
-ok("Settings, Triggers, Add trigger" in by_name["my_triggers"].description,
+ok("Settings, Speaking up, Triggers, Add trigger" in by_name["my_triggers"].description,
    "my_triggers description keeps the Add trigger screen path")
 ok(not any(registry._is_forbidden_name(n) for n in ("my_triggers", "suggest_trigger", "add_trigger")),
    "names pass the forbidden-name check")
 ok(by_name["add_trigger"].fn is registry.add_trigger and callable(registry.add_trigger_summary), "add_trigger has a summary function")
 summary = registry.add_trigger_summary("Run", "time", {"days": ["mon"], "at": "06:45"}, "Time for a run?", "rivia")
-ok("added by Rivia" in summary and "06:45" in summary and "Time for a run?" in summary, "summary text: %s" % summary)
+ok("added by Rivia" in summary and "6:45 AM" in summary and "Time for a run?" in summary, "summary text: %s" % summary)
 ok(registry.add_trigger_summary("x", "bogus", {}, "y").startswith("Add a trigger"), "summary never raises on a bad trigger")
 reset(level=3)
 ok(all(n in registry.listed_names() for n in ("my_triggers", "suggest_trigger", "add_trigger")),

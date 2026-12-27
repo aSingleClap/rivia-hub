@@ -135,6 +135,11 @@ def public_app():
     @asynccontextmanager
     async def lifespan(app):
         async with AsyncExitStack() as stack:
+            try:
+                import rivia_own_plugins
+                await asyncio.to_thread(rivia_own_plugins.recover_rule_moves)
+            except Exception as exc:
+                print("rivia: rule move recovery failed (%s)." % type(exc).__name__, file=sys.stderr)
             await stack.enter_async_context(app_inner.lifespan(app))
             await stack.enter_async_context(admin_inner.lifespan(app))
             try:

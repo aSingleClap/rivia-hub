@@ -334,6 +334,34 @@ def _parse_hhmm(value: object, field: str) -> tuple[str, int]:
     return value, h * 60 + m
 
 
+def chat_clock(value):
+    """Accept conversational clock strings while leaving invalid values for validation."""
+    if not isinstance(value, str):
+        return value
+    match = re.fullmatch(r"(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?", value.strip(), re.I)
+    if match:
+        hour, minute, period = match.groups()
+        hour = int(hour)
+        if period and 1 <= hour <= 12:
+            return f"{hour % 12 + (12 if period.lower() == 'pm' else 0):02d}:{minute or '00'}"
+        if not period and minute and hour < 24:
+            return f"{hour:02d}:{minute}"
+    return value
+
+
+def chat_check(check):
+    if not isinstance(check, dict) or not isinstance(check.get("type"), str):
+        return check
+    clean = {**check, "type": check["type"].strip().lower().replace("-", "_").replace(" ", "_")}
+    if clean["type"] == "quiet_hours":
+        for key in ("start", "end"):
+            if key in clean:
+                clean[key] = chat_clock(clean[key])
+        if isinstance(clean.get("tools"), str):
+            clean["tools"] = [clean["tools"]]
+    return clean
+
+
 def _check_owned_tool(connector: str, tool: object, connector_tools: dict[str, str]) -> str:
     if not isinstance(tool, str) or not tool.strip():
         raise RuleError("bad_check", "tool must be a non-empty string")
@@ -669,6 +697,26 @@ def _fts_query(text: str, max_terms: int = 16) -> str:
 
 # ---------- Single rule-write function (atomic with rules_log) ----------
 
+def rule_snapshot(connector, rule_id, *, con=None, schema="main"):
+    """Read a rule and its latest log entry together, including edits that restore its old text."""
+    if con is None:
+        current = _open_ro(connector)
+        if current is None:
+            return None
+        try:
+            return rule_snapshot(connector, rule_id, con=current)
+        finally:
+            current.close()
+    if not re.fullmatch(r"main|move_[0-9]+", schema):
+        raise ValueError("Invalid rule database alias")
+    row = con.execute(
+        f"select id, kind, text, check_json, source, active, created, updated, "
+        f"(select max(id) from {schema}.rules_log where rule_id = ?) "
+        f"from {schema}.rules where id = ?", (rule_id, rule_id),
+    ).fetchone()
+    return {**_row_to_rule(row[:-1]), "revision": row[-1]} if row else None
+
+
 def write_rule(
     connector: str,
     action: str,
@@ -683,6 +731,7 @@ def write_rule(
     now=None,
     con: sqlite3.Connection | None = None,
     in_transaction: bool = False,
+    schema: str = "main",
 ) -> dict | None:
     """The single writer for the `rules` table. Always writes one `rules_log` row in the same transaction.
 
@@ -693,6 +742,9 @@ def write_rule(
         raise RuleError("not_allowed", "only Jordan's app can change rules", status=403)
     if action not in ACTIONS:
         raise RuleError("bad_request", "action must be one of: add, edit, disable, enable, delete")
+    if schema != "main" and (con is None or not in_transaction or not re.fullmatch(r"move_[0-9]+", schema)):
+        raise ValueError("Invalid rule database alias")
+    table, log, vectors = (f"{schema}.{name}" for name in ("rules", "rules_log", "rule_vectors"))
     clean_connector = _check_connector_format(connector)
     cmap = _connector_tools_map()
     if clean_connector not in cmap:
@@ -721,25 +773,25 @@ def write_rule(
         try:
             if action == "add":
                 cur = con.execute(
-                    "insert into rules(kind, text, check_json, source, active, created, updated) "
+                    f"insert into {table}(kind, text, check_json, source, active, created, updated) "
                     "values (?, ?, ?, ?, 1, ?, ?)",
                     (norm_kind, norm_text, norm_check_json, source, ts, ts),
                 )
                 new_id = int(cur.lastrowid)
                 row = con.execute(
-                    "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                    f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                     (new_id,),
                 ).fetchone()
                 result_rule = _row_to_rule(row)
                 con.execute(
-                    "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                    f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                     "values (?, 'add', ?, ?, ?, ?, ?)",
                     (new_id, None, _snapshot_json(result_rule), by, ts, clean_note),
                 )
                 index_target = (new_id, norm_text)
             else:
                 row = con.execute(
-                    "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                    f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                     (rid,),
                 ).fetchone()
                 if row is None:
@@ -759,51 +811,51 @@ def write_rule(
                         clean_connector, new_kind, new_text, new_check
                     )
                     con.execute(
-                        "update rules set kind = ?, text = ?, check_json = ?, updated = ? where id = ?",
+                        f"update {table} set kind = ?, text = ?, check_json = ?, updated = ? where id = ?",
                         (norm_kind, norm_text, norm_check_json, ts, rid),
                     )
-                    con.execute("delete from rule_vectors where rule_id = ?", (rid,))
+                    con.execute(f"delete from {vectors} where rule_id = ?", (rid,))
                     after_row = con.execute(
-                        "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                        f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                         (rid,),
                     ).fetchone()
                     result_rule = _row_to_rule(after_row)
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'edit', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), _snapshot_json(result_rule), by, ts, clean_note),
                     )
                     index_target = (rid, norm_text)
                 elif action == "disable":
-                    con.execute("update rules set active = 0, updated = ? where id = ?", (ts, rid))
+                    con.execute(f"update {table} set active = 0, updated = ? where id = ?", (ts, rid))
                     after_row = con.execute(
-                        "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                        f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                         (rid,),
                     ).fetchone()
                     result_rule = _row_to_rule(after_row)
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'disable', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), _snapshot_json(result_rule), by, ts, clean_note),
                     )
                 elif action == "enable":
-                    con.execute("update rules set active = 1, updated = ? where id = ?", (ts, rid))
+                    con.execute(f"update {table} set active = 1, updated = ? where id = ?", (ts, rid))
                     after_row = con.execute(
-                        "select id, kind, text, check_json, source, active, created, updated from rules where id = ?",
+                        f"select id, kind, text, check_json, source, active, created, updated from {table} where id = ?",
                         (rid,),
                     ).fetchone()
                     result_rule = _row_to_rule(after_row)
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'enable', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), _snapshot_json(result_rule), by, ts, clean_note),
                     )
                 elif action == "delete":
-                    con.execute("delete from rule_vectors where rule_id = ?", (rid,))
-                    con.execute("delete from rules where id = ?", (rid,))
+                    con.execute(f"delete from {vectors} where rule_id = ?", (rid,))
+                    con.execute(f"delete from {table} where id = ?", (rid,))
                     result_rule = None
                     con.execute(
-                        "insert into rules_log(rule_id, action, before_json, after_json, by, at, note) "
+                        f"insert into {log}(rule_id, action, before_json, after_json, by, at, note) "
                         "values (?, 'delete', ?, ?, ?, ?, ?)",
                         (rid, _snapshot_json(before_rule), None, by, ts, clean_note),
                     )
@@ -845,7 +897,7 @@ def delete_rule(connector: str, rule_id: int, *, by: str = DOOR, note=None, now=
 
 # ---------- Suggestions ----------
 
-def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *, now=None) -> dict:
+def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *, replaces=None, now=None) -> dict:
     """Store a PENDING rule suggestion from Rivia. Validated like a real rule; cap 10 pending per connector.
     Never creates or activates a rule."""
     clean_connector, norm_kind, norm_text, norm_check_json = _validate_rule_fields(connector, kind, text, check)
@@ -854,12 +906,18 @@ def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *
     clean_why = why.strip()
     if not (1 <= len(clean_why) <= WHY_MAX):
         raise RuleError("bad_value", "why must be 1-%d characters" % WHY_MAX)
+    if replaces is not None and (not isinstance(replaces, list) or len(replaces) > PENDING_CAP
+                                or any(type(item) is not int or not 0 < item < 2**63 for item in replaces)):
+        raise RuleError("bad_value", "Choose up to ten waiting suggestion numbers to replace.")
     ts = _now_ts(now)
 
     con = _open_rw(clean_connector)
     try:
         con.execute("begin immediate")
         try:
+            if replaces:
+                con.executemany("update suggestions set status='declined', decided_at=? where id=? and status='pending'",
+                                [(ts, sid) for sid in replaces])
             pending_n = con.execute("select count(*) from suggestions where status = 'pending'").fetchone()[0]
             if pending_n >= PENDING_CAP:
                 raise RuleError(
@@ -892,11 +950,24 @@ def add_suggestion(connector: str, kind: str, text: str, why: str, check=None, *
     }
 
 
+def withdraw_suggestion(connector: str, suggestion_id: int, *, now=None) -> dict:
+    """All entries in suggestions are Rivia's. A withdrawal can only close a pending one."""
+    import rivia_taint
+
+    if current_origin() != "chat" or rivia_taint.is_tainted(now=now):
+        raise RuleError("not_allowed", "You can only take back a suggestion in chat before reading outside text.", status=403)
+    return _decide_suggestion(connector, suggestion_id, "decline", by="rivia", now=now)
+
+
 def decide_suggestion(connector: str, suggestion_id: int, decision: str, *, by: str = DOOR, now=None) -> dict:
     """Accept or decline a pending suggestion (Jordan only, door 'app_button').
     Accepting creates the rule (source='suggestion') through write_rule() in the same transaction."""
     if by != DOOR:
         raise RuleError("not_allowed", "only Jordan's app can decide rule suggestions", status=403)
+    return _decide_suggestion(connector, suggestion_id, decision, by=by, now=now)
+
+
+def _decide_suggestion(connector, suggestion_id, decision, *, by, now):
     clean_connector = _check_connector_format(connector)
     cmap = _connector_tools_map()
     if clean_connector not in cmap:
@@ -1475,6 +1546,24 @@ def evaluate(
     blocked: list[dict] = []
     needs_confirm: list[dict] = []
     pending_reservations: list[tuple[int, str, str, str, list[tuple[int, str, int]]]] = []
+    plugin_rules = []
+    unreadable_plugins = False
+    if origin == "chat":
+        from rivia_own_plugins import PluginError, _hard_check
+        from rivia_plugins import in_use
+
+        try:
+            plugin_rules = [{**item, "scope": {"plugin": plugin["name"]}} for plugin in in_use()
+                            for item in plugin["items"] if item["type"] == "rule"]
+            # A damaged check must not quietly stop applying.
+            for rule in plugin_rules:
+                if rule["kind"] == "hard":
+                    rule["check"] = _hard_check(rule["check"], cmap)
+                elif rule["kind"] != "soft":
+                    raise PluginError("Unknown plugin rule.")
+        except (PluginError, KeyError, TypeError):
+            plugin_rules = []
+            unreadable_plugins = True
 
     def _hard_rules(connector: str) -> list[dict]:
         if connector not in hard_cache:
@@ -1519,7 +1608,15 @@ def evaluate(
         if tool_name in NEVER_BLOCKED_TOOLS:
             continue
 
-        hard_rules = _hard_rules(connector)
+        if unreadable_plugins:
+            ask = {"step": idx, **_owner_fields(connector), "rule_id": None,
+                   "rule": "The plugin's rules couldn't be read. Ask first."}
+            if connector != "rivia" and _kind == "acts":
+                needs_confirm.append(ask)
+            else:
+                blocked.append({**ask, "why": "plugin rules unavailable"})
+                continue
+        hard_rules = _hard_rules(connector) + [rule for rule in plugin_rules if rule["kind"] == "hard"]
         if not hard_rules:
             continue
 
@@ -1647,6 +1744,9 @@ def evaluate(
         limit=MAX_REMINDERS,
         allow_subprocess_embed=(not count),
     )
+    if origin != "proactive":
+        reminders.extend({**_owner_fields(None), **rule["scope"], "rule_id": rule["id"], "rule": rule["text"]}
+                         for rule in plugin_rules if rule["kind"] == "soft")
 
     return {
         "allowed": len(blocked) == 0,

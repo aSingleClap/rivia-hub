@@ -314,7 +314,7 @@ async def main():
     ok(set(at) == {
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
     }, "Rivia's door lists exactly the 15 built-in tools")
     for name in admin.ADMIN_TOOLS:
         ok(name not in at, "hub tool %s is off Rivia's door" % name)
@@ -392,7 +392,7 @@ async def main():
            and set(st["parts"]["rivia_tools"]) == {
                "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-               "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+               "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
            },
            "status reports loaded phone route groups and Rivia's fifteen registry built-ins")
         ok(st["skills"] == [], "status reports empty skills list when no skills are shipped")
@@ -556,7 +556,7 @@ async def main():
         ok(set(rivia_map.keys()) == {
             "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-            "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+            "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
         }, "doors rivia lists Rivia's fifteen built-in tools from the registry: %s" % sorted(rivia_map.keys()))
         ok(rivia_map.get("check_myself") == {"name": "check_myself", "uses": 3, "failures": 1, "median_ms": 20.0},
            "doors rivia stats match 7-day seeded calls: %s" % rivia_map.get("check_myself"))

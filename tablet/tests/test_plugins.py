@@ -403,7 +403,9 @@ code_only = "\n".join(l for l in src_text.splitlines() if not l.lstrip().startsw
 for forbidden in ("set_switch(", "call_tool", "guarded", "set_unlocked", "confirm_pending", "add_event(", "import rivia_tools",
                   "import rivia_emotion", "subprocess", "urllib", "requests", "socket", "open(path, \"w", "os.system"):
     ok(forbidden not in code_only, "rivia_plugins.py has no path that uses %s" % forbidden)
-ok(not [e.name for e in registry.all_entries() if "plugin" in e.name and e.name != "my_plugins"], "no tool on her door can change a plugin (my_plugins is the integrator's reading tool)")
+ok({e.name for e in registry.all_entries() if "plugin" in e.name}
+   == {"my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft"},
+   "the door exposes plugin reads and draft edits")
 app_src = open(os.path.join(str(_paths.CODE), "doors", "rivia_plugins_app.py")).read()
 ok('DOOR = "app_button"' in app_src and "FastMCP" not in app_src and "mcp.tool" not in app_src,
    "the on/off route is an app-button route, never an MCP tool")
@@ -651,8 +653,8 @@ try:
     ok(http(BASE, "/phone/v1/turn/context?use=day")[0] == 401, "no token: 401, no plugin text for anyone")
     ok(http(BASE, "/phone/v1/turn/context?use=day", ra.mint_door_token("admin", 1)["token"])[0] in (401, 403),
        "the admin token can't use the phone route")
-    ok(not any(("plugin" in t["name"] and t["name"] != "my_plugins") for t in [{"name": e.name} for e in registry.listed_entries()]),
-       "no plugin tool is on Rivia's door yet (my_plugins is added by the integrator, reading only)")
+    ok({e.name for e in registry.listed_entries() if "plugin" in e.name and e.kind == "acts"}
+       == {"change_plugin_draft"}, "the only acting plugin tool edits drafts")
 finally:
     mapp.context_after = real_context_after
 

@@ -2,7 +2,7 @@
   "name": "files",
   "label": "Files",
   "version": "1.1.0",
-  "description": "Creates, reads, and safely edits Google Docs, Sheets, and Slides that Rivia made herself using the existing drive.file permission. Never touches other Drive files, backups, or the History Ledger, and never deletes, shares, or moves files.",
+  "description": "Docs, Sheets and Slides she makes. Creates, reads and edits only files Rivia made herself. Never touches your other files in Drive, and never deletes, shares or moves any.",
   "switch_title": "Google Files connector",
   "module": "files_connector.py",
   "remember_default": "note",

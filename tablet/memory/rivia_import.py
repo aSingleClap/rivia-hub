@@ -665,7 +665,7 @@ def _read_part(con, iid, src, part, text, calls_before, now):
     unread = sum(sum(len(u) + 1 for u in g) for g in skipped)
     api_key = key()
     if todo and api_key is None:
-        raise ImportError_("no_key", "Rivia has no Gemini key on the tablet, so nothing could be read.", 503)
+        raise ImportError_("no_key", "Rivia has no Gemini key, so nothing could be read.", 503)
     if todo and _at_limit(now):
         raise ImportError_("at_limit", "Gemini Flash is at a limit set on Layer 5. Try again later.", 503)
     candidates, failed, calls_used, model_reached = [], 0, 0, False

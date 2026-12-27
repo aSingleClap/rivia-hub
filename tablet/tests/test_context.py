@@ -117,7 +117,7 @@ with patch.object(toggles, "runs", side_effect=lambda switch: switches.get(switc
     assert context.current(ts + 150)["presence"] is None
 
     loc_off_clause = (
-        "location sensing is off, so you can't tell where he is (he can turn it on in the Rivia app: Settings, Sensing)"
+        "location sensing is off, so you can't tell where he is (he can turn it on: Settings, What she can use, Sensing)"
     )
     line = context.situation_line(ts + 30)
     for phrase in ("Friday evening", "7:40 PM", loc_off_clause, "Do Not Disturb",

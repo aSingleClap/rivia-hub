@@ -115,13 +115,14 @@ ok("never say one line came right after another across it" in mapp.EARLIER_TODAY
 facts = mapp.self_facts()
 ok("call check_myself first" in facts and "unless it shows no recent errors" in facts, "how-are-you -> check_myself")
 ok("Memory screen in the Rivia app" in facts, "forgetting points to the Memory screen")
-# T200 (point 3): repeating topics go to Memory Suite; she never says she can't do what worked or was dropped.
-ok("Memory Suite, under Things she brings up" in facts and "remember or forget something, the tablet does it" in facts
+# T296: repeating topics start a draft in chat.
+ok("Start a draft with change_plugin_draft as soon as he asks for recurring or related tasks." in facts
+   and "remember or forget something, the tablet does it" in facts
    and "Never say you can't do what a tool did or what was dropped" in facts,
-   "self-facts: topics are added in Memory Suite, and what worked is never called impossible")
+   "self-facts: topics start a draft, and what worked is never called impossible")
 for _n in ("my_followups", "track_promise"):
-    ok("Memory Suite, under Things she brings up" in registry.entry_by_name(_n).description,
-       "%s text sends repeating topics to Memory Suite" % _n)
+    ok("change_plugin_draft" in registry.entry_by_name(_n).description,
+       "%s text sends repeating topics to draft tools" % _n)
 ok("never say you can't once it worked" in registry.entry_by_name("close_followup").description,
    "close_followup text: never say can't once it worked")
 print("T124 checks ok")

@@ -602,7 +602,7 @@ def _start(con, row, body, now):
     if row["plan_long"] and not row["plan_edited"]:
         return _err("plan_too_long", "That plan is too long to show in full. Ask for a shorter plan.")
     if _clock_unsteady(con, now):
-        return _err("clock", "The tablet's clock just changed, so new research waits a few minutes.", commit=True)
+        return _err("clock", "Rivia's clock just changed, so new research waits a few minutes.", commit=True)
     if _run_busy(con):
         return _err("busy", "Another research is running (or may be). Wait for it to finish.")
     problem = _limit_problem(con, now)
@@ -714,7 +714,7 @@ def _send(rid, kind):
         return _err("disabled", "Research is switched off.")
     key = _api_key()
     if not key:
-        return _err("no_key", "There's no Gemini key on the tablet, so nothing was sent.")
+        return _err("no_key", "There's no Gemini key, so nothing was sent.")
     with closing(_open()) as con:
         con.execute("begin immediate")
         try:

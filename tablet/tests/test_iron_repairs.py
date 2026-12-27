@@ -99,10 +99,16 @@ ok(captured_plan and captured_plan[0][0].get("args") == {"start_date": "2026-12-
    f"MCP check_my_plan preserves args and when: {captured_plan}")
 
 # 2. Meta-tool descriptions: check exact scopes
-for name in ("my_tools", "my_recent_tool_use", "check_my_plan", "search_rules"):
+for name in ("my_tools", "my_recent_tool_use", "check_my_plan"):
     desc = (registry.entry_by_name(name).description or "").lower()
     ok("never before doing what he asked for" in desc and "already checks every rule" in desc,
        f"meta-tool {name} warns not to call before acting")
+
+search_desc = registry.entry_by_name("search_rules").description.lower()
+ok("already checks every rule" in search_desc
+   and "only search when jordan asks about rules, asks to move them into a " in search_desc
+   and "or asks to take back a waiting suggestion." in search_desc,
+   "search_rules limits lookup to questions about rules, rule moves, and taking back waiting suggestions")
 
 for name in ("my_skills", "read_skill"):
     desc = (registry.entry_by_name(name).description or "").lower()
@@ -121,14 +127,14 @@ off = registry.switched_off_clause()
 ok("Off right now" not in clause and "Switched off right now" not in clause,
    f"self_facts_tools_clause no longer carries the switched-off sentence")
 ok(off.startswith("Off right now: ")
-   and "deep research (Settings -> Deep research)" in off
-   and "health data (Settings -> Health data)" in off
-   and "coding jobs (Approvals -> Agent jobs)" in off
+   and "deep research (Settings -> What she can use -> Deep research)" in off
+   and "health data (Settings -> What she can use -> Health data)" in off
+   and "coding jobs (Activity -> Approvals -> Coding helpers)" in off
    and "never pretend" in off,
    f"switched_off_clause names exact app screens for default-off features")
 with patch.object(toggles, "runs", return_value=False):
     off_all = registry.switched_off_clause()
-ok("notebooks (Notebooks)" in off_all and "triggers (Settings -> Triggers)" in off_all,
+ok("notebooks (Notebooks)" in off_all and "triggers (Settings -> Speaking up -> Triggers)" in off_all,
    f"switched_off_clause names exact app screens for notebooks & triggers when off")
 class _Listed:
     def __init__(self, name):

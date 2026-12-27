@@ -50,7 +50,7 @@ MAX_BODY = 2048
 TAINT_MAX_BODY = 512
 PRESENCE_MAX_BODY = 256
 RULES_MAX_BODY = 4096
-BLUEPRINTS_MAX_BODY = 2048
+BLUEPRINTS_MAX_BODY = 32768
 TAINT_SOURCES = frozenset({"notification", "outside_text"})  # fixed allow-list, never a pattern
 NOTIF_MAX_COUNT = 200
 NOTIF_MAX_APPS = 8
@@ -523,6 +523,15 @@ def handle_blueprints_settings(body, *, door=DOOR, now=None):
         return 403, {"ok": False, "code": "not_allowed", "error": "only Jordan's app can decide blueprint requests"}
     if not isinstance(body, dict):
         return 400, {"ok": False, "code": "bad_request", "error": "send a JSON object with id and decision"}
+    if body.get("action") == "edit":
+        fields = {"goal", "his_answers", "pieces", "hard_rules", "soft_rules"}
+        if set(body) != fields | {"action", "id", "version"}:
+            return 400, {"ok": False, "code": "bad_request", "error": "Send the plan version and its edited fields."}
+        try:
+            return 200, builder.edit_request(body["id"], body["version"], {key: body[key] for key in fields},
+                                             door=door, now=now)
+        except builder.BuilderError as e:
+            return e.status, {"ok": False, "code": e.code, "error": str(e)}
     extra = sorted(set(body) - {"id", "decision", "note"})
     if extra:
         return 400, {"ok": False, "code": "bad_request", "error": "unknown key(s): %s" % ", ".join(extra)}
@@ -570,7 +579,7 @@ async def blueprints_settings(request: Request):
         status, reply = await asyncio.to_thread(handle_blueprints_settings, body, door=DOOR)
         return JSONResponse(reply, status_code=status)
     except OSError as e:
-        return _err(500, "write_failed", "the blueprint decision couldn't be saved (%s)" % type(e).__name__)
+        return _err(500, "write_failed", "the decision on this plan couldn't be saved (%s)" % type(e).__name__)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
 

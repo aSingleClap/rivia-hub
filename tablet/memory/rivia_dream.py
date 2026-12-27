@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 
 import rivia_memory as memory
 import rivia_store as store
+import rivia_time as rtime
 
 MODEL = "gemini-4-hydrogen"
 THINKING = "high"
@@ -604,7 +605,7 @@ def run(now=None, manual=False):
             rid = _save_report(night, "skipped", lines, counts, started)
             return {"status": "skipped", "report_id": rid, "lines": lines, "counts": counts}
         if key() is None:
-            lines = ["No Gemini key on the tablet, so the dream couldn't run."]
+            lines = ["No Gemini key, so the dream couldn't run."]
             rid = _save_report(night, "failed", lines, dict(counts, problem="no_key"), started)
             return {"status": "failed", "report_id": rid, "lines": lines, "counts": counts}
         if at_limit(now):
@@ -908,8 +909,9 @@ def tick(now=None):
         # wrong reason is worse than none. Nothing is lost either way: the next dream reads every day still logged.
         if _meta(META_WAIT) != night:
             return "missed"
-        _save_report(night, "skipped", ["He was still chatting at 05:00, so tonight's dream was skipped. The next "
-                                        "dream reads both days."], {"manual": False}, time.time())
+        _save_report(night, "skipped", ["He was still chatting at %s, so tonight's dream was skipped. The next "
+                                        "dream reads both days." % rtime.clock12("%02d:%02d" % LAST_START)],
+                     {"manual": False}, time.time())
         return "skipped"
     if d == "wait":
         _meta(META_WAIT, night)

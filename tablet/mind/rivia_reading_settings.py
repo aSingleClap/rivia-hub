@@ -311,7 +311,7 @@ def listing():
 
 
 NOTES = {
-    "7.1": ["Your text is read on the tablet and dropped. Only numbers are kept.",
+    "7.1": ["Your text is read and dropped. Only numbers are kept.",
             "With the Flash read on, each message is also sent to Gemini 3.8 Flash on your Google project (not "
             "stored there) and counts on Layer 5's 3.8 Flash graph and limits."],
     "7.2": ["Only shifts titled \"Work Shift: HMC\" on your calendar count. Nothing else on the calendar is kept."],

@@ -235,10 +235,13 @@ async def context(request: Request):
     try:
         after = request.query_params.get("after")
         use = request.query_params.getlist("use")
-        if request_private(request):
+        import rivia_plugins
+        private = request_private(request)
+        if request.method == "GET" and request.query_params.get("preview") != "1":
+            rivia_plugins.mark_in_use([] if private else use)
+        if private:
             out = private_context(after)
             if use:
-                import rivia_plugins
                 out.update(rivia_plugins.private_for_turn(use))
             return JSONResponse(out)
         record = request.query_params.get("preview") != "1"
@@ -298,8 +301,7 @@ async def context(request: Request):
             out["talk"] = {"waiting": 0, "held": 0, "mode": "wait"}
         if use:
             try:
-                import rivia_plugins
-                out.update(await asyncio.to_thread(rivia_plugins.for_turn, use))
+                out.update(await asyncio.to_thread(rivia_plugins.for_turn, use, mark=False))
             except Exception:  # noqa: BLE001
                 res = {"ok": False, "name": None, "reason": "Plugins couldn't be read right now."}
                 out.update({"plugin": res, "plugins": [res]})

@@ -155,12 +155,12 @@ def _long_words(text) -> list:
     return [w.lower() for w in _WORD_RE.findall(str(text or "")) if len(w) >= 4]
 
 
-def said_himself(text, *, now=None) -> bool:
+def said_himself(text, *, now=None, exact=False) -> bool:
     """True when at least two thirds of the longer words (4 letters or more) of text stand in the messages Jordan
     sent in this chat within the last 5 minutes. His messages are the ones the words route handed to
     rivia_action_gate (memory only). Late copies don't count. When the recent messages come from more than one chat,
     or carry no chat, it can't be told which chat this is: False. No longer words at all: False."""
-    words = _long_words(text)
+    words = _WORD_RE.findall(text.casefold()) if exact and isinstance(text, str) else _long_words(text)
     if not words:
         return False
     try:
@@ -175,6 +175,9 @@ def said_himself(text, *, now=None) -> bool:
     if newest_chat is None:
         return False
     recent = [m for m in recent if m[1] == newest_chat]
+    if exact:
+        phrase = " " + " ".join(text.casefold().split()) + " "
+        return any(phrase in " " + " ".join(m[3].casefold().split()) + " " for m in recent)
     said = set()
     for m in recent:
         said.update(w.lower() for w in _WORD_RE.findall(m[3]))

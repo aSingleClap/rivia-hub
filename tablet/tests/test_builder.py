@@ -769,7 +769,7 @@ try:
             expected_tools = {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
                 "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
                 "calendar_list_events", "calendar_find_free_time", "calendar_reminder_list",
                 "gmail_check_important", "gmail_read_email", "gmail_search_email",
@@ -1053,7 +1053,8 @@ ok(len(mb_20) == 20 and mb_20[0]["id"] == 26 and mb_20[-1]["id"] == 7,
 # Submit after the history assertions so these requests do not change their IDs or counts.
 FAKE_NOW[0] = ny_ts(2026, 12, 20, 10)
 # Jordan, Dec 25: "I said I wanted to build a plug in and she didn't ask me any details on it". Without his answers nothing is filed.
-planner_piece = [{"type": "skill", "name": "plan_his_day", "status": "to_build", "what": "How to plan his day"}]
+planner_piece = [{"type": "tool", "name": "read_shift_roster", "status": "to_build",
+                  "what": "Imports employer shift rosters from a punch clock"}]
 rows_before = len(builder.list_requests(limit=None))
 for empty in ({}, {"his_answers": ""}, {"his_answers": "  \n "}):
     r_ask = reg.request_blueprint(goal="Schedule his day around work", pieces=planner_piece, **empty)
@@ -1082,7 +1083,7 @@ said = builder.get_request(r_told["id"])["next"]
 ok("Activity" in said and "Claude Code" in said and "intake" not in said, "approved: she can say where it is and who builds it: %s" % said)
 r_same = builder.submit_request("Build a skill that summarizes readiness at dawn.", [
     {"type": "skill", "name": "morning_brief", "status": "to_build", "what": "Briefing at dawn"}], his_answers="like the one I have")
-ok(r_same["status"] == "reuse_suggested" and "isn't under Approvals" in r_same["say"] and "morning_brief" in r_same["say"],
+ok(r_same["status"] == "reuse_suggested" and "isn't under Activity, Approvals" in r_same["say"] and "morning_brief" in r_same["say"],
    "something like it exists: she says that instead of sending him to Approvals: %s" % r_same["say"])
 con_ = builder._open_rw(); con_.execute("delete from requests where id > ?", (rows_before + 6,)); con_.commit(); con_.close()
 
@@ -1133,15 +1134,10 @@ r_day_planner = reg.request_blueprint(
          "what": "Bundles calendar tools and day planning skill into one switchable feature"},
     ],
 )
-ok(r_day_planner.get("ok") is True
-   and r_day_planner["status"] == ("checked" if r_day_planner["gate1"]["ok"] else "needs_jordan")
-   and r_day_planner["gate2"] == [
-       {"piece": "plan_my_day", "matches": [], "advice": "new"},
-       {"piece": "day_planner", "matches": [], "advice": "new"},
-   ],
-   "staging day planner blueprint has no Gate 2 reuse suggestions: %s" % r_day_planner)
+ok(r_day_planner.get("ok") is False and r_day_planner.get("code") == "plugin_draft",
+   "staging a day planner plugin starts with change_plugin_draft: %s" % r_day_planner)
 
-r_skill_reuse = reg.request_blueprint(
+r_skill_reuse = builder.submit_request(
     his_answers="at dawn, one sentence",
     goal="Build a skill that summarizes readiness at dawn.",
     pieces=[{"type": "skill", "name": "dawn_readiness", "status": "to_build",

@@ -146,7 +146,7 @@ def hand_off(jobs_list, *, now=None):
         return {"ok": bool(made) and len(waiting) == len(made), "jobs": made, "started": [],
                 "waiting_for_his_ok": [m["name"] for m in waiting], "after_outside_text": True,
                 "say": "I just read something from outside, so none of these jobs starts by itself. Each one is filed "
-                       "%s in Approvals and waits for your OK. Tell Jordan that plainly." % rivia_taint.AFTER_MARK}
+                       "%s under Activity, Approvals and waits for your OK. Tell Jordan that plainly." % rivia_taint.AFTER_MARK}
     return {"ok": bool(made) and all(m["state"] != "not_started" for m in made), "jobs": made,
             "started": [m["name"] for m in started],
             "needs_his_tap": [m["name"] for m in started if m["needs_his_tap"]],
@@ -250,7 +250,7 @@ WHY = {
     "waiting_ok": "waiting for your OK",
     "declined": "the action wasn't approved on the phone",
     "expired": "the Confirm card timed out",
-    "interrupted": "the tablet restarted in the middle of an action, and I never repeat an action",
+    "interrupted": "Rivia restarted in the middle of an action, and I never repeat an action",
 }
 
 

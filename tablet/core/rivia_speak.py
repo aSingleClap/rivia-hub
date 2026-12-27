@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing, nullcontext
 from datetime import datetime, time
 
+import rivia_own_plugins as own_plugins
 import rivia_routines as routines
 import rivia_rules as rules
 import rivia_store as store
@@ -84,10 +85,11 @@ def update_settings(changes):
         return _settings(db)
 
 
-def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False):
+def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=False, once=False, legacy_slot_id=None,
+            legacy_slot_at=None):
     """Join the note writer's transaction when present. once=True: the queue itself refuses a second item with the
     same source and source id (one insert-if-absent, so two processes or a retry can never add it twice, whatever its
-    status now); it then returns None."""
+    status now); it then returns None. A legacy slot id identifies the same due time within the scheduled minute."""
     if source not in ("routine", "goal", "checkin", "reminder"):
         raise ValueError("invalid talk source")
     if type(source_id) not in (str, int) or not str(source_id).strip():
@@ -98,10 +100,13 @@ def enqueue(topic, why, source, source_id, *, now=None, con=None, untrusted=Fals
     with nullcontext(con) if con is not None else closing(routines._open_rw()) as db:
         db.execute(SCHEMA)
         if once:
+            ts = values[0] if legacy_slot_at is None else legacy_slot_at
+            minute_start = ts - ts % 60
             cur = db.execute(
                 "insert into talk_queue(created,topic,why,source,source_id,untrusted) "
-                "select ?,?,?,?,?,? where not exists (select 1 from talk_queue where source=? and source_id=?)",
-                values + (source, source_id))
+                "select ?,?,?,?,?,? where not exists (select 1 from talk_queue where source=? and "
+                "(source_id=? or (source_id=? and created>=? and created<?)))",
+                values + (source, source_id, legacy_slot_id, minute_start, minute_start + 60))
             return cur.lastrowid if cur.rowcount == 1 else None
         return db.execute(
             "insert into talk_queue(created,topic,why,source,source_id,untrusted) values(?,?,?,?,?,?)",
@@ -141,6 +146,23 @@ def _switched_off(source, source_id):
     return reading.switched_off(source_id)
 
 
+def _is_plugin_routine(row):
+    return row["source"] == "routine" and isinstance(row["source_id"], str) and row["source_id"].startswith("plugin:")
+
+
+def _plugin_routine(row):
+    parts = row["source_id"].split(":")
+    if len(parts) != 4:
+        return None
+    _, name, number, _day = parts
+    for plugin in own_plugins.live_plugins(name):
+        if plugin["on"] and row["created"] >= plugin.get("routines_enabled_at", row["created"]):
+            for item in plugin["items"]:
+                if item["type"] == "routine" and str(item["id"]) == number and item["text"][:120] == row["topic"]:
+                    return plugin, item
+    return None
+
+
 def forgotten():
     """What he asked her to forget today (rivia_memory.forgotten, read from the day log). What carries it isn't brought up
     either. Nothing is dropped or deleted for it, so his "remember" brings it back."""
@@ -156,15 +178,14 @@ def _followup(source, source_id):
 
 
 def _summary(now=None):
-    """Return (fresh, held) waiting counts, excluding check-in questions switched off since they came up, what he asked
-    her to forget, and follow-up items that are no longer deliverable at now."""
+    """Return (fresh, held) counts for deliverable items, honoring switches, current plugin topics and forgotten text."""
     db = routines._open_ro()
     if db is None:
         return 0, 0
     with closing(db):
         if not db.execute("select 1 from sqlite_master where type='table' and name='talk_queue'").fetchone():
             return 0, 0
-        fields = ("id", "source", "source_id", "ignored_at", "topic", "why")
+        fields = ("id", "created", "source", "source_id", "ignored_at", "topic", "why")
         rows = [dict(zip(fields, r)) for r in db.execute(
             "select %s from talk_queue where status='waiting' order by id" % ", ".join(fields))]
         rows = [r for r in rows if not _switched_off(r["source"], r["source_id"])]
@@ -178,6 +199,13 @@ def _summary(now=None):
         for r in rows:
             if _followup(r["source"], r["source_id"]):
                 if not followups.waiting_deliverable(db, r["source_id"], ts, gone):
+                    continue
+            elif _is_plugin_routine(r):
+                try:
+                    found = _plugin_routine(r)
+                except own_plugins.PluginError:
+                    continue
+                if found is None or gone.hides(f'{found[1]["text"]} {r["why"]}'):
                     continue
             elif gone.hides("%s %s" % (r["topic"], r["why"])):
                 continue
@@ -338,7 +366,7 @@ def _whole_notes(db, rows):
 def read_waiting(*, now=None):
     if routines.in_practice_mode() or rules.current_origin() != "chat" or not speaking_enabled():
         return []
-    if not _raw_summary()[0]:
+    if not any(_raw_summary()):
         return []
     gone = forgotten()
     with closing(routines._open_rw()) as db, db:
@@ -354,15 +382,41 @@ def read_waiting(*, now=None):
         ts = routines._now(now)
         db.row_factory = sqlite3.Row
         raw_rows = [dict(row) for row in db.execute(
-            "select id,created,topic,why,source,source_id,untrusted from talk_queue "
-            "where status='waiting' and ignored_at is null order by id"
+            "select id,created,topic,why,source,source_id,untrusted,ignored_at from talk_queue "
+            "where status='waiting' order by id"
         )]
         notes = _whole_notes(db, raw_rows)
-        off = [r["source_id"] for r in raw_rows if _switched_off(r["source"], r["source_id"])]
-        drop_waiting(source="checkin", source_ids=off, con=db)
         # What he asked her to forget stays waiting (a follow-up is checked by its own text, in deliver_waiting).
-        raw_rows = [r for r in raw_rows if r["source_id"] not in off and (
-            _followup(r["source"], r["source_id"]) or not gone.hides("%s %s" % (r["topic"], r["why"])))]
+        readable, stale_plugins, off_checkins = [], [], []
+        for row in raw_rows:
+            held = row.pop("ignored_at") is not None
+            if _is_plugin_routine(row):
+                import rivia_plugins as plugins
+
+                try:
+                    found = _plugin_routine(row)
+                except own_plugins.PluginError:
+                    continue
+                if found is None:
+                    stale_plugins.append(row["source_id"])
+                    continue
+                plugin, item = found
+                if held or gone.hides(f'{item["text"]} {row["why"]}'):
+                    continue
+                block = plugins.own_text(plugin)
+                row.update(topic=item["text"], plugin=plugin["name"],
+                           plugin_text=block["text"] if block["ok"] else block["reason"])
+            elif held:
+                continue
+            elif _switched_off(row["source"], row["source_id"]):
+                off_checkins.append(row["source_id"])
+                continue
+            elif not _followup(row["source"], row["source_id"]) and gone.hides("%s %s" % (row["topic"], row["why"])):
+                continue
+            readable.append(row)
+        drop_waiting(source="routine", source_ids=stale_plugins, con=db)
+        drop_waiting(source="checkin", source_ids=off_checkins, con=db)
+        raw_rows = readable
         if not raw_rows:
             return []
         if has_fu_table and any(

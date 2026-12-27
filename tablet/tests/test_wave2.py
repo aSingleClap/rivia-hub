@@ -243,7 +243,7 @@ ADMIN = ra.mint_door_token("admin", 1)["token"]
 tools.reset_install()
 SENTINELS = ["Zebrafinch-notebook-secret", "Quokka-health-9876", "Narwhal-research-question", "Platypus-pasted-memory",
              "Ocelot-project-summary", "Wombat-private-words"]
-NEW_TOOLS = ("hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins",
+NEW_TOOLS = ("hand_off", "my_handoffs", "my_projects", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
              "my_health", "research_start", "my_research")
 ROUTES = ("import", "projects", "notebooks", "plugins", "health", "email", "research")
 

@@ -357,7 +357,7 @@ def reword(message_id, con=None, now=None, tune=None, live=None):
         if not toggles.runs("l3.6"):   # 3.6 switched off (or Layer 3, or the Flash read): no rewording call
             outcome, why = "off", "3.6 rewording is switched off"
         elif fl.key() is None:
-            outcome, why = "no_key", "no Gemini key on the tablet"
+            outcome, why = "no_key", "no Gemini key"
         elif fl.at_limit(con, now):
             outcome, why = "at_limit", "3.8 Flash was at your Layer 5 limit"
         else:
@@ -438,6 +438,5 @@ def view(con=None, now=None, tune=None):
                         "style": s} for m, a, p, r, o, w, md, s in recent],
         "questions_14d": asked,
         "kept_replies": total,
-        "note": None if total else "no replies yet: the app copies each finished typed reply of hers here after you "
-                                   "see it (needs the app change in the Step 3 passes)",
+        "note": None if total else "no replies yet: each finished typed reply of hers counts here once you've seen it",
     }

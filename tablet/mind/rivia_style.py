@@ -658,8 +658,7 @@ def view(con=None, now=None, tune=None):
         counts[r["style"]] = counts.get(r["style"], 0) + 1
     return {
         "ok": True, "layer": 8, "shadow": SHADOW,
-        "note": None if lines else "nothing worked out yet: Step 8 runs on the copies of your typed Rivia messages "
-                                   "(after Step 7 reads them), and none have arrived",
+        "note": None if lines else "nothing worked out yet: it comes from your typed messages, and none have arrived",
         "latest": lines[-1] if lines else None,
         "recent": lines[-10:],
         "style_counts": counts,
