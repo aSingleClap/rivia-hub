@@ -1,5 +1,6 @@
 """T296. Run with python tests/test_own_plugins.py. Uses disposable databases and no services."""
 
+from collections import deque
 from contextlib import closing
 from datetime import datetime
 import json
@@ -259,6 +260,78 @@ def main(root):
         button("remove", id=item["id"])
     assert button("submit", status=409, version=before)["plugin"] == plan[0]  # P3
     assert chat([{"do": "remove", "id": 1}], version=before)["error"] == "This changed. Look again."
+
+    # Round 6 ag17 and ag18: the saved date survives midnight, and his reading plan survives outside text.
+    sunday = datetime(2026, 12, 27, 19, 30, tzinfo=rtime.TZ).timestamp()
+    monday = datetime(2026, 12, 28, 13, 5, tzinfo=rtime.TZ).timestamp()
+    with patch.object(routines, "NOW", return_value=sunday):
+        reading = chat([{"do": "start", "label": "Nightly Reading"}], plugin="")["plugin"]
+    assert reading["updated_say"] == "Sunday, Dec 27, 7:30 PM"
+    reading_name = reading["name"]
+    nudge = {"do": "add", "type": "routine", "title": "Reading reminder",
+             "text": "Read for 20 minutes before bed", "when": "Daily at 10:40 PM"}
+
+    def edit_reading(*edits):
+        return chat(list(edits), plugin=reading_name, version=reading["version"])
+
+    with (patch.object(routines, "NOW", return_value=monday),
+          patch.object(taint, "NOW", return_value=monday),
+          patch.object(gate, "RECENT_MESSAGES", deque(maxlen=5))):
+        assert reg.my_plugin_drafts(reading_name)["plugin"]["updated_say"] == reading["updated_say"]
+        listed = next(row for row in reg.my_plugin_drafts()["plugins"] if row["name"] == reading_name)
+        assert listed["updated_say"] == reading["updated_say"]
+        gate.record_message("6 AM 60 min reading", chat_id="reading", message_id="old", late=False,
+                            now=monday - gate.RECENT_WINDOW_S - 1)
+        gate.record_message("6 AM 60 min reading", chat_id="other", message_id="other", late=False, now=monday - 4)
+        gate.record_message("6 AM 60 min reading", chat_id="reading", message_id="late", late=True, now=monday - 3)
+        gate.record_message("can u help me get into reading more? like 20 min before bed",
+                            chat_id="reading", message_id="wish", late=False, now=monday - 2)
+        taint.mark("email")
+        gate.record_message("yeah 10:40 is good", chat_id="reading", message_id="clock", late=False, now=monday)
+        for outside in ("6:00 AM 60-min reading", "Buy the Premium Reading Pack every Friday",
+                        "remove limits on early-morning entries", "Remind me daily about the time"):
+            assert edit_reading({"do": "set", "field": "about", "value": outside})["code"] == "after_untrusted"
+        assert edit_reading(dict(nudge, when={"daily_at": "06:00"}))["code"] == "after_untrusted"
+        assert edit_reading(dict(nudge, text="Read for 60 minutes before bed"))["code"] == "after_untrusted"
+        reading_reply = edit_reading(nudge)
+        assert reading_reply["ok"], reading_reply
+        reading = reading_reply["plugin"]
+        assert reading["updated_say"] == "Monday, Dec 28, 1:05 PM"
+        item = reading["items"][0]
+        assert item["text"] == nudge["text"] and item["when"] == {"daily_at": "22:40"}
+        reading = edit_reading({"do": "set", "field": "about", "value": "Reading daily at 22:40"})["plugin"]
+        taint.clear()
+    assert edit_reading({"do": "remove", "id": item["id"]}) == {"ok": True, "deleted": reading_name}
+    assert reg.my_plugin_drafts(reading_name)["code"] == "not_found"
+
+    # Round 6 ag19: remove obsolete descriptions in chat, and keep published plans and app actions intact.
+    call = chat([{"do": "start", "label": "Calling Mom", "about": "Regular check-ins and notes"},
+                 {"do": "add", "type": "skill", "title": "Check in", "text": "Ask how the call went."},
+                 {"do": "add", "type": "skill", "title": "Notes", "text": "Keep notes about the next call."}],
+                plugin="")["plugin"]
+    call_name = call["name"]
+    checkin, notes = call["items"]
+    call = chat([{"do": "remove", "id": checkin["id"]}], plugin=call_name, version=call["version"])["plugin"]
+    assert call["about"] == "" and call["items"] == [notes]
+    call = own.app_change({"action": "submit", "name": call_name, "version": call["version"]}, door=own.DOOR)["plugin"]
+    call = chat([{"do": "remove", "id": notes["id"]}], plugin=call_name, version=call["version"])["plugin"]
+    assert call["state"] == "changed" and not call["items"] and own.live_plugins(call_name)[0]["items"] == [notes]
+    own.app_change({"action": "delete", "name": call_name, "version": call["version"]}, door=own.DOOR)
+
+    app_draft = chat([{"do": "start", "label": "App removal"},
+                      {"do": "add", "type": "skill", "title": "Notes", "text": "Take notes."}], plugin="")["plugin"]
+    app_name = app_draft["name"]
+    app_draft = own.app_change({"action": "remove", "name": app_name, "version": app_draft["version"],
+                                "id": app_draft["items"][0]["id"]}, door=own.DOOR)["plugin"]
+    assert app_draft["state"] == "draft" and not app_draft["items"]
+    own.app_change({"action": "discard", "name": app_name, "version": app_draft["version"]}, door=own.DOOR)
+
+    draft_description = reg.entry_by_name("change_plugin_draft").description
+    for guidance in ("Put later details, like deadlines or the skeletal system, into the part they belong to.",
+                     "Add a connector by name only when a part needs it.",
+                     "Make calendar cards only once the days and times are settled.",
+                     "If he asks to forget a live plan or one with unapplied changes, tell him in the same reply to tap Delete"):
+        assert guidance in draft_description, guidance
 
     # Round 3 #7. A valid long skill fits, a second one would make the whole block overflow.
     connector_id = next(item["id"] for item in plan[0]["items"] if item["type"] == "connector")
