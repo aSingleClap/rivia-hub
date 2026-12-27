@@ -1637,13 +1637,15 @@ def _decide_request(req_id, decision, *, note, now, withdraw=False):
     try:
         con.execute("begin immediate")
         try:
-            row = con.execute("select status, note, version, plugin from requests where id = ?", (rid,)).fetchone()
+            row = con.execute("select status, note, version, plugin, decided_at from requests where id = ?", (rid,)).fetchone()
             if row is None:
                 raise BuilderError("not_found", "No such plan.", status=404)
-            cur_status, cur_note, cur_version, plugin = row
+            cur_status, cur_note, cur_version, plugin, decided_at = row
+            if withdraw and (plugin is not None or cur_version != 1 or decided_at is not None):
+                raise BuilderError("cannot_withdraw", "He can decline this request on Activity.", status=409)
             if plan is None or str(cur_version) != plan["version"]:
                 raise BuilderError("changed", "This changed. Look again.", status=409)
-            if withdraw and (plugin is not None or cur_status not in WAITING_STATUSES):
+            if withdraw and cur_status not in (*WAITING_STATUSES, "reuse_suggested"):
                 raise BuilderError("cannot_withdraw", "Only your own waiting requests can be taken back.", status=409)
             if missing and clean_note is None:
                 clean_note = ("He said yes although it needs: %s" % "; ".join(missing))[:NOTE_MAX]

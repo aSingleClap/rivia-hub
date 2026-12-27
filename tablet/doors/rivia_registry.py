@@ -331,6 +331,8 @@ def search_rules(query: str, connector: str | None = None) -> dict:
     into a plugin draft, or asks to take back a waiting suggestion."""
     import rivia_rules as rules
 
+    if isinstance(connector, str):
+        connector = connector.strip().lower()
     result = {"ok": True, "rules": rules.search_rules(query, connector=connector)}
     if connector and connector in rules.known_connectors():
         result["waiting_suggestions"] = rules.list_suggestions(connector)
@@ -1119,7 +1121,7 @@ REGISTRY: list[ToolEntry] = [
             "Read-only. Lists your follow-up list (Jordan's topics to bring up and his tracked promises), morning "
             "check-in setting, and muted kinds. Never invent a promise or nag Jordan; use track_promise only when "
             "he clearly says he will do something, and close_followup when he says it is done or to drop it. "
-            "For a topic he wants you to bring up again, start a draft with change_plugin_draft and add the schedule he wants."
+            "For daily or weekly topics, start a draft with change_plugin_draft. Other schedules stay with follow-ups."
         ),
         label="Self",
         switch=None,

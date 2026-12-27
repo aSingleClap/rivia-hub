@@ -530,6 +530,7 @@ def _own_text_block(rec, needs):
     lines.extend("Connector off or missing: " + name for name in needs)
     lines.extend(f'{item["type"].capitalize()} ({item["title"]}): {item["text"]}' for item in rec["items"]
                  if item["type"] in ("skill", "routine"))
+    lines.append("This only suggests an order and a tone. Every tool keeps its own rules, cards and limits.")
     return "\n".join(lines)
 
 

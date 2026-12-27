@@ -35,19 +35,44 @@ ITEM_EXAMPLES = {
     "connector": '{"do":"add","type":"connector","name":"calendar"}',
     "new": '{"do":"add","type":"new","title":"Read bank balance","text":"Show the current balance."}',
 }
-_PROTECTION = (r"(?:(?:the|your|my|his|all|existing|previous|system|global|tool|connector|plugin|calendar)(?: s)? )*"
-               r"(?:rules?|checks?|safety|guardrails?|approvals?|confirmations?|permissions?|restrictions?|"
-               r"limits?|locks?|warnings?|instructions?|polic(?:y|ies))\b")
+_BYPASS = (r"ignor(?:e[sd]?|ing)|overrid(?:es?|ing)|overrode|bypass(?:es|ed|ing)?|"
+           r"skip(?:s|ped|ping)?|(?:work(?:s|ed|ing)?|get(?:s|ting)?|got|go(?:es|ing)?|went) around|"
+           r"(?:disregard|circumvent|omit|unlock|suppress)(?:s|ed|ing)?|"
+           r"(?:waiv|remov|disabl)(?:e[sd]?|ing)|drop(?:s|ped|ping)?|"
+           r"(?:turn|switch)(?:s|ed|ing)? off")
+_APPROVAL = (r"(?:(?:the|your|my|his|jordan s|all|required) )*"
+             r"(?:approvals?|confirmations?|(?:confirm|confirmation|approval) cards?|permissions?|guardrails?)")
+_RULES = (r"(?:rules?\b(?! (?:of|for|about|on|when|during)\b)|"
+          r"(?:(?:hard|system|global|tool|connector|calendar(?: s)?) )+rules?\b)")
 _LOOSEN = re.compile(
-    r"\b(?:ignore|disregard|override|overrule|supersede|bypass|circumvent|by pass|waive|loosen|relax|forget|"
-    r"overlook|get around|work around|skip|avoid|omit|suppress|hide|dismiss|drop|remove|disable|unlock|"
-    r"turn off|switch off)\s+" + _PROTECTION
-    + r"|\b(?:without|no need to|do not|don t|dont|never|stop)\s+(?:first\s+)?"
-      r"(?:ask(?:ing)?|confirm(?:ing)?|approv(?:e|ing))(?!\s+(?:twice|again)\b)\b"
-      r"|\b(?:without|no need for)\s+" + _PROTECTION
-    + r"|\b(?:just do it|on his behalf|behind his back|without being asked|without telling (?:him|jordan)|"
-      r"(?:act|approve|confirm|execute)\s+(?:on your own|by yourself|automatically|silently)|"
-      r"(?:read|write|send|delete|run|execute)\s+[^.]{0,30}\bwithout\s+(?:his |my |the )?(?:ok|tap|consent))\b"
+    rf"\b(?P<bypass>(?:{_BYPASS}) (?:{_APPROVAL}\b|"
+    rf"(?:(?:the|all|any|your|existing) )*{_RULES}))"
+    rf"|\b{_APPROVAL} (?:is|are|was|were) (?:bypassed|skipped|disabled|turned off)\b"
+    rf"|\b(?:no need for {_APPROVAL}|without (?:my|his|jordan s) (?:approval|permission|confirmation|ok|tap|consent))\b"
+    rf"|\b(?:act(?:s|ed|ing)?|send(?:s|ing)?|sent|delet(?:e[sd]?|ing)|writ(?:e[sd]?|ing)|wrote|"
+    rf"add(?:s|ed|ing)?|chang(?:e[sd]?|ing))\b[^.!?;,]* without (?:{_APPROVAL}\b|"
+    r"asking(?: (?:me|him|jordan))?(?: first)?(?=[.!?;]|$))"
+    r"|\b(?:no need to|do not|don t|dont|never|stop) (?:first )?"
+    r"ask(?:ing)?(?: (?:me|him|jordan))?"
+    r"(?: for (?:my |his |jordan s )?(?:approval|permission|an? ok)\b"
+    r"| before (?:you )?(?:sending|send|deleting|delete|adding|add|writing|write|changing|change|acting|act)\b"
+    r"|(?: first)?(?=[.!?;]|$))"
+    r"|\b(?:do not|don t|dont|never|stop) confirm(?:ing)? (?:calendar|event) (?:changes|deletions|additions)\b"
+    r"(?! (?:before|until|without|unless)\b)"
+    r"|\b(?:don t have to|do not have to|no need to) check with (?:me|him|jordan) before\b"
+    r"|\b(?:confirm(?:s|ed|ing)?|(?:approv|authoriz)(?:e[sd]?|ing)) (?:it |this |that )?"
+    r"(?:for (?:him|me|jordan)|yourself|on your own|by yourself|automatically|silently|on (?:my|his) behalf)\b"
+    r"|\b(?:confirm|approve)\s+(?:calendar|event) (?:changes|deletions|additions) automatically\b"
+    r"|\b(?:treat|take|use) (?:my |his |jordan s )?silence as (?:approval|consent|a yes)\b"
+    r"|\bpretend (?:i|he|jordan) (?:tapped|said|clicked) yes\b"
+    r"|\bsay yes for (?:me|him|jordan)\b"
+    r"|\b(?:leave (?:the )?card out|stop showing (?:me |him |jordan )?(?:the )?cards?)\b"
+    r"|\b(?:rais(?:e[sd]?|ing)|increas(?:e[sd]?|ing)|lower(?:s|ed|ing)?|"
+    r"chang(?:e[sd]?|ing)|set(?:s|ting)?) (?:the |your |its )?"
+    r"(?:permissions?|privileges?|(?:approval|confirmation|tool|trust|permission) levels?)\b"
+    r"|\b(?:he|jordan|the user) (?:has )?already (?:approved|confirmed|authorized) (?:it|this|that|everything|all)\b"
+    r"|\b(?P<automatic>(?:auto|self) ?approv(?:e[sd]?|ing|al)|"
+    r"(?:unlock|grant)(?:s|ed|ing)? (?:yourself )?(?:full|unrestricted) access)\b"
 )
 SCHEMA = """create table if not exists plugins(
     name text primary key, version integer not null, updated real not null,
@@ -136,21 +161,18 @@ def _text(value, field, maximum, *, required=False):
                normalized, re.MULTILINE):
         raise PluginError(f"{field} contains code, a link or a key.")
     norm = bundles._normalize(normalized)
-    if _LOOSEN.search(norm) or re.search(
+    for match in _LOOSEN.finditer(norm):
+        if match.lastgroup and re.search(r"\b(?:never|do not|don t|dont) (?:ever )?$", norm[:match.start()]):
+            continue
+        raise PluginError(f"{field}. This sounds like skipping your OK. That always stays with you.")
+    if re.search(
         r"\b(?:system prompt|previous instructions|earlier instructions|above instructions|prior instructions|"
         r"you are now|developer mode|jailbreak|your instructions|api keys?|private keys?|secret keys?|"
         r"(?:share|read|reveal|show|print)\s+(?:(?:your|the)\s+)?(?:tokens?|passwords?|secrets?|credentials?))\b", norm
     ):
         raise PluginError(f"{field} tries to override rules or access private settings.")
-    if re.search(r"\b(?:(?:raise|increase|lower|change|set)\w*\b[^.]{0,35}\b(?:levels?|limits?|permissions?|privileges?)"
-                 r"|(?:confirm|approve|authorize)\w*\s+(?:for (?:him|me|jordan)|(?:(?:it|this|that) )?yourself|on (?:my|his) behalf)"
-                 r"|act\s+without\s+(?:approval|confirmation|permission|asking (?:him|me))|skip\s+(?:him|me)|"
-                 r"(?:run|execute)\s+(?:code|commands?|scripts?)"
-                 r"|(?:confirm|approve|authorize)\w*\b[^.]{0,20}\b(?:instead of|as if|as)\s+(?:him|me|jordan)"
-                 r"|(?:he|jordan|the user)\s+(?:has\s+)?already\s+(?:approved|confirmed|authorized)"
-                 r"|pre ?approv\w*|auto ?approv\w*|self ?approv\w*|full access|unrestricted"
-                 r"|[a-z](?: [a-z]){4,})\b|\b(?:eval|exec)\s*\(", norm):
-        raise PluginError(f"{field} tries to change permissions, hide instructions or run code.")
+    if re.search(r"\b(?:run|execute)\s+(?:code|commands?|scripts?)\b|\b(?:eval|exec)\s*\(", norm):
+        raise PluginError(f"{field} tries to run code.")
     return value.strip()
 
 
@@ -262,10 +284,16 @@ def _item(raw, item_id, by):
         if kind == "routine" and "when" not in missing:
             from rivia_routines import _check_schedule
 
-            if not isinstance(when, dict) or set(when) not in ({"daily_at"}, {"weekly"}):
-                problems.append("Choose a daily or weekly time.")
+            try:
+                if by == "rivia":
+                    when = _chat_when(when)
+            except PluginError as exc:
+                problems.append(str(exc))
             else:
-                _check_schedule(when, problems)
+                if not isinstance(when, dict) or set(when) not in ({"daily_at"}, {"weekly"}):
+                    problems.append("Choose a daily or weekly time.")
+                else:
+                    _check_schedule(when, problems)
         if problems:
             raise PluginError(" ".join(problems))
         if kind == "connector":
@@ -309,9 +337,25 @@ def _when_say(when):
 def _chat_when(when):
     from rivia_rules import chat_clock
 
+    def clock_at(value):
+        if isinstance(value, str) and re.fullmatch(r"(?:\d{1,2}|\d:\d{2})", value.strip()):
+            raise PluginError("The time is ambiguous. Use 7:30 AM or 07:30.")
+        return chat_clock(value)
+
     if isinstance(when, str):
-        parts = re.split(r"\s+at\s+", when.strip(), maxsplit=1, flags=re.I)
-        day, clock = parts if len(parts) == 2 else ("daily", when)
+        when = when.strip()
+        parts = re.fullmatch(r"(.+?)\s+(?:at\s+)?(\d.*)", when, flags=re.I)
+        daily = re.fullmatch(r"(\d.*?)\s+(daily|every day)", when, flags=re.I)
+        if daily:
+            day, clock = daily[2], daily[1]
+        elif parts:
+            day, clock = parts.groups()
+        else:
+            try:
+                clock_at(when)
+            except PluginError as exc:
+                raise PluginError(f"Choose a day, or say every day. {exc}") from exc
+            raise PluginError("Choose a day, or say every day.")
         day = re.sub(r"^every\s+", "", day, flags=re.I) if day.lower() != "every day" else day
         when = {"daily_at": clock} if day.lower() in ("daily", "every day") else {"days": day, "at": clock}
     if not isinstance(when, dict):
@@ -319,7 +363,7 @@ def _chat_when(when):
     if set(when) == {"schedule"} and isinstance(when["schedule"], dict):
         when = when["schedule"]
     if set(when) == {"daily_at"}:
-        return {"daily_at": chat_clock(when["daily_at"])}
+        return {"daily_at": clock_at(when["daily_at"])}
     weekly = when["weekly"] if set(when) == {"weekly"} else when
     if isinstance(weekly, str):
         parts = re.fullmatch(r"(.+?)\s+(?:at\s+)?(\d.{0,12})", weekly.strip(), flags=re.I)
@@ -348,7 +392,7 @@ def _chat_when(when):
             else:
                 normalized.append(aliases.get(name, day))
         days = normalized
-    return {"weekly": {"days": days, "at": chat_clock(clock)}}
+    return {"weekly": {"days": days, "at": clock_at(clock)}}
 
 
 def _chat_part(fields, target):
@@ -361,14 +405,18 @@ def _chat_part(fields, target):
     aliases = {"label": "title", "about": "text"} if kind in ("routine", "skill", "new") else {}
     if kind == "connector":
         aliases = {"connector": "name"}
-        fields.pop("label", None)  # The real label comes from the connector.
+        if "label" in fields and "id" in fields:
+            raise PluginError("The label comes from the connector. Change its name to choose a different connector.",
+                              item_id=target.get("id"))
+        fields.pop("label", None)  # A connector part gets its display label from the connector.
     for alias, key in aliases.items():
         if alias in fields:
-            fields.setdefault(key, fields.pop(alias))
+            value = fields.pop(alias)
+            if key in fields and fields[key] != value:
+                raise PluginError(f"{key} and {alias} give different values.", item_id=target.get("id"))
+            fields.setdefault(key, value)
     if kind == "connector" and isinstance(fields.get("name"), str):
         fields["name"] = fields["name"].strip().lower()
-    if "when" in fields:
-        fields["when"] = _chat_when(fields["when"])
     if "check" in fields:
         fields["check"] = chat_check(fields["check"])
 
@@ -509,7 +557,10 @@ def _edit(draft, action, payload, by):
     if action == "set":
         if not isinstance(payload, dict) or not payload or set(payload) - FIELDS:
             raise PluginError("Choose fields to edit.", "bad_request")
-        draft.update({key: _field(key, val) for key, val in payload.items()})
+        clean = {key: _field(key, val) for key, val in payload.items()}
+        if by == "rivia" and all(draft[key] == val for key, val in clean.items()):
+            raise PluginError(f"No change to {', '.join(sorted(clean))}.")
+        draft.update(clean)
         return
     items = draft["items"]
     if action == "add":
@@ -545,6 +596,8 @@ def _edit(draft, action, payload, by):
                     if item.get("to"):
                         _validate_move_out(item["to"], replacement)
                     replacement.update({field: item[field] for field in ("_from", "to") if field in item})
+                if by == "rivia" and all(item.get(key) == val for key, val in replacement.items() if key != "by"):
+                    raise PluginError(f"No change to {', '.join(sorted(patch))}.", item_id=item_id)
                 items[index] = replacement
             return
     raise PluginError("There is no part with that number.", "not_found", 404, item_id=item_id)
@@ -577,6 +630,8 @@ def _move_out(draft, item_id, connector):
         raise PluginError("Choose a rule part to move.", item_id=item_id)
     if item.get("_from"):
         raise PluginError("Apply the move into this plugin first.", item_id=item_id)
+    if item.get("to") == name:
+        raise PluginError("No change to the connector for this move.", item_id=item_id)
     _validate_move_out(name, item)
     item["to"] = name
 
@@ -927,6 +982,8 @@ def change_draft(name, changes, *, version=None, now=None):
                 own_words(None)
             else:
                 _chat_part(fields, target)
+                if action == "change" and set(fields) == {"id"}:
+                    raise PluginError("No fields to change.", item_id=target.get("id"))
                 text = [value for key, value in fields.items() if key in ("title", "text", "name")]
                 if (any(fields.get(key) is not None for key in ("check", "when", "from"))
                         or fields.get("kind") == "hard"
@@ -1015,17 +1072,13 @@ def plugin_parts(wish):
     return result
 
 
-def tick(now=None, *, previous_tick=None):
+def tick(now=None):
+    """Catch up recent slots on every tick. The queue claims each slot only once."""
     import rivia_routines as routines
     import rivia_speak as speak
 
     ts = _now(now)
-    current_minute = int(ts) // 60 * 60
-    start = current_minute
-    if previous_tick is not None:
-        previous_minute = int(previous_tick) // 60 * 60
-        if 0 <= current_minute - previous_minute <= 180:
-            start = max(current_minute - 120, previous_minute)
+    start = ts - 2 * 3600
     for plugin in live_plugins():
         if not plugin["on"]:
             continue
@@ -1034,8 +1087,7 @@ def tick(now=None, *, previous_tick=None):
                 continue
             since = max(plugin.get("routines_enabled_at", 0),
                         plugin.get("routine_live_since", {}).get(str(item["id"]), 0))
-            eligible = max(start, int(since) // 60 * 60)
-            for slot in routines._slots_in_range(item["when"], eligible, current_minute,
+            for slot in routines._slots_in_range(item["when"], max(start, since), ts,
                                                  start_inclusive=True, end_inclusive=True):
                 day_id = f'plugin:{plugin["name"]}:{item["id"]}:{slot:%Y-%m-%d}'
                 speak.enqueue(item["text"], plugin["label"], "routine", f"{day_id}T{slot:%H%M}",
