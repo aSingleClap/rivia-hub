@@ -99,10 +99,16 @@ ok(captured_plan and captured_plan[0][0].get("args") == {"start_date": "2026-12-
    f"MCP check_my_plan preserves args and when: {captured_plan}")
 
 # 2. Meta-tool descriptions: check exact scopes
-for name in ("my_tools", "my_recent_tool_use", "check_my_plan", "search_rules"):
+for name in ("my_tools", "my_recent_tool_use", "check_my_plan"):
     desc = (registry.entry_by_name(name).description or "").lower()
     ok("never before doing what he asked for" in desc and "already checks every rule" in desc,
        f"meta-tool {name} warns not to call before acting")
+
+search_desc = registry.entry_by_name("search_rules").description.lower()
+ok("already checks every rule" in search_desc
+   and ("only search when jordan asks about rules, asks to move them into a plugin draft, "
+        "or asks to take back a waiting suggestion.") in search_desc,
+   "search_rules limits lookup to questions about rules, rule moves, and taking back waiting suggestions")
 
 for name in ("my_skills", "read_skill"):
     desc = (registry.entry_by_name(name).description or "").lower()

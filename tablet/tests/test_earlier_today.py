@@ -116,7 +116,8 @@ facts = mapp.self_facts()
 ok("call check_myself first" in facts and "unless it shows no recent errors" in facts, "how-are-you -> check_myself")
 ok("Memory screen in the Rivia app" in facts, "forgetting points to the Memory screen")
 # T296: repeating topics start a draft in chat.
-ok("start a draft right away with change_plugin_draft" in facts and "remember or forget something, the tablet does it" in facts
+ok("Start a draft with change_plugin_draft as soon as he asks for recurring or related tasks." in facts
+   and "remember or forget something, the tablet does it" in facts
    and "Never say you can't do what a tool did or what was dropped" in facts,
    "self-facts: topics start a draft, and what worked is never called impossible")
 for _n in ("my_followups", "track_promise"):

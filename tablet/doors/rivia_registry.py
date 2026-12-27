@@ -326,8 +326,9 @@ def check_my_plan(steps: list[PlanStep]) -> dict:
 @compat.accept_legacy_owner_arg
 def search_rules(query: str, connector: str | None = None) -> dict:
     """Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally for one connector.
-    Rules are Jordan's: you can check and search them, and only suggest new ones.
-    A hard rule always wins over a skill or a request. The tablet already checks every rule by itself before any tool runs — call this ONLY when Jordan asks about it directly, never before doing what he asked for."""
+    With a connector, also lists waiting suggestions and their numbers. A hard rule always wins over a skill or a request.
+    The tablet already checks every rule before tools run. Only search when Jordan asks about rules, asks to move them
+    into a plugin draft, or asks to take back a waiting suggestion."""
     import rivia_rules as rules
 
     result = {"ok": True, "rules": rules.search_rules(query, connector=connector)}
@@ -860,8 +861,9 @@ REGISTRY: list[ToolEntry] = [
         description=(
             "Read-only. Searches Jordan's active rules by meaning and text (up to 10 results), optionally filtered "
             "to one connector. With a connector it also lists your waiting suggestions there and their numbers. "
-            "A hard rule always wins over a skill or a request. The tablet checks rules before tools run. "
-            "Search when Jordan asks about rules or asks to move them into a plugin draft."
+            "A hard rule always wins over a skill or a request. The tablet already checks every rule before tools run. "
+            "Only search when Jordan asks about rules, asks to move them into a plugin draft, "
+            "or asks to take back a waiting suggestion."
         ),
         label="Self",
         switch=None,
