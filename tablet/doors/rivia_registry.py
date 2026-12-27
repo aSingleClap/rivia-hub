@@ -1268,7 +1268,7 @@ REGISTRY: list[ToolEntry] = [
                      "or {do: remove, id}. For a scheduled topic use "
                      '{"do":"add","type":"routine","title":"Weekly review","text":"Talk through the week.","when":"Sundays at 7 PM"}. '
                      "A skill takes title and text. A rule takes kind and text, plus check for hard as in suggest_rule. "
-                     "Put later details, like deadlines or the skeletal system, into the part they belong to. "
+                     "Put later details, like a deadline or this month's topic, into the part they belong to. "
                      "Edit the part when his plans change. Add a connector by name only when a part needs it. "
                      "Make calendar cards only once the days and times are settled. "
                      "Update about when removing parts. Removing the last part deletes a draft that never went live. "

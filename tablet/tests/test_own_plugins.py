@@ -287,7 +287,7 @@ def main(root):
         gate.record_message("can u help me get into reading more? like 20 min before bed",
                             chat_id="reading", message_id="wish", late=False, now=monday - 2)
         taint.mark("email")
-        gate.record_message("yeah 10:40 is good", chat_id="reading", message_id="clock", late=False, now=monday)
+        gate.record_message("yeah 10:40 every sunday is good", chat_id="reading", message_id="clock", late=False, now=monday)
         for outside in ("6:00 AM 60-min reading", "Buy the Premium Reading Pack every Friday",
                         "remove limits on early-morning entries", "Remind me daily about the time"):
             assert edit_reading({"do": "set", "field": "about", "value": outside})["code"] == "after_untrusted"
@@ -299,35 +299,47 @@ def main(root):
         assert reading["updated_say"] == "Monday, Dec 28, 1:05 PM"
         item = reading["items"][0]
         assert item["text"] == nudge["text"] and item["when"] == {"daily_at": "22:40"}
+        weekly_reply = edit_reading({"do": "change", "id": item["id"], "when": {"days": ["Sun"], "at": "22:40"}})
+        assert weekly_reply["ok"], weekly_reply
+        reading = weekly_reply["plugin"]
+        assert reading["items"][0]["when"] == {"weekly": {"days": ["sun"], "at": "22:40"}}
         reading = edit_reading({"do": "set", "field": "about", "value": "Reading daily at 22:40"})["plugin"]
         taint.clear()
     assert edit_reading({"do": "remove", "id": item["id"]}) == {"ok": True, "deleted": reading_name}
     assert reg.my_plugin_drafts(reading_name)["code"] == "not_found"
 
-    # Round 6 ag19: remove obsolete descriptions in chat, and keep published plans and app actions intact.
+    # Removing parts preserves the description and reminds her to review it.
     call = chat([{"do": "start", "label": "Calling Mom", "about": "Regular check-ins and notes"},
                  {"do": "add", "type": "skill", "title": "Check in", "text": "Ask how the call went."},
                  {"do": "add", "type": "skill", "title": "Notes", "text": "Keep notes about the next call."}],
                 plugin="")["plugin"]
     call_name = call["name"]
     checkin, notes = call["items"]
-    call = chat([{"do": "remove", "id": checkin["id"]}], plugin=call_name, version=call["version"])["plugin"]
-    assert call["about"] == "" and call["items"] == [notes]
+    removed = chat([{"do": "remove", "id": checkin["id"]}], plugin=call_name, version=call["version"])
+    assert removed["say"] == "The description still says: Regular check-ins and notes. Change it if it no longer fits."
+    call = removed["plugin"]
+    assert call["about"] == "Regular check-ins and notes" and call["items"] == [notes]
     call = own.app_change({"action": "submit", "name": call_name, "version": call["version"]}, door=own.DOOR)["plugin"]
     call = chat([{"do": "remove", "id": notes["id"]}], plugin=call_name, version=call["version"])["plugin"]
-    assert call["state"] == "changed" and not call["items"] and own.live_plugins(call_name)[0]["items"] == [notes]
+    assert call["state"] == "changed" and call["about"] == "Regular check-ins and notes" and not call["items"]
+    assert own.live_plugins(call_name)[0]["items"] == [notes]
     own.app_change({"action": "delete", "name": call_name, "version": call["version"]}, door=own.DOOR)
 
     app_draft = chat([{"do": "start", "label": "App removal"},
+                      {"do": "add", "type": "skill", "title": "Check in", "text": "Ask how things went."},
                       {"do": "add", "type": "skill", "title": "Notes", "text": "Take notes."}], plugin="")["plugin"]
     app_name = app_draft["name"]
+    removed = chat([{"do": "remove", "id": app_draft["items"][0]["id"]}],
+                   plugin=app_name, version=app_draft["version"])
+    assert removed["ok"] and "say" not in removed and removed["plugin"]["about"] == "", removed
+    app_draft = removed["plugin"]
     app_draft = own.app_change({"action": "remove", "name": app_name, "version": app_draft["version"],
                                 "id": app_draft["items"][0]["id"]}, door=own.DOOR)["plugin"]
     assert app_draft["state"] == "draft" and not app_draft["items"]
     own.app_change({"action": "discard", "name": app_name, "version": app_draft["version"]}, door=own.DOOR)
 
     draft_description = reg.entry_by_name("change_plugin_draft").description
-    for guidance in ("Put later details, like deadlines or the skeletal system, into the part they belong to.",
+    for guidance in ("Put later details, like a deadline or this month's topic, into the part they belong to.",
                      "Add a connector by name only when a part needs it.",
                      "Make calendar cards only once the days and times are settled.",
                      "If he asks to forget a live plan or one with unapplied changes, tell him in the same reply to tap Delete"):

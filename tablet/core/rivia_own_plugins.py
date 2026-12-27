@@ -344,6 +344,10 @@ def _when_say(when):
     return ", ".join(days[day] for day in weekly["days"]) + " at " + clock
 
 
+_DAY_ALIASES = {alias: day[:3] for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+                for alias in (day, day + "s", day[:3])}
+
+
 def _chat_when(when):
     from rivia_rules import chat_clock
 
@@ -389,8 +393,6 @@ def _chat_when(when):
         return when
     if isinstance(days, str):
         days = re.split(r"\s*(?:,|\band\b)\s*", days, flags=re.I)
-    aliases = {alias: day[:3] for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-               for alias in (day, day + "s", day[:3])}
     if isinstance(days, list):
         normalized = []
         for day in days:
@@ -400,7 +402,7 @@ def _chat_when(when):
             elif name == "weekends":
                 normalized.extend(("sat", "sun"))
             else:
-                normalized.append(aliases.get(name, day))
+                normalized.append(_DAY_ALIASES.get(name, day))
         days = normalized
     return {"weekly": {"days": days, "at": clock_at(clock)}}
 
@@ -955,6 +957,7 @@ def app_change(body, *, door, now=None):
 _OWN_CLOCK = re.compile(r"(?<!\d)(?:\d{1,2}:[0-5]\d(?!\d)(?:[ \t]*[ap]m\b)?|\d{1,2}[ \t]*[ap]m\b)")
 _OWN_NUMBER = re.compile(r"(?:(?<!\w)[+\-−])?\d+(?:\.\d+)?")
 _OWN_WORD = re.compile(r"[^\W\d_]{3,}")
+_OWN_DAY_WORDS = {*_DAY_ALIASES, "weekday", "weekdays", "weekend", "weekends", "weeknight", "weeknights"}
 _OWN_FILLER = {word[:4] for word in (
     "about after again and are before bring daily day did does doing each every for from had has have how its "
     "let might minute min more remind say should some talk tell than that the them then there these they this "
@@ -979,7 +982,7 @@ def _draft_terms(text):
         clocks.append(choices)
     text = _OWN_CLOCK.sub(" ", text)
     numbers = {Decimal(number) for number in _OWN_NUMBER.findall(text)}
-    words = {word[:4] for word in _OWN_WORD.findall(text)} - _OWN_FILLER
+    words = {word[:4] for word in _OWN_WORD.findall(text) if word not in _OWN_DAY_WORDS} - _OWN_FILLER
     return words, numbers, clocks
 
 
@@ -1097,7 +1100,7 @@ def change_draft(name, changes, *, version=None, now=None):
             row = rows[0]
             _check_version(row, version)
         draft = row["draft"]
-        old_about = draft["about"]
+        about_changed = starting and bool(draft["about"])
         removed = False
         problems = []
         example = ""
@@ -1105,6 +1108,7 @@ def change_draft(name, changes, *, version=None, now=None):
             try:
                 edit_one(draft, raw)
                 removed |= raw["do"] == "remove"
+                about_changed |= raw["do"] == "set" and raw["field"] == "about"
             except PluginError as exc:
                 if exc.status != 400 or len(changes) == 1:
                     raise
@@ -1113,22 +1117,24 @@ def change_draft(name, changes, *, version=None, now=None):
                 example = example or sample
         if problems:
             raise PluginError(" ".join(problems) + (f" Example: {example}" if example else ""))
-        if removed:
-            if not draft["items"] and row["live"] is None:
-                return _save(db, row["name"], None, None, 0, None, ts)
-            if draft["about"] == old_about:
-                draft["about"] = ""
+        if removed and not draft["items"] and row["live"] is None:
+            return _save(db, row["name"], None, None, 0, None, ts), ""
         if not starting or len(changes) > 1:
             db.execute("update plugins set draft=?, version=version+1, updated=? where name=?",
                        (json.dumps(draft), ts, row["name"]))
-        return _rows(row["name"], db=db)[0]
+        return _rows(row["name"], db=db)[0], draft["about"] if removed and not about_changed else ""
 
     if starting:
         _field("label", first.get("label"))
         _field("about", first.get("about", ""))
         own_start_words()
-    row = _write(change)
-    return {"ok": True, "plugin": _view(row)} if row else {"ok": True, "deleted": name}
+    row, about = _write(change)
+    if not row:
+        return {"ok": True, "deleted": name}
+    reply = {"ok": True, "plugin": _view(row)}
+    if about:
+        reply["say"] = f"The description still says: {about}. Change it if it no longer fits."
+    return reply
 
 
 def plugin_parts(wish):
