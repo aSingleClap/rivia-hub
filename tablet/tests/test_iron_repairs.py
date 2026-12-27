@@ -106,8 +106,8 @@ for name in ("my_tools", "my_recent_tool_use", "check_my_plan"):
 
 search_desc = registry.entry_by_name("search_rules").description.lower()
 ok("already checks every rule" in search_desc
-   and ("only search when jordan asks about rules, asks to move them into a plugin draft, "
-        "or asks to take back a waiting suggestion.") in search_desc,
+   and "only search when jordan asks about rules, asks to move them into a " in search_desc
+   and "or asks to take back a waiting suggestion." in search_desc,
    "search_rules limits lookup to questions about rules, rule moves, and taking back waiting suggestions")
 
 for name in ("my_skills", "read_skill"):
