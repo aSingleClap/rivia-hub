@@ -760,6 +760,10 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
            "note": note}
     _append_log(row)
     if on and piece_id in ("l9", "l9.recall", "l9.meaning"):
-        import rivia_embed
-        rivia_embed.request_index()
+        # Only an already-running index loop needs the wake. The core-only
+        # settings CLI has no memory module on its import path.
+        import sys
+        wake = getattr(sys.modules.get("rivia_embed"), "request_index", None)
+        if wake is not None:
+            wake()
     return {"changes": row["changes"]}
