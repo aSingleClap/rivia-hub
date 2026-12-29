@@ -284,11 +284,12 @@ def _turn_mood_line():
         return "", None
 
 
-def _delivery_style_row(now):
+def _delivery_style_row(now, con=None):
     import rivia_normal as normal
     import rivia_style as style
 
-    with closing(normal.db_open()) as con:
+    from contextlib import nullcontext
+    with (closing(normal.db_open()) if con is None else nullcontext(con)) as con:
         # The table can be absent before Layer 8 has logged its first line.
         if not con.execute("select 1 from sqlite_master where type = 'table' and name = 'style_log'").fetchone():
             return None
@@ -311,13 +312,29 @@ def _delivery_quiet_now(now):
 
 def line_reply():
     """The mood/style/delivery/caution/permissions half of GET /phone/v1/turn/context."""
+    import rivia_perf
+    if rivia_perf.fast():
+        import rivia_normal
+        try:
+            db = rivia_normal.db_open()
+        except Exception:
+            db = None
+        if db is not None:
+            # One autocommit connection in this request's thread, no shared
+            # transaction or shared data between requests.
+            with closing(db):
+                return _line_reply(db)
+    return _line_reply(None)
+
+
+def _line_reply(con):
     import rivia_inject as inject
     line, snapshot = _turn_mood_line()
     out = {"ok": True, "line": line, "shadow": bool(inject.SHADOW)}
     # Layer 8 live (8.10, Dec 4): how she should sound for this reply, beside the mood. "" when off or nothing to add.
     try:
         import rivia_style as style
-        out["style"] = style.for_line()
+        out["style"] = style.for_line(con) if con is not None else style.for_line()
     except Exception:  # noqa: BLE001
         out["style"] = ""
     out["delivery"] = {"voice": "", "text": ""}
@@ -327,7 +344,8 @@ def line_reply():
             from rivia_delivery import delivery
             now = time.time()
             mood = {"name": snapshot["name"], "intensity": snapshot["intensity"]} if line else None
-            out["delivery"] = delivery(_delivery_style_row(now), mood, _delivery_quiet_now(now))
+            row = _delivery_style_row(now, con) if con is not None else _delivery_style_row(now)
+            out["delivery"] = delivery(row, mood, _delivery_quiet_now(now))
     except Exception:  # noqa: BLE001
         pass
     # Dec 4 (Jordan: "Yes go ahead with all of it"): 3.5 caution flags and Layer 6's earned permissions ride here
@@ -335,12 +353,12 @@ def line_reply():
     try:
         import rivia_appraisal as appraisal
         import rivia_toggles as toggles
-        out["caution"] = appraisal.for_answer() if toggles.runs("l3") else ""
+        out["caution"] = appraisal.for_answer(con) if toggles.runs("l3") else ""
     except Exception:  # noqa: BLE001
         out["caution"] = ""
     try:
         import rivia_skills as skills
-        out["permissions"] = skills.for_line()
+        out["permissions"] = skills.for_line(con)
     except Exception:  # noqa: BLE001
         out["permissions"] = ""
     return out

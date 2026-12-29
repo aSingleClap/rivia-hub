@@ -118,4 +118,94 @@ v2 = mapp.context_view("m1", now=now, record=False)
 ok(v2["counts"].get("meaning", 0) == 0, "9.5 off: recall uses word matching only")
 em.search, em.index = real_search, real_index
 
+
+# 5. A stale indexing job must lose a race with edits, forgetting and deletion.
+con = memory.memory_open()
+con.execute("delete from memory_vectors")
+
+
+def race(texts):
+    con.execute("update memories set text = 'a new fact' where id = 1")
+    con.execute("update memories set status = 'forgotten' where id = 2")
+    con.execute("delete from memories where id = 3")
+    return fake(texts)
+
+
+ok(em.index(con, runner=race) == 0, "stale batch discarded")
+ok(em.index(con, runner=fake) == 1, "only revised memory re-indexed")
+con.execute("update memories set text='edited again' where id=1")
+ok(con.execute("select count(*) from memory_vectors").fetchone()[0] == 0, "edited vector removed immediately")
+con.close()
 print("test_embed: %d checks passed" % COUNT["n"])
+
+# Fast recall ranks exact phrases and this conversation ahead of other matches.
+import rivia_perf as perf
+from unittest.mock import patch
+con = memory.memory_open()
+for text in ("North and point", "The meeting is at North Point station by the river."):
+    con.execute("insert into memories(kind,text,status,created_at,updated_at) values(?,?,'active',?,?)",
+                ("fact", text, now, now))
+ok("station" in memory.search_memories(con, "north point", limit=1, prefer_exact=True)[0]["text"],
+   "exact phrase outranks a partial match")
+con.close()
+day = memory.today_open()
+for i, chat in enumerate(["here", "there"]):
+    memory.add_event(day, "message", "North Point " + chat, at=now+i, message_id="chat-"+chat, chat_id=chat)
+best = memory.search_today(day, "north point", limit=1, skip_web_note=True, prefer_chat="here")
+ok("here" in best[0]["text"], "current conversation wins a tie")
+day.close()
+turn = perf.Turn()
+turn.fast = True
+turn.started -= 1
+with turn.tracking(), patch.object(em.worker, "encode") as encode, patch.object(em.subprocess, "run") as cli:
+    ok(em.embed(["skip"], query=True) is None and turn.fallback == "timeout", "exhausted budget skips model")
+    ok(not encode.called and not cli.called, "no late inference")
+
+# A partial write (including a delete during inference) does not end the scan.
+tg.set_switch("l9.meaning", True, door="app_button", note="test")
+con = memory.memory_open()
+for i in range(10, 16):
+    con.execute("insert into memories(id,kind,text,status,created_at,updated_at) values(?,'fact',?,'active',?,?)",
+                (i, "changed %d" % i, now, now))
+con.execute("insert into memory_vectors values (999,'obsolete','old',X'00')")
+
+
+def interrupted(texts, runner=None):
+    con.execute("delete from memories where id=10")
+    return fake(texts)
+
+
+with patch.object(em, "available", return_value=True), patch.object(em, "embed", side_effect=interrupted):
+    cursor = None
+    for _ in range(6):
+        cursor = em._index_batch(cursor)
+        if cursor is None:
+            break
+    ok(cursor is None, "scan finishes")
+    ids = {r[0] for r in con.execute("select memory_id from memory_vectors")}
+    ok(15 in ids and 10 not in ids and 999 not in ids, "drained past deletion and removed old orphan")
+con.close()
+
+day = memory.today_open()
+for i in range(9):
+    memory.add_event(day, "message", "The weather today %d" % i, at=now + i,
+                     message_id="noise-%d" % i, chat_id="here")
+memory.add_event(day, "message", "The coastal hike starts Sunday.", at=now, message_id="hike", chat_id="there")
+top = memory.search_today(day, "When is the coastal hike?", limit=1, skip_web_note=True, prefer_chat="here")
+ok("Sunday" in top[0]["text"], "an unrelated same-chat stopword cannot bury the relevant chat")
+memory.add_event(day, "message", "Forget about Amethyst Cafe", at=now+15, message_id="forgot")
+memory.add_event(day, "message", "coffee tasting", at=now+16, message_id="new-query")
+day.close()
+con = memory.memory_open()
+con.execute("insert into memories(kind,text,about,status,created_at,updated_at) values('fact',?,?,'active',?,?)",
+            ("His coffee tasting is Thursday.", "Amethyst Cafe", now, now))
+em.index(con, runner=fake)
+con.close()
+with patch.object(em, "available", return_value=True), patch.object(em.worker, "encode", return_value=fake(["coffee"])):
+    current = perf.Turn()
+    current.fast = True
+    with current.tracking():
+        reply = mapp.context_view("new-query", now=now+17, record=False, limit=8000)
+    ok("semantic" in current.stages and "tasting is Thursday" not in reply["text"],
+       "semantic results respect a forgotten topic even when only the about field names it")
+print("test_embed: %d total checks passed" % COUNT["n"])

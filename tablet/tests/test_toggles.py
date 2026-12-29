@@ -785,5 +785,12 @@ finally:
     tg.remove_routine_switch("demo_routine")
     clear()
 
+# A standalone settings process has no memory package to wake.
+from unittest.mock import patch
+with patch.dict(sys.modules, {"rivia_embed": None}):
+    tg.set_switch("l9", False, door="app_button")
+    tg.set_switch("l9", True, door="app_button")
+    ok(tg.runs("l9"), "a core-only caller can re-enable memory without the index loop")
+
 server.should_exit = True
 print("\n%d checks passed" % COUNT["n"])

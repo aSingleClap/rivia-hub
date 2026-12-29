@@ -878,6 +878,11 @@ def for_line(con=None):
             con, own = reading._open(None)
         try:
             prepare(con)
+            import rivia_perf
+            # Only explicit modes above 1 can produce this sentence. With
+            # none, skip scoring every tool. Never reuse a permission result.
+            if rivia_perf.fast() and not con.execute("select 1 from skill_modes where mode > 1 limit 1").fetchone():
+                return ""
             st = _current(con, None)
         finally:
             if own:

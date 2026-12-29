@@ -26,7 +26,12 @@ POLL_S = 0.05     # how often the waiting line checks for the mark
 ID_MAX = 80       # the words route takes message ids up to 80 characters
 
 _lock = threading.Lock()
-_done = {}        # message_id -> when its read finished
+_done = {}        # (data folder, message_id) -> when its read finished
+
+
+def _key(mid):
+    import rivia_store
+    return rivia_store.rivia_dir(), mid
 
 
 def _prune(now):
@@ -42,14 +47,14 @@ def mark_done(message_id, now=None):
         now = time.time() if now is None else now
         with _lock:
             _prune(now)
-            _done[message_id] = now
+            _done[_key(message_id)] = now
     except Exception:  # noqa: BLE001
         pass
 
 
 def is_done(message_id):
     with _lock:
-        return message_id in _done
+        return _key(message_id) in _done
 
 
 def should_wait():
@@ -77,3 +82,41 @@ async def wait_for(message_id, timeout=None):
             await asyncio.sleep(POLL_S)
     except Exception:  # noqa: BLE001
         return "skipped", int((time.monotonic() - start) * 1000)
+
+
+# The typed fast path can join the two requests even with the day log off.
+# Keep only a short-lived fixed cue, never the message or a learned mood.
+_cues = {}
+
+
+def mark_words(body, interpret):
+    from adaptive import semantics
+    mid = body.get("message_id")
+    if not mid or not isinstance(mid, str) or len(mid) > ID_MAX:
+        return
+    cue = ""
+    if body.get("channel") == "voice":
+        cue = "voice"
+    elif interpret:
+        tone, crisis, sensitive = semantics.affect(semantics.normalize(body["text"]).lower())
+        cue = "serious" if crisis or sensitive else tone
+    now = time.monotonic()
+    key = _key(mid)
+    with _lock:
+        _cues.pop(key, None)
+        while _cues and (len(_cues) >= 256 or now - next(iter(_cues.values()))[0] > KEEP_S):
+            del _cues[next(iter(_cues))]
+        _cues[key] = (now, cue)
+
+
+async def words_cue(mid, budget=0.35):
+    key = _key(mid)
+    deadline = time.monotonic() + budget
+    while True:
+        with _lock:
+            row = _cues.get(key)
+        if row and time.monotonic() - row[0] <= KEEP_S:
+            return row[1]
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(0.01)

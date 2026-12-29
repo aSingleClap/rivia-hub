@@ -685,7 +685,7 @@ def run(now=None, manual=False):
                     import rivia_embed as embed
                     mcon = memory.memory_open()
                     try:
-                        counts["indexed"] = embed.index(mcon)
+                        counts["indexed"] = 0 if embed.request_index() else embed.index(mcon)
                     finally:
                         mcon.close()
                 except Exception:  # noqa: BLE001

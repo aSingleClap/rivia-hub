@@ -32,6 +32,10 @@ from importlib import import_module
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.background import BackgroundTask
+
+import rivia_perf as perf
+import rivia_store as store
 
 PATH = "/phone/v1/turn/context"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -201,8 +205,39 @@ def _err(status, code, msg):
     return JSONResponse({"ok": False, "code": code, "error": msg}, status_code=status)
 
 
+_DIRECTIONS = {
+    "overwhelmed": "Keep it calm. Give one practical step at a time. Skip jokes.",
+    "rushed": "Lead with the answer and keep it brief.",
+    "frustrated": "Stay calm, acknowledge the frustration and help directly. Skip jokes.",
+    "serious": "Use plain, considerate words. Skip jokes.",
+    "excited": "Share the excitement warmly.",
+    "reset": "Respond to this message without carrying forward earlier stress.",
+}
+
+
+def _finish_fast(after, out, cue, tone):
+    import rivia_memory
+    import rivia_style
+    import rivia_toggles
+    if rivia_style.line_on() and rivia_toggles.runs("l7"):
+        direction = _DIRECTIONS.get(cue)
+        if tone and cue not in ("overwhelmed", "serious", "frustrated"):
+            direction = _DIRECTIONS["overwhelmed" if tone == "overload" else "serious"]
+        if direction:
+            out["style"] = direction
+            out["delivery"]["text"] = "No square brackets. " + direction
+            if not tone:
+                out["delivery"]["voice"] = direction
+    rivia_memory.log_line(after, out.get("line") or "", out.get("style") or "")
+
+
 async def _run_line(after):
     import rivia_emotion_app as eapp
+    if perf.fast():
+        import rivia_line_wait
+        reply = await asyncio.to_thread(eapp.line_reply)
+        reply.update(read="done" if rivia_line_wait.is_done(after) else "skipped", waited_ms=0)
+        return reply
     return await eapp.line_after(after)
 
 
@@ -222,11 +257,33 @@ async def _run_actions(record):
 
 
 async def _run_routine_notes_waiting():
-    try:
-        import rivia_routines as routines
-        return int(await asyncio.to_thread(routines.waiting_notes_count))
-    except Exception:  # noqa: BLE001
-        return 0
+    import rivia_routines
+    return await asyncio.to_thread(rivia_routines.waiting_notes_count)
+
+
+async def _approvals():
+    import rivia_approval_feed
+    return await asyncio.to_thread(rivia_approval_feed.waiting_count)
+
+
+async def _plugins(use):
+    import rivia_plugins
+    return await asyncio.to_thread(rivia_plugins.for_turn, use, mark=False)
+
+
+async def _independent(timing, use, *, parallel=True):
+    async def optional(name, fn, *args):
+        try:
+            return await timing.measure(name, fn(*args))
+        except Exception:
+            return None
+
+    jobs = [("notes", _run_routine_notes_waiting), ("approvals", _approvals)]
+    if use:
+        jobs.append(("plugins", _plugins, use))
+    if parallel:
+        return await asyncio.gather(*(optional(*job) for job in jobs))
+    return [await optional(*job) for job in jobs]
 
 
 async def context(request: Request):
@@ -244,70 +301,97 @@ async def context(request: Request):
             if use:
                 out.update(rivia_plugins.private_for_turn(use))
             return JSONResponse(out)
-        record = request.query_params.get("preview") != "1"
-        if record and request.method == "HEAD":
-            # A probe must not execute a pending memory command. Keep the
-            # pre-existing off-switch path unchanged.
-            from adaptive import bridge
-            if bridge.enabled():
-                record = False
-        line_res, mem_res = await asyncio.gather(
-            _run_line(after),
-            _run_memory(after, record, request.query_params.get("mem_max"), request.query_params.get("live") == "1", request.query_params.get("chat")),
-            return_exceptions=True,
-        )
-        for r in (line_res, mem_res):
-            if isinstance(r, BaseException) and not isinstance(r, Exception):
-                raise r
-        line_err = isinstance(line_res, Exception)
-        mem_err = isinstance(mem_res, Exception)
-        if line_err and mem_err:
-            return _err(500, "internal", "%s; %s" % (type(line_res).__name__, type(mem_res).__name__))
-        if line_err:
-            out = {
-                "ok": True,
-                "line": "",
-                "shadow": False,
-                "style": "",
-                "delivery": {"voice": "", "text": ""},
-                "caution": "",
-                "permissions": "",
-                "read": "error",
-            }
-            if after is not None:
-                out["waited_ms"] = 0
-        else:
-            out = dict(line_res)
-            out["ok"] = True
-        out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
-        tone = out["memory"].pop("_adaptive_delivery", None)
-        if tone:
-            delivery = dict(out.get("delivery") or {})
-            delivery["voice"] = "Speak calmly in plain words. Skip laughter, jokes and playful tags."
-            if tone == "overload":
-                delivery["voice"] += " Give one practical step. At most one soft tag in the whole reply."
-            out["delivery"] = delivery
-        out["actions"] = await _run_actions(record)
-        out["routine_notes_waiting"] = await _run_routine_notes_waiting()
-        try:
-            import rivia_approval_feed
-            out["approvals_waiting"] = await asyncio.to_thread(rivia_approval_feed.waiting_count)
-        except Exception:  # noqa: BLE001
-            out["approvals_waiting"] = 0
-        try:
-            import rivia_speak
-            out["talk"] = await asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD")
-        except Exception:
-            out["talk"] = {"waiting": 0, "held": 0, "mode": "wait"}
-        if use:
-            try:
-                out.update(await asyncio.to_thread(rivia_plugins.for_turn, use, mark=False))
-            except Exception:  # noqa: BLE001
-                res = {"ok": False, "name": None, "reason": "Plugins couldn't be read right now."}
-                out.update({"plugin": res, "plugins": [res]})
-        return JSONResponse(out)
+        # A HEAD probe has no reply body to deliver a pending action or acknowledgement.
+        record = request.method == "GET" and request.query_params.get("preview") != "1"
+        timing = perf.Turn()
+        with timing.tracking():
+            out, outcome = await _assemble(request, after, record, use, timing)
+        background = None
+        if record and after and request.method == "GET" and perf.enabled():
+            report = timing.report(outcome)
+            if request.query_params.get("timing") == "1":
+                out["timing"] = report
+            background = BackgroundTask(perf.save, store.db_path("turn-timing"), report)
+        return JSONResponse(out, status_code=500 if outcome == "error" else 200, background=background)
     except Exception as e:  # noqa: BLE001
         return _err(500, "internal", type(e).__name__)
+
+
+async def _assemble(request, after, record, use, timing):
+    cue = None
+    if (perf.enabled() and after and len(after) <= 80 and record and request.method == "GET"
+            and request.query_params.get("fast") == "1" and request.query_params.get("live") != "1"):
+        import rivia_line_wait
+        cue = await timing.measure("message_wait", rivia_line_wait.words_cue(after))
+        timing.fast = cue != "voice"
+        if cue is None:
+            perf.fallback("late_words")
+    parallel = perf.enabled()
+    jobs = [timing.measure("line", _run_line(after)),
+            timing.measure("memory", _run_memory(after, record, request.query_params.get("mem_max"),
+                                                  request.query_params.get("live") == "1",
+                                                  request.query_params.get("chat")))]
+    if parallel:
+        jobs.append(_independent(timing, use))
+    results = await asyncio.gather(*jobs, return_exceptions=True)
+    for r in results:
+        if isinstance(r, BaseException) and not isinstance(r, Exception):
+            raise r
+    line_res, mem_res = results[:2]
+    line_err = isinstance(line_res, Exception)
+    mem_err = isinstance(mem_res, Exception)
+    if line_err and mem_err:
+        return {"ok": False, "code": "internal", "error": "%s; %s" % (type(line_res).__name__, type(mem_res).__name__)}, "error"
+    if line_err:
+        out = {
+            "ok": True,
+            "line": "",
+            "shadow": False,
+            "style": "",
+            "delivery": {"voice": "", "text": ""},
+            "caution": "",
+            "permissions": "",
+            "read": "error",
+        }
+        if after is not None:
+            out["waited_ms"] = 0
+    else:
+        out = dict(line_res)
+        out["ok"] = True
+    out["memory"] = {"ok": False, "code": "internal"} if mem_err else mem_res
+    tone = out["memory"].pop("_adaptive_delivery", None)
+    if tone:
+        delivery = dict(out.get("delivery") or {})
+        delivery["voice"] = "Speak calmly in plain words. Skip laughter, jokes and playful tags."
+        if tone == "overload":
+            delivery["voice"] += " Give one practical step. At most one soft tag in the whole reply."
+        out["delivery"] = delivery
+    if timing.fast and not line_err:
+        try:
+            await asyncio.to_thread(_finish_fast, after, out, cue, tone)
+        except Exception:
+            pass
+    # Normalize optional metadata before consuming a decision. A failed
+    # counter cannot turn the response into a 500 after an action was claimed.
+    counts = results[2] if parallel else await _independent(timing, use, parallel=False)
+    if not isinstance(counts, list) or len(counts) != 2 + bool(use):
+        counts = [0, 0, None]
+    notes, approvals = [v if type(v) is int and v >= 0 else 0 for v in counts[:2]]
+    if use:
+        plugins = counts[2]
+        if not isinstance(plugins, dict):
+            error = {"ok": False, "name": None, "reason": "Plugins couldn't be read right now."}
+            plugins = {"plugin": error, "plugins": [error]}
+    out["actions"] = await timing.measure("actions", _run_actions(record))
+    out["routine_notes_waiting"], out["approvals_waiting"] = notes, approvals
+    try:
+        import rivia_speak
+        out["talk"] = await timing.measure("talk", asyncio.to_thread(rivia_speak.context, preview=not record or request.method == "HEAD"))
+    except Exception:
+        out["talk"] = {"waiting": 0, "held": 0, "mode": "wait"}
+    if use:
+        out.update(plugins)
+    return out, "partial" if line_err or mem_err else "ok"
 
 
 def routes():

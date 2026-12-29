@@ -247,8 +247,6 @@ def seed():
                                        ("imp-done", "accepted", at(2026, 8, 1, 9), "item accepted long ago")):
             mc.execute("insert into import_items(import_id, text, kind, state, created_at, decided_at) values "
                        "(?, ?, 'fact', ?, ?, ?)", (iid, text, state, when, when if state != "pending" else None))
-        mc.execute("create table memory_vectors(memory_id integer primary key, text_hash text not null, model text not null, "
-                   "vec blob not null)")
         mc.execute("insert into memory_vectors values (1, 'h', 'm', x'00')")
     finally:
         mc.close()

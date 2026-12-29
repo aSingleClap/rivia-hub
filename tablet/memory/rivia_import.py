@@ -830,6 +830,8 @@ def decide(body, now=None):
             if con.in_transaction:
                 con.execute("rollback")
             raise
+        import rivia_embed
+        rivia_embed.request_index()
         if action == "undo_import":      # today's own lines may still say what these memories said
             import rivia_memory as memory
             for (text,) in con.execute("select m.text from import_items i join memories m on m.id = i.memory_id where "
