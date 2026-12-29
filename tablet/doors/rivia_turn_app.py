@@ -301,13 +301,8 @@ async def context(request: Request):
             if use:
                 out.update(rivia_plugins.private_for_turn(use))
             return JSONResponse(out)
-        record = request.query_params.get("preview") != "1"
-        if record and request.method == "HEAD":
-            # A probe must not execute a pending memory command. Keep the
-            # pre-existing off-switch path unchanged.
-            from adaptive import bridge
-            if bridge.enabled():
-                record = False
+        # A HEAD probe has no reply body to deliver a pending action or acknowledgement.
+        record = request.method == "GET" and request.query_params.get("preview") != "1"
         timing = perf.Turn()
         with timing.tracking():
             out, outcome = await _assemble(request, after, record, use, timing)

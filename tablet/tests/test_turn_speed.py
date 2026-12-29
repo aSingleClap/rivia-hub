@@ -76,7 +76,9 @@ async def checks():
          patch.object(turns, "_run_memory", return_value={"text": "secret-memory", "ok": True}):
         assert "timing" not in await fetch(query, private=True)
         assert "timing" not in await fetch(query + "&preview=1")
-        assert "timing" not in await fetch(query, "HEAD")
+        with patch.object(turns, "_run_actions", return_value=[]) as actions:
+            assert "timing" not in await fetch(query, "HEAD")
+            actions.assert_awaited_once_with(False)
         assert not path.exists()
         out = await fetch(query)
         report = out["timing"]
