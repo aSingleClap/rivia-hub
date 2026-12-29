@@ -115,3 +115,33 @@ def test_self_facts_switched_off_clause():
     print("switched-off clause ok")
 
 test_self_facts_switched_off_clause()
+
+# Cache keys change immediately on an external edit or a live gate change.
+from types import SimpleNamespace
+import json
+
+entry = SimpleNamespace(name="example", kind="reads", summary="before")
+with patch.object(registry, "listed_entries", return_value=[entry]) as live:
+    assert "before" in registry.self_facts_tools_clause()
+    assert "before" in registry.self_facts_tools_clause()
+    assert live.call_count == 2 and registry._tools_clause.cache_info().hits >= 1
+    entry.summary = "after"
+    assert "after" in registry.self_facts_tools_clause()
+    live.return_value = []
+    assert "example" not in registry.self_facts_tools_clause()
+
+choices, _ = toggles._read_file()
+choices["l9.dream"] = False
+assert toggles._read_file()[0].get("l9.dream", True)
+with open(toggles.path() + ".external", "w") as external:
+    json.dump({"version": 1, "choices": {"l9.dream": False}}, external)
+os.replace(toggles.path() + ".external", toggles.path())
+assert toggles._read_file()[0]["l9.dream"] is False
+for i in range(16):
+    with open(toggles.path(), "w") as f:
+        value = "true " if i % 2 else "false"
+        f.write('{"version":1,"choices":{"l9.dream":' + value + '}}')
+    assert toggles._read_file()[0]["l9.dream"] == bool(i % 2)
+os.unlink(toggles.path())
+assert toggles._read_file() == ({}, None)
+print("Live tool gates, changed descriptions and external settings invalidation passed")

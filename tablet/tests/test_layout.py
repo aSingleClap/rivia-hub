@@ -39,7 +39,7 @@ def ok(cond, label):
 
 # ── 1. the layout ──
 LAYOUT = {
-    "core": ["rivia_store", "rivia_time", "rivia_tools", "rivia_toggles", "rivia_auth", "rivia_applogin",
+    "core": ["rivia_perf", "rivia_store", "rivia_time", "rivia_tools", "rivia_toggles", "rivia_auth", "rivia_applogin",
              "rivia_google", "rivia_google_scripts", "rivia_script_guard", "rivia_gcal", "rivia_connectors", "rivia_appkit", "rivia_connector_settings", "rivia_connector_compat", "rivia_taint",
              "rivia_skillbook", "rivia_rules", "rivia_builder", "rivia_routines", "rivia_jobs", "rivia_speak", "rivia_context", "rivia_triggers", "rivia_followups", "rivia_activity",
              "rivia_approval_feed", "rivia_agent_pause", "rivia_agent_usage", "rivia_agent_risk", "rivia_agent_jobs",
@@ -58,7 +58,7 @@ LAYOUT = {
              "rivia_satisfaction", "rivia_area_confidence", "rivia_progress", "rivia_progress_settings",
              "rivia_trend", "rivia_trend_mood", "rivia_goal_limits", "rivia_model_limits", "rivia_usage",
              "rivia_skills", "rivia_drift", "rivia_drift_weekly"],
-    "memory": ["rivia_memory", "rivia_dream", "rivia_embed", "rivia_import", "rivia_notebooks", "rivia_projects"],
+    "memory": ["rivia_memory", "rivia_dream", "rivia_embed", "rivia_embed_worker", "rivia_import", "rivia_notebooks", "rivia_projects"],
 }
 TOP = {"rivia_server.py", "rivia_paths.py"}
 

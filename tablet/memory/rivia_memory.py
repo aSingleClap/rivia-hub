@@ -165,6 +165,8 @@ def today_open():
 def memory_open():
     con = store.connect(MEMORY, MEMORY_SCHEMA)
     _allow_self(con)
+    import rivia_embed
+    con.executescript(rivia_embed.SCHEMA)
     return con
 
 
@@ -640,12 +642,23 @@ def fts_query(text, max_terms=12):
 _STRIP_CHARS = "\t\n\x0b\x0c\r "
 
 
-def search_today(con, text, limit=SEARCH_MAX, *, skip_web_note=False):
+def search_today(con, text, limit=SEARCH_MAX, *, skip_web_note=False, prefer_chat=None):
     """Day-log rows that best match text, best first: [{id, at, kind, text}]."""
     q = fts_query(text)
     if not q:
         return []
-    if skip_web_note:
+    if skip_web_note and prefer_chat:
+        rows = con.execute(
+            "select e.id, e.at, e.kind, e.text from events_fts f join events e on e.id = f.rowid "
+            "where events_fts match ? and e.kind in ('message','reply','tool') "
+            "and not (e.kind = 'reply' and trim(e.text, ?) = ?) "
+            "order by (instr(lower(e.text), lower(?)) > 0) desc, "
+            # FTS5 scores are negative. A modest chat boost breaks near ties
+            # without letting a common word outrank a specific match elsewhere.
+            "bm25(events_fts) * case when e.chat_id=? then 1.3 else 1 end, e.at desc, e.id desc limit ?",
+            (q, _STRIP_CHARS, WEB_REPLY_NOTE, text.strip(), prefer_chat, int(limit)),
+        ).fetchall()
+    elif skip_web_note:
         rows = con.execute(
             "select e.id, e.at, e.kind, e.text from events_fts f join events e on e.id = f.rowid "
             "where events_fts match ? and not (e.kind = 'reply' and trim(e.text, ?) = ?) "
@@ -661,14 +674,19 @@ def search_today(con, text, limit=SEARCH_MAX, *, skip_web_note=False):
     return [{"id": r[0], "at": r[1], "kind": r[2], "text": r[3]} for r in rows]
 
 
-def search_memories(con, text, limit=SEARCH_MAX):
+def search_memories(con, text, limit=SEARCH_MAX, *, prefer_exact=False):
     """Active long-term memories that best match text, best first."""
     q = fts_query(text)
     if not q:
         return []
+    order = "bm25(memories_fts)"
+    params = (q, int(limit))
+    if prefer_exact:
+        order = "(instr(lower(m.text), lower(?)) > 0) desc, bm25(memories_fts), m.updated_at desc, m.id desc"
+        params = (q, text.strip(), int(limit))
     rows = con.execute("select m.id, m.kind, m.text, m.about, m.happened from memories_fts f "
                        "join memories m on m.id = f.rowid where memories_fts match ? and m.status = 'active' "
-                       "order by bm25(memories_fts) limit ?", (q, int(limit))).fetchall()
+                       "order by " + order + " limit ?", params).fetchall()
     return [{"id": r[0], "kind": r[1], "text": r[2], "about": r[3], "happened": r[4]} for r in rows]
 
 

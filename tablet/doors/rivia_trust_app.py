@@ -376,7 +376,19 @@ def _post_only(fn, after=None):
                 return bad
             status, reply = fn(body)
             later = after(body, status) if after else None
-            return JSONResponse(reply, status_code=status,
+            headers = {}
+            if fn is handle_words and status == 200 and isinstance(body, dict):
+                from adaptive import bridge
+                import rivia_perf
+                if body.get("text") == bridge.COMMAND:
+                    headers["X-Rivia-Memory-Command"] = "1"
+                if rivia_perf.enabled():
+                    try:
+                        import rivia_line_wait
+                        rivia_line_wait.mark_words(body, interpret=later is not None)
+                    except Exception:
+                        pass  # A cue must never prevent the accepted copy or its background read.
+            return JSONResponse(reply, status_code=status, headers=headers,
                                 background=BackgroundTask(later) if later else None)
         except Exception as e:  # noqa: BLE001  (a broken file must not take the server down)
             return _err(500, "internal", type(e).__name__)

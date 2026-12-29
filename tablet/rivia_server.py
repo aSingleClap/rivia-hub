@@ -162,10 +162,21 @@ def public_app():
             routine_task = start_routine_runner()
             # Wave 3: the history timer (nightly cut, only when Jordan chose a length; RIVIA_HISTORY=0 keeps it off).
             history_task = start_history_timer()
+            import rivia_embed as embed
+            embed_task = asyncio.create_task(
+                embed.worker.supervise(embed.MODEL_PATH, embed.THREADS, embed.worker_available),
+                name="rivia-embedding")
+            index_task = asyncio.create_task(embed.index_loop(), name="rivia-memory-index")
             agent_job_task = asyncio.create_task(agent_job_sweep_loop(), name="rivia-agent-job-sweep")
             try:
                 yield
             finally:
+                index_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await index_task
+                embed_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await embed_task
                 if history_task is not None:
                     history_task.cancel()
                     with suppress(asyncio.CancelledError, Exception):

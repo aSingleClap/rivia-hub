@@ -18,7 +18,10 @@ import json
 import os
 import sqlite3
 import sys
-from typing import Callable, Literal
+from functools import lru_cache
+from typing import Callable, Literal, NamedTuple
+
+import rivia_perf
 
 import rivia_agent_pause as agent_pause
 import rivia_connector_compat as compat
@@ -1500,9 +1503,23 @@ _GROUPED = (
 _GROUPED_NAMES = frozenset(n for _, ns in _GROUPED for n in ns)
 
 
+class _Description(NamedTuple):
+    name: str
+    kind: str
+    summary: str
+
+
 def self_facts_tools_clause() -> str:
     """Build the tool-listing sentence for rivia_memory_app.SELF_FACTS from the live registry."""
-    all_listed = listed_entries()
+    # Resolve all live gates on every call. Cache only rendered wording for
+    # the current descriptions, never functions, permission decisions or rows.
+    entries = tuple(_Description(e.name, e.kind, e.summary) for e in listed_entries())
+    render = _tools_clause if rivia_perf.enabled() else _tools_clause.__wrapped__
+    return render(entries)
+
+
+@lru_cache(maxsize=1)
+def _tools_clause(all_listed):
     entries = [e for e in all_listed if e.name not in _GROUPED_NAMES]
     grouped = []
     for label, names in _GROUPED:

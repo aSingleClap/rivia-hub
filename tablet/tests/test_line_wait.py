@@ -53,6 +53,9 @@ def ok(cond, label):
 print("1. rivia_line_wait on its own")
 lw.mark_done("a1", now=1000.0)
 ok(lw.is_done("a1"), "a mark is seen")
+from unittest.mock import patch
+with patch("rivia_store.rivia_dir", return_value=TMP + "/other"):
+    ok(not lw.is_done("a1"), "an unrelated data directory cannot release a deep-read wait")
 lw.mark_done("a2", now=1000.0 + lw.KEEP_S + 1)
 ok(not lw.is_done("a1") and lw.is_done("a2"), "marks older than KEEP_S are dropped")
 for bad in (None, "", "x" * 81, 5):
@@ -186,6 +189,22 @@ took = time.monotonic() - t0
 ok(st == 200 and r["read"] == "timeout" and r["line"] == "Your mood right now: calm, nothing pulling at you." and lw.WAIT_S - 0.1 <= took < lw.WAIT_S + 0.7,
    "a message the tablet never got: waits %.1f s, then the line as it stands (%.2f s)" % (lw.WAIT_S, took))
 
+STAND.update(fail=False, sleep=1.4)
+out = {}
+th = threading.Thread(target=get_line_in_thread, args=("/phone/v1/turn/context?after=typed&fast=1&timing=1", out))
+th.start()
+time.sleep(0.1)
+http("/phone/v1/turn/words", {"message_id": "typed", "text": "I'm overwhelmed"})
+th.join(10)
+st, fast = out["reply"]
+ok(st == 200 and fast["read"] == "skipped" and out["took"] < 1.3 and not lw.is_done("typed"),
+   "fast typed context precedes the deep read (%.2f s)" % out["took"])
+ok("one practical step" in fast["style"] and "one practical step" in fast["delivery"]["text"]
+   and fast["timing"]["ms"]["message_wait"] >= 50, "same-message cue wins while the words copy races")
+ok(asyncio.run(lw.wait_for("typed"))[0] == "done" and STAND["seen"].count("typed") == 1,
+   "the deeper read still finishes exactly once")
+lw.mark_words({"message_id":"quote","text":'She said "I am overwhelmed"'}, True)
+ok(asyncio.run(lw.words_cue("quote")) != "overwhelmed", "someone else's mood isn't his")
 STAND.update(fail=True, sleep=0.1)
 out = {}
 th = threading.Thread(target=get_line_in_thread, args=("/phone/v1/turn/context?after=m-2", out))

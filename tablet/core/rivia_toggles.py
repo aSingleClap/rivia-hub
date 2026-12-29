@@ -21,6 +21,7 @@
 #   - Standard library only at import time: the collector loads this, and its test checks it pulls in no sign-in,
 #     tool or emotion-button code. Step 7's reading settings are imported only when the Flash switch is read or set.
 import json
+from functools import lru_cache
 import os
 import time
 
@@ -217,6 +218,7 @@ def _refresh():
     DEFAULTS.update(new_defaults)
     for gone in [k for k in list(DEFAULTS) if k not in new_defaults]:
         DEFAULTS.pop(gone, None)
+    _known_choices.cache_clear()
 
 
 def add_connector_switch(name, title):
@@ -455,14 +457,17 @@ def _norm_switch_id(piece_id):
 
 # ---------- Jordan's choices ----------
 
-def _read_file_parts():
+def _read_file_parts(contents=None):
     """(known_choices, unknown_choices, problem or None, file_broken).
     Missing file: no choices. Broken file, wrong shape, known non-switch/Flash entry, or non-bool value for
     a known id: falls back to code defaults with a plain problem. Unknown ids are ignored for state (with a
     plain note in problem) and kept in the file so saved connector switches survive when a connector isn't loaded."""
     try:
-        with open(path()) as f:
-            raw = json.load(f)
+        if contents is None:
+            with open(path()) as f:
+                raw = json.load(f)
+        else:
+            raw = json.loads(contents)
     except FileNotFoundError:
         return {}, {}, None, False
     except (OSError, ValueError) as e:
@@ -494,9 +499,29 @@ def _read_file_parts():
     return known, unknown, problem, False
 
 
+@lru_cache(maxsize=2)
+def _known_choices(contents, switches):
+    # Same-size in-place writes can share even the nanosecond timestamps on
+    # Android. Parse exactly the bytes just read and key on those bytes.
+    known, _, problem, broken = _read_file_parts(contents)
+    if broken:
+        raise ValueError("retry uncached")
+    return tuple(known.items()), problem
+
+
 def _read_file():
     """({id: bool}, problem or None). Missing file: no choices. Broken file: no choices and a plain problem.
     Unknown ids are ignored for state (noted in problem) without resetting known switches."""
+    import rivia_perf
+    if rivia_perf.enabled():
+        try:
+            with open(path(), "rb") as f:
+                pairs, problem = _known_choices(f.read(), tuple(SWITCHES))
+            return dict(pairs), problem
+        except FileNotFoundError:
+            return {}, None
+        except (OSError, ValueError):
+            pass
     known, _unknown, problem, _broken = _read_file_parts()
     return known, problem
 
@@ -645,6 +670,7 @@ def _atomic_write(obj):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path())
+    _known_choices.cache_clear()
     try:  # make the rename itself durable where the platform allows it
         fd = os.open(rivia_dir(), os.O_RDONLY)
         try:
@@ -733,4 +759,7 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
     row = {"at": int(now), "who": door, "action": "set", "changes": [{"what": piece_id, "old": old, "new": on}],
            "note": note}
     _append_log(row)
+    if on and piece_id in ("l9", "l9.recall", "l9.meaning"):
+        import rivia_embed
+        rivia_embed.request_index()
     return {"changes": row["changes"]}

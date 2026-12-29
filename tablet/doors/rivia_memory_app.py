@@ -19,6 +19,7 @@ import json
 import time
 
 import rivia_time as rtime
+import rivia_perf as perf
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -402,15 +403,22 @@ def context_view(after=None, now=None, record=True, limit=None, private=False, l
             gone = memory.forgotten(tcon)
             lately = _lately(tcon, gone, chat_id or chat, now) if live else []
             more = 40 if gone else 0            # look further, so what's left out doesn't crowd out the rest
-            today = [h for h in memory.search_today(tcon, his, limit=TODAY_HITS_MAX + 4 + more, skip_web_note=True)
+            # Masked control text has no relevance to lexical or semantic recall.
+            lookup = his if not perf.fast() or his not in (bridge.COMMAND, bridge.PRIVATE) else ""
+            today = [h for h in memory.search_today(tcon, lookup, limit=TODAY_HITS_MAX + 4 + more,
+                                                    skip_web_note=True, prefer_chat=chat_id if perf.fast() else None)
                      if h["kind"] in ("message", "reply", "tool") and not gone.hides(h["text"], h["id"])
-                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))][:TODAY_HITS_MAX + 4] if his else []
-            for h in today:
-                # Its place in the whole day log by time (rows can be logged late), so the '(...)' gaps are true.
-                h["pos"] = tcon.execute("select count(*) from events where at < ? or (at = ? and id < ?)",
-                                        (h["at"], h["at"], h["id"])).fetchone()[0]
-                in_chat = tcon.execute("select chat_id from events where id = ?", (h["id"],)).fetchone()[0]
-                h["elsewhere"] = bool(chat_id and in_chat and in_chat != chat_id)
+                     and not (h["kind"] == "reply" and memory.is_web_reply_note(h["text"]))][:TODAY_HITS_MAX + 4] if lookup else []
+            if today:
+                # Compute adjacency by event time, including late copies, in one round trip.
+                ids = [h["id"] for h in today]
+                meta = {row[0]: row[1:] for row in tcon.execute(
+                    "select e.id, e.chat_id, (select count(*) from events p where "
+                    "p.at < e.at or (p.at=e.at and p.id<e.id)) from events e where e.id in (%s)"
+                    % ",".join("?" * len(ids)), ids)}
+                for h in today:
+                    in_chat, h["pos"] = meta.get(h["id"], (None, h["id"]))
+                    h["elsewhere"] = bool(chat_id and in_chat and in_chat != chat_id)
         finally:
             tcon.close()
         mcon = memory.memory_open()
@@ -435,20 +443,24 @@ def context_view(after=None, now=None, record=True, limit=None, private=False, l
                 lines.append(line)
                 used.append(mid)
                 size += len(line)
-            raw_hits = [h for h in memory.search_memories(mcon, his, limit=HITS_MAX + PROFILE_MAX + more)
-                        if not gone.hides("%s %s" % (h["text"], h["about"] or ""))] if his else []
+            raw_hits = [h for h in memory.search_memories(mcon, lookup, limit=HITS_MAX + PROFILE_MAX + more,
+                                                            prefer_exact=perf.fast())
+                        if not gone.hides("%s %s" % (h["text"], h["about"] or ""))] if lookup else []
             hits = [h for h in raw_hits if h["id"] not in used][:HITS_MAX]
             about = memory.names_in(his)
             proj_hits = [h for h in raw_hits if about & memory.names_in("%s %s" % (h["text"], h["about"] or ""))]
             # 9.5 (Dec 4): memories close in meaning, found on the tablet, merged after the word matches
-            if his:
+            if lookup and (not perf.fast() or len(hits) < HITS_MAX):
                 try:
                     import rivia_embed as embed
                     if embed.available():
-                        embed.index(mcon, limit=5)   # a few new or edited ones; the dream indexes the rest nightly
+                        if not perf.fast() and not embed.background_indexing():
+                            embed.index(mcon, limit=5)
                         seen = set(used) | {h["id"] for h in hits}
                         proj_seen = {h["id"] for h in proj_hits}
-                        for h in embed.search(mcon, his, limit=HITS_MAX + more):
+                        with perf.stage("semantic"):
+                            matches = embed.search(mcon, lookup, limit=HITS_MAX + more)
+                        for h in matches:
                             if gone.hides("%s %s" % (h["text"], h.get("about") or "")):
                                 continue
                             if h["id"] not in proj_seen:
@@ -516,8 +528,9 @@ def context_view(after=None, now=None, record=True, limit=None, private=False, l
             health = ""
         delivery = set()
         result = {}
-        extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
-                                         channel=channel, hides=gone.hides if gone else None, live=live)
+        with perf.stage("adaptive"):
+            extra, isolated = bridge.context(his, after, chat_id, now, room[0] - 2, record, delivery, result,
+                                             channel=channel, hides=gone.hides if gone else None, live=live)
         if result:
             out["adaptive_result"] = result
         if "calm" in delivery:
@@ -650,7 +663,7 @@ def store_meta(con, key, value=None):
 async def context_after(after=None, record=True, limit=None, live=False, chat=None):
     """M5 recall for one reply: waits up to 1.5 s for after to reach today.db, then runs context_view in a thread."""
     import asyncio
-    if after:
+    if after and not perf.fast():
         # The words copy logs his message as it arrives; recall needs only that, not the Flash read, so it runs
         # alongside the mood line's wait instead of after it (Dec 4, with 9.5's search by meaning).
         import rivia_memory as memory
@@ -724,6 +737,8 @@ def handle_item(body, now=None):
         con.execute("commit")
     finally:
         con.close()
+    import rivia_embed
+    rivia_embed.request_index()
     memory.put_away(said[0], text if body["action"] == "edit" else None)    # today's own lines still say it
     return 200, {"ok": True, "id": body["id"], "action": body["action"]}
 
