@@ -17,6 +17,8 @@ DEFAULT_SETTINGS = {
     "quiet_start": "23:30",
     "quiet_end": "09:00",
     "ringer_silent_blocks": True,
+    "foreground_skip_in_call": True,
+    "foreground_skip_dnd": True,
 }
 _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 NEVER_WITHOUT_JORDAN = {
@@ -48,15 +50,15 @@ create table if not exists talk_queue(
 
 
 def _settings(db):
-    values = dict(db.execute(
-        "select key, value from meta where key in "
-        "('speak_quiet_start', 'speak_quiet_end', 'speak_ringer_silent_blocks')"
-    ))
-    return {
-        "quiet_start": values.get("speak_quiet_start", DEFAULT_SETTINGS["quiet_start"]),
-        "quiet_end": values.get("speak_quiet_end", DEFAULT_SETTINGS["quiet_end"]),
-        "ringer_silent_blocks": values.get("speak_ringer_silent_blocks", "True") == "True",
-    }
+    keys = tuple("speak_" + key for key in DEFAULT_SETTINGS)
+    placeholders = ", ".join("?" for _ in keys)
+    values = dict(db.execute(f"select key, value from meta where key in ({placeholders})", keys))
+    settings = DEFAULT_SETTINGS.copy()
+    for key, default in DEFAULT_SETTINGS.items():
+        stored = values.get("speak_" + key)
+        if stored is not None:
+            settings[key] = stored == "True" if isinstance(default, bool) else stored
+    return settings
 
 
 def get_settings():
@@ -69,11 +71,11 @@ def get_settings():
 
 def update_settings(changes):
     if not isinstance(changes, dict) or changes.keys() - DEFAULT_SETTINGS.keys():
-        raise ValueError("send quiet_start, quiet_end and ringer_silent_blocks only")
+        raise ValueError("send Speaking up settings only: " + ", ".join(DEFAULT_SETTINGS))
     for key, value in changes.items():
-        if key == "ringer_silent_blocks":
+        if isinstance(DEFAULT_SETTINGS[key], bool):
             if type(value) is not bool:
-                raise ValueError("ringer_silent_blocks must be true or false")
+                raise ValueError(f"{key} must be true or false")
         elif not isinstance(value, str) or not _CLOCK.fullmatch(value):
             raise ValueError(f"{key} must be HH:MM")
     if not changes:
@@ -469,7 +471,13 @@ def may_speak(now=None, *, action="my_talk_queue", preview=False, counts=None):
     if held and not fresh:
         return {"mode": "wait", "why": "ignored"}
     p = routines.get_presence(now=ts)
-    if not p or p.get("in_call") or p.get("dnd"):
+    if not p:
+        return {"mode": "wait", "why": "unavailable"}
+    foreground = p.get("app_open", False)
+    if (
+        (p.get("in_call") and (not foreground or settings["foreground_skip_in_call"]))
+        or (p.get("dnd") and (not foreground or settings["foreground_skip_dnd"]))
+    ):
         return {"mode": "wait", "why": "unavailable"}
     try:
         result = rules.evaluate([{"tool": action}], now=ts, origin="proactive")
