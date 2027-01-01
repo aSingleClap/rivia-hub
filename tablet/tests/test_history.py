@@ -44,6 +44,7 @@ _paths.add_code_to_path()
 
 import rivia_agent_jobs as agent_jobs  # noqa: E402
 import rivia_followups as followups  # noqa: E402
+import rivia_checkin_proof as proof  # noqa: E402
 import rivia_history as history  # noqa: E402
 import rivia_history_app as app  # noqa: E402
 import rivia_import as rimport  # noqa: E402
@@ -1044,6 +1045,71 @@ ok(all(w not in json.dumps(after) for w in ("fresh words from today", "fresh not
 ok(history._pending() == [], "nothing is left to clear")
 ok(history.tick(at(2026, 12, 25, 5, 0)) is None, "and off means off: nothing else runs")
 ok(S["m6"] not in event_ids(), "today's unsorted message was deleted at once")
+
+print("\nCheck-in proof deletion")
+
+
+def seed_proof():
+    samples = [
+        ("m1", at(2026, 12, 10, 10)),
+        ("m2", at(2026, 12, 10, 14)),
+        ("m3", at(2026, 12, 11, 0, 10)),
+        ("m6", at(2026, 12, 22, 9)),
+        ("ancient", at(2026, 8, 2, 9)),
+    ]
+    c = connect(proof.DB)
+    try:
+        c.executescript(proof.SCHEMA)
+        for mid, when in samples:
+            c.execute("insert into messages values (?, ?, ?, ?, '[]')", (mid, when, mid, "fixture wording " + mid))
+            c.execute("insert into checkins values (?, ?, '{}', ?)",
+                      (mid, when + proof.KEEP_S, json.dumps([(mid, when, mid, {"value": -0.9})])))
+        c.execute("insert into checkins values ('mixed', ?, '{}', ?)",
+                  (NOW + 60, json.dumps([("m1", samples[0][1], None, {}), ("m2", samples[1][1], "m2", {})])))
+    finally:
+        c.close()
+
+
+for selection, expected in (({"chat_id": "chatA"}, {"m2", "m6", "ancient"}),
+                            ({"day": D}, {"m3", "m6", "ancient"}),
+                            ({"day": TODAY}, {"m1", "m2", "m3", "ancient"})):
+    seed()
+    seed_proof()
+    pv = history.preview(**selection, now=NOW)
+    st, rep = history.delete(pv["token"], now=NOW + 1)
+    ok(st == 200 and rep["ok"], "History delete with proof: %s" % selection)
+    ok(ids(proof.DB, "messages", "message_id") == expected, "only selected raw proof is erased")
+    expected_checkins = expected | ({"mixed"} if "m1" in expected else set())
+    ok(ids(proof.DB, "checkins", "source_id") == expected_checkins, "check-ins using erased contributors are erased")
+
+
+def fail_proof_delete(sid):
+    if sid == "saved_wording":
+        raise RuntimeError("interrupted proof deletion")
+
+
+seed()
+seed_proof()
+pv = history.preview(chat_id="chatA", now=NOW)
+history._TEST_HOOK = fail_proof_delete
+try:
+    st, rep = history.delete(pv["token"], now=NOW + 1)
+finally:
+    history._TEST_HOOK = None
+ok(st == 200 and not rep["ok"] and "saved_wording" in rep["failed"], "reports interrupted proof deletion")
+ok(SEEDED["m1"] in event_ids() and "m1" in ids(proof.DB, "messages", "message_id"),
+   "interrupted chat deletion preserves proof and the message links for a retry")
+pv = history.preview(chat_id="chatA", now=NOW + 2)
+st, rep = history.delete(pv["token"], now=NOW + 3)
+ok(st == 200 and rep["ok"] and "m1" not in ids(proof.DB, "messages", "message_id"), "retry erases the proof")
+
+seed()
+seed_proof()
+history.set_months(3)
+age = history.prune(now=NOW)
+ok(not age["failed"], "History age deletion with proof")
+ok(ids(proof.DB, "messages", "message_id") == {"m1", "m2", "m3", "m6"}, "age deletes only older proof messages")
+ok(ids(proof.DB, "checkins", "source_id") == {"m1", "m2", "m3", "m6", "mixed"}, "age deletes older check-in records")
 
 # ================================================================ 12. static: no mood, no model tool, no paywall
 print("\n12. static")
