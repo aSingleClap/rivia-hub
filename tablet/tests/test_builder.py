@@ -769,13 +769,13 @@ try:
             expected_tools = {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
+                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
                 "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins",
                 "calendar_list_events", "calendar_find_free_time", "calendar_reminder_list",
                 "gmail_check_important", "gmail_read_email", "gmail_search_email",
             }
             ok(set(tool_objs) == expected_tools,
-               "tools/list matches live built-ins + calendar/gmail reads (17): %s" % sorted(tool_objs))
+               "tools/list matches live built-ins + calendar/gmail reads (%d): %s" % (len(expected_tools), sorted(tool_objs)))
 
             for tname in ("request_blueprint", "my_blueprints"):
                 desc = (tool_objs[tname].description or "").lower()

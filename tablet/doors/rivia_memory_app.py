@@ -183,8 +183,8 @@ _MOOD_TOOLS_SENTENCE = (
 )
 
 _CHECKIN_SENTENCE = (
-    "Say he's been sounding a certain way or using certain words only when a saved check-in supports it. "
-    "For proof or 'like what?', call checkin_evidence and quote its record. Say when no proof is saved. "
+    "Use saved check-in proof for claims about his tone or wording. For proof or 'like what?', "
+    "call checkin_evidence and quote its record. Say if none is saved. "
 )
 
 
