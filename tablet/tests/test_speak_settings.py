@@ -2,7 +2,8 @@
 import os
 import tempfile
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from itertools import product
 from pathlib import Path
 
 tmp = tempfile.TemporaryDirectory()
@@ -38,7 +39,10 @@ def local(hour, minute=0):
     return datetime(2026, 12, 15, hour, minute)
 
 
-defaults = {"ok": True, "quiet_start": "23:30", "quiet_end": "09:00", "ringer_silent_blocks": True}
+defaults = {
+    "ok": True, "quiet_start": "23:30", "quiet_end": "09:00", "ringer_silent_blocks": True,
+    "foreground_skip_in_call": True, "foreground_skip_dnd": True,
+}
 routes = [route for route in rivia_server.phone_routes() if route.path in (phone.SCREEN_PATH, phone.SETTINGS_PATH)]
 assert {route.path for route in routes} == {phone.SCREEN_PATH, phone.SETTINGS_PATH}
 assert phone.handle_get(door="chat")[0] == 403
@@ -62,6 +66,7 @@ with TestClient(auth.build_app(extra_routes=routes)) as client:
         {"quiet_start": "12:00", "quiet_end": "09:60"}, {"quiet_end": "09:00\n"},
         {"quiet_end": 900}, {"quiet_start": None}, {"ringer_silent_blocks": 0},
         {"ringer_silent_blocks": "false"}, {"ringer_silent_blocks": None},
+        {"foreground_skip_in_call": 0}, {"foreground_skip_dnd": "false"},
     ):
         assert client.post(phone.SETTINGS_PATH, headers=headers, json=body).status_code == 400
     assert client.post(phone.SETTINGS_PATH, headers=headers, content="{").status_code == 400
@@ -101,9 +106,27 @@ with TestClient(auth.build_app(extra_routes=routes)) as client:
     assert speech_mode(local(22), ringer_silent=True) == "speak"
     assert speech_mode(local(22), ringer_silent=True, headphones=False) == "notify"
 
+    for skip_call, skip_dnd in product((True, False), repeat=2):
+        overrides = {"foreground_skip_in_call": skip_call, "foreground_skip_dnd": skip_dnd}
+        for key, value in overrides.items():
+            response = client.post(phone.SETTINGS_PATH, headers=headers, json={key: value})
+            assert response.status_code == 200
+        response = client.get(phone.SCREEN_PATH, headers=headers)
+        assert response.json() == {**final, **overrides}
+        for app_open, in_call, dnd in product((True, False), repeat=3):
+            blocked = (in_call and (skip_call or not app_open)) or (dnd and (skip_dnd or not app_open))
+            assert speech_mode(local(12), app_open=app_open, in_call=in_call, dnd=dnd) == (
+                "wait" if blocked else "speak"
+            )
+
+    assert speech_mode(local(12), app_open=True, in_call=True, dnd=True) == "speak"
+    expired = local(12) + timedelta(seconds=routines.PRESENCE_TTL_S)
+    assert speak.may_speak(expired)["mode"] == "wait"
+
 with closing(routines._open_ro()) as db:
     assert dict(db.execute("select key, value from meta where key like 'speak_%'")) == {
         "speak_quiet_start": "22:00", "speak_quiet_end": "22:00", "speak_ringer_silent_blocks": "False",
+        "speak_foreground_skip_in_call": "False", "speak_foreground_skip_dnd": "False",
     }
 
 print("PASS speaking-up settings and app-token routes")
