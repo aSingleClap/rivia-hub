@@ -1049,7 +1049,8 @@ REGISTRY: list[ToolEntry] = [
             "never bring up anything that is not listed here. If the answer says nothing is waiting, tell him so in "
             "one plain sentence; don't make anything up, don't guess that something slipped or was left over from "
             "earlier, and don't call it a queue. When a row includes plugin and plugin_text, use that context to "
-            "bring up the topic. Before saying his writing or tone changed, look up the proof with checkin_evidence. "
+            "bring up the topic. Never claim how he's been sounding or what words he's used unless saved check-in "
+            "proof from checkin_evidence supports it. "
             "If no evidence is saved, ask how he's doing without claiming a change. Wait for him to ask before acting."
         ),
         label="Self",
