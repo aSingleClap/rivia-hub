@@ -582,7 +582,7 @@ async def run_e2e():
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
     }, "with connector.hello OFF (default), tools/list shows only the fifteen built-ins: %s" % sorted(listed_off))
     ok(greet_off == {"ok": False, "code": "switched_off"},
        "calling hello_greet while connector.hello is OFF returns switched_off: %s" % greet_off)
@@ -591,7 +591,7 @@ async def run_e2e():
     ok(st_p0 == 200 and p0["switches"].get("connector.hello") is False
        and not any(sid.startswith("app.") for sid in p0["switches"])
        and p0["tool_budgets"] == {
-           "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_mail_rules": 5, "set_mail_rule": 5, "my_talk_queue": 5,
+           "check_my_plan": 10, "check_myself": 10, "my_blueprints": 5, "my_recent_tool_use": 5, "my_routine_notes": 5, "my_mail_rules": 5, "set_mail_rule": 5, "my_talk_queue": 5, "checkin_evidence": 5,
            "my_triggers": 5, "suggest_trigger": 5, "add_trigger": 5, "my_followups": 5, "track_promise": 5, "close_followup": 5, "my_activity": 5, "hand_off": 5, "my_handoffs": 5, "my_notebooks": 5, "search_notebook": 10, "add_note": 5, "my_plugins": 5,
            "plugin_parts": 5, "my_plugin_drafts": 5, "change_plugin_draft": 5,
            "my_agent_jobs": 5, "request_agent_job": 10,
@@ -618,7 +618,7 @@ async def run_e2e():
     ok(listed_on_locked == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                             "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
                             "request_agent_job", "my_agent_jobs",
-                            "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft", "hello_greet", "hello_peek", "hello_cloud"},
+                            "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft", "hello_greet", "hello_peek", "hello_cloud"},
        "turning connector.hello ON lists only hello reads tools while hello_mark is locked: %s" % sorted(listed_on_locked))
     ok(mark_locked == {"ok": False, "code": "locked"},
        "direct call to locked acting tool hello_mark returns locked: %s" % mark_locked)
@@ -646,7 +646,7 @@ async def run_e2e():
     ok(listed_on == {"check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                      "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
                      "request_agent_job", "my_agent_jobs",
-                     "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft", "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
+                     "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft", "hello_greet", "hello_mark", "hello_peek", "hello_cloud"},
        "unlocking hello_mark makes all hello tools appear in tools/list: %s" % sorted(listed_on))
     mt_map = {t["name"]: t for t in mt_on["tools"]}
     ok(mt_map["hello_greet"]["label"] == "Hello" and mt_map["hello_greet"]["kind"] == "reads"
@@ -771,7 +771,7 @@ try:
            "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
            "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
            "request_agent_job", "my_agent_jobs",
-           "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
+           "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
        },
        "after a loader crash, built-in tools still install and loaded_parts reports the '*' error")
 
@@ -825,7 +825,7 @@ try:
         "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
         "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints",
         "request_agent_job", "my_agent_jobs",
-        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
+        "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
     }, "with real connectors installed and switched off (default), Rivia's door still lists only the 28 built-ins")
 finally:
     os.environ["RIVIA_CONNECTORS_DIR"] = FIXTURE_CONNECTORS

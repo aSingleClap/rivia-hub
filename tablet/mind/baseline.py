@@ -456,7 +456,7 @@ def tokens(text: str) -> list[str]:
     return WORD_RE.findall(text.lower().replace("’", "'"))
 
 
-def lexicon_score(text: str, lex: Lexicon) -> dict:
+def lexicon_score(text: str, lex: Lexicon, *, matches=None) -> dict:
     """Mean V/A/D over matched terms, longest phrase first (v2 has ~10k
     multi-word entries). No negation handling: 'not happy' counts 'happy'."""
     toks = tokens(text)
@@ -467,6 +467,8 @@ def lexicon_score(text: str, lex: Lexicon) -> dict:
             term = " ".join(toks[i:i + n])
             if term in lex.terms:
                 hits.append(lex.terms[term])
+                if matches is not None:
+                    matches.append(dict(zip(("term", *AXES), (term, *hits[-1]))))
                 i += n
                 break
         else:

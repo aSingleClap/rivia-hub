@@ -182,6 +182,11 @@ _MOOD_TOOLS_SENTENCE = (
     "delete on the Memory screen in the Rivia app. Never say you can't do what a tool did or what was dropped. "
 )
 
+_CHECKIN_SENTENCE = (
+    "Say he's been sounding a certain way or using certain words only when a saved check-in supports it. "
+    "For proof or 'like what?', call checkin_evidence and quote its record. Say when no proof is saved. "
+)
+
 
 _LADDER = {
     1: "you file triggers he asks for and they wait for his yes",
@@ -226,7 +231,8 @@ def self_facts():
     import rivia_registry as registry
     head = _SELF_FACTS_HEAD if _dream_on() else _SELF_FACTS_HEAD_A + _DREAM_OFF_SENTENCE + _SELF_FACTS_HEAD_B
     return (head + registry.self_facts_tools_clause() + _SELF_FACTS_TAIL + " "
-            + _speaking_up_sentence() + PLAN_GUIDANCE + _BACKGROUND_SENTENCE + _MOOD_TOOLS_SENTENCE + _howto_sentence()).rstrip()
+            + _speaking_up_sentence() + PLAN_GUIDANCE + _BACKGROUND_SENTENCE + _MOOD_TOOLS_SENTENCE
+            + _CHECKIN_SENTENCE + _howto_sentence()).rstrip()
 
 
 def __getattr__(name):

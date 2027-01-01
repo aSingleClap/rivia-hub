@@ -256,7 +256,9 @@ def handle_words(body, con=None, now=None):
 def reading_after(body, status, now=None):
     """Step 7: once Step 6 has answered the phone, read the same copy for Step 7 (it may read the calendar), then the
     Flash read, all in the background so the phone never waits. Errors stay there: Step 6's answer is already sent."""
-    if not isinstance(body, dict):
+    from rivia_checkin_proof import is_private
+
+    if not isinstance(body, dict) or is_private(body):
         return None
     if body.get("channel") == "voice" and (body.get("partial") is True or not isinstance(body.get("text"), str)
                                            or not body["text"].strip()):

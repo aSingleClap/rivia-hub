@@ -14,7 +14,7 @@
 # Pieces in this file:
 #   7.1 message facts   per typed message, numbers only: when, length, minutes since her reply, clipped or not,
 #                       a correction or not (Step 6's word list), his word-list V/A/D, anything he said about how he
-#                       is ("I'm wiped"). His text is read and dropped. It is never stored here.
+#                       is ("I'm wiped"). Quotable proof lives separately from the reading tables.
 #   7.2 situation       from HMC shift events on his calendar ("Work Shift: HMC"). Only shift start and end times are
 #                       kept; no titles, places or other events.
 #   7.3 his normal      per situation: the middle value and his usual swing for each measure, from his own messages.
@@ -32,7 +32,7 @@
 #   7.10 her mood nudges uncertain valence only. His normal and patterns use the original scores.
 # Left out on purpose: 7.5 mood button (dropped), 7.6 voice scores (not built).
 #
-# Writes body.db only (tables reading_*). Never emotion.db, never a sign-in file. Never an MCP tool.
+# Writes reading_* in body.db and uses rivia_checkin_proof for short-lived evidence.
 import hashlib
 import json
 import math
@@ -282,18 +282,18 @@ def lexicon():
     return _LEX["lex"], _LEX["problem"]
 
 
-def lexicon_vad(text, lex=None):
+def lexicon_vad(text, lex=None, *, matches=None):
     """His word-list V/A/D (-1..+1). None per axis when no word matched. Pulls toward 0; reads "not happy" as happy."""
     if lex is None:
         lex, _ = lexicon()
     if lex is None:
         return {"v": None, "a": None, "d": None, "matched": 0}
     import baseline
-    s = baseline.lexicon_score(text or "", lex)
+    s = baseline.lexicon_score(text or "", lex, matches=matches)
     return {"v": s["v"], "a": s["a"], "d": s["d"], "matched": s["matched"]}
 
 
-def facts(text, *, at, reply_at=None, tune=None, lex=None):
+def facts(text, *, at, reply_at=None, tune=None, lex=None, matches=None):
     """7.1: the numbers kept for one typed message. The text itself is not in the result."""
     import rivia_satisfaction as sat
     t = _tune(tune)
@@ -302,7 +302,7 @@ def facts(text, *, at, reply_at=None, tune=None, lex=None):
     if reply_at is not None and reply_at <= at and at - reply_at <= 12 * 3600:
         gap = round((at - reply_at) / 60.0, 3)
     corr, _ = sat.read_words(text, gap is not None and gap <= sat.AFTER_REPLY_MINUTES)
-    lv = lexicon_vad(text, lex)
+    lv = lexicon_vad(text, lex, matches=matches)
     return {"words": n, "gap_min": gap, "terse": int(n <= t["terse_words"]), "correction": int(corr == -1.0),
             "lex_v": lv["v"], "lex_a": lv["a"], "lex_d": lv["d"], "lex_matched": lv["matched"],
             "said": said_label(text), "personal": int(is_personal(text))}
@@ -440,11 +440,14 @@ def resend_status(body, con=None):
 
 
 def take(body, con=None, now=None, tune=None, lex=None):
-    """The words copy from /phone/v1/turn/words (Step 6.3), read for Step 7. Stores the numbers, drops the text, logs the
-    read. Returns the stored row (no text) for the Flash read to fill in later. Never raises on bad input; returns
-    None when there's nothing to read."""
+    """Read a words copy for Step 7. Returns the numeric row for Flash, or None when there's nothing to read."""
+    import rivia_checkin_proof as proof
+    import rivia_toggles as toggles
+
     now = time.time() if now is None else now
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or proof.is_private(body) or not toggles.runs("l7"):
+        return None
+    if body.get("channel") == "voice" and body.get("partial") is True:
         return None
     mid, text = body.get("message_id"), body.get("text")
     if not isinstance(mid, str) or not mid or len(mid) > 80 or not isinstance(text, str) or not text.strip():
@@ -461,7 +464,8 @@ def take(body, con=None, now=None, tune=None, lex=None):
         at, reply_at = when_sent(body, now)
         if old:
             at = old[0]                  # an edit is sent again with the same id: keep when it was first sent
-        f = facts(text, at=at, reply_at=reply_at, tune=t, lex=lex)
+        matches = [] if body.get("channel", "text") == "text" and toggles.runs("l7.8") else None
+        f = facts(text, at=at, reply_at=reply_at, tune=t, lex=lex, matches=matches)
         sit = situation(con, at, now, tune=t)
         flash = "waiting" if t.get("flash_on", 1) else "off"
         con.execute("insert or replace into reading_messages(message_id, at, day, situation, words, gap_min, terse, "
@@ -469,10 +473,14 @@ def take(body, con=None, now=None, tune=None, lex=None):
                     "values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (mid, at, _day(at), sit, f["words"], f["gap_min"], f["terse"], f["correction"], f["lex_v"],
                      f["lex_a"], f["lex_d"], f["lex_matched"], flash, f["personal"], f["said"], now, h))
-        con.execute("delete from reading_messages where at < ?", (now - t["keep_days"] * 86400,))
+        cutoff = now - t["keep_days"] * 86400
+        con.execute("delete from reading_messages where at < ?", (cutoff,))
+        try:
+            proof.keep_message(con, mid, at, h, text, matches, now, cutoff)
+        except (OSError, sqlite3.Error):
+            pass  # The private store being unavailable must not stop the numeric reading.
         con.execute("delete from reading_log where at < ?", (now - t["keep_days"] * 86400,))
         _apply_tint(con, mid, now, t)
-        import rivia_toggles as toggles
         if toggles.runs("l7.8"):         # 7.8 switched off: no answer read, nothing judged, no question logged
             answer_last_ask(con, text, at, now, mid)
             judge(con, now=now, tune=t, message_id=mid)
@@ -501,19 +509,17 @@ COLS = ("message_id", "at", "day", "situation", "words", "gap_min", "terse", "co
         "lex_matched", "flash_v", "flash_a", "flash_d", "flash_status", "personal", "other_reading", "said", "tinted_v")
 
 
-def _row(r):
-    return dict(zip(COLS, r))
-
-
-def message(con, message_id):
-    r = con.execute("select %s from reading_messages where message_id = ?" % ", ".join(COLS),
+def message(con, message_id, *, with_hash=False):
+    cols = (*COLS, "text_hash") if with_hash else COLS
+    r = con.execute("select %s from reading_messages where message_id = ?" % ", ".join(cols),
                     (message_id,)).fetchone()
-    return _row(r) if r else None
+    return dict(zip(cols, r)) if r else None
 
 
-def messages(con, since):
-    return [_row(r) for r in con.execute("select %s from reading_messages where at >= ? order by at"
-                                         % ", ".join(COLS), (since,)).fetchall()]
+def messages(con, since, *, with_hash=False):
+    cols = (*COLS, "text_hash") if with_hash else COLS
+    return [dict(zip(cols, r)) for r in con.execute("select %s from reading_messages where at >= ? order by at"
+                                                   % ", ".join(cols), (since,))]
 
 
 def mood_of(m, *, raw=False):
@@ -629,15 +635,28 @@ def normals(con, now=None, tune=None):
 
 # ---------- 7.4 how far off ----------
 
+def _measured(m, measure):
+    return mood_of(m)["valence"] if measure == "valence" else value(m, measure)
+
+
+def _run_value(xs, kind):
+    if kind == "rate":
+        return sum(xs) / len(xs)
+    if kind == "log":
+        return math.exp(statistics.median(math.log(max(x, 0.05)) for x in xs))
+    return statistics.median(xs)
+
+
 def distance(run, norm, measure):
     """How far the last few messages are from his normal, in his usual swings. None if no normal or no data."""
-    if not norm.get("enough"):
+    xs = [_measured(m, measure) for m in run]
+    return _distance([x for x in xs if x is not None], norm, measure)
+
+
+def _distance(xs, norm, measure):
+    if not norm.get("enough") or not xs:
         return None
     spec = MEASURES[measure]
-    xs = [mood_of(m)["valence"] if measure == "valence" else value(m, measure) for m in run]
-    xs = [x for x in xs if x is not None]
-    if not xs:
-        return None
     if spec["kind"] == "rate":
         p = norm["rate"]
         swing = max(math.sqrt(p * (1 - p) / len(xs)), spec["floor"])
@@ -655,7 +674,7 @@ def zone(d, tune=None):
 
 def current_run(con, now, tune=None):
     t = _tune(tune)
-    msgs = messages(con, now - t["run_hours"] * 3600)
+    msgs = messages(con, now - t["run_hours"] * 3600, with_hash=True)
     return [m for m in msgs if m["at"] <= now][-int(t["run_size"]):]
 
 
@@ -663,19 +682,26 @@ def read_now(con, now=None, tune=None):
     """7.4: his last few messages against his normal in the situation he's in now."""
     now = time.time() if now is None else now
     t = _tune(tune)
+    return _read_run(con, now, t)[0]
+
+
+def _read_run(con, now, t):
     run = current_run(con, now, t)
     if not run:
-        return None
+        return None, {}, {}
     sit = run[-1]["situation"]
     run = [m for m in run if m["situation"] == sit]
     norms = normals(con, now, t)[sit]["measures"]
     out = {}
+    samples = {}
     for k in MEASURES:
-        d = distance(run, norms[k], k)
+        pairs = [(m, _measured(m, k)) for m in run]
+        samples[k] = [(m, x) for m, x in pairs if x is not None]
+        d = _distance([x for _, x in samples[k]], norms[k], k)
         out[k] = {"zone": zone(d, t), "distance": None if d is None else round(d, 2),
                   "direction": None if d is None or abs(d) < t["bit_off"] else ("up" if d > 0 else "down")}
-    return {"at": run[-1]["at"], "situation": sit, "messages": len(run), "measures": out,
-            "enough": any(n.get("enough") for n in norms.values())}
+    return ({"at": run[-1]["at"], "situation": sit, "messages": len(run), "measures": out,
+             "enough": any(n.get("enough") for n in norms.values())}, samples, norms)
 
 
 # ---------- 7.7 pattern guesses ----------
@@ -1025,8 +1051,8 @@ def judge(con, now=None, tune=None, message_id=None):
     now = time.time() if now is None else now
     t = _tune(tune)
     prepare(con)
-    last = message(con, message_id) if message_id else None
-    rn = read_now(con, now, t)
+    last = message(con, message_id, with_hash=True) if message_id else None
+    rn, samples, norms = _read_run(con, now, t)
     if rn is None:
         return None
     sit = rn["situation"]
@@ -1078,8 +1104,12 @@ def judge(con, now=None, tune=None, message_id=None):
     if off:
         k = max(off, key=lambda x: abs(off[x]["distance"]))
         d = off[k]["direction"]
+        measured = samples[k]
     else:
-        k, d = "valence", "down" if (mood_of(last or {})["valence"] or 0) < 0 else "up"
+        v = mood_of(last or {})["valence"]
+        k, d = "valence", "down" if v is not None and v < 0 else "up"
+        # With no off-normal run, the question uses the triggering message's valence alone.
+        measured = [(last, v)] if last and v is not None else []
     topic = "%s:%s:%s" % (sit, k, d)
     q = question(sit, k, d)
     if last and (any(r.get("message_id") == message_id
@@ -1099,7 +1129,18 @@ def judge(con, now=None, tune=None, message_id=None):
         return {"zone": "ambiguous", "asked": False, "why": "cap"}
     _log(con, "would_ask", now, {"question": q, "triggers": triggers, "read": rn, "message_id": message_id,
                                  "note": "goes in her talk queue; asked only once she has said it"}, sit, topic)
-    _enqueue_checkin(q, sit, k, d, triggers, off, now, topic)
+    if _enqueue_checkin(q, sit, k, d, triggers, off, now, topic):
+        import rivia_checkin_proof as proof
+
+        if measured:
+            spec = MEASURES[k]
+            summary = {"measure": k, "measured": spec["words"], "unit": spec["unit"], "direction": d,
+                       "situation": sit, "usual": norms[k].get("middle"),
+                       "observed": round(_run_value([x for _, x in measured], spec["kind"]), 4)}
+            try:
+                proof.keep_checkin(con, _question_id(topic, now), now, summary, measured)
+            except (OSError, sqlite3.Error):
+                pass
     return {"zone": "ambiguous", "asked": True, "question": q, "triggers": triggers}
 
 
@@ -1145,6 +1186,31 @@ def _open(con):
         return con, False
     import rivia_normal as normal_db
     return normal_db.db_open(), True
+
+
+def checkin_evidence(measure=None, *, now=None):
+    """Read proof for the latest queued or delivered Layer 7 question for the requested measure."""
+    from contextlib import closing
+
+    import rivia_checkin_proof as proof
+    from rivia_store import db_path
+
+    now = time.time() if now is None else now
+    source_id = None
+    measure = measure.strip().lower() if measure else None
+    for sid, (status, _) in reversed(list(_talk_items().items())):
+        parts = sid.split(":")
+        if (status in ("waiting", "told") and len(parts) == 4 and parts[3].isdigit()
+                and (measure is None or measure == parts[1])):
+            if not switched_off(sid):
+                source_id = sid
+            break
+    body = Path(db_path("body")).absolute()
+    try:
+        with closing(sqlite3.connect(body.as_uri() + "?mode=ro", uri=True)) as con:
+            return proof.evidence(con, source_id, now)
+    except sqlite3.Error:
+        return dict(proof.NO_RECORD)
 
 
 ASK_STATES = {"asked": "she asked you this", "waiting": "waiting for a good moment to ask",

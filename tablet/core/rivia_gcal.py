@@ -1026,6 +1026,7 @@ NOT_BACKED_UP = (
     "__pycache__ (compiled Python, rebuilt on start)",
     "*.pid, *.db-wal and *.db-shm (live run files; each .db is copied whole with sqlite's backup API)",
     "~/rivia/today.db (the day log: Jordan's raw messages, kept one day until the nightly dream; Dec 3)",
+    "~/rivia/checkin_proof.db (Jordan's check-in quotations, kept for up to 14 days)",
     "~/rivia/dream_archive (the 3-night safety copies of cleared day logs; Dec 3)",
     "~/rivia/context (sensing history: phone state, places, Wi-Fi, motion; Dec 19)",
     "notifications/lines.db under ~/rivia/connectors or ~/rivia/apps (private notification text)",
@@ -1034,13 +1035,13 @@ NOT_BACKED_UP = (
 # Memory spec (Jordan, Dec 3: "Yes"): the day log holds his raw words for one day and must really be gone once the
 # dream clears it, so it never goes to Drive, the History Ledger, the local snapshots or the .bak* copies. This
 # narrows Nov 23's "include everything" for these files only.
-PRIVATE_DBS = ("today",)
+PRIVATE_DBS = ("today", "checkin_proof")
 PRIVATE_DIRS = ("dream_archive", "context")
 
 
 def _private_file(name):
-    """today.db and anything named after it (today.db.bak-*, today.db-journal)."""
-    return any(name == d + ".db" or name.startswith(d + ".db") for d in PRIVATE_DBS)
+    """Private DBs and their copies and SQLite sidecar files."""
+    return any(name.startswith(d + ".db") for d in PRIVATE_DBS)
 
 
 RETIRED_CODE = ("rivia_sched", "rivia_planner", "rivia_places", "rivia_settings", "rivia_approvals")
@@ -1145,7 +1146,7 @@ def _top_backup_names():
     names = list(BACKUP_DBS)
     try:
         for f in sorted(os.listdir(_store().rivia_dir())):
-            if f.endswith(".db") and f[:-3] not in names and f[:-3] not in PRIVATE_DBS and f[:-3] != STATE_DB \
+            if f.endswith(".db") and f[:-3] not in names and not _private_file(f) and f[:-3] != STATE_DB \
                     and f[:-3] not in RETIRED_DBS:
                 names.append(f[:-3])
     except OSError:
@@ -1180,6 +1181,8 @@ def _db_path(name):
 def _open_part_db(name):
     """The DB to back up, or None when its file is gone or refused (a missing DB is never created)."""
     path = _db_path(name)
+    if _private_file(os.path.basename(path)):
+        return None
     if name in ADAPTIVE_DBS:
         if not _adaptive_ready(path):
             return None
@@ -1286,7 +1289,7 @@ def _app_files(skip_secret=False, only_secret=False):
         full = os.path.join(folder, rel)
         secret = bool(_SECRET_FILE.search(f))
         if ".bak" in f or f == "local.properties" or f.endswith(".pyc") or os.path.islink(full) \
-                or not os.path.isfile(full) or (skip_secret and secret) or (only_secret and not secret):
+                or _private_file(f) or not os.path.isfile(full) or (skip_secret and secret) or (only_secret and not secret):
             continue
         data = _read_file(full)
         if data is not None:
@@ -1385,7 +1388,7 @@ def _files_under(folder, arc_prefix, skip_secret=False, only_secret=False):
             full = os.path.join(root, f)
             secret = bool(_SECRET_FILE.search(f))
             if ".bak" in f or os.path.islink(full) or f.endswith(".pyc") or (skip_secret and secret) \
-                    or (only_secret and not secret):
+                    or _private_file(f) or (only_secret and not secret):
                 continue
             try:
                 with open(full, "rb") as fh:
@@ -1435,7 +1438,7 @@ def archive_entries(kind):
     elif kind == "secrets":
         for f in sorted(os.listdir(dot)) if os.path.isdir(dot) else []:
             full = os.path.join(dot, f)
-            if ".bak" not in f and os.path.isfile(full):
+            if ".bak" not in f and not _private_file(f) and os.path.isfile(full):
                 data = _read_file(full)
                 if data is not None:
                     entries.append(("secrets/rivia-dotdir/" + f, data))
@@ -1450,7 +1453,7 @@ def archive_entries(kind):
         entries += _files_under(_code_dir(), "secrets/code/", only_secret=True)
         for f in sorted(os.listdir(cf)) if os.path.isdir(cf) else []:
             full = os.path.join(cf, f)
-            if ".bak" not in f and os.path.isfile(full):
+            if ".bak" not in f and not _private_file(f) and os.path.isfile(full):
                 data = _read_file(full)
                 if data is not None:
                     entries.append(("secrets/cloudflared/" + f, data))

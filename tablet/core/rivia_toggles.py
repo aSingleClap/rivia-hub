@@ -743,6 +743,9 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
     ch, unknown, _problem, broken = _read_file_parts()
     old = ch.get(piece_id, DEFAULTS[piece_id])
     if old == on and not broken:
+        if not on and piece_id in ("l7", "l7.8"):
+            import rivia_checkin_proof
+            rivia_checkin_proof.wipe(now)
         return {"changes": []}
     if on == DEFAULTS[piece_id]:
         ch.pop(piece_id, None)
@@ -759,6 +762,9 @@ def set_switch(piece_id, on, *, door, note=None, now=None):
     row = {"at": int(now), "who": door, "action": "set", "changes": [{"what": piece_id, "old": old, "new": on}],
            "note": note}
     _append_log(row)
+    if not on and piece_id in ("l7", "l7.8"):
+        import rivia_checkin_proof
+        rivia_checkin_proof.wipe(now)
     if on and piece_id in ("l9", "l9.recall", "l9.meaning"):
         # Only an already-running index loop needs the wake. The core-only
         # settings CLI has no memory module on its import path.
