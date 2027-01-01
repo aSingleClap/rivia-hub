@@ -1189,26 +1189,26 @@ def _open(con):
 
 
 def checkin_evidence(measure=None, *, now=None):
-    """Read proof for the latest queued or delivered Layer 7 question for the requested measure."""
+    """Read proof for the latest delivered Layer 7 question, with a waiting question as fallback."""
     from contextlib import closing
 
     import rivia_checkin_proof as proof
     from rivia_store import db_path
 
     now = time.time() if now is None else now
-    source_id = None
     measure = measure.strip().lower() if measure else None
-    for sid, (status, _) in reversed(list(_talk_items().items())):
+    candidates = []
+    for sid, (status, told_at) in _talk_items().items():
         parts = sid.split(":")
         if (status in ("waiting", "told") and len(parts) == 4 and parts[3].isdigit()
-                and (measure is None or measure == parts[1])):
-            if not switched_off(sid):
-                source_id = sid
-            break
+                and (measure is None or measure == parts[1]) and not switched_off(sid)):
+            at = int(parts[3])
+            if at > now - proof.KEEP_S:
+                candidates.append((status == "told", told_at if told_at is not None else at, at, sid))
     body = Path(db_path("body")).absolute()
     try:
         with closing(sqlite3.connect(body.as_uri() + "?mode=ro", uri=True)) as con:
-            return proof.evidence(con, source_id, now)
+            return proof.evidence(con, (sid for _, _, _, sid in sorted(candidates, reverse=True)), now)
     except sqlite3.Error:
         return dict(proof.NO_RECORD)
 

@@ -353,27 +353,48 @@ def _photos_apply(w, sid, **_):
 #   trust_feedback      text, note -> null
 RECENT_S = 86400
 WORDS_BODY = "body"
+PROOF_DB = "checkin_proof"
 WORD_JSON_KEYS = ("question", "phrase")
 
 
-def _body_rows(con, w, recent=False):
+def _chat_mids(w):
+    if w.mode != "chat":
+        return None
+    mids = set()
+    for _, path in _event_files():
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        try:
+            if "events" in _tables(c):
+                mids |= memory.history_message_ids(c, w.chat_id)
+        finally:
+            c.close()
+    return mids
+
+
+def _proof_rows(con, w, mids, schema="main"):
+    """Select proof messages and any frozen check-in that used them."""
+    if mids is None:
+        messages = con.execute(f"select message_id, text_hash from {schema}.messages where at >= ? and at < ?",
+                               (w.lo, w.hi)).fetchall()
+    else:
+        messages = [(mid, digest) for mid, digest in con.execute(f"select message_id, text_hash from {schema}.messages")
+                    if mid in mids]
+    checkins = []
+    for sid, refs in con.execute(f"select source_id, contributors from {schema}.checkins"):
+        if any((mid in mids if mids is not None else w.lo <= at < w.hi)
+               for mid, at, _, _ in json.loads(refs)):
+            checkins.append(sid)
+    return sorted(messages), sorted(checkins)
+
+
+def _body_rows(con, w, mids, recent=False):
     """{'expr_delete': [rowid], 'expr_blank': [rowid], 'reading': [rowid], 'readlog': [(rowid, new_row, )], 'trust': [rowid]}"""
     tbls = _tables(con)
     p = {"lo": w.lo, "hi": min(w.hi, w.now - RECENT_S)}
     if recent:      # the rows this selection covers that are too young to clear now
         p = {"lo": max(w.lo, w.now - RECENT_S), "hi": w.hi if w.mode != "chat" else w.now + 1.0}
-    mids = None
-    if w.mode == "chat":
-        mids = set()
-        for label, path in _event_files():
-            c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
-            try:
-                if "events" in _tables(c):
-                    mids |= memory.history_message_ids(c, w.chat_id)
-            finally:
-                c.close()
-        if not recent:
-            p["lo"], p["hi"] = 0.0, w.now - RECENT_S
+    if mids is not None and not recent:
+        p["lo"], p["hi"] = 0.0, w.now - RECENT_S
 
     def pick(table, cols, extra=""):
         if table not in tbls:
@@ -489,37 +510,61 @@ def later_line(n):
 
 
 def _wording_plan(w, **_):
+    mids = _chat_mids(w)
+    rows, later = {}, []
     con = _ro(WORDS_BODY)
-    if con is None:
-        return {"count": 0, "fp": _fp([])}
-    try:
-        rows = _body_rows(con, w)
-        later = _body_rows(con, w, recent=True)["ats"]
-    finally:
-        con.close()
-    rows.pop("ats")
+    if con is not None:
+        try:
+            rows = _body_rows(con, w, mids)
+            later = _body_rows(con, w, mids, recent=True)["ats"]
+        finally:
+            con.close()
+        rows.pop("ats")
+    con = _ro(PROOF_DB)
+    if con is not None:
+        try:
+            rows["proof_messages"], rows["proof_checkins"] = _proof_rows(con, w, mids)
+        finally:
+            con.close()
     return {"count": sum(len(v) for v in rows.values()), "fp": _fp(sorted(rows.items())), "later": later}
 
 
 def _wording_apply(w, sid, **_):
+    mids = _chat_mids(w)
     con = _rw(WORDS_BODY)
+    has_body = con is not None
     if con is None:
-        return 0
+        con = _rw(PROOF_DB)
+        if con is None:
+            return 0
     try:
+        proof_schema = None
+        if not has_body:
+            proof_schema = "main"
+        elif os.path.isfile(store.db_path(PROOF_DB)):
+            con.execute("attach database ? as proof", (store.db_path(PROOF_DB),))
+            proof_schema = "proof"
+        if proof_schema:
+            con.execute(f"pragma {proof_schema}.secure_delete = on")
         con.execute("begin immediate")
         try:
-            rows = _body_rows(con, w)
-            rows.pop("ats")
             n = 0
+            if proof_schema:
+                messages, checkins = _proof_rows(con, w, mids, proof_schema)
+                n += con.executemany(f"delete from {proof_schema}.messages where message_id = ?",
+                                     [(mid,) for mid, _ in messages]).rowcount
+                n += con.executemany(f"delete from {proof_schema}.checkins where source_id = ?",
+                                     [(source_id,) for source_id in checkins]).rowcount
+            rows = _body_rows(con, w, mids) if has_body else {}
             for key, sql in (("expr_delete", "delete from expression_replies where rowid = ?"),
                              ("expr_blank", "update expression_replies set plain = '', reworded = null, changed = null, "
                                             "why = null where rowid = ?"),
                              ("reading", "update reading_messages set said = null where rowid = ?"),
                              ("trust", "update trust_feedback set text = null, note = null where rowid = ?")):
-                ids = rows[key]
+                ids = rows.get(key, ())
                 for i in range(0, len(ids), max(1, BATCH)):
                     n += con.executemany(sql, [(x,) for x in ids[i:i + max(1, BATCH)]]).rowcount
-            for rid, new in rows["readlog"]:
+            for rid, new in rows.get("readlog", ()):
                 con.execute("update reading_log set topic = null, row = ? where rowid = ?", (new, rid))
                 n += 1
             if _TEST_HOOK:
@@ -541,8 +586,9 @@ STORES = [
     {"id": "photos", "label": "Photos you sent", "what": "the photo files in the images folder (by day, or the ones "
      "sent in the chat)", "plan": _photos_plan, "apply": _photos_apply, "chat": True},
     {"id": "saved_wording", "label": "Saved wording", "what": "the words kept in her mood tables for those messages "
-     "(her reworded replies, what he said about how he is, his feedback notes); the numbers stay, so her mood and "
-     "skills do not change. Wording from the last day is cleaned once it is a day old", "plan": _wording_plan,
+     "(her reworded replies, what he said about how he is, his feedback notes) and saved check-in proof. "
+     "Mood-table wording from the last day is cleaned once it is a day old. Check-in proof is removed immediately. "
+     "The numbers used for mood and skills stay", "plan": _wording_plan,
      "apply": _wording_apply, "chat": True},
     {"id": "day_log", "label": "Today's unsorted messages", "what": "day-log rows (his messages, her replies, the mood "
      "and style lines made for them, photo rows, tool rows) not yet sorted by the dream",
@@ -599,6 +645,12 @@ def _apply_all(w, plans=None):
     report, failed = {}, []
     for s in STORES:
         if w.mode == "chat" and not s.get("chat"):
+            continue
+        # Keep the message IDs available for a retry if proof could not be removed.
+        if (w.mode == "chat" and "saved_wording" in failed and s["id"] in ("day_log", "day_log_copies")
+                and os.path.isfile(store.db_path(PROOF_DB))):
+            report[s["id"]] = {"failed": "saved_wording"}
+            failed.append(s["id"])
             continue
         if plans and plans.get(s["id"], {}).get("error"):
             report[s["id"]] = {"failed": plans[s["id"]]["error"]}

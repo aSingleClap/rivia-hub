@@ -73,6 +73,10 @@ with closing(sqlite3.connect(root / "body.db")) as db:
     assert sentence not in "\n".join(db.iterdump())
 assert sentence not in json.dumps(speak.read_waiting(now=now + 1))
 assert registry.checkin_evidence()["found"]
+take("followup-question", "What? Ugh, like what?", now + 2)
+assert speak.item_states("checkin")["day_off:valence:down:%d" % (now + 2)][0] == "waiting"
+assert reading.checkin_evidence(now=now + 2)["messages"][0]["sentence"] == sentence
+speak.drop_waiting(source="checkin")
 
 backup_copy = root / (proof.DB + ".bak-example")
 backup_copy.write_bytes(path.read_bytes())
@@ -82,7 +86,7 @@ assert gcal._open_part_db("checkin_proof") is None
 assert not any(proof.DB in label for label, *_ in gcal.bak_items())
 assert not any(proof.DB in label for label, _ in gcal._files_under(str(root), "fixture/"))
 
-assert not reading.checkin_evidence(now=now + proof.KEEP_S + 1)["found"]
+assert not reading.checkin_evidence(now=now + proof.KEEP_S + 3)["found"]
 assert saved_messages() == []
 with closing(sqlite3.connect(path)) as db:
     assert db.execute("select count(*) from checkins").fetchone()[0] == 0
@@ -107,11 +111,87 @@ toggle_at = later + 2 * 86400 + 1
 toggles.set_switch("l7.8", False, door="app_button", now=toggle_at)
 assert saved_messages() == []
 assert take("ask-off", "ugh", toggle_at + 1) is not None and saved_messages() == []
-toggles.set_switch("l7", False, door="app_button", now=toggle_at + 2)
-assert take("reading-off", "ugh", toggle_at + 3) is None and saved_messages() == []
+toggles.set_switch("l7.8", True, door="app_button", now=toggle_at + 2)
+tune.update(min_messages=1000, asks_per_day=100)
+take("reenabled", "Ugh, ugh. The plan fell through.", toggle_at + 3)
+assert {row[0] for row in saved_messages()} == {"reenabled"}
+with patch.object(registry, "_gate_open", return_value=True), patch.object(reading.time, "time", return_value=toggle_at + 4):
+    guarded = registry.call_tool_guarded("checkin_evidence", {})
+    assert guarded["found"] and guarded["messages"][0]["sentence"] == sentence
 
-assert "checkin_evidence" in memory_app.self_facts()
+
+def record(at, measure, usual, values):
+    sid = reading._question_id(f"day_off:{measure}:down", at)
+    summary = {"measure": measure, "usual": usual, "direction": "down", "observed": values[0][1]}
+    with closing(sqlite3.connect(root / "body.db")) as db:
+        measured = [(reading.message(db, mid, with_hash=True), value) for mid, value in values]
+        proof.keep_checkin(db, sid, at, summary, measured)
+    speak.enqueue("Can I ask about your writing?", "The reading changed.", "checkin", sid, now=at)
+    return sid
+
+
+sample_at = toggle_at + 60
+lex_path.write_text("plan\t0.1\t0.3\t0.1\nfine\t0.2\t0.3\t0.1\ngreat\t0.9\t0.3\t0.1\nugh\t-0.9\t0.6\t0.1\n",
+                    encoding="utf-8")
+lex = baseline.Lexicon(lex_path)
+with patch.object(reading, "judge"):
+    take("lighter-words", "A plan for the day is great.", sample_at)
+    take("voice-sample", "A voice transcript.", sample_at + 1, channel="voice")
+    take("secret-sample", "My password is a made-up value.", sample_at + 2)
+    take("other-words", "That idea worked out fine.", sample_at + 3)
+    take("ask-proof", "What? Ugh, like what?", sample_at + 4)
+
+first_told = record(sample_at + 5, "valence", 0.7, [
+    ("lighter-words", 0.5), ("voice-sample", 0.0), ("secret-sample", 0.0), ("other-words", 0.2),
+])
+second_told = record(sample_at + 6, "valence", 0.7, [("other-words", 0.2)])
+waiting = record(sample_at + 7, "terse", 0.1, [("ask-proof", 1)])
+with closing(sqlite3.connect(root / "routines.db")) as db, db:
+    db.executemany("update talk_queue set status='told', told_at=? where source_id=?",
+                   [(sample_at + 12, first_told), (sample_at + 10, second_told)])
+
+result = reading.checkin_evidence(now=sample_at + 13)
+assert result["found"] and result["measure"] == "valence" and result["message_count"] == 4
+typed, voice, secret, other = result["messages"]
+assert [hit["term"] for hit in typed["words"]] == ["plan"]
+assert [hit["term"] for hit in other["words"]] == ["fine"]
+assert typed["sentence"] == "A plan for the day is great."
+for message in (voice, secret):
+    assert message["sentence"] is None and message["words"] == [] and message["wording"] == "not saved"
+assert {"voice-sample", "secret-sample"}.isdisjoint(row[0] for row in saved_messages())
+request = reading.checkin_evidence("terse", now=sample_at + 13)
+assert request["found"] and request["messages"][0]["sentence"] is None
+assert "like what" not in json.dumps(request).lower()
+with patch.object(reading, "switched_off", side_effect=lambda sid: sid == first_told):
+    assert reading.checkin_evidence(now=sample_at + 13)["message_count"] == 1
+with closing(sqlite3.connect(path)) as db, db:
+    db.execute("update checkins set expires=? where source_id=?", (sample_at + 12, first_told))
+remaining = reading.checkin_evidence(now=sample_at + 13)
+assert remaining["measure"] == "valence" and remaining["message_count"] == 1
+assert speak.item_states("checkin")[waiting][0] == "waiting"
+
+assert toggles.runs("l7.8") and saved_messages()
+toggles.set_switch("l7", False, door="app_button", now=sample_at + 14)
+assert saved_messages() == []
+with closing(sqlite3.connect(path)) as db:
+    assert db.execute("select count(*) from checkins").fetchone()[0] == 0
+assert take("reading-off", "ugh", sample_at + 15) is None and saved_messages() == []
+
+clause = registry.self_facts_tools_clause()
+assert all(name in clause for name in ("check-in proof", "triggers", "follow-ups", "my_tools"))
 assert memory_app._units(memory_app.self_facts()) < 3400
-with patch.object(registry, "_gate_open", return_value=True):
-    assert registry.call_tool_guarded("checkin_evidence", {})["found"] is False
+tablet = _paths.CODE
+entries = registry.listed_entries()
+for service in ("calendar", "gmail", "maps", "files"):
+    manifest = json.loads((tablet / "connectors" / service / "manifest.json").read_text())
+    entries += [registry._Description(tool["name"], tool["kind"], "", f"connector:{service}")
+                for tool in manifest["tools"]]
+with patch.object(registry, "listed_entries", return_value=entries):
+    clause = registry.self_facts_tools_clause()
+    assert all(name in clause for name in ("calendar", "gmail", "maps", "files", "check-in proof", "my_tools"))
+    assert memory_app._units(memory_app.self_facts()) < 3400
+summary = "a" * 907
+with patch.object(registry, "listed_entries", return_value=[registry._Description("example", "reads", summary)]):
+    clause = registry.self_facts_tools_clause()
+    assert 950 < memory_app._units(clause) <= 960 and summary in clause
 print("Check-in proof, expiry, privacy, switches, tool and backup exclusions passed")

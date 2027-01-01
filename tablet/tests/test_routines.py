@@ -96,6 +96,11 @@ def ny_ts(year, month, day, hour, minute, second=0):
     return float(datetime(year, month, day, hour, minute, second, tzinfo=rtime.TZ).timestamp())
 
 
+with open(_paths.rivia_sh(), encoding="utf-8") as runner:
+    ok(any("tests/test_checkin_proof.py" in line.split() for line in runner if line.strip().startswith("for t in ")),
+       "rivia test includes the check-in proof suite")
+
+
 def write_fixture_connector():
     """Create a neutral fixture connector 'weather' with trusted reads, arg reads, untrusted reads, and acts tools."""
     folder = os.path.join(CONNECTORS_DIR, "weather")
@@ -844,7 +849,7 @@ try:
             ok(listed_bi == {
                 "check_myself", "my_tools", "my_recent_tool_use", "my_skills", "read_skill",
                 "check_my_plan", "search_rules", "suggest_rule", "suggest_goal", "request_blueprint", "my_blueprints", "request_agent_job", "my_agent_jobs",
-                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
+                "my_routine_notes", "my_mail_rules", "set_mail_rule", "my_talk_queue", "checkin_evidence", "my_triggers", "suggest_trigger", "add_trigger", "my_followups", "track_promise", "close_followup", "my_activity", "hand_off", "my_handoffs", "my_notebooks", "search_notebook", "add_note", "my_plugins", "plugin_parts", "my_plugin_drafts", "change_plugin_draft",
             }, "tools/list includes both note tools: %s" % sorted(listed_bi))
 
             # Call my_routine_notes: returns newest 10 and marks them seen

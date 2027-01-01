@@ -1,6 +1,7 @@
 """Short-lived, local evidence for Layer 7 check-ins."""
 import json
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -15,6 +16,7 @@ NY = ZoneInfo("America/New_York")
 NO_RECORD = {"ok": True, "found": False, "say": "I have no saved evidence for that check-in."}
 WORD_NOTE = ("The word scores are a word list's reading. They can't tell me how you feel. "
              "The check-in's tone measurement may also include the separate Flash read and a mood adjustment.")
+PROOF_REQUEST = re.compile(r"\blike\s+what\s*(?:[?!,.]|exactly\b|$)", re.IGNORECASE)
 
 SCHEMA = """
 create table if not exists messages (
@@ -76,22 +78,24 @@ def keep_message(body_db, mid, at, digest, text, matches, now, reading_cutoff):
 
 def keep_checkin(body_db, source_id, now, summary, measured):
     """Freeze the values the check-in used. Keep references to the exact copies it measured."""
-    with _open(_path(body_db), now) as db:
+    if not toggles.runs("l7.8"):
+        return
+    with _open(_path(body_db), now, create=True) as db:
         if db is None or not toggles.runs("l7.8"):
             return
         contributors = []
         for msg, measured_value in measured:
             mid = msg["message_id"]
             saved = db.execute("select at, text_hash from messages where message_id = ?", (mid,)).fetchone()
-            if saved is None or saved != (msg["at"], msg.get("text_hash")):
-                return
+            digest = saved[1] if saved == (msg["at"], msg.get("text_hash")) else None
             counts = {"value": measured_value}
             if summary["measure"] == "terse":
                 counts["word_count"] = msg["words"]
-            contributors.append((mid, saved[0], saved[1], counts))
+            contributors.append((mid, msg["at"], digest, counts))
         expires = min(c[1] for c in contributors) + KEEP_S
-        db.execute("insert or ignore into checkins values (?, ?, ?, ?)",
-                   (source_id, expires, json.dumps(summary), json.dumps(contributors)))
+        if expires > now:
+            db.execute("insert or ignore into checkins values (?, ?, ?, ?)",
+                       (source_id, expires, json.dumps(summary), json.dumps(contributors)))
 
 
 def wipe(now):
@@ -103,28 +107,41 @@ def wipe(now):
             db.execute("delete from checkins")
 
 
-def evidence(body_db, source_id, now):
-    """Read a frozen check-in. A changed, removed or expired contributor makes its proof unavailable."""
+def evidence(body_db, source_ids, now):
+    """Read the first unexpired check-in in queue priority order."""
     try:
         with _open(_path(body_db), now) as db:
-            if db is None or source_id is None or not toggles.runs("l7.8"):
+            if db is None or not toggles.runs("l7.8"):
                 return dict(NO_RECORD)
-            saved = db.execute("select summary, contributors from checkins where source_id = ?", (source_id,)).fetchone()
-            if saved is None:
+            for source_id in source_ids:
+                saved = db.execute("select summary, contributors from checkins where source_id = ?", (source_id,)).fetchone()
+                if saved is not None:
+                    break
+            else:
                 return dict(NO_RECORD)
             summary, refs = map(json.loads, saved)
             messages = []
             axis = {"valence": "v", "arousal": "a"}.get(summary["measure"])
+            base = 0 if summary["usual"] is None else summary["usual"]
             sign = 1 if summary["direction"] == "up" else -1
             for mid, at, digest, counts in refs:
-                current = body_db.execute("select text_hash from reading_messages where message_id = ?", (mid,)).fetchone()
-                row = db.execute("select text, matches from messages where message_id = ? and text_hash = ?",
-                                 (mid, digest)).fetchone()
-                if current is None or current[0] != digest or row is None:
+                current = body_db.execute("select at, text_hash from reading_messages where message_id = ?", (mid,)).fetchone()
+                if current is None or current[0] != at or (digest is not None and current[1] != digest):
                     return dict(NO_RECORD)
-                words = [match for match in json.loads(row[1]) if axis and sign * match[axis] > 0]
-                messages.append({"at": at, "time": datetime.fromtimestamp(at, NY).isoformat(),
-                                 "sentence": row[0], **counts, "words": words})
+                message = {"at": at, "time": datetime.fromtimestamp(at, NY).isoformat(),
+                           "sentence": None, **counts, "words": []}
+                if digest is not None:
+                    row = db.execute("select text, matches from messages where message_id = ? and at = ? and text_hash = ?",
+                                     (mid, at, digest)).fetchone()
+                    if row is None:
+                        return dict(NO_RECORD)
+                    if not PROOF_REQUEST.search(row[0]):
+                        message["sentence"] = row[0]
+                        message["words"] = [match for match in json.loads(row[1])
+                                            if axis and sign * (match[axis] - base) > 0]
+                if message["sentence"] is None:
+                    message["wording"] = "not saved" if digest is None else "proof request"
+                messages.append(message)
             return {"ok": True, "found": True, **summary, "message_count": len(messages),
                     "messages": messages, "note": WORD_NOTE}
     except (OSError, sqlite3.Error, ValueError):
